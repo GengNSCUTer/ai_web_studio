@@ -46,7 +46,7 @@ print(json.dumps(checks))
             return detail
         return detail + '; python-stdlib'
 
-    def resolve_dependencies(self, plan):
+    def resolve_dependencies(self, plan, *, cancelled=None):
         raise SandboxPolicyError('Bubblewrap首版不支持联网或动态依赖，请重新预览离线任务。')
 
     def execute(self, plan, *, cancelled=None):
@@ -67,28 +67,8 @@ print(json.dumps(checks))
             if plan.get('script_digest')!=hashlib.sha256(code).hexdigest():
                 raise SandboxPolicyError('审核脚本已变化，请重新预览授权。')
             raw=self._run_source(code,plan['files'],cancelled=cancelled)
-        try:
-            result=json.loads(raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-            artifacts=result['artifacts']
-            if not isinstance(artifacts,list) or len(artifacts)>16:
-                raise ValueError()
-            total=0
-            for item in artifacts:
-                if not re.fullmatch(r'[A-Za-z0-9_-]+\.(?:md|txt|json|csv)',item['name']):
-                    raise ValueError()
-                text=item['content']
-                if not isinstance(text,str) or '\x00' in text:
-                    raise ValueError()
-                total+=len(text.encode())
-            if total>LIMITS['artifact_bytes'] or len({x['name'] for x in artifacts})!=len(artifacts):
-                raise ValueError()
-            stdout = result.get('stdout', '')
-            if not isinstance(stdout, str) or len(stdout) > 65536:
-                raise ValueError()
-            stdout.encode('utf-8')
-            return {'artifacts':artifacts,'stdout':stdout}
-        except (ValueError,KeyError,TypeError) as exc:
-            raise SandboxPolicyError('隔离产物格式或大小不符合要求。') from exc
+        from app.services.sandbox_policy import decode_python_result
+        return decode_python_result(raw)
 
     def _run_source(self, source, files, *, cancelled=None, seconds=45, max_bytes=1024*1024,
                     python_root=None, program=None):

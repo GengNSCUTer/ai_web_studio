@@ -53,7 +53,10 @@ async def _plan(state, runtime: Runtime[SyncToolGraphContext]):
     context = runtime.context
     ready = await context.run.plan_round()
     _record(context.run, "plan")
-    return await _update(state, context, "execute" if ready else "finalize")
+    if context.persistence is not None and context.run.adaptive and hasattr(context.run, "plan"):
+        await asyncio.to_thread(context.persistence.record_agent_progress, context.run, "decided")
+    route = "execute" if ready else "reserve" if context.run.adaptive and context.run.next_action == "replan" else "finalize"
+    return await _update(state, context, route)
 
 
 async def _execute(state, runtime: Runtime[SyncToolGraphContext]):
@@ -76,6 +79,16 @@ async def _observe(state, runtime: Runtime[SyncToolGraphContext]):
         run.budget.tool_calls_used = await asyncio.to_thread(context.persistence.attempts_used)
     again = run.observe_round()
     _record(run, "observe")
+    if context.persistence is not None and run.adaptive:
+        await asyncio.to_thread(context.persistence.record_agent_progress, run, "observed")
+    route = "wait" if run.next_action == "wait" else "reserve" if again else "finalize"
+    return await _update(state, context, route)
+
+
+async def _wait(state, runtime: Runtime[SyncToolGraphContext]):
+    context = runtime.context
+    again = await context.run.resume_tool_wait(context.persistence)
+    _record(context.run, "wait")
     return await _update(state, context, "reserve" if again else "finalize")
 
 
@@ -92,9 +105,10 @@ def _build_sync_tool_graph(checkpointer=None):
     graph.add_edge(START, "reserve")
     for name, node, targets in (
         ("reserve", _reserve, ("plan", "finalize")),
-        ("plan", _plan, ("execute", "finalize")),
+        ("plan", _plan, ("execute", "reserve", "finalize")),
         ("execute", _execute, ("observe", "finalize")),
-        ("observe", _observe, ("reserve", "finalize")),
+        ("observe", _observe, ("wait", "reserve", "finalize")),
+        ("wait", _wait, ("reserve", "finalize")),
     ):
         graph.add_node(name, node)
         graph.add_conditional_edges(name, lambda state: state["route"], {target: target for target in targets})
@@ -126,7 +140,7 @@ async def _invoke(graph, config, context):
             # Pending Writes已完成的节点可更新route，但在下一次super-step前next仍为空。
             node = previous.next[0] if previous.next else previous.values.get("route")
             if ((not structured and not isinstance(packed, str)) or len(previous.next) > 1
-                    or node not in {"reserve", "plan", "execute", "observe", "finalize", "done"}):
+                    or node not in {"reserve", "plan", "execute", "observe", "wait", "finalize", "done"}):
                 raise ValueError("原生工具图状态不完整，不能重新执行旧任务")
             await asyncio.to_thread(persistence.restore, run, snapshot=packed, next_node=node)
         else:

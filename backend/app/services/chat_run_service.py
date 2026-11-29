@@ -16,12 +16,13 @@ from app.models.message import Message
 from app.models.observability import ChatRuntimeMetric
 from app.models.user_setting import UserSetting
 from app.repositories.message_repo import MessageGenerationConflict
+from app.services.chat_agent_wait import wait_metadata, wait_states
 from app.services.chat_execution_service import ChatExecutionService
 from app.services.context_governance_service import ContextBudgetExceeded
 from app.services.resource_quota_service import exhausted, quota_lock
 from app.services.runtime_lease import aware, owns_live_lease, utcnow
 
-ACTIVE = ("queued", "running", "cancel_requested")
+ACTIVE = ("queued", "running", "waiting_tool", "cancel_requested")
 TERMINAL = ("succeeded", "cancelled", "failed", "expired", "interrupted")
 LEASE_SECONDS = 45
 MAX_WORKER_ATTEMPTS = 3
@@ -148,6 +149,7 @@ class ChatRunService:
         return {"id": run.id, "conversation_id": run.conversation_id,
             "assistant_message_id": run.assistant_message_id, "user_message_id": run.user_message_id,
             "status": run.status, "phase": run.phase, "content": run.content,
+            "waiting_tools": wait_metadata(run).get("events", []) if run.status == "waiting_tool" else [],
             "reasoning_content": run.reasoning_content, "external_sources": json.loads(run.sources_json),
             "context_info": json.loads(run.context_json),
             "citation_audit": json.loads(run.citation_audit_json) if run.citation_audit_json else None,
@@ -168,7 +170,7 @@ class ChatRunService:
         run = self.owned(run_id, user_id, lock=True)
         if run.status not in TERMINAL and run.status != "cancel_requested":
             run.cancel_requested_at = utcnow()
-            if run.status == "queued":
+            if run.status in {"queued", "waiting_tool"}:
                 self._terminal(run, "cancelled", "user_cancelled")
             else:
                 run.status = "cancel_requested"
@@ -204,6 +206,11 @@ class ChatRunService:
         if running >= settings.chat_run_global_concurrency or aware(run.queued_expires_at) <= now:
             self.db.commit()
             return None
+        waiting = wait_metadata(run)
+        if waiting.get("ready_at") and not waiting.get("claimed_at"):
+            waiting["claimed_at"] = now.isoformat()
+            waiting["resumes"] += 1
+            run.agent_wait_json = json.dumps(waiting, ensure_ascii=False)
         run.status, run.phase = "running", "prepare"
         run.lease_owner, run.lease_version = owner, run.lease_version + 1
         run.heartbeat_at = now
@@ -219,6 +226,50 @@ class ChatRunService:
         claim = ChatClaim(run.id, owner, run.lease_version)
         self.db.commit()
         return claim
+
+    def park_for_tools(self, claim, wait):
+        run = self._locked_claim(claim)
+        if not run:
+            return False
+        now = utcnow()
+        if not run.deadline_at or aware(run.deadline_at) <= now:
+            self._terminal(run, "expired", "run_total_timeout")
+            self.db.commit()
+            return False
+        from app.models.agent_runtime import AgentRun, AgentStep
+        agent_id = self.db.scalar(select(AgentRun.id).where(AgentRun.chat_run_id == run.id))
+        coordinator = self.db.scalar(select(AgentStep).where(AgentStep.run_id == agent_id, AgentStep.sequence == 0))
+        if coordinator:
+            coordinator.lease_owner, coordinator.lease_expires_at = None, None
+        events = wait.events
+        waiting = {"round": wait.round_index, "refs": wait.refs, "events": events,
+                   "parked_at": now.isoformat(), "resumes": wait_metadata(run).get("resumes", 0)}
+        run.status, run.phase = "waiting_tool", "tools"
+        run.queued_expires_at = now
+        run.lease_owner, run.lease_expires_at = None, None
+        run.agent_wait_json = json.dumps(waiting, ensure_ascii=False)
+        for event in events:
+            self._event(run, event)
+        self._event(run, {"type": "run_status", "status": run.status, "run_id": run.id})
+        self.resume_waiting(run, now=now, waiting=waiting)
+        self.db.commit()
+        return True
+
+    def resume_waiting(self, run, *, now, waiting):
+        if run.status != "waiting_tool":
+            return False
+        if not run.deadline_at or aware(run.deadline_at) <= now:
+            self._terminal(run, "expired", "run_total_timeout")
+            return True
+        states = wait_states(self.db, run, waiting["refs"], now)
+        if not states or not all(item["ready"] for item in states):
+            # 排队截止字段在等待状态用于限频补偿，平常由业务状态变化立即唤醒。
+            run.queued_expires_at = min(aware(run.deadline_at), now + timedelta(seconds=15))
+            return False
+        waiting["ready_at"] = now.isoformat()
+        run.agent_wait_json = json.dumps(waiting, ensure_ascii=False)
+        self._requeue(run, "tool_wait_resolved")
+        return True
 
     def heartbeat(self, claim):
         run = self._locked_claim(claim, allow_cancel=True)
@@ -395,13 +446,16 @@ class ChatRunService:
                 self._requeue(run, "worker_lease_expired")
             else:
                 self._terminal(run, "interrupted", "worker_lease_expired")
+        waiting = self.db.scalars(select(ChatRun).where(ChatRun.status == "waiting_tool", ChatRun.queued_expires_at <= now)
+            .order_by(ChatRun.queued_expires_at).with_for_update(skip_locked=True).limit(100)).all()
+        resumed = sum(self.resume_waiting(run, now=now, waiting=wait_metadata(run)) for run in waiting)
         self.db.commit()
-        return len(runs)
+        return len(runs) + resumed
 
     def _can_recover(self, run):
         from app.models.agent_runtime import AgentRun
         from app.services.chat_tool_runtime import ChatToolPersistence, VERSION
-        if run.lease_version >= MAX_WORKER_ATTEMPTS or run.model_attempts >= MAX_GENERATION_ATTEMPTS or not run.deadline_at or aware(run.deadline_at) <= utcnow():
+        if run.lease_version - wait_metadata(run).get("resumes", 0) >= MAX_WORKER_ATTEMPTS or run.model_attempts >= MAX_GENERATION_ATTEMPTS or not run.deadline_at or aware(run.deadline_at) <= utcnow():
             return False
         message = self.db.get(Message, run.assistant_message_id, populate_existing=True)
         if not message or message.generation_id != run.generation_id:

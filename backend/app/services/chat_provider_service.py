@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import anyio
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 
 from app.core.config import settings
 from app.services.provider_capabilities import resolve_provider_capabilities
@@ -30,6 +30,10 @@ class ChatStreamEvent:
     type: str
     text: str = ""
     data: dict[str, Any] | None = None
+
+
+class NativeToolsUnavailable(ValueError):
+    """当前模型明确拒绝原生工具协议。"""
 
 
 class ChatProviderService:
@@ -271,6 +275,25 @@ class ChatProviderService:
                 # 归还当前响应连接；共享 SDK 客户端留在池中供后续请求复用。
                 with anyio.CancelScope(shield=True):
                     await stream.close()
+
+    async def complete_tool_chat(self, *, provider_type, base_url, api_key, model_name,
+                                 messages, tools, max_tokens):
+        """原生函数调用仅由已识别的 Provider 调用方启用。"""
+        async with self._openai_client(provider_type=provider_type, base_url=base_url, api_key=api_key) as client:
+            try:
+                response = await client.with_options(max_retries=0).chat.completions.create(
+                    model=model_name, messages=messages, tools=tools, tool_choice="auto",
+                    max_completion_tokens=max_tokens,
+                )
+            except APIStatusError as exc:
+                if exc.status_code in (400, 422):
+                    raise NativeToolsUnavailable() from None
+                raise
+        if not response.choices:
+            return "", []
+        message = response.choices[0].message
+        return message.content or "", [(item.id, item.function.name, item.function.arguments)
+            for item in (message.tool_calls or []) if item.type == "function"]
 
     async def complete_chat(
         self,

@@ -61,6 +61,7 @@ class SandboxJob(Base):
     release_id: Mapped[str] = mapped_column(String(36))
     script_key: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="awaiting_approval", index=True)
+    execution_backend: Mapped[str] = mapped_column(String(16), default="docker", index=True)
     plan_json: Mapped[str] = mapped_column(Text)
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(String(256), nullable=True)
@@ -76,3 +77,21 @@ class SandboxWorkerState(Base):
     status: Mapped[str] = mapped_column(String(24))
     detail: Mapped[str] = mapped_column(String(256))
     heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PluginPublication(Base):
+    """目录里的发行版，独立于用户安装时保存的快照。"""
+
+    __tablename__ = "plugin_publications"
+    __table_args__ = (UniqueConstraint("plugin_key", "version", name="uq_plugin_publication_version"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    plugin_key: Mapped[str] = mapped_column(String(128), index=True)
+    version: Mapped[str] = mapped_column(String(32))
+    visibility: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(24), index=True)
+    manifest_json: Mapped[str] = mapped_column(Text)
+    reviewer_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    review_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -86,6 +86,9 @@ class WorkspaceFileToolProvider:
             return self._search_files(call)
         if call.tool_key == "workspace.files.read":
             return self._read_file(call)
+        if call.tool_key == "workspace.files.inspect_csv":
+            from app.services.tools.providers.csv_profile import inspect_csv
+            return inspect_csv(self, call)
         if call.tool_key == "workspace.files.propose_edit":
             return self._propose_edit(call)
         raise ToolExecutionFeedbackError("未知工作区文件工具。")

@@ -141,9 +141,7 @@ class MigrationPostgresTest(unittest.TestCase):
             self.assertEqual(conn.scalar(text("select count(*) from resource_leases")), 0)
 
     def test_native_checkpoint_cutover_drains_chat_and_keeps_business_audit(self):
-        from datetime import timedelta
         from app.models.agent_runtime import AgentRun, AgentStep
-        from app.models.chat_run import ChatRun
         from app.models.user import User
 
         upgrade_database(self.engine, target="20261117_01")
@@ -154,10 +152,12 @@ class MigrationPostgresTest(unittest.TestCase):
                             "values ('conv','u','迁移','test',false,false)"))
             db.execute(text("insert into messages (id,conversation_id,role,content,generation_id,status) values "
                             "('question','conv','user','问题','q','done'), ('answer','conv','assistant','保留答案','g','done')"))
-            db.add(ChatRun(id="chat", user_id="u", conversation_id="conv", user_message_id="question",
-                assistant_message_id="answer", generation_id="g", client_request_id="request", request_json="{}",
-                status="running", max_output_tokens=100, queued_expires_at=datetime.now(timezone.utc) + timedelta(minutes=1)))
-            db.flush()
+            # 测试的是旧结构上的迁移，按当时实际存在的列写入任务。
+            db.execute(text("insert into chat_runs (id,user_id,conversation_id,user_message_id,assistant_message_id,"
+                "generation_id,client_request_id,request_json,status,phase,content,reasoning_content,sources_json,context_json,"
+                "event_sequence,events_pruned_through,event_bytes,model_attempts,max_output_tokens,lease_version,queued_expires_at) "
+                "values ('chat','u','conv','question','answer','g','request','{}','running','prepare','','',"
+                "'[]','{}',0,0,0,0,100,0,now() + interval '1 minute')"))
             for index, kind in enumerate(("chat_tool_workflow", "durable_tool_workflow", "document_workflow", "file_edit")):
                 rid = f"run{index}"
                 db.add(AgentRun(id=rid, user_id="u", runtime_kind=kind, idempotency_key=rid,

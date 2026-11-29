@@ -1184,14 +1184,16 @@ class ToolWorkflowService:
                     },
                 )
             )
+            definition = self.registry.get_or_none(call.tool_key)
+            retryable = bool(definition and definition.read_only and definition.risk_level == "low")
             return ToolStepResult(
                 call=call,
                 execution_status="failed",
                 quality_status="not_applicable",
                 quality_reasons=["executor_exception"],
-                quality_action="replan",
-                error_category="executor_exception",
-                retryable=True,
+                quality_action="replan" if retryable else "block",
+                error_category="executor_exception" if retryable else "side_effect_unknown",
+                retryable=retryable,
                 call_fingerprint=call_fingerprint,
                 events=events,
                 error_message=safe_error,

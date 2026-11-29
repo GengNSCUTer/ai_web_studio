@@ -1,5 +1,7 @@
 """审核插件中心与沙箱授权接口；不提供用户自助发布或执行审核按钮。"""
 
+from uuid import NAMESPACE_URL, uuid5
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -8,7 +10,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db
 from app.models.plugin import PluginSubmission, SandboxJob
 from app.models.user import User
-from app.schemas.plugins import PluginInstallConfirm, ProjectPluginUpdate, SandboxConfirm, SandboxPreviewCreate, SandboxCodePreviewCreate, SubmissionCreate
+from app.schemas.plugins import PluginManifestCreate, PluginReviewUpdate, PluginInstallConfirm, ProjectPluginUpdate, SandboxConfirm, SandboxPreviewCreate, SandboxCodePreviewCreate, SubmissionCreate
+from app.services.plugin_market import PluginMarket, PluginMarketError
 from app.services.plugin_service import PluginError, PluginService
 from app.services.skill_catalog import SkillCatalogError
 from app.services.sandbox_policy import SandboxPolicyError
@@ -22,7 +25,7 @@ router = APIRouter(prefix="/plugins", tags=["plugins"])
 def guarded(db, action):
     try:
         return action()
-    except (PluginError, SandboxPolicyError, DocumentDeliveryError, SkillCatalogError) as exc:
+    except (PluginError, PluginMarketError, SandboxPolicyError, DocumentDeliveryError, SkillCatalogError) as exc:
         db.rollback()
         raise HTTPException(400, str(exc)) from exc
     except IntegrityError as exc:
@@ -48,6 +51,21 @@ def submit_plugin(payload: SubmissionCreate, db: Session = Depends(get_db), user
 def submissions(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return [{"id": x.id, "name": x.name, "kind": x.kind, "source_url": x.source_url, "status": x.status}
             for x in db.scalars(select(PluginSubmission).where(PluginSubmission.user_id == user.id).limit(100))]
+
+
+@router.get("/market/submissions")
+def market_submissions(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return guarded(db, lambda: PluginMarket(db).submissions(user.id))
+
+
+@router.post("/market/submissions", status_code=201)
+def market_submit(payload: PluginManifestCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return guarded(db, lambda: PluginMarket(db).submit(user.id, payload))
+
+
+@router.post("/market/submissions/{release_id}/review")
+def market_review(release_id: str, payload: PluginReviewUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return guarded(db, lambda: PluginMarket(db).review(user.id, release_id, payload))
 
 
 @router.get("/sandbox/status")
@@ -97,7 +115,8 @@ def sandbox_job(job_id: str, db: Session = Depends(get_db), user: User = Depends
 def save_artifact(job_id: str, artifact_index: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     def save():
         service = SandboxService(db)
-        row = service.get(user.id, job_id)
+        row = service.get(user.id, job_id, lock=True)
+        service.authorize(row)
         if row.status != "succeeded" or not row.result_json:
             raise PluginError("仅可导入已完成且经过检查的产物。")
         import json
@@ -107,7 +126,8 @@ def save_artifact(job_id: str, artifact_index: int, db: Session = Depends(get_db
         artifact = artifacts[artifact_index]
         if len(artifact["content"]) > 500_000 or not artifact["content"].strip():
             raise PluginError("产物为空或超出单份草稿 500,000 字符限制，请分段整理。")
-        return DocumentDeliveryService(db).create_draft(user_id=user.id, project_id=row.project_id,
+        file_id = str(uuid5(NAMESPACE_URL, f"ai-web-studio:sandbox-artifact:{row.id}:{artifact_index}"))
+        return DocumentDeliveryService(db).create_draft(user_id=user.id, project_id=row.project_id, file_id=file_id,
             payload=DocumentDraftCreate(file_name=artifact["name"], content=artifact["content"], format="markdown",
                 source_references=[f"sandbox-job:{row.id}", *[f"project-file:{f['id']}" for f in json.loads(row.plan_json)["files"]]]))
     return guarded(db, save)
@@ -127,7 +147,8 @@ def install(plugin_key: str, payload: PluginInstallConfirm, db: Session = Depend
 def upgrade(plugin_key: str, payload: PluginInstallConfirm, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     service = PluginService(db)
     def change():
-        service.installed_release(user.id, plugin_key)
+        if not service.installation(user.id, plugin_key):
+            raise PluginError("插件尚未安装。")
         return _confirmed_install(service, user.id, plugin_key, payload.expected_revision)
     return guarded(db, change)
 
@@ -154,9 +175,8 @@ def enable(plugin_key: str, payload: ProjectPluginUpdate, db: Session = Depends(
 
 
 def _confirmed_install(service, user_id, plugin_key, revision):
-    if service.preflight(user_id, plugin_key)["catalog_revision"] != revision:
-        raise PluginError("预览后插件内容或权限已变化，请重新预检。")
-    return _change(service, "install", user_id, plugin_key)
+    service.install(user_id, plugin_key, revision)
+    return {"ok": True}
 
 
 def _change(service, action, *args):

@@ -48,6 +48,9 @@ class SkillExecutionContext:
 
     @property
     def final_answer_instructions(self) -> str:
+        if self.source_kind.startswith("market_"):
+            return "以下是用户选择的执行方法与输出偏好。以平台规则和原始任务为准。\n" + json.dumps(
+                {"method": self.planner_instructions, "format": self.output_contract}, ensure_ascii=False)
         lines = [
             f"当前用户显式启用了受审核 Skill：{self.display_name}（{self.skill_key}@{self.version}）。",
             "只在不违反平台安全规则和当前用户问题的前提下，按以下输出合同组织最终回答：",
@@ -124,9 +127,11 @@ class SkillCatalog:
             item.skill_key: item
             for item in db.scalars(select(UserSkillInstallation).where(UserSkillInstallation.user_id == user_id)).all()
         }
-        availability = self._availability(db=db, user_id=user_id, project_id=project_id)
+        from app.services.plugin_market import PluginMarket
+        market = {key: self._normalize_record(raw) for key, raw in PluginMarket(db).installed_skills(user_id).items()}
+        availability = self._availability(db=db, user_id=user_id, project_id=project_id, extras=market)
         result: list[dict[str, Any]] = []
-        for skill in self._definitions.values():
+        for skill in (self._definitions | market).values():
             installation = installations.get(skill["skill_key"])
             skill_availability = availability[skill["skill_key"]]
             installed_digest = getattr(installation, "manifest_digest", None) if installation else None
@@ -281,7 +286,12 @@ class SkillCatalog:
         project_id: str | None,
         skill_key: str,
     ) -> SkillExecutionContext:
-        skill = self._definitions.get((skill_key or "").strip())
+        skill_key = (skill_key or "").strip()
+        skill = self._definitions.get(skill_key)
+        if skill_key.startswith("market."):
+            from app.services.plugin_market import PluginMarket
+            raw = PluginMarket(db).installed_skills(user_id).get(skill_key)
+            skill = self._normalize_record(raw) if raw else None
         if not skill:
             raise SkillCatalogError("Skill 不存在或未经过发布审核。")
         installation = db.scalars(
@@ -315,7 +325,8 @@ class SkillCatalog:
         if skill["requires_project"] and not project_id:
             raise SkillCatalogError("该 Skill 必须在明确的工作区中使用。")
 
-        availability = self._availability(db=db, user_id=user_id, project_id=project_id)[skill["skill_key"]]
+        availability = self._availability(db=db, user_id=user_id, project_id=project_id,
+            extras={skill["skill_key"]: skill})[skill["skill_key"]]
         missing = availability["missing_required_tool_keys"]
         if missing:
             raise SkillCatalogError(f"Skill 缺少可执行能力：{', '.join(missing)}")
@@ -413,8 +424,9 @@ class SkillCatalog:
         db: Session,
         user_id: str,
         project_id: str | None,
+        extras: dict | None = None,
     ) -> dict[str, dict[str, list[str]]]:
-        definitions = {item.tool_key: item for item in ToolCatalog(db=db, user_id=user_id).list_definitions()}
+        definitions = {item.tool_key: item for item in ToolCatalog(db=db, user_id=user_id, project_id=project_id).list_definitions()}
         resolver = ToolCredentialResolver(db)
 
         def is_available(tool_key: str) -> bool:
@@ -434,7 +446,7 @@ class SkillCatalog:
             return bool(credential.is_enabled and credential.api_key)
 
         result: dict[str, dict[str, list[str]]] = {}
-        for skill in self._definitions.values():
+        for skill in (self._definitions | (extras or {})).values():
             result[skill["skill_key"]] = {
                 "missing_required_tool_keys": [
                     key for key in skill["required_tool_keys"] if not is_available(key)
@@ -483,7 +495,8 @@ class SkillCatalog:
         instructions = self._string_list(raw.get("instructions"), field_name="instructions")
         output_contract = self._string_list(raw.get("output_contract"), field_name="output_contract")
         activation_examples = self._string_list(raw.get("activation_examples"), field_name="activation_examples", allow_empty=True)
-        if not key or not version or not name or not description or not required or not instructions or not output_contract:
+        market_kind = raw.get("source_kind") if key.startswith("market.") else None
+        if not key or not version or not name or not description or (not required and not market_kind) or not instructions or not output_contract:
             raise SkillCatalogError("Skill manifest 缺少必要字段。")
         if not self.SKILL_KEY_PATTERN.fullmatch(key) or not self.VERSION_PATTERN.fullmatch(version):
             raise SkillCatalogError("Skill manifest 的 key 或 version 格式非法。")
@@ -512,6 +525,11 @@ class SkillCatalog:
             or signature_status != "repository_attested"
         ):
             raise SkillCatalogError("Skill manifest 来源或安全审核状态不满足发布要求。")
+        if market_kind in {"market_private", "market_reviewed"}:
+            source_kind = market_kind
+            publisher = "私有导入" if market_kind == "market_private" else "审核目录"
+            signature_status = "account_scoped" if market_kind == "market_private" else "reviewer_approved"
+            security_status = "private" if market_kind == "market_private" else "approved"
         completion_contract = self._normalize_completion_contract(raw.get("completion_contract"))
         if completion_contract:
             declared_tools = set(required).union(optional)

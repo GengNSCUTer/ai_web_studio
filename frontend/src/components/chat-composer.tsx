@@ -17,6 +17,7 @@ import type {
   KnowledgeBase,
   SkillInstallation,
   SkillRecommendation,
+  ToolRunMode,
   UploadItem,
 } from "@/lib/types";
 
@@ -25,7 +26,6 @@ type StatCard = {
   label: string;
   value?: string;
 };
-type ToolRunMode = "quick_chat" | "guided_research" | "workspace_review" | "edit_proposal";
 
 type ChatComposerText = {
   inputPlaceholder: string;
@@ -38,6 +38,7 @@ type ChatComposerText = {
   skill: string;
   noSkill: string;
   toolRunMode: string;
+  toolRunModeAuto: string;
   toolRunModeQuick: string;
   toolRunModeResearch: string;
   toolRunModeReview: string;
@@ -367,6 +368,7 @@ export function ChatComposer({
                   disabled={isEditingUserMessage || isGenerating}
                   className="max-w-[13rem] cursor-pointer bg-transparent text-xs outline-none disabled:cursor-not-allowed"
                 >
+                  <option value="auto">{text.toolRunModeAuto}</option>
                   <option value="quick_chat">{text.toolRunModeQuick}</option>
                   <option value="guided_research">{text.toolRunModeResearch}</option>
                   <option value="workspace_review">{text.toolRunModeReview}</option>

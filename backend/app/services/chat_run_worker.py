@@ -14,6 +14,7 @@ from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.user import User
+from app.services.chat_agent_wait import ChatAgentWait
 from app.services.chat_execution_models import ExistingTurnExecutionInput
 from app.services.chat_execution_service import ChatExecutionService
 from app.services.chat_provider_service import ChatProviderService
@@ -69,6 +70,9 @@ class ChatRunWorker:
             renew=lambda: self._call("heartbeat", claim), lost=task.cancel))
         try:
             await asyncio.wait_for(task, timeout=settings.chat_run_total_seconds)
+        except ChatAgentWait as wait:
+            if not await asyncio.to_thread(self._call, "park_for_tools", claim, wait):
+                await asyncio.to_thread(self._call, "interrupt", claim, error_code="tool_wait_interrupted")
         except asyncio.TimeoutError:
             await asyncio.to_thread(self._call, "finish", claim, status="expired", error_code="run_total_timeout",
                 content=partial["content"], reasoning=partial["reasoning"])

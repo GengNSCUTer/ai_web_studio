@@ -27,6 +27,11 @@ def approval_requirement(query: str) -> dict[str, Any] | None:
 
 
 def missing_approval_tools(observations: list[dict]) -> tuple[str, ...]:
+    if any(item.get("source_type") == "workspace_file_revision"
+           and item.get("metadata", {}).get("tool_key") == "workspace.files.apply_edit"
+           and item["metadata"].get("base_read_verified") and item["metadata"].get("applied") is True
+           and item["metadata"].get("revision_id") for item in observations):
+        return ()
     reads = {item.get("metadata", {}).get("file_id") for item in observations
              if item.get("source_type") == "workspace_file_read" and item.get("metadata", {}).get("tool_key") == "workspace.files.read"}
     if not reads:

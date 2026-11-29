@@ -611,6 +611,7 @@ export function ToolTracePanel({
   conversationId,
   assistantMessageId,
   finalSources = [],
+  openForApproval = false,
   onConversationMessagesChanged,
 }: {
   events: ToolTraceEvent[];
@@ -620,6 +621,7 @@ export function ToolTracePanel({
   conversationId: string | null;
   assistantMessageId: string;
   finalSources?: ExternalSource[];
+  openForApproval?: boolean;
   onConversationMessagesChanged?: (conversationId: string | null) => Promise<void>;
 }) {
   if (events.length === 0) {
@@ -636,7 +638,7 @@ export function ToolTracePanel({
   }
 
   return (
-    <details className="reasoning-panel mt-3 rounded-2xl border border-[var(--hairline)] bg-[var(--soft-bg)] px-3 py-2 text-xs text-[var(--ink-soft)]">
+    <details open={openForApproval || undefined} className="reasoning-panel mt-3 rounded-2xl border border-[var(--hairline)] bg-[var(--soft-bg)] px-3 py-2 text-xs text-[var(--ink-soft)]">
       <summary className="cursor-pointer select-none font-medium text-[var(--ink-strong)]">
         {title} · {events.length}
       </summary>

@@ -1035,6 +1035,46 @@
     "read_only": true
   },
   {
+    "tool_key": "workspace.files.inspect_csv",
+    "provider": "workspace",
+    "category": "workspace_file",
+    "display_name": "CSV 完整扫描与分组统计",
+    "description": "Scan an authorized CSV by file ID, count records, optionally group by a named column and verify the available ISO date range. Up to 1 MiB or 25000 rows.",
+    "when_to_use": ["需要核实 CSV 记录数、分组计数、数据覆盖或日期范围时，先定位文件 ID，再读取统计。"],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "file_id": {"type": "string", "minLength": 1, "maxLength": 36},
+        "group_column": {"type": "string", "maxLength": 128},
+        "date_column": {"type": "string", "maxLength": 128}
+      },
+      "required": ["file_id"],
+      "additionalProperties": false
+    },
+    "output_schema": {},
+    "adapter_type": "workspace_file",
+    "adapter": {"auth_type": "none"},
+    "source_type": "local_workspace",
+    "quality_contract": {"min_sources": 1, "allow_empty": false},
+    "evidence_projection": {
+      "version": "evidence_projection_v1",
+      "mode": "bounded_excerpt",
+      "allowed_source_types": ["workspace_csv_profile"],
+      "content_paths": ["/metadata/raw/content"],
+      "max_sources": 3,
+      "max_chars_per_source": 1200,
+      "max_total_chars": 3000,
+      "fact_paths": {
+        "file_id": "/metadata/file_id",
+        "coverage_complete": "/metadata/verified_result/coverage_complete",
+        "rows": "/metadata/verified_result/rows"
+      }
+    },
+    "risk_level": "low",
+    "enabled_by_default": true,
+    "read_only": true
+  },
+  {
     "tool_key": "workspace.files.propose_edit",
     "provider": "workspace",
     "category": "workspace_file",

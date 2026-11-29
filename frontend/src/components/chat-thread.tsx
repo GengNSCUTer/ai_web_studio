@@ -26,12 +26,12 @@ import type {
   Message,
   SkillInstallation,
   SkillRecommendation,
+  ToolRunMode,
   ToolTraceEvent,
   UploadItem,
 } from "@/lib/types";
 
 type UILanguage = "zh-CN" | "en-US";
-type ToolRunMode = "quick_chat" | "guided_research" | "workspace_review" | "edit_proposal";
 
 type ChatThreadProps = {
   initialConversationId: string | null;
@@ -67,6 +67,8 @@ type ThreadMessage = {
   externalSources?: ExternalSource[];
   citationAudit?: CitationAudit | null;
   toolEvents?: ToolTraceEvent[];
+  agentWaiting?: boolean;
+  agentProgress?: { round: number; toolCalls: number; compactions: number };
   status: "done" | "streaming" | "failed" | "cancelled" | string;
   created_at: string;
   attachments: UploadItem[];
@@ -102,6 +104,7 @@ const THREAD_TEXT = {
     noSkill: "不使用 Skill",
     scrollToLatest: "回到底部",
     toolRunMode: "运行模式",
+    toolRunModeAuto: "自动 Agent",
     toolRunModeQuick: "快速对话 · 最多 5 轮 / 10 次工具调用",
     toolRunModeResearch: "研究模式 · 最多 8 轮 / 16 次工具调用",
     toolRunModeReview: "工作区审阅 · 最多 6 轮 / 12 次工具调用",
@@ -237,6 +240,7 @@ const THREAD_TEXT = {
     noSkill: "No Skill",
     scrollToLatest: "Back to latest",
     toolRunMode: "Run mode",
+    toolRunModeAuto: "Auto Agent",
     toolRunModeQuick: "Quick chat · 5 rounds / 10 tool calls",
     toolRunModeResearch: "Guided research · 8 rounds / 16 tool calls",
     toolRunModeReview: "Workspace review · 6 rounds / 12 tool calls",
@@ -437,6 +441,7 @@ function isToolTraceEvent(event: ChatStreamEvent): event is ToolTraceEvent {
     event.type === "tool_schema_validation" ||
     event.type === "tool_policy_check" ||
     event.type === "tool_confirmation_required" ||
+    event.type === "sandbox_confirmation_required" ||
     event.type === "tool_plan" ||
     event.type === "tool_workflow_start" ||
     event.type === "tool_workflow_batch" ||
@@ -510,6 +515,7 @@ type ChatStreamEvent =
   | { type: "model_error"; error?: string; error_code?: string; assistant_message_id?: string; can_answer_current_turn?: boolean }
   | { type: "stream_error"; error?: string }
   | { type: "run_status"; status: string }
+  | { type: "tool_agent_progress"; round: number; tool_calls: number; compactions: number }
   | { type: "run_snapshot"; run: ChatRunSnapshot }
   | ToolTraceEvent
   | { type: "done"; assistant_message_id?: string };
@@ -937,12 +943,12 @@ export function ChatThread({
       const restore = (content: string, reasoning: string, sources: ExternalSource[], audit: CitationAudit | null, status: string, events?: ToolTraceEvent[]) => {
         setThreadMessages((current) => current.map((message) => message.id === run.assistant_message_id ? {
           ...message, content, reasoningContent: reasoning, externalSources: sources, citationAudit: audit,
-          status, ...(events ? { toolEvents: events } : {}),
+          status, agentWaiting: run.status === "waiting_tool", ...(events ? { toolEvents: events } : {}),
           currentTurnOnly: run.history_mode === "current_turn_only",
           canAnswerCurrentTurn: run.can_answer_current_turn,
         } : message));
       };
-      restore(run.content, run.reasoning_content, run.external_sources, run.citation_audit, runMessageStatus(run.status));
+      restore(run.content, run.reasoning_content, run.external_sources, run.citation_audit, runMessageStatus(run.status), run.waiting_tools);
       const recoveryMessage = chatRunFailureMessage(run.error_code);
       if (recoveryMessage) setLocalError(recoveryMessage);
       if (runMessageStatus(run.status) !== "streaming") return;
@@ -1408,7 +1414,9 @@ export function ChatThread({
   async function subscribeIntoAssistant(run: ChatRunSnapshot, messageId: string, signal: AbortSignal) {
     let answer = "", reasoning = "";
     let sources: ExternalSource[] = [], audit: CitationAudit | null = null;
-    let events: ToolTraceEvent[] = [];
+    let events = run.waiting_tools ?? [];
+    let agentWaiting = run.status === "waiting_tool";
+    let agentProgress: ThreadMessage["agentProgress"];
     let status = "streaming";
     let canAnswerCurrentTurn = false;
     let currentTurnOnly = run.history_mode === "current_turn_only";
@@ -1419,7 +1427,12 @@ export function ChatThread({
       else if (event.type === "tool_sources") sources = event.sources ?? [];
       else if (event.type === "citation_audit") audit = event.audit;
       else if (event.type === "context_info") onContextInfoChange(event.info, event.conversation_id);
-      else if (event.type === "run_status") status = runMessageStatus(event.status);
+      else if (event.type === "run_status") {
+        status = runMessageStatus(event.status);
+        agentWaiting = event.status === "waiting_tool";
+      } else if (event.type === "tool_agent_progress") {
+        agentProgress = { round: event.round, toolCalls: event.tool_calls, compactions: event.compactions };
+      }
       else if (event.type === "done") status = "done";
       else if (event.type === "model_error" || event.type === "stream_error") {
         status = "failed";
@@ -1435,12 +1448,16 @@ export function ChatThread({
         status = runMessageStatus(event.run.status);
         canAnswerCurrentTurn = Boolean(event.run.can_answer_current_turn);
         currentTurnOnly = event.run.history_mode === "current_turn_only";
-        events = [];
+        agentWaiting = event.run.status === "waiting_tool";
+        events = event.run.waiting_tools ?? [];
         onContextInfoChange(event.run.context_info, run.conversation_id);
-      } else if (isToolTraceEvent(event)) events = [...events, event];
+      } else if (isToolTraceEvent(event)) {
+        const isApproval = event.type === "tool_confirmation_required" || event.type === "sandbox_confirmation_required";
+        events = [...events.filter((item) => !isApproval || item.type !== event.type || item.call_id !== event.call_id), event];
+      }
       setThreadMessages((current) => current.map((message) => message.id === messageId ? {
         ...message, content: answer, reasoningContent: reasoning, externalSources: sources,
-        citationAudit: audit, toolEvents: events, status, canAnswerCurrentTurn, currentTurnOnly,
+        citationAudit: audit, toolEvents: events, status, canAnswerCurrentTurn, currentTurnOnly, agentWaiting, agentProgress,
       } : message));
     });
     return status;

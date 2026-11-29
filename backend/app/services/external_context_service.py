@@ -116,6 +116,7 @@ class ExternalContextService:
         recent_messages: list[object] | None = None,
         planner_runtime: PlannerRuntime | None = None,
         skill_context: SkillExecutionContext | None = None,
+        allow_external: bool = True,
     ) -> ExternalContextResult:
         if not enabled:
             return ExternalContextResult(
@@ -159,7 +160,7 @@ class ExternalContextService:
                    for message in recent_messages or []]
         run = SyncToolRun(self, query=query, enabled=enabled, max_chars=max_chars,
             recent_messages=history, planner_runtime=planner_runtime, skill_context=skill_context,
-            budget=ToolRunBudget(policy=self.run_policy))
+            budget=ToolRunBudget(policy=self.run_policy), allow_external=allow_external)
         result = await run_sync_tool_graph(run)
         result.diagnostics["external_orchestrator"] = "langgraph"
         return result

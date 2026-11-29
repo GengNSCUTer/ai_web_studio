@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { PluginMarketPanel } from "@/components/plugin-market-panel";
 import { useState } from "react";
 import type { Project } from "@/lib/types";
 
-type Preflight = { catalog_revision: string; permissions: string[]; dependencies: string[]; domains: string[]; missing_tool_keys: string[]; can_enable: boolean; notice: string };
+type Preflight = { catalog_revision: string; permissions: string[]; dependencies: string[]; domains: string[]; missing_tool_keys: string[]; can_enable: boolean; can_install: boolean; notice: string };
 type Plugin = { plugin_key: string; version: string; name: string; description: string; skills: string[];
   permissions: string[]; examples: string[]; artifact_types: string[]; scripts: string[]; tool_keys: string[];
   source: string; review_status: string; compatibility: string; is_installed: boolean;
-  installed_version: string | null; installed_release_id: string | null; is_project_enabled: boolean; update_available: boolean; preflight: Preflight };
+  installed_version: string | null; installed_release_id: string | null; is_project_enabled: boolean; update_available: boolean; preflight: Preflight; publication_kind?: string };
 export type PluginCenterData = { plugins: Plugin[]; sandbox: { available: boolean; reason: string | null; backend?: string; python_available?: boolean } };
 export type ScriptJob = { id: string; project_id: string; code?: string | null; status: string; error: string | null; domains: string[]; install_domains: string[]; dependencies: string[];
   files: { id: string; name: string; bytes: number }[]; limits: Record<string, string | number>;
@@ -75,7 +76,7 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
       {notice ? <p role="status" className="rounded-xl bg-[var(--soft-bg)] p-3 text-sm">{notice}</p> : null}
       <section className="grid gap-4 md:grid-cols-2">
         {data?.plugins.map((plugin) => <article key={plugin.plugin_key} className="min-w-0 rounded-2xl border border-[var(--hairline)] p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{plugin.name}</h2><span className="text-xs">已审核 · v{plugin.version}</span></div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{plugin.name}</h2><span className="text-xs">{plugin.review_status === "revoked" ? "已撤回" : plugin.publication_kind === "private_ready" ? "私有" : "已审核"} · v{plugin.version}</span></div>
           <p className="mt-3 text-sm leading-6">{plugin.description}</p>
           <p className="mt-2 text-xs text-[var(--ink-muted)]">{plugin.source} · {plugin.compatibility}</p>
           <p className="mt-2 text-xs">产物：{plugin.artifact_types.join(" / ")}</p>
@@ -87,7 +88,7 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
           {plugin.preflight.missing_tool_keys.length ? <p className="mt-3 text-xs text-amber-800">待配置：{plugin.preflight.missing_tool_keys.join("、")}</p> : null}
           <p className="mt-3 text-xs">{plugin.is_installed ? `已安装 ${plugin.installed_version}；${plugin.is_project_enabled ? "当前工作区已启用" : "当前工作区未启用"}` : "未安装"}</p>
           <div className="mt-3 flex flex-wrap gap-2">
-            <button className={BUTTON} disabled={busy} onClick={() => void act(async () => setPreview({ plugin, check: await api(`/plugins/${plugin.plugin_key}/preflight${projectId ? `?project_id=${projectId}` : ""}`) }))}>安装预检</button>
+            <button className={BUTTON} disabled={busy || plugin.review_status === "revoked"} onClick={() => void act(async () => setPreview({ plugin, check: await api(`/plugins/${plugin.plugin_key}/preflight${projectId ? `?project_id=${projectId}` : ""}`) }))}>安装预检</button>
             {plugin.is_installed ? <>
               <button className={BUTTON} disabled={busy || !projectId || (!plugin.is_project_enabled && !plugin.preflight.can_enable)} onClick={() => void act(async () => {
                 await api(`/plugins/${plugin.plugin_key}/project`, "PUT", { project_id: projectId, enabled: !plugin.is_project_enabled, expected_release_id: plugin.installed_release_id }); await reload();
@@ -112,8 +113,8 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
       </section> : null}
       <section className="rounded-2xl border border-[var(--hairline)] p-5">
         <h2 className="font-semibold">通用 Python 沙箱</h2>
-        <p className="mt-2 text-sm">在同一个隔离环境运行不同代码，支持标准库计算、CSV / JSON 处理和文本产物；无需逐项注册业务脚本。离线、单进程，不修改原文件。</p>
-        <p className="mt-2 text-xs">{data?.sandbox.python_available ? "Python 3.12 独立标准库运行时就绪" : "通用运行时未就绪，不能执行"}</p>
+        <p className="mt-2 text-sm">在同一个隔离环境运行不同代码，支持标准库计算、CSV / JSON 处理和文本产物；使用授权文件副本，离线运行，输出经校验后可保存为新草稿。</p>
+        <p className="mt-2 text-xs">{data?.sandbox.python_available ? `Python 3.12 已就绪 · ${data.sandbox.backend === "docker" ? "Docker" : "Bubblewrap"}` : "通用运行时未就绪，不能执行"}</p>
         <label className="mt-3 block text-sm">本次 Python 代码<textarea aria-label="本次 Python 代码" value={code} disabled={busy} maxLength={65536} onChange={(e) => { setCode(e.target.value); setJob(null); }} className="mt-2 min-h-48 w-full rounded-lg border p-3 font-mono text-xs" /></label>
         <p className="mt-2 text-xs">使用 input_dir 读取下方勾选资料副本（文件名为文件ID.txt）；/input/manifest.json包含名称映射。用 print 输出、<code>{'emit_artifact("result.csv", 文本)'}</code> 发布产物。不得自行联网或安装依赖。</p>
         <button className={`${BUTTON} mt-3`} disabled={busy || !projectId || !code.trim() || !data?.sandbox.python_available} onClick={() => void act(async () => {
@@ -153,8 +154,9 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
             })}>确认保存为工作区草稿并下载</button></details>)}
         </div> : null}
       </section>
+      <PluginMarketPanel api={api} busy={busy} buttonClass={BUTTON} act={act} reloadCatalog={reload} />
       <form className="rounded-2xl border border-[var(--hairline)] p-5" onSubmit={(e) => { e.preventDefault(); void act(async () => { const result = await api<{ notice: string }>("/plugins/submissions", "POST", submission); setNotice(result.notice); }); }}>
-        <h2 className="font-semibold">外部来源待审核</h2><p className="mt-2 text-sm">只登记 Skill / MCP / 脚本的来源；不会自动抓取、安装或授予权限，首版不支持公共发布。</p>
+        <h2 className="font-semibold">外部来源待审核</h2><p className="mt-2 text-sm">登记供人工审核的 Skill、MCP 或脚本链接。声明式插件的正式发行在上方提交。</p>
         <div className="mt-3 flex flex-wrap gap-2"><input aria-label="来源名称" required maxLength={128} className="rounded-lg border p-2 text-sm" placeholder="名称" value={submission.name} onChange={(e) => setSubmission({ ...submission, name: e.target.value })} />
           <select aria-label="来源类型" className="rounded-lg border p-2 text-sm" value={submission.kind} onChange={(e) => setSubmission({ ...submission, kind: e.target.value })}><option value="skill">Skill</option><option value="mcp">MCP</option><option value="script">脚本</option></select>
           <input aria-label="HTTPS 来源" type="url" required className="min-w-0 flex-1 rounded-lg border p-2 text-sm" placeholder="https://..." value={submission.source_url} onChange={(e) => setSubmission({ ...submission, source_url: e.target.value })} />

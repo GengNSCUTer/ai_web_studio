@@ -15,14 +15,19 @@ from app.services.plugin_service import PluginError, PluginService
 from app.services.sandbox_policy import LIMITS, SCRIPTS, normalize_domain, validate_requirement, script_digest, validate_code
 
 
-def sandbox_availability(db: Session):
+def sandbox_availability(db: Session, *, backend=None, python=False):
     recent = datetime.now(timezone.utc) - timedelta(seconds=30)
-    state = db.scalar(select(SandboxWorkerState).where(
-        SandboxWorkerState.heartbeat_at >= recent, SandboxWorkerState.status == "ready").limit(1))
-    backend='bubblewrap' if state and state.detail.startswith('bubblewrap/') else 'docker'
-    return {"available": bool(state), "backend": backend,
-            "python_available": bool(state and 'python-stdlib' in state.detail), "reason": None if state else
-            "无就绪隔离Worker。可配置Bubblewrap离线后端或符合要求的Rootless Docker；不回退宿主执行。"}
+    states = db.scalars(select(SandboxWorkerState).where(
+        SandboxWorkerState.heartbeat_at >= recent, SandboxWorkerState.status == "ready")
+        .order_by(SandboxWorkerState.heartbeat_at.desc())).all()
+    for selected in (backend,) if backend else ("docker", "bubblewrap"):
+        prefix = "rootless/" if selected == "docker" else "bubblewrap/"
+        for state in states:
+            if state.detail.startswith(prefix) and (not python or "python-stdlib" in state.detail):
+                return {"available": True, "backend": selected,
+                        "python_available": "python-stdlib" in state.detail, "reason": None}
+    return {"available": False, "backend": backend or ("bubblewrap" if python else "docker"),
+            "python_available": False, "reason": "该执行后端暂未就绪，需要符合隔离要求的 Worker。"}
 
 
 class SandboxService:
@@ -31,6 +36,8 @@ class SandboxService:
         self.plugins = PluginService(db)
 
     def preview_code(self, user_id: str, payload: SandboxCodePreviewCreate):
+        from app.services.tools.business_receipt import link_business_receipt, lock_business_receipt
+        step = lock_business_receipt(self.db, "sandbox.python.execute")
         self.db.scalar(select(User).where(User.id == user_id).with_for_update())
         self.plugins.check_project(user_id, payload.project_id)
         policy = self.db.get(WorkspaceAgentPolicy, payload.project_id)
@@ -43,12 +50,15 @@ class SandboxService:
         code = validate_code(payload.code)
         files = self._authorized_files(user_id, payload.project_id, payload.file_ids)
         # 固定本次代码及授权副本；确认接口不接收可替换的代码或参数。
+        backend = sandbox_availability(self.db, python=True)["backend"]
         plan = {'script': 'python_stdlib', 'code': code, 'files': files, 'domains': [],
-                'dependencies': [], 'wheel_lock': [], 'backend': 'bubblewrap', 'limits': LIMITS}
+                'dependencies': [], 'wheel_lock': [], 'backend': backend, 'limits': LIMITS}
         row = SandboxJob(user_id=user_id, project_id=payload.project_id,
             plugin_key='builtin.python', release_id='builtin', script_key='python_stdlib',
-            plan_json=json.dumps(plan, ensure_ascii=False), status='awaiting_approval')
+            plan_json=json.dumps(plan, ensure_ascii=False), status='awaiting_approval', execution_backend=backend)
         self.db.add(row)
+        self.db.flush()
+        link_business_receipt(step, "sandbox", row.id)
         self.db.commit()
         return self.public(row)
 
@@ -103,16 +113,18 @@ class SandboxService:
         # 数据副本在授权预览时固定，Worker 不能读取后来新增的其他工作区内容。
         plan = {"files": files, "domains": domains, "dependencies": dependencies,
                 "limits": LIMITS, "script": payload.script_key, "script_digest": script_digest(payload.script_key), "wheel_lock": []}
-        plan['backend']=sandbox_availability(self.db).get('backend','docker')
+        plan['backend'] = sandbox_availability(self.db, backend='docker' if domains or dependencies else None)['backend']
         row = SandboxJob(user_id=user_id, project_id=payload.project_id, plugin_key=payload.plugin_key,
                          release_id=installation.release_id, script_key=payload.script_key,
-                         status="awaiting_approval", plan_json=json.dumps(plan, ensure_ascii=False))
+                         status="awaiting_approval", plan_json=json.dumps(plan, ensure_ascii=False),
+                         execution_backend=plan["backend"])
         self.db.add(row)
         self.db.commit()
         return self.public(row)
 
-    def get(self, user_id: str, job_id: str):
-        row = self.db.get(SandboxJob, job_id)
+    def get(self, user_id: str, job_id: str, *, lock=False):
+        statement = select(SandboxJob).where(SandboxJob.id == job_id, SandboxJob.user_id == user_id)
+        row = self.db.scalar(statement.with_for_update() if lock else statement)
         if not row or row.user_id != user_id:
             raise PluginError("任务不存在。")
         self.plugins.check_project(user_id, row.project_id)
@@ -129,12 +141,12 @@ class SandboxService:
         created = row.created_at.replace(tzinfo=row.created_at.tzinfo or timezone.utc)
         if datetime.now(timezone.utc) - created > timedelta(minutes=10):
             raise PluginError("授权预览已过期。")
-        runtime = sandbox_availability(self.db)
+        plan = json.loads(row.plan_json)
+        runtime = sandbox_availability(self.db, backend=row.execution_backend, python=row.script_key == "python_stdlib")
         if not runtime["available"]:
             raise PluginError(runtime["reason"])
         if row.script_key == 'python_stdlib' and not runtime.get('python_available'):
             raise PluginError('通用Python3.12运行时未就绪，不能执行。')
-        plan = json.loads(row.plan_json)
         if plan.get('backend','docker')!=runtime.get('backend','docker'):
             raise PluginError('隔离执行后端已变化，请重新预览确认。')
         if runtime.get('backend')=='bubblewrap' and (plan['domains'] or plan['dependencies']):
@@ -154,12 +166,14 @@ class SandboxService:
             row.status='cancelled'
             row.lease_version+=1
             row.error='用户取消；不导入迟到产物。'
+            from app.services.chat_agent_wait import wake_chat_agent
+            wake_chat_agent(self.db, user_id, "sandbox", row.id)
             self.db.commit()
         return self.public(row)
 
     def public(self, row: SandboxJob):
         plan = json.loads(row.plan_json)
-        runtime=sandbox_availability(self.db)
+        runtime = sandbox_availability(self.db, backend=row.execution_backend, python=row.script_key == "python_stdlib")
         if row.script_key == 'python_stdlib' and not runtime.get('python_available'):
             runtime = {**runtime, 'available': False, 'reason': '通用Python3.12运行时未就绪，不能执行。'}
         limits=({**LIMITS,'pids':1,'disk_bytes':0,'output_bytes':1024*1024,

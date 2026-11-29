@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import re
+import sys
 
 
 class BoundedOutput(io.StringIO):
@@ -14,7 +15,37 @@ class BoundedOutput(io.StringIO):
         return super().write(value)
 
 
-def main():
+def install_offline_process_filter():
+    """在 Docker 默认策略之上禁止通用 Python 启动其他程序、进程或网络。"""
+    import ctypes
+    import errno
+
+    library = ctypes.CDLL("libseccomp.so.2")
+    library.seccomp_init.restype = ctypes.c_void_p
+    library.seccomp_init.argtypes = [ctypes.c_uint32]
+    library.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    library.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+    library.seccomp_load.argtypes = [ctypes.c_void_p]
+    library.seccomp_release.argtypes = [ctypes.c_void_p]
+    context = library.seccomp_init(0x7fff0000)
+    if not context:
+        raise RuntimeError("通用 Python 的系统调用策略初始化失败。")
+    try:
+        names = ("execve", "execveat", "fork", "vfork", "clone", "clone3", "socket", "socketpair",
+                 "connect", "io_uring_setup", "io_uring_enter", "io_uring_register", "unshare", "setns")
+        for name in names:
+            syscall = library.seccomp_syscall_resolve_name(name.encode())
+            if syscall >= 0 and library.seccomp_rule_add(context, 0x00050000 | errno.EPERM, syscall, 0) != 0:
+                raise RuntimeError("通用 Python 的系统调用规则安装失败。")
+        if library.seccomp_load(context) != 0:
+            raise RuntimeError("通用 Python 的系统调用策略加载失败。")
+    finally:
+        library.seccomp_release(context)
+
+
+def main(*, docker=False):
+    if docker:
+        install_offline_process_filter()
     artifacts = []
     output = BoundedOutput()
 
@@ -37,4 +68,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(docker=sys.argv[1:] == ["--docker"])

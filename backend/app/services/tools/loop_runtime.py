@@ -5,6 +5,11 @@ from __future__ import annotations
 import asyncio
 import time
 
+from app.services.runtime_lease import utcnow
+from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, PLANNING_TOKEN_LIMIT, decide_agent_step
+from app.services.tools.agent_requirements import check_requirements, merge_requirements
+from app.services.tools.planner import LLMToolPlanner
+
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
 from app.services.tools.run_policy import ToolRunBudget
@@ -41,14 +46,20 @@ class SyncToolRun:
         return revision == meta.get('revision_id')
 
     def __init__(self, service, *, query, enabled, max_chars, recent_messages=None,
-                 planner_runtime=None, skill_context=None, budget=None):
+                 planner_runtime=None, skill_context=None, budget=None, allow_external=True):
         self.service = service
         self.query, self.enabled, self.max_chars = query, enabled, max_chars
         self.recent_messages = recent_messages
         self.planner_runtime, self.skill_context = planner_runtime, skill_context
         self.task_spec = build_task_spec(query=query, skill_context=skill_context)
         self.round_index = 0
-        self.service.executor.action_guard = ToolActionGuard(ActionScope(self.query))
+        self.adaptive = service.run_policy.mode == "auto"
+        self.agent_state = {"planning_tokens": 0, "clock_date": utcnow().date().isoformat(), "compactions": 0,
+            "focus": "", "refs": [], "control_history": [], "requirements": [], "requirement_report": [],
+            "recent_call_ids": [], "stagnant_rounds": 0, "wait_refs": []}
+        selected = (frozenset(skill_context.allowed_tool_keys) if skill_context and
+                    (self.adaptive or skill_context.source_kind.startswith("market_")) else frozenset())
+        self.service.executor.action_guard = ToolActionGuard(ActionScope(self.query, selected, allow_external, self.adaptive))
         self.rewrite = self.service.query_rewriter.rewrite(query=self.query, recent_messages=self.recent_messages)
         self.routed_query = self.rewrite.rewritten_query
         self.observations: list[dict] = []
@@ -133,6 +144,9 @@ class SyncToolRun:
             if self.terminal_reason == "tool_wall_clock_budget_exhausted":
                 self.record_budget_timeout(round_index=self.round_index - 1, stage="before_planner")
                 return False
+            if self.adaptive:
+                self._agent_stop(self.terminal_reason, self.service._budget_exhausted_notice(self.terminal_reason, has_sources=bool(self.sources)))
+                return False
             self.next_action = "stop"
             self.notices.append(self.service._budget_exhausted_notice(self.terminal_reason, has_sources=bool(self.sources)))
             self.events.append(
@@ -165,10 +179,18 @@ class SyncToolRun:
         release_read_transaction(self.service.db)
         planning_started = time.perf_counter()
         try:
+            if self.adaptive and isinstance(self.service.planner, LLMToolPlanner):
+                from app.services.chat_tool_runtime import current_tool_persistence
+                decision = decide_agent_step(self.service.planner, self, planner_kwargs["runtime"], current_tool_persistence.get())
+            else:
+                decision = self.service.planner.plan(**planner_kwargs)
             self.plan = await asyncio.wait_for(
-                self.service.planner.plan(**planner_kwargs),
+                decision,
                 timeout=max(0.0, self.budget.deadline - time.perf_counter()),
             )
+        except AgentPlanningBudgetExhausted as exc:
+            self._agent_stop(str(exc), "工具规划达到上下文或累计 Token 预算，回答仅使用已核对的资料。")
+            return False
         except asyncio.TimeoutError:
             self.record_budget_timeout(round_index=self.round_index, stage="planner")
             return False
@@ -229,6 +251,8 @@ class SyncToolRun:
             )
         )
         self.events.extend(plan_events)
+        if self.adaptive and self.plan.agent_action:
+            return self._process_agent_decision()
         if not self.enabled or not self.plan.should_use_tools:
             # 规划失败且规则无法给出候选内调用，不等于模型确认无需工具。
             # 明确不用工具的空候选仍正常结束，避免把用户的禁止要求误记成失败。
@@ -283,6 +307,68 @@ class SyncToolRun:
             )
 
         return True
+
+    async def charge_planning(self, tokens, persistence):
+        total = self.agent_state["planning_tokens"] + tokens
+        if persistence:
+            total = await asyncio.to_thread(persistence.reserve_planning_tokens, tokens, PLANNING_TOKEN_LIMIT)
+        if total is None or total > PLANNING_TOKEN_LIMIT:
+            raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted")
+        self.agent_state["planning_tokens"] = total
+
+    def _agent_stop(self, reason, notice="", *, action=None):
+        self.terminal_reason, self.next_action = reason, action or ("finalize_partial" if self.sources else "clarify")
+        if notice:
+            self.notices.append(notice)
+        self.events.append(ToolTraceEvent("tool_agent_terminal", {"reason": reason, "round": self.round_index,
+            "next_action": self.next_action, "budget": self.budget.to_trace_payload()}))
+
+    def _agent_continue(self):
+        if not self.budget.can_replan():
+            reason = self.budget.replan_limit_reason() or "tool_replan_budget_exhausted"
+            self._agent_stop(reason, self.service._budget_exhausted_notice(reason, has_sources=bool(self.sources)))
+            return False
+        self.budget.consume_replan()
+        self.next_action = "replan"
+        return True
+
+    def _process_agent_decision(self):
+        action = self.plan.agent_action
+        state = self.agent_state
+        state["requirements"] = merge_requirements(state["requirements"], self.plan.agent_requirements, self.query)
+        state["requirement_report"] = check_requirements(state["requirements"], self.sources)
+        self.events.append(ToolTraceEvent("tool_agent_decision", {"round": self.round_index, "action": action,
+            "planning_tokens_reserved": state["planning_tokens"], "compactions": state["compactions"],
+            "requirements": state["requirement_report"]}))
+        if action == "call":
+            state["refs"] = []
+            self.events.append(ToolTraceEvent("tool_plan", {"round": self.round_index, "plan": self.plan.to_public_dict()}))
+            return True
+        if action in {"discover", "inspect"}:
+            if action == "discover":
+                state["focus"] = self.plan.agent_focus.strip()
+                marker = [action, state["focus"].casefold()]
+            else:
+                state["refs"] = sorted({ref for ref in self.plan.agent_refs if 0 < ref <= len(self.sources)
+                                        and not self.sources[ref - 1].metadata.get("agent_evidence_stale")})
+                marker = [action, state["refs"]]
+            if marker[1] and marker not in state["control_history"]:
+                state["control_history"].append(marker)
+                self._agent_continue()
+                return False
+            self._agent_stop("agent_no_progress", "重复请求能力或证据，未取得新的结果。")
+            return False
+        gaps = [item["anchor"] for item in state["requirement_report"] if item["status"] == "unverified"]
+        missing = verify_completion(spec=self.task_spec, sources=self.sources, terminal_reason="completed").missing if self.task_spec else ()
+        if gaps or missing:
+            self._agent_stop("task_evidence_incomplete", "以下要求尚未通过证据检查：" + "、".join([*gaps, *missing]))
+        elif action == "clarify":
+            reason = {"agent_invalid_plan": "agent_invalid_plan", "agent_provider_unavailable": "tool_planning_unavailable"}.get(
+                self.plan.router, "agent_clarify")
+            self._agent_stop(reason, "工具阶段需要补充信息或检查模型配置。")
+        else:
+            self._agent_stop("completed" if self.sources else "no_tool_needed", action="finalize" if self.sources else "stop")
+        return False
 
     async def execute_round(self) -> bool:
         """执行当前计划；超时保留既有证据，取消继续向上传递。"""
@@ -430,6 +516,38 @@ class SyncToolRun:
                     },
                 )
             )
+        if self.adaptive:
+            self.agent_state["recent_call_ids"] = [call.call_id for call in self.plan.calls]
+            self.agent_state["requirement_report"] = check_requirements(self.agent_state["requirements"], self.sources)
+            self.agent_state["stagnant_rounds"] = 0 if newly_added_sources else self.agent_state["stagnant_rounds"] + 1
+            if any(event.type == "tool_action_intent_check" and event.payload.get("status") == "denied"
+                   for event in self.workflow_result.events):
+                self._agent_stop("action_scope_denied", "工具动作超出任务授权范围，已保留取得的证据。")
+                return False
+            if persistence:
+                refs, events = [], []
+                for event in self.workflow_result.events:
+                    if event.type == "tool_confirmation_required" and event.payload.get("approval_id"):
+                        kind, field = "approval", "approval_id"
+                    elif event.type == "sandbox_confirmation_required" and event.payload.get("job_id"):
+                        kind, field = "sandbox", "job_id"
+                    else:
+                        continue
+                    ref = {"kind": kind, "id": event.payload[field], "call_id": event.payload.get("call_id")}
+                    if ref not in refs:
+                        refs.append(ref)
+                        safe_event = event.to_public_dict()
+                        if safe_event.get("diff_text"):
+                            safe_event["diff_text"] = safe_event["diff_text"][:6000]
+                        events.append(safe_event)
+                if refs:
+                    self.agent_state.update(wait_refs=refs, wait_events=events)
+                    self.next_action = "wait"
+                    return True
+            if self.agent_state["stagnant_rounds"] >= 3:
+                self._agent_stop("agent_no_progress", "连续三次调用计划没有取得新的可用结果。")
+                return False
+            return self._agent_continue()
         workflow_action = decide_workflow_action(
             aggregate=self.workflow_result.aggregate,
             # 自定义 Workflow 可能未填充 aggregate；正式 Workflow 的 sources
@@ -494,6 +612,30 @@ class SyncToolRun:
 
         return True
 
+    async def resume_tool_wait(self, persistence):
+        from app.services.chat_agent_wait import ChatAgentWait
+
+        state = self.agent_state
+        refs = state["wait_refs"]
+        result = await asyncio.to_thread(persistence.wait_result, self.round_index, refs)
+        if result is None:
+            raise ChatAgentWait(self.round_index, refs, state["wait_events"])
+        states, sources, delay = result
+        self.budget.started_at += delay.total_seconds()
+        persistence.wall_deadline += delay
+        ref_ids = {item["id"] for item in states}
+        for source in self.sources:
+            if source.metadata.get("approval_id") in ref_ids or (source.source_type == "sandbox_approval"
+                    and source.metadata.get("job_id") in ref_ids):
+                source.metadata["agent_evidence_stale"] = True
+                source.used_in_prompt = False
+        self.service._merge_sources(self.sources, sources)
+        self.observations.extend({"source_type": "agent_wait_result", "round": self.round_index, "metadata": item}
+                                 for item in states)
+        self.events.append(ToolTraceEvent("tool_agent_wait_resolved", {"round": self.round_index, "results": states}))
+        state.update(wait_refs=[], wait_events=[])
+        return self._agent_continue()
+
     def finish(self) -> ExternalContextResult:
         """复用原证据组装和诊断，输出业务结果而非图内部状态。"""
         if self.error_message and not self.sources and not self.notices:
@@ -543,6 +685,11 @@ class SyncToolRun:
                 "只可使用下列已有证据；没有取得的原文、行内容或外部事实应明确说明无法核实，"
                 "不得根据文件名、历史摘要或模型记忆编造，也不得声称已读取或已完成。"
             )[:max(0, self.max_chars)]
+        elif self.adaptive and self.next_action in {"clarify", "finalize_partial"}:
+            execution_status_text = ("[工具执行状态（系统记录）]\n" + " ".join(self.notices[-3:]) +
+                " 只采用已核验的结果，说明缺少的数据，不得声称未核验的操作已完成。")[:max(0, self.max_chars)]
+        if self.adaptive:
+            self.sources = [source for source in self.sources if not source.metadata.get("agent_evidence_stale")]
         evidence_section = self.service.assembler.build_section(self.sources, max_chars=self.max_chars,
                                                        execution_status=execution_status_text)
         context_text = evidence_section.render() or None
@@ -553,6 +700,10 @@ class SyncToolRun:
         completion = verdict.to_public_dict() if verdict else {
             "status": "not_assessed", "assessment_scope": "declared_tool_evidence",
             "reason": "no_declared_requirements", "answer_semantics_verified": False}
+        if self.adaptive:
+            completion["agent_requirements"] = check_requirements(self.agent_state["requirements"], self.sources)
+            completion["planning_tokens_reserved"] = self.agent_state["planning_tokens"]
+            completion["planning_compactions"] = self.agent_state["compactions"]
         self.events.append(ToolTraceEvent(type="tool_task_completion", payload=completion))
         public_sources = [source.to_public_dict() for source in self.sources]
         public_events = [event.to_public_dict() for event in self.events]
@@ -600,6 +751,7 @@ class SyncToolRun:
                 "tool_workflow_aggregate": self.workflow_aggregate.to_trace_payload(),
                 "tool_workflow_next_action": self.next_action,
                 "tool_task_completion": completion,
+                "agent_declared_requirements": self.agent_state["requirements"] if self.adaptive else [],
                 "tool_run_policy": self.service.run_policy.to_public_dict(),
                 "tool_run_budget": self.budget.to_trace_payload(),
             },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 import socket
 import hashlib
@@ -93,3 +94,27 @@ def script_digest(script_key: str) -> str:
         raise SandboxPolicyError("未知脚本。")
     source = Path(__file__).resolve().parents[2] / "sandbox/scripts" / script["file_name"]
     return hashlib.sha256(source.read_bytes()).hexdigest()
+
+
+def decode_python_result(raw):
+    """进程成功退出后才检查 JSON 产物，清除不属于产物协议的额外字段。"""
+    try:
+        result = json.loads(raw)
+        artifacts, stdout = result["artifacts"], result.get("stdout", "")
+        if not isinstance(artifacts, list) or len(artifacts) > 16 or not isinstance(stdout, str) or len(stdout) > 65536:
+            raise ValueError()
+        stdout.encode("utf-8")
+        clean, names, total = [], set(), 0
+        for item in artifacts:
+            name, text = item["name"], item["content"]
+            if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.(?:md|txt|json|csv)", name)
+                    or name in names or not isinstance(text, str) or "\x00" in text):
+                raise ValueError()
+            names.add(name)
+            total += len(text.encode("utf-8"))
+            if total > LIMITS["artifact_bytes"]:
+                raise ValueError()
+            clean.append({"name": name, "content": text})
+        return {"artifacts": clean, "stdout": stdout}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SandboxPolicyError("隔离产物格式或大小不符合要求。") from exc

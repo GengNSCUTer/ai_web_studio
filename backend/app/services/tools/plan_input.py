@@ -1,0 +1,68 @@
+"""模型计划的结构边界。业务参数仍需通过具体工具的 Schema 与权限校验。"""
+
+from typing import Annotated, Any, Literal
+
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, StringConstraints
+
+
+CallId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+class PlanBindingInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    source_call_id: CallId
+    source_path: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    target_argument: CallId
+    required: StrictBool = True
+
+
+class PlanCallInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    id: CallId | None = Field(default=None, validation_alias=AliasChoices("id", "call_id"))
+    tool_key: Annotated[str, StringConstraints(min_length=1, max_length=220)]
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    depends_on: list[CallId] = Field(default_factory=list, max_length=5)
+    result_bindings: list[PlanBindingInput] = Field(default_factory=list, max_length=8)
+    can_parallel: StrictBool = True
+    confidence: float = Field(default=.75, ge=0, le=1, allow_inf_nan=False)
+    reason: str = Field(default="", max_length=500)
+
+
+class PlanInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    should_use_tools: StrictBool
+    need_more_rounds: StrictBool = False
+    should_continue: StrictBool = False
+    calls: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
+    execution_mode: Literal["sync", "durable_candidate"] = "sync"
+    execution_reason: str = Field(default="", max_length=500)
+
+
+class RequirementInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    kind: Literal["resource", "date_coverage", "page_coverage", "group_count", "group_evidence", "artifact", "approval"]
+    anchor: str = Field(min_length=1, max_length=160)
+    target: str = Field(default="", max_length=160)
+    start: str = Field(default="", max_length=10)
+    end: str = Field(default="", max_length=10)
+    minimum: int = Field(default=1, ge=1, le=100)
+
+
+class AgentDecisionInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    action: Literal["call", "discover", "inspect", "clarify", "finish"]
+    calls: list[PlanCallInput] = Field(default_factory=list, max_length=5)
+    requirements: list[RequirementInput] = Field(default_factory=list, max_length=12)
+    focus: str = Field(default="", max_length=300)
+    refs: list[int] = Field(default_factory=list, max_length=8)
+
+
+def safe_validation_error(error):
+    """只回传字段位置和错误类型，避免模型原始参数进入观察或日志。"""
+    return [f"{'.'.join(str(part)[:64] for part in item['loc'])}:{item['type']}"
+            for item in error.errors(include_input=False, include_context=False, include_url=False)[:5]]

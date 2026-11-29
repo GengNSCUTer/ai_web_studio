@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from app.core.database import SessionLocal
 from app.models.plugin import SandboxJob, SandboxWorkerState
+from app.services.chat_agent_wait import wake_chat_agent
 from app.services.sandbox_service import SandboxService
 from app.services.sandbox_policy import SandboxPolicyError
 from sandbox.runner import DockerSandbox, SandboxUnavailable
@@ -31,7 +32,7 @@ def main():
     else:
         raise ValueError('未知沙箱后端，禁止降级执行。')
     try:
-        detail = runtime.preflight()
+        detail = runtime.worker_preflight() if backend == "docker" else runtime.preflight()
     except Exception as exc:
         # 只报告固定诊断，不输出环境变量或 Docker 原始错误。
         print(f"沙箱不可用：{exc}", flush=True)
@@ -47,18 +48,28 @@ def main():
 
     thread = threading.Thread(target=heartbeat, daemon=True)
     thread.start()
+    last_cleanup = 0.0
     try:
         while not stop.is_set():
+            if backend == "docker" and time.monotonic() - last_cleanup >= 60:
+                try:
+                    runtime.cleanup_stale()
+                except (SandboxUnavailable, OSError):
+                    print("沙箱容器回收暂不可用，下一次扫描重试。", flush=True)
+                last_cleanup = time.monotonic()
             now = datetime.now(timezone.utc)
             with SessionLocal() as db:
                 # 旧任务可能有外部请求副作用，不自动重放；用户确认后另起新任务。
                 for expired in db.scalars(select(SandboxJob).where(
-                        SandboxJob.status.in_(["running", "resolving"]), SandboxJob.lease_expires_at < now)
+                        SandboxJob.status.in_(["running", "resolving"]), SandboxJob.execution_backend == backend,
+                        SandboxJob.lease_expires_at < now)
                         .with_for_update(skip_locked=True)):
                     expired.status = "failed"
                     expired.error = "Worker 租约过期；产物未导入，请重新预览授权。"
                     expired.lease_version += 1
-                job = db.scalar(select(SandboxJob).where(SandboxJob.status.in_(["queued", "resolving_queued"]))
+                    wake_chat_agent(db, expired.user_id, "sandbox", expired.id)
+                job = db.scalar(select(SandboxJob).where(SandboxJob.status.in_(["queued", "resolving_queued"]),
+                                                     SandboxJob.execution_backend == backend)
                                 .order_by(SandboxJob.created_at).with_for_update(skip_locked=True).limit(1))
                 if not job:
                     db.commit()
@@ -73,6 +84,7 @@ def main():
                 if not authorized:
                     job.status = "failed"
                     job.error = "执行前插件版本或授权已变化。"
+                    wake_chat_agent(db, job.user_id, "sandbox", job.id)
                     db.commit()
                     continue
                 job.status = "resolving" if resolving else "running"
@@ -99,11 +111,11 @@ def main():
                     last_check = time.monotonic()
                     with SessionLocal() as db:
                         current=db.get(SandboxJob,job_id)
-                        lost = (not current or current.status!='running' or current.lease_owner!=owner
+                        lost = (not current or current.status != ('resolving' if resolving else 'running') or current.lease_owner!=owner
                                 or current.lease_version!=version)
                         return lost
-                result = (runtime.resolve_dependencies(plan) if resolving else
-                          runtime.execute(plan,cancelled=cancelled) if backend=='bubblewrap' else runtime.execute(plan))
+                result = (runtime.resolve_dependencies(plan, cancelled=cancelled) if resolving else
+                          runtime.execute(plan, cancelled=cancelled))
             except (SandboxUnavailable, SandboxPolicyError) as exc:
                 error = str(exc)[:256]
             except Exception:
@@ -133,6 +145,7 @@ def main():
                         else:
                             job.result_json = json.dumps(result, ensure_ascii=False)
                             job.status = "succeeded"
+                wake_chat_agent(db, job.user_id, "sandbox", job.id)
                 db.commit()
     finally:
         stop.set()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
@@ -16,7 +17,8 @@ import tarfile
 import time
 from uuid import uuid4
 
-from app.services.sandbox_policy import LIMITS, SCRIPTS, SandboxPolicyError, validate_wheel_lock, script_digest
+from app.services.sandbox_policy import (LIMITS, SCRIPTS, SandboxPolicyError, decode_python_result,
+    script_digest, validate_code, validate_wheel_lock)
 
 
 class SandboxUnavailable(RuntimeError):
@@ -24,6 +26,8 @@ class SandboxUnavailable(RuntimeError):
 
 
 class DockerSandbox:
+    RESOURCE_LABEL = "com.aiwebstudio.sandbox=1"
+
     def __init__(self):
         self.socket_path = Path(os.environ.get("AIWS_SANDBOX_DOCKER_SOCKET", "/nonexistent"))
         self.image = os.environ.get("AIWS_SANDBOX_IMAGE", "")
@@ -31,7 +35,9 @@ class DockerSandbox:
         # 不继承数据库/Redis/模型配置、代理、DOCKER_CONTEXT 或用户 pip 配置。
         self.env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "DOCKER_HOST": f"unix://{self.socket_path}"}
 
-    def docker(self, args, *, input_bytes=None, timeout=15, max_bytes=1024 * 1024):
+    def docker(self, args, *, input_bytes=None, timeout=15, max_bytes=1024 * 1024, cancelled=None):
+        if cancelled and cancelled():
+            raise SandboxUnavailable("任务已取消或失去执行权。")
         process = subprocess.Popen(["docker", *args], stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env, start_new_session=True)
         if input_bytes is not None:
@@ -51,6 +57,8 @@ class DockerSandbox:
         deadline = time.monotonic() + timeout
         try:
             while selector.get_map():
+                if cancelled and cancelled():
+                    raise SandboxUnavailable("任务已取消或失去执行权。")
                 if time.monotonic() >= deadline:
                     raise SandboxUnavailable("沙箱运行超时。")
                 for key, _ in selector.select(min(0.2, max(0, deadline - time.monotonic()))):
@@ -62,14 +70,23 @@ class DockerSandbox:
                     if size > max_bytes:
                         raise SandboxUnavailable("沙箱输出超过限额。")
                     chunks.append(data)
-            if process.wait(timeout=max(0.1, deadline - time.monotonic())):
+            try:
+                code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise SandboxUnavailable("沙箱运行超时。") from None
+            if cancelled and cancelled():
+                raise SandboxUnavailable("任务已取消或失去执行权。")
+            if code:
                 # 不把 Docker 错误中的主机路径或授权文档输出写入应用日志。
                 raise SandboxUnavailable("容器操作失败；请在独立 Worker 检查运行环境。")
             return b"".join(chunks)
         finally:
             selector.close()
             if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 process.wait()
             process.stdout.close()
 
@@ -106,11 +123,76 @@ class DockerSandbox:
         self.docker(["image", "inspect", self.image], max_bytes=512000)
         return "rootless/seccomp/cgroup-v2/image 就绪"
 
+    def worker_preflight(self):
+        detail = self.preflight()
+        probe = """import errno, json, os, pathlib, socket, subprocess, sys
+sys.path.insert(0, '/opt/aiws')
+from code_entry import install_offline_process_filter
+root = pathlib.Path('/sys/fs/cgroup')
+cpu = (root/'cpu.max').read_text().split()
+status = pathlib.Path('/proc/self/status').read_text()
+install_offline_process_filter()
+def refused(operation):
+    try:
+        operation()
+    except OSError as error:
+        return error.errno == errno.EPERM
+    return False
+print(json.dumps([sys.version_info[:2]==(3,12), os.getuid()==65532, cpu[0]==cpu[1],
+    (root/'memory.max').read_text().strip()=='268435456', (root/'pids.max').read_text().strip()=='64',
+    'Seccomp:\t2' in status, 'NoNewPrivs:\t1' in status,
+    refused(socket.socket), refused(lambda: subprocess.run(['/usr/bin/true'], check=True))]))
+"""
+        name = "aiws-script-" + uuid4().hex
+        try:
+            self.docker(self.create_args(name) + [self.image, "python", "-I", "-B", "-c", probe])
+            flags = json.loads(self.docker(["start", "-a", name], timeout=10))
+            if flags != [True] * 9:
+                raise SandboxUnavailable("Docker容器内的 Python3.12、资源上限或 seccomp 验证失败。")
+        except (ValueError, OSError) as exc:
+            raise SandboxUnavailable("Docker容器隔离探测失败。") from exc
+        finally:
+            self.remove_resources(name)
+        return detail + "; python-stdlib"
+
+    def remove_resources(self, *names, network=None):
+        for name in names:
+            try:
+                self.docker(["rm", "-f", name], timeout=5)
+            except SandboxUnavailable:
+                pass
+        if network:
+            try:
+                self.docker(["network", "rm", network], timeout=5)
+            except SandboxUnavailable:
+                pass
+
+    def cleanup_stale(self):
+        """独立 daemon 上只回收已过期的项目容器及网络。"""
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
+        for kind, listing, pattern in (
+            ("container", ["ps", "-aq"], r"/?aiws-script-[a-f0-9]{32}(?:-egress)?"),
+            ("network", ["network", "ls", "-q"], r"aiws-script-[a-f0-9]{32}-internal"),
+        ):
+            ids = self.docker([*listing, "--filter", f"label={self.RESOURCE_LABEL}"]).decode().split()[:100]
+            for reference in ids:
+                try:
+                    record = json.loads(self.docker([kind, "inspect", reference], max_bytes=128000))[0]
+                    created = datetime.fromisoformat(record["Created"].replace("Z", "+00:00"))
+                    if created < cutoff and re.fullmatch(pattern, record["Name"]):
+                        if kind == "container":
+                            self.remove_resources(reference)
+                        else:
+                            self.remove_resources(network=reference)
+                except (SandboxUnavailable, KeyError, ValueError, IndexError, TypeError):
+                    continue
+
     def create_args(self, name, *, network="none", env=None):
         args = ["create", "--name", name, "--pull=never", "--read-only", "--user", "65532:65532",
                 "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--pids-limit=64",
                 "--cpus=1", "--memory=256m", "--memory-swap=256m", "--ulimit", "nofile=128:128",
-                "--network", network, "--ipc=none", "--log-driver=none",
+                "--network", network, "--ipc=none", "--cgroupns=private", "--log-driver=none", "--label", self.RESOURCE_LABEL,
+                "--ulimit", "core=0:0",
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
                 "--tmpfs", "/out:rw,noexec,nosuid,nodev,size=32m,mode=1777",
                 "--tmpfs", "/deps:rw,noexec,nosuid,nodev,size=16m,mode=1777"]
@@ -139,13 +221,18 @@ class DockerSandbox:
         return sorted(addresses)
 
     @staticmethod
-    def input_tar(files, script):
+    def input_tar(files, script, *, generic=False):
+        if sum(len(item["text"].encode("utf-8")) for item in files) > LIMITS["input_bytes"]:
+            raise SandboxPolicyError("授权副本超过输入限额。")
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as archive:
             manifest = json.dumps({f["id"]: f.get("name", f["id"]) for f in files}, ensure_ascii=False).encode()
-            for name, content in [("main.py", script), ("input/manifest.json", manifest), *[(f"input/{f['id']}.txt", f["text"].encode()) for f in files]]:
+            base = "input/files" if generic else "input"
+            entry = "input/program.py" if generic else "main.py"
+            for name, content in [(entry, script), ("input/manifest.json", manifest),
+                                  *[(f"{base}/{f['id']}.txt", f["text"].encode()) for f in files]]:
                 # 不使用原文件名/存储路径，防止挂载或 tar 路径穿越。
-                if not re.fullmatch(r"(?:main\.py|input/manifest\.json|input/[a-zA-Z0-9-]{1,36}\.txt)", name):
+                if not re.fullmatch(r"(?:main\.py|input/(?:manifest\.json|program\.py|(?:files/)?[a-zA-Z0-9-]{1,36}\.txt))", name):
                     raise SandboxPolicyError("授权文件 ID 格式无效。")
                 item = tarfile.TarInfo(name)
                 item.mode = 0o444
@@ -177,7 +264,7 @@ class DockerSandbox:
                 results.append({"name": name.name, "content": text})
         return results
 
-    def resolve_dependencies(self, plan):
+    def resolve_dependencies(self, plan, *, cancelled=None):
         """安装解析不携带任务资料；完整版本与 wheel 摘要返回用户二次授权。"""
         requirements = plan["dependencies"]
         from app.services.sandbox_policy import validate_requirement
@@ -187,7 +274,7 @@ class DockerSandbox:
                 "'--ignore-installed','--only-binary=:all:','--disable-pip-version-check',"
                 "'--no-cache-dir','--index-url','https://pypi.org/simple','--report','/out/lock.json',"
                 f"*{requirements!r}], check=True)\n")
-        result = self._run({**plan, "files": [], "domains": ["pypi.org", "files.pythonhosted.org"]}, code.encode())
+        result = self._run({**plan, "files": [], "domains": ["pypi.org", "files.pythonhosted.org"]}, code.encode(), cancelled=cancelled)
         report = next((x["content"] for x in result["artifacts"] if x["name"] == "lock.json"), None)
         if not report:
             raise SandboxPolicyError("解析未返回完整依赖报告。")
@@ -197,7 +284,7 @@ class DockerSandbox:
             raise SandboxPolicyError("完整解析结果缺少用户选定的直接依赖。")
         return lock
 
-    def install_dependencies(self, plan):
+    def install_dependencies(self, plan, *, cancelled=None):
         """只下载已确认 wheel，核验摘要后离线安装；安装容器不含用户资料。"""
         lock = plan.get("wheel_lock", [])
         if not lock:
@@ -232,33 +319,55 @@ subprocess.run(['python','-m','pip','install','--no-index','--no-cache-dir','--n
     '--only-binary=:all:','--require-hashes','--find-links',str(root),
     '--target','/out/site','-r','/tmp/requirements.txt'], check=True)
 '''.replace('LOCK', repr(lock))
-        return self._run({**plan, "files": [], "domains": ["files.pythonhosted.org"]}, code.encode(), dependency_export=True)
+        return self._run({**plan, "files": [], "domains": ["files.pythonhosted.org"]}, code.encode(), dependency_export=True, cancelled=cancelled)
 
-    def execute(self, plan):
-        self.preflight()
+    def execute(self, plan, *, cancelled=None):
+        if plan["script"] == "python_stdlib":
+            return self.execute_python(plan, cancelled=cancelled)
         script = SCRIPTS.get(plan["script"])
         if not script:
             raise SandboxPolicyError("未知脚本。")
         if plan.get("script_digest") != script_digest(plan["script"]):
             raise SandboxPolicyError("审核脚本在授权后已变化。")
-        dependencies = self.install_dependencies(plan) if plan.get("dependencies") else None
+        dependencies = self.install_dependencies(plan, cancelled=cancelled) if plan.get("dependencies") else None
         source = Path(__file__).parent / "scripts" / script["file_name"]
-        return self._run(plan, source.read_bytes(), dependency_tar=dependencies)
+        return self._run(plan, source.read_bytes(), dependency_tar=dependencies, cancelled=cancelled)
 
-    def _run(self, plan, code, *, dependency_export=False, dependency_tar=None):
+    def execute_python(self, plan, *, cancelled=None):
+        if plan.get("domains") or plan.get("dependencies") or plan.get("wheel_lock"):
+            raise SandboxPolicyError("通用Python延用本次离线授权，不能申请网络或动态依赖。")
+        code = validate_code(plan.get("code", "")).encode("utf-8")
+        self.preflight()
+        name = "aiws-script-" + uuid4().hex
+        try:
+            self.docker(self.create_args(name) + [self.image, "python", "-I", "-B", "/opt/aiws/code_entry.py", "--docker"], cancelled=cancelled)
+            self.docker(["cp", "-", f"{name}:/"], input_bytes=self.input_tar(plan["files"], code, generic=True),
+                        cancelled=cancelled)
+            raw = self.docker(["start", "-a", name], timeout=LIMITS["seconds"], cancelled=cancelled)
+            state = json.loads(self.docker(["inspect", "--format", "{{json .State}}", name], cancelled=cancelled))
+            if state.get("ExitCode") != 0 or state.get("OOMKilled") or state.get("Running"):
+                raise SandboxUnavailable("Python执行失败或触发资源限制。")
+            return decode_python_result(raw)
+        finally:
+            self.remove_resources(name)
+
+    def _run(self, plan, code, *, dependency_export=False, dependency_tar=None, cancelled=None):
         self.preflight()
         name = "aiws-script-" + uuid4().hex
         proxy = name + "-egress"
         network = name + "-internal"
+        def docker(args, **kwargs):
+            return self.docker(args, cancelled=cancelled, **kwargs)
+
         try:
             env = {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
             if plan["domains"]:
                 # 任务只加入 internal 网络；代理独立加入出口网络，没有文件/凭据挂载。
-                self.docker(["network", "create", "--internal", network])
-                self.docker(self.create_args(proxy, network=network,
+                docker(["network", "create", "--label", self.RESOURCE_LABEL, "--internal", network])
+                docker(self.create_args(proxy, network=network,
                     env={"ALLOWED_DOMAINS": json.dumps(plan["domains"]), "DENIED_IPS": json.dumps(self.local_addresses())}) + [self.image, "python", "-I", "/opt/aiws/egress_proxy.py"])
-                self.docker(["network", "connect", "bridge", proxy])
-                self.docker(["start", proxy])
+                docker(["network", "connect", "bridge", proxy])
+                docker(["start", proxy])
                 env.update({"HTTPS_PROXY": f"http://{proxy}:8080", "HTTP_PROXY": f"http://{proxy}:8080", "NO_PROXY": ""})
             # PID 1 在脚本结束后短暂保留 tmpfs，Worker 先提取再销毁。
             # 不能等容器退出后再 docker cp：退出时 tmpfs 已卸载，产物会丢失。
@@ -287,19 +396,19 @@ time.sleep(20)
             args.extend(["--dns", "127.0.0.1"])
             if plan["domains"]:
                 template = '{{(index .NetworkSettings.Networks "' + network + '").IPAddress}}'
-                proxy_ip = self.docker(["inspect", "--format", template, proxy]).decode().strip()
+                proxy_ip = docker(["inspect", "--format", template, proxy]).decode().strip()
                 # 禁用任务 DNS，代理使用已分配 IP，不让任务借 Docker DNS 绕行。
                 args = self.create_args(name, network=network, env={**env,
                     "HTTPS_PROXY": f"http://{proxy_ip}:8080", "HTTP_PROXY": f"http://{proxy_ip}:8080"}) + ["--dns", "127.0.0.1"]
-            self.docker(args + [self.image, *launch])
-            self.docker(["cp", "-", f"{name}:/"], input_bytes=self.input_tar(plan["files"], code))
+            docker(args + [self.image, *launch])
+            docker(["cp", "-", f"{name}:/"], input_bytes=self.input_tar(plan["files"], code))
             if dependency_tar:
-                self.docker(["cp", "-", f"{name}:/"], input_bytes=dependency_tar)
-            self.docker(["start", name])
+                docker(["cp", "-", f"{name}:/"], input_bytes=dependency_tar)
+            docker(["start", name])
             deadline = time.monotonic() + LIMITS["seconds"] + 5
             state = None
             while time.monotonic() < deadline:
-                status = self.docker(["exec", name, "python", "-I", "-c",
+                status = docker(["exec", name, "python", "-I", "-c",
                     "import pathlib; p=pathlib.Path('/out/.exit.json');print(p.read_text() if p.exists() else 'null')"], timeout=3)
                 state = json.loads(status)
                 if state:
@@ -307,20 +416,12 @@ time.sleep(20)
                 time.sleep(0.25)
             if not state or state.get("code") != 0 or state.get("failed"):
                 raise SandboxUnavailable("脚本退出失败或触发内存限制。")
-            raw = self.docker(["cp", f"{name}:/out", "-"], max_bytes=LIMITS["artifact_bytes"] + 65536)
+            raw = docker(["cp", f"{name}:/out", "-"], max_bytes=LIMITS["artifact_bytes"] + 65536)
             if dependency_export:
                 return self.validate_dependency_tar(raw)
             return {"artifacts": self.inspect_artifacts(raw)}
         finally:
-            for container in (name, proxy):
-                try:
-                    self.docker(["rm", "-f", container])
-                except SandboxUnavailable:
-                    pass
-            try:
-                self.docker(["network", "rm", network])
-            except SandboxUnavailable:
-                pass
+            self.remove_resources(name, proxy, network=network)
 
     @staticmethod
     def validate_dependency_tar(raw):

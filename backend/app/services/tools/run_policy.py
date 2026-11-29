@@ -11,6 +11,7 @@ TOOL_RUN_MODES = frozenset(
         "workspace_review",
         "edit_proposal",
         "durable_task",
+        "auto",
     }
 )
 
@@ -73,6 +74,11 @@ class ToolRunPolicy:
 # 这些常量是当前产品的明确能力边界，不从模型输出、请求体或数据库自由读取。
 # quick_chat 保持既有五轮口径；更长的研究链路必须由用户显式选择 guided_research。
 TOOL_RUN_POLICIES: dict[str, ToolRunPolicy] = {
+    "auto": ToolRunPolicy(
+        mode="auto", max_planning_rounds=30, max_total_tool_calls=24,
+        max_calls_per_plan=4, max_parallel_calls=3, max_replans=29,
+        max_wall_clock_seconds=120, max_evidence_chars=8000,
+    ),
     "quick_chat": ToolRunPolicy(
         mode="quick_chat",
         max_planning_rounds=5,

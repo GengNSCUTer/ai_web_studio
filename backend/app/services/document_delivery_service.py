@@ -85,6 +85,7 @@ class DocumentDeliveryService:
         user_id: str,
         project_id: str,
         payload: DocumentDraftCreate,
+        file_id: str | None = None,
     ) -> DocumentDraftResponse:
         if not self.project_repo.get_by_user(project_id, user_id):
             raise DocumentDeliveryError("工作区不存在或无权访问。")
@@ -92,6 +93,14 @@ class DocumentDeliveryService:
         if policy and policy.permission_mode == "read_only":
             raise DocumentDeliveryError("工作区处于只读模式，不能创建草稿；请先调整工作区权限。")
         references = list(dict.fromkeys(item.strip() for item in payload.source_references if item.strip()))[: self.MAX_REFERENCES]
+        if file_id is not None:
+            prior = self.db.get(ProjectFile, file_id)
+            if prior:
+                resolved = self.resolve_download_path(user_id=user_id, project_id=project_id, file_id=file_id)
+                if not resolved:
+                    raise DocumentDeliveryError("已保存的草稿不可读取，请检查原文件。")
+                item, target = resolved
+                return self._draft_response(item, target, payload.format, references)
         file_name = self._safe_file_name(payload.file_name, payload.format)
         content = payload.content.strip()
         if not content:
@@ -130,20 +139,26 @@ class DocumentDeliveryService:
                 storage_key=storage_key,
                 parsed_text=parsed_text,
             )
+            if file_id is not None:
+                item.id = file_id
             item = self.file_repo.save(item)
         except Exception:
             target.unlink(missing_ok=True)
             raise
+        return self._draft_response(item, target, payload.format, references)
+
+    @staticmethod
+    def _draft_response(item, target, document_format, references):
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         return DocumentDraftResponse(
             file_id=item.id,
-            project_id=project_id,
+            project_id=item.project_id,
             file_name=item.file_name,
-            format=payload.format,
+            format=document_format,
             file_size=item.file_size or 0,
             content_hash=digest,
             source_references=references,
-            download_url=f"/api/projects/{project_id}/files/{item.id}/download",
+            download_url=f"/api/projects/{item.project_id}/files/{item.id}/download",
             created_at=item.created_at,
         )
 

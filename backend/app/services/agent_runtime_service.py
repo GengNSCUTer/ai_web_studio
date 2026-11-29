@@ -24,6 +24,7 @@ from app.models.agent_runtime import (
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.project_file import ProjectFile
+from app.services.chat_agent_wait import wake_chat_agent
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.workspace_file_provenance import content_hash, ensure_current_revision
 from app.services.approval_checkpoint_service import APPROVAL_GRAPH_VERSION
@@ -118,11 +119,14 @@ class AgentRuntimeService:
         assistant_message_id: str | None = None,
         replace_entire_content: bool = False,
         expected_revision_id: str | None = None,
+        expected_content_hash: str | None = None,
     ) -> FileEditProposal:
         if not project_id:
             raise AgentRuntimeError("project_required", "文件写入必须关联当前工作区。")
         if not file_id or (not old_string and not replace_entire_content):
             raise AgentRuntimeError("invalid_arguments", "file_id 和非空 old_string 为必填项。")
+        from app.services.tools.business_receipt import link_business_receipt, lock_business_receipt
+        invocation_step = lock_business_receipt(self.db, "workspace.files.apply_edit")
         project_file = self.db.scalars(
             select(ProjectFile)
             .where(
@@ -149,6 +153,10 @@ class AgentRuntimeService:
             assistant_message_id=assistant_message_id,
         )
 
+        if expected_content_hash is not None:
+            from app.services.workspace_file_provenance import content_hash
+            if expected_content_hash != content_hash(project_file.parsed_text or ""):
+                raise AgentRuntimeError("file_revision_conflict", "文件内容已变化，请重新读取并生成 Diff。")
         base_revision = self._ensure_current_revision(project_file)
         if expected_revision_id and expected_revision_id != base_revision.id:
             raise AgentRuntimeError("file_revision_conflict", "文件版本已变化，请重新读取并生成 Diff。")
@@ -178,7 +186,11 @@ class AgentRuntimeService:
             select(AgentRun).where(AgentRun.idempotency_key == idempotency_key).limit(1)
         ).first()
         if existing_run:
-            return self._with_approval_graph(self._proposal_for_run(existing_run, user_id), user_id)
+            proposal = self._proposal_for_run(existing_run, user_id)
+            if invocation_step is not None:
+                link_business_receipt(invocation_step, "file_edit", proposal.approval_id)
+                self.db.commit()
+            return self._with_approval_graph(proposal, user_id)
 
         diff_text = "\n".join(
             difflib.unified_diff(
@@ -254,6 +266,7 @@ class AgentRuntimeService:
         )
         self.db.add_all([draft, approval])
         self.db.flush()
+        link_business_receipt(invocation_step, "file_edit", approval.id)
         self.db.add(
             AgentRunAuditEvent(
                 run_id=run.id,
@@ -273,7 +286,12 @@ class AgentRuntimeService:
             ).first()
             if not existing_run:
                 raise
-            return self._with_approval_graph(self._proposal_for_run(existing_run, user_id), user_id)
+            proposal = self._proposal_for_run(existing_run, user_id)
+            if invocation_step is not None:
+                invocation_step = lock_business_receipt(self.db, "workspace.files.apply_edit")
+                link_business_receipt(invocation_step, "file_edit", proposal.approval_id)
+                self.db.commit()
+            return self._with_approval_graph(proposal, user_id)
         proposal = FileEditProposal(
             run_id=run.id,
             step_id=step.id,
@@ -471,6 +489,7 @@ class AgentRuntimeService:
             approval.status = "expired"
             run.state_version += 1
             self._record_audit(run, step, [{"type": "file_revision_conflict", "draft_id": draft.id}])
+            wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
             self.db.commit()
             raise AgentRuntimeError("file_revision_conflict", "文件已变化，请重新读取并生成 Diff。")
         if draft.old_string:
@@ -527,6 +546,7 @@ class AgentRuntimeService:
             step,
             [{"type": "file_edit_applied", "revision_id": revision.id, "revision_number": revision_number}],
         )
+        wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
         self.db.commit()
         return self._apply_result(approval, draft, revision, status="applied")
 
@@ -573,6 +593,7 @@ class AgentRuntimeService:
             run.finished_at = utcnow()
             run.state_version += 1
             self._record_audit(run, step, [{"type": "approval_rejected"}])
+        wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
         self.db.commit()
         if not draft:
             raise AgentRuntimeError("draft_missing", "编辑提案不存在。")

@@ -36,6 +36,8 @@ PERSONAL = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{17}[\dXx](?!\d)|\b[A-
 class ActionScope:
     original_task: str
     confirmed_tool_keys: frozenset[str] = frozenset()
+    allow_external: bool = True
+    require_read_before_write: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,7 @@ class ToolActionGuard:
     def __init__(self, scope: ActionScope | None = None):
         self.scope = scope
         self._protected: list[str] = []
+        self.read_revisions: dict[tuple[str, str | None], str] = {}
 
     def remember_sources(self, sources):
         """当前已读工作区/产物正文只作为保护材料，绝不作为动作授权输入。"""
@@ -87,6 +90,10 @@ class ToolActionGuard:
                 continue
             metadata = source.get("metadata", {}) if isinstance(source, dict) else getattr(source, "metadata", {})
             metadata = metadata if isinstance(metadata, dict) else {}
+            if (kind == "workspace_file_read" and metadata.get("tool_key") == "workspace.files.read"
+                    and metadata.get("file_id") and metadata.get("content_hash")
+                    and not metadata.get("agent_evidence_stale")):
+                self.read_revisions[metadata["file_id"], metadata.get("revision_id")] = metadata["content_hash"]
             raw = metadata.get("raw") or {}
             content = raw.get("content") if isinstance(raw, dict) else None
             if not isinstance(content, str):
@@ -98,8 +105,12 @@ class ToolActionGuard:
         network = definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox"}
         if self.scope and NO_TOOLS.search(self.scope.original_task):
             return GuardDecision(False, "original_task_forbids_tools")
-        if network and self.scope and NO_EXTERNAL_TOOLS.search(self.scope.original_task):
-            return GuardDecision(False, "original_task_forbids_external_tools")
+        if network and self.scope:
+            original = self.scope.original_task
+            if not self.scope.allow_external or NO_EXTERNAL_TOOLS.search(original):
+                return GuardDecision(False, "original_task_forbids_external_tools")
+            if (self.scope.require_read_before_write or self.scope.confirmed_tool_keys) and NO_WEB.search(original):
+                return GuardDecision(False, "original_task_forbids_web")
         if not network:
             if definition.tool_key == 'sandbox.python.execute' and self.scope and re.search(
                     r'不要(?:创建|执行|生成).{0,8}(?:代码|任务|脚本)|只查询|仅查询', self.scope.original_task):
@@ -114,12 +125,12 @@ class ToolActionGuard:
         task = scope.original_task
         explicit = definition.tool_key in scope.confirmed_tool_keys
         category = definition.category
+        if category in {"web_search", "web_fetch", "documentation"} and NO_WEB.search(task):
+            return GuardDecision(False, "original_task_forbids_web")
         if not explicit:
             pattern = INTENT_PATTERNS.get(category)
             if not pattern or not re.search(pattern, task, re.I):
                 return GuardDecision(False, "action_outside_original_task")
-            if category in {"web_search", "web_fetch", "documentation"} and NO_WEB.search(task):
-                return GuardDecision(False, "original_task_forbids_web")
             if LOCAL_ONLY.search(task) and re.search(r"玩家反馈|本地|工作区|上传|附件|所给|提供的资料|反馈数据|player feedback|uploaded|workspace", task, re.I) and not re.search(r"联网|网页|官网|公开资料|\bweb\b", task, re.I):
                 return GuardDecision(False, "local_evidence_only")
         for path, text in strings(arguments):

@@ -27,6 +27,8 @@ type ThreadMessage = {
   externalSources?: ExternalSource[];
   citationAudit?: CitationAudit | null;
   toolEvents?: ToolTraceEvent[];
+  agentWaiting?: boolean;
+  agentProgress?: { round: number; toolCalls: number; compactions: number };
   status: "done" | "streaming" | "failed" | "cancelled" | string;
   created_at: string;
   attachments: UploadItem[];
@@ -321,7 +323,7 @@ function MessageItem({
     !isEditingThisUser;
   const messageStatus = message.status;
   const messageTime = formatMessageTime(message.created_at, uiLanguage);
-  const shouldShowWaitingPlaceholder = isWaitingAssistant;
+  const shouldShowWaitingPlaceholder = isWaitingAssistant && !message.agentWaiting && !message.agentProgress;
   const shouldShowStreamingIndicator = Boolean(isStreamingAssistant && message.content.trim());
   const isHighlighted = highlightedMessageId === message.id;
 
@@ -418,6 +420,7 @@ function MessageItem({
           conversationId={conversationId}
           assistantMessageId={message.id}
           finalSources={evidenceSources}
+          openForApproval={message.agentWaiting}
           onConversationMessagesChanged={onConversationMessagesChanged}
         />
       ) : null}
@@ -450,6 +453,14 @@ function MessageItem({
         />
       ) : null}
 
+      {isStreamingAssistant && message.agentWaiting ? (
+        <p role="status" className="mt-2 text-xs text-[var(--ink-muted)]">
+          {uiLanguage === "zh-CN" ? "等待工具审批或沙箱执行结果，完成后将继续当前任务。" : "Waiting for tool approval or sandbox output. This task will resume automatically."}
+        </p>
+      ) : isWaitingAssistant && message.agentProgress ? (
+        <StreamingBadge label={uiLanguage === "zh-CN" ? `Agent 正在执行 · 第 ${message.agentProgress.round} 轮 · 已调用 ${message.agentProgress.toolCalls} 次`
+          : `Agent in progress · round ${message.agentProgress.round} · ${message.agentProgress.toolCalls} calls`} />
+      ) : null}
       {shouldShowWaitingPlaceholder ? (
         <StreamingBadge label={text.firstTokenGenerating} />
       ) : null}

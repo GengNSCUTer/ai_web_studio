@@ -101,6 +101,8 @@ class ChatToolSnapshotCodec:
         fields = saved | saved["loop"]
         channels = {channel: {name: codec.encode(codec.sanitize(fields[name])) for name in names}
                     for channel, names in CHANNEL_FIELDS.items()}
+        if "agent_state" in saved:
+            channels["progress_state"]["agent_state"] = codec.encode(codec.sanitize(saved["agent_state"]))
         if len(dump_json(channels).encode()) > MAX_SNAPSHOT_BYTES:
             raise InvocationRuntimeError("checkpoint_too_large", "重建后的工具恢复记录超过大小上限。")
         index = {}
@@ -148,12 +150,16 @@ class ChatToolSnapshotCodec:
             raise InvocationRuntimeError("checkpoint_format_invalid", "图状态版本无法识别。")
         for channel, names in CHANNEL_FIELDS.items():
             group = state.get(channel)
-            if not isinstance(group, dict) or set(group) != set(names):
+            known = set(names)
+            if channel == "progress_state" and isinstance(group, dict) and "agent_state" in group:
+                known.add("agent_state")
+            if not isinstance(group, dict) or set(group) != known:
                 raise InvocationRuntimeError("checkpoint_format_invalid", "图状态缺少恢复字段。")
             payloads.update(group)
         fields = self._decode_payloads(payloads)
         return {"loop": {name: fields[name] for name in LOOP_FIELDS},
-                **{name: fields[name] for name in CONTROL_FIELDS}}
+                **{name: fields[name] for name in CONTROL_FIELDS},
+                **({"agent_state": fields["agent_state"]} if "agent_state" in fields else {})}
 
     def _decode_payloads(self, payloads):
         if len(dump_json(payloads).encode()) > MAX_SNAPSHOT_BYTES:

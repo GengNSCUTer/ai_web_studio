@@ -32,6 +32,7 @@ class ChatRun(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     reasoning_content: Mapped[str] = mapped_column(Text, default="")
     sources_json: Mapped[str] = mapped_column(Text, default="[]")
+    agent_wait_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     context_json: Mapped[str] = mapped_column(Text, default="{}")
     citation_audit_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     event_sequence: Mapped[int] = mapped_column(Integer, default=0)

@@ -1,12 +1,14 @@
 # 独立脚本沙箱部署
 
+2026-11-29：[253 自适应 Agent 与 Docker 执行器](../docs/253_自适应Agent与插件市场及Docker执行器_2026-11-29.md)。Docker 已接入通用 Python 标准库任务，容器预检核对实际 Python 版本、seccomp、非 root 身份和 cgroup 限额，并检查通用 Python 的子进程和网络限制。新任务优先选择通过预检的 Docker，批准后继续使用预览时固定的后端。当前主机仍是 rootful Docker 和 cgroup v1，Docker 路线需要独立的 Rootless Worker 环境实测。现有 Bubblewrap 继续处理已选定的离线任务。
+
 2026-11-17新增：[236通用Python](../docs/236_通用Python沙箱与模型工具接入_2026-11-17.md)已接入预览/逐次批准/独立Worker及模型准备和查询工具；不再逐业务注册脚本。需要单独准备Python3.12运行时，见236部署命令；不挂载业务venv。当前仍离线、单进程、只读文件系统与文本产物，不是Shell和通用可写容器。
 
 2026-11-17当前：已实现[235 Bubblewrap离线审核脚本](../docs/235_Bubblewrap离线审核脚本沙箱_2026-11-17.md)。Supervisor角色`sandbox-worker`明确选择bubblewrap、默认不自启，本机已启动。仅离线单进程、审核资料清单，采用seccomp+rlimit及只读挂载，产物从有界stdout验证后入库。它不是下文Docker方案的降级模式；Docker的独立账号、cgroup和socket检查原样保留。原生方案不声称独立系统账号/cgroup配额或任意恶意代码防护。
 
 2026-11-17前期环境证据：本机Bubblewrap 0.4.0最小离线隔离探测见[234环境探测](../docs/234_P0B沙箱环境可行性探测_2026-11-17.md)。当时执行尚未开放，后续限定脚本验收已由235补齐；这不代表下述Rootless Docker条件已满足，也不授权放宽Docker检查。
 
-该组件只运行仓库审核的 Python 入口，不提供任意代码、Shell 或公共发布。它用于把资料处理、批量统计、格式转换等脚本与 Web、数据库及业务凭据隔开；脚本只拿本次授权的副本，产物检查后再由用户保存。
+该组件运行仓库审核的脚本和逐次确认的离线 Python。容器只取得本次授权的资料副本。脚本产物通过文本和大小校验后可由用户保存为工作区草稿。
 
 当前服务器尚不能真实启用：缺少 `newuidmap/newgidmap`，没有独立 Worker 系统账号和 Rootless socket，CPU/内存/pids 控制器仍在 cgroup v1 下。禁止将 `/var/run/docker.sock` 交给 Web，禁止临时改为宿主 Python 执行。
 
@@ -32,7 +34,7 @@
 
 1. 运维创建独立非 root Worker 账号，配置 subuid/subgid、`newuidmap/newgidmap`、RootlessKit/slirp4netns、cgroup v2 资源委派。Web 与该账号不同 UID，不能访问其运行目录或 socket。
 2. 使用独立 Rootless Docker；RootlessKit 必须带 `--disable-host-loopback`。socket 仅 Worker 所有，权限 0600；不开放 TCP Docker API，不共享给 Web。Worker 会检查以上条件以及 CPU、memory、pids 限制和 seccomp；任何一项缺失立即退出。
-3. 从已核对 digest 的 Python 官方基础镜像构建 `backend/sandbox/Dockerfile`，不从浮动标签隐式拉取；扫描并记录审核产物。将最终镜像存为带 sha256 digest 的本地镜像引用，运行参数 `--pull=never` 不自动更新。
+3. 从已核对 digest 且提供 `libseccomp.so.2` 的 Python 3.12 官方基础镜像构建 `backend/sandbox/Dockerfile`，不从浮动标签隐式拉取；扫描并记录审核产物。将最终镜像存为带 sha256 digest 的本地镜像引用，运行参数 `--pull=never` 不自动更新。
 4. 按 `sandbox-worker.env.example` 为独立账号设置 Web UID、Rootless socket 和固定镜像引用。数据库凭据由 Worker 单独配置，最小化数据库权限；这些环境不进入容器，也不进入 Web 配置。
 5. 在该账号的进程管理器执行：`PYTHONPATH=backend python -m scripts.run_sandbox_worker`（工作目录为项目 backend 时省略 PYTHONPATH）。Web 的 Supervisor 不包含此服务，避免同账号假隔离。Worker 每 5 秒更新健康状态；30 秒无就绪心跳后，Web 立即停止接受新任务确认。
 6. 在独立环境跑真实验证后才能宣布沙箱上线：选择文件、两阶段授权、执行、输出检查、保存新草稿；测试直接联网失败、非授权域名/重定向/内网 DNS 拒绝、超时、输出洪泛、进程/内存耗尽、Worker 崩溃与旧结果拒绝入库。当前单测不能替代这些验证。
@@ -41,7 +43,7 @@
 
 Web API 仅保存授权计划与队列状态，不导入 `sandbox.runner`。Worker 从数据库领取；容器只收到审核脚本和授权文件的正文副本，不挂载用户目录、数据库、Redis、模型凭据、宿主环境或 Docker socket。复制的输入只读，根目录只读，临时目录采用限额 tmpfs；每任务销毁容器与网络。当前参数为单任务 CPU 1、256 MiB 内存、64 个进程、脚本 45 秒、stdout 1 MiB、输入 8 MiB、导入产物 8 MiB；代理单独有同等容器资源限制。依赖安装环境也有相同限额，大型依赖会明确失败。
 
-任务默认 `--network=none`；需联网时只连内部网络。独立出口代理连出口网络，任务禁用外部 DNS，仅能使用代理 IP。代理只接受用户授权的完整域名和 HTTPS 443；每次 CONNECT 解析并检查所有 IP，再直连检查后的 IP，域名重定向需重新授权，内网/本机/保留地址拒绝。没有 host 网络和任意 HTTP 写工具。容器隔离和域名控制仍不能证明能安全运行任意恶意程序，首版只开放审核脚本。
+任务默认 `--network=none`；需联网时只连内部网络。独立出口代理连出口网络，任务禁用外部 DNS，仅能使用代理 IP。代理只接受用户授权的完整域名和 HTTPS 443；每次 CONNECT 解析并检查所有 IP，再直连检查后的 IP，域名重定向需重新授权，内网/本机/保留地址拒绝。没有 host 网络和任意 HTTP 写工具。容器隔离和域名控制仍不能证明能安全运行任意恶意程序，联网与动态依赖仅面向审核脚本。通用 Python 保持离线。
 
 ## 依赖授权
 

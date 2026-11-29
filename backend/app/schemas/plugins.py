@@ -53,3 +53,24 @@ class SandboxCodePreviewCreate(BaseModel):
     project_id: str = Field(min_length=1, max_length=36)
     code: str = Field(min_length=1, max_length=65536)
     file_ids: list[str] = Field(default_factory=list, max_length=12)
+
+
+class PluginManifestCreate(BaseModel):
+    """上传可版本化的声明式能力，连接凭据仍在现有工具设置维护。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
+    slug: str = Field(pattern="^[a-z][a-z0-9-]{1,39}$")
+    version: str = Field(pattern="^[a-zA-Z0-9][a-zA-Z0-9.+-]{0,31}$")
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(min_length=1, max_length=1000)
+    visibility: Literal["private", "public"]
+    kind: Literal["skill", "mcp"]
+    instructions: str = Field(default="", max_length=2000)
+    output_contract: str = Field(min_length=1, max_length=1200)
+    tool_keys: list[str] = Field(default_factory=list, max_length=6)
+
+
+class PluginReviewUpdate(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
+    decision: Literal["approve", "reject", "revoke"]
+    reason: str = Field(min_length=1, max_length=500)

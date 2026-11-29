@@ -1,10 +1,11 @@
-import type { CitationAudit, ContextGovernanceInfo, ExternalSource } from "@/lib/types";
+import type { CitationAudit, ContextGovernanceInfo, ExternalSource, ToolTraceEvent } from "@/lib/types";
 
 export type ChatRunSnapshot = {
   id: string;
   conversation_id: string;
   assistant_message_id: string;
   status: string;
+  waiting_tools?: ToolTraceEvent[];
   error_code?: string | null;
   history_mode?: "complete" | "current_turn_only";
   can_answer_current_turn?: boolean;

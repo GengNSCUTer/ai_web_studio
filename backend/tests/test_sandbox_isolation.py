@@ -136,3 +136,35 @@ class SandboxIsolationTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(timeout=3)
+
+    def test_docker_python_transfers_copies_accepts_validated_result_and_cleans_up_on_lease_loss(self):
+        runtime = DockerSandbox()
+        plan = {"script": "python_stdlib", "code": "print(5)",
+                "files": [{"id": "f", "name": "source.txt", "text": "approved"}]}
+        output = json.dumps({"stdout": "5", "artifacts": [{"name": "result.txt", "content": "5"}]}).encode()
+        calls = []
+
+        def docker(args, **kwargs):
+            calls.append(args)
+            if args[0] == "create":
+                self.assertEqual(args[args.index("--network") + 1], "none")
+                self.assertEqual(args[-2:], ["/opt/aiws/code_entry.py", "--docker"])
+            elif args[0] == "cp":
+                with tarfile.open(fileobj=io.BytesIO(kwargs["input_bytes"])) as archive:
+                    self.assertEqual(archive.getnames(), ["input/program.py", "input/manifest.json", "input/files/f.txt"])
+            elif args[0] == "start":
+                if kwargs["cancelled"] and kwargs["cancelled"]():
+                    raise SandboxUnavailable("已取消")
+                return output
+            elif args[0] == "inspect":
+                return b'{"ExitCode":0,"OOMKilled":false,"Running":false}'
+            return b""
+
+        with patch.object(runtime, "preflight"), patch.object(runtime, "docker", side_effect=docker):
+            self.assertEqual(runtime.execute(plan)["stdout"], "5")
+            self.assertEqual(calls[-1][:2], ["rm", "-f"])
+            with self.assertRaises(SandboxUnavailable):
+                runtime.execute(plan, cancelled=lambda: True)
+            self.assertEqual(calls[-1][:2], ["rm", "-f"])
+            with self.assertRaises(SandboxPolicyError):
+                runtime.execute({**plan, "domains": ["example.com"]})

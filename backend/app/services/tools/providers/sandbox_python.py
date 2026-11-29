@@ -26,6 +26,7 @@ class SandboxPythonProvider:
         row = service.get(self.user_id, call.arguments['job_id'])
         if row.project_id != self.project_id:
             raise PluginError('任务不属于当前工作区。')
+        service.authorize(row)
         result = json.loads(row.result_json) if row.result_json else {}
         text = f'沙箱任务状态：{row.status}。'
         if row.status == 'succeeded':
@@ -37,5 +38,6 @@ class SandboxPythonProvider:
         else:
             text += ' 尚无完成结果，不代表业务已完成。'
         source = ExternalSource(source_type='sandbox_result', provider='sandbox', title='Python隔离执行结果',
-            display_text=text, metadata={'job_id': row.id, 'status': row.status, 'tool_key': call.tool_key})
+            display_text=text, metadata={'job_id': row.id, 'status': row.status, 'tool_key': call.tool_key,
+                'artifact_names': [item['name'] for item in result.get('artifacts', [])[:16]] if row.status == 'succeeded' else []})
         return [source], {'job_status': row.status}

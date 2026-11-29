@@ -457,6 +457,8 @@ export type ExternalSource = {
   metadata?: Record<string, unknown>;
 };
 
+export type ToolRunMode = "auto" | "quick_chat" | "guided_research" | "workspace_review" | "edit_proposal";
+
 export type ToolTraceEvent = {
   type:
     | "skill_activation"

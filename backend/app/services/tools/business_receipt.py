@@ -1,0 +1,85 @@
+"""将本地业务回执与调用步骤放在同一个短事务中。"""
+
+from contextvars import ContextVar
+import json
+
+from app.models.agent_runtime import AgentApproval, AgentRun, AgentStep, FileRevision, PatchDraft
+from app.models.plugin import SandboxJob
+from app.services.runtime_lease import aware, utcnow
+from app.services.tools.schemas import ExternalSource, ToolCallResult, ToolTraceEvent, redact_sensitive_text
+from sqlalchemy import select
+
+
+current_business_invocation = ContextVar("current_business_invocation", default=None)
+
+
+def lock_business_receipt(db, tool_key):
+    invocation = current_business_invocation.get()
+    if invocation is None or invocation[2] != tool_key:
+        return None
+    journal, step_id, _ = invocation
+    return journal.lock_business_step(db, step_id)
+
+
+def link_business_receipt(step, kind, ref):
+    if step is not None:
+        saved = json.loads(step.result_json or "{}")
+        saved["business_receipt"] = {"kind": kind, "id": ref}
+        step.result_json = json.dumps(saved)
+
+
+def restore_business_receipt(db, run, call, receipt):
+    """根据业务当前状态构造观察，避免重进已提交的业务入口。"""
+    if not isinstance(receipt, dict):
+        return None
+    kind, reference = receipt.get("kind"), receipt.get("id")
+    metadata = {"call_id": call.call_id, "tool_key": call.tool_key}
+    if kind == "sandbox":
+        job = db.get(SandboxJob, reference, populate_existing=True)
+        if not job or (job.user_id, job.project_id) != (run.user_id, run.project_id):
+            return None
+        from app.services.sandbox_service import SandboxService
+        try:
+            SandboxService(db).authorize(job)
+        except ValueError:
+            return None
+        payload = {**metadata, "job_id": job.id, "status": job.status}
+        source = ExternalSource("sandbox_approval", "sandbox", "隔离执行任务",
+                                f"任务 {job.id} 状态为 {job.status}。", metadata=payload)
+        # 已执行的产物必须通过沙箱查询接口读取，不能把 Job 已登记当成任务产出。
+        if job.status in {"succeeded", "failed", "cancelled"}:
+            return ToolCallResult(call, "success" if job.status == "succeeded" else "failed", [source], 0,
+                                  result_semantics="approval_draft", quality_status="valid", retryable=False), [
+                                      ToolTraceEvent("tool_call_end", payload)]
+        return ToolCallResult(call, "confirmation_required", [source], 0, result_semantics="approval_draft",
+                              quality_status="valid", retryable=False), [ToolTraceEvent("sandbox_confirmation_required", payload)]
+    if kind != "file_edit":
+        return None
+    approval = db.get(AgentApproval, reference, populate_existing=True)
+    edit = db.get(AgentRun, approval.run_id) if approval else None
+    if not edit or approval.user_id != run.user_id or (edit.user_id, edit.project_id) != (run.user_id, run.project_id):
+        return None
+    draft = db.scalar(select(PatchDraft).where(PatchDraft.step_id == approval.step_id))
+    if not draft or draft.project_file_id != call.arguments.get("file_id"):
+        return None
+    metadata.update(file_id=draft.project_file_id, run_id=edit.id, step_id=approval.step_id)
+    if approval.status == "consumed" and draft.status == "applied":
+        revision = db.scalar(select(FileRevision).where(FileRevision.source_step_id == approval.step_id,
+                                                       FileRevision.project_file_id == draft.project_file_id))
+        if not revision:
+            return None
+        metadata.update(revision_id=revision.id, revision_number=revision.revision_number, applied=True,
+                        base_read_verified=call.arguments.get("expected_revision_id") == draft.base_revision_id)
+        fields = ("file_id", "revision_id", "revision_number", "applied")
+        source = ExternalSource("workspace_file_revision", "workspace", "文件版本已提交", "已核对原有写入回执。",
+                                metadata={**metadata, "raw": {key: metadata[key] for key in fields}})
+        return ToolCallResult(call, "success", [source], 0, quality_status="valid"), [ToolTraceEvent("tool_call_end", metadata)]
+    if approval.status != "pending" or aware(approval.expires_at) <= utcnow():
+        return None
+    metadata.update(approval_id=approval.id, patch_draft_id=draft.id, applied=False, status="waiting_approval",
+                    diff_text=redact_sensitive_text(draft.diff_text), expires_at=approval.expires_at.isoformat(),
+                    arguments_hash=approval.arguments_hash)
+    source = ExternalSource("workspace_file_edit_approval", "workspace", "修改提案等待确认", metadata["diff_text"],
+                            metadata=metadata)
+    return ToolCallResult(call, "confirmation_required", [source], 0, result_semantics="approval_draft",
+                          quality_status="valid", retryable=False), [ToolTraceEvent("tool_confirmation_required", metadata)]

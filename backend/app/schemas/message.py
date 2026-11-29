@@ -9,7 +9,7 @@ from app.schemas.mcp_resource import McpResourceSelection
 
 MessageId = Annotated[str, Field(min_length=1, max_length=64)]
 MessageContent = Annotated[str, Field(min_length=1, max_length=200000)]
-ToolRunMode = Literal["quick_chat", "guided_research", "workspace_review", "edit_proposal"]
+ToolRunMode = Literal["auto", "quick_chat", "guided_research", "workspace_review", "edit_proposal"]
 
 
 class MessageCreate(BaseModel):

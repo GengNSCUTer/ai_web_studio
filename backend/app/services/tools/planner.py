@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from app.services.chat_provider_service import ChatProviderService
 from app.services.skill_catalog import SkillExecutionContext
 from app.services.tools.bindings import ToolResultBindingError, ToolResultBindingResolver
@@ -15,6 +17,7 @@ from app.services.tools.completion_contract import augment_plan, infer_read_comp
 from app.services.tools.edit_preview_completion import PREVIEW_GUIDANCE, APPROVAL_GUIDANCE, missing_preview_tools, missing_approval_tools
 from app.services.tools.file_edit_intent import preview_requested, approval_requested
 from app.services.tools.literal_file_edit import parse_literal_edit, parse_edit_discovery, next_edit_step
+from app.services.tools.plan_input import PlanCallInput, PlanInput, safe_validation_error
 from app.services.tools.providers.amap import AmapToolProvider
 from app.services.tools.schemas import PlannedToolCall, ToolPlan, ToolResultBinding, redact_sensitive_arguments
 from app.services.tools.selector import ToolCandidateSelector
@@ -27,6 +30,7 @@ class PlannerRuntime:
     base_url: str
     api_key: str | None
     model_name: str
+    max_input_tokens: int = 8192
 
 
 class LLMToolPlanner:
@@ -225,7 +229,7 @@ class LLMToolPlanner:
             fallback_reason = "LLM 工具规划失败，已回退到规则规划。"
             failure_category = (
                 "invalid_json" if isinstance(exc, json.JSONDecodeError)
-                else "invalid_schema" if isinstance(exc, ToolSchemaValidationError)
+                else "invalid_schema" if isinstance(exc, (ToolSchemaValidationError, ValidationError))
                 else "invalid_plan" if failure_stage == "parse_and_validate"
                 else "provider_error"
             )
@@ -514,16 +518,18 @@ class LLMToolPlanner:
         )
 
     def _parse_llm_plan(self, *, text: str, query: str, allowed_tool_keys: set[str] | None = None) -> ToolPlan:
-        data = self._loads_json_object(text)
+        data = PlanInput.model_validate(self._loads_json_object(text))
+        if not data.should_use_tools and data.calls:
+            raise ToolSchemaValidationError("计划声明不调用工具，但包含调用步骤。")
         calls: list[PlannedToolCall] = []
         trace_events: list[dict[str, Any]] = [
             {
                 "type": "tool_planner_llm_output",
                 "planner": "llm_tool_planner_v1",
-                "raw_preview": text[:1200],
+                "proposed_call_count": len(data.calls),
             }
         ]
-        if not bool(data.get("should_use_tools")):
+        if not data.should_use_tools:
             return ToolPlan(
                 plan_id=str(uuid4()),
                 router="llm_tool_planner_v1",
@@ -544,19 +550,14 @@ class LLMToolPlanner:
             )
 
         seen_call_ids: set[str] = set()
-        for item in (data.get("calls") or [])[:5]:
-            if not isinstance(item, dict):
-                trace_events.append(
-                    {
-                        "type": "tool_schema_validation",
-                        "planner": "llm_tool_planner_v1",
-                        "status": "failed",
-                        "error": "tool call 不是 JSON object。",
-                        "raw_arguments": redact_sensitive_arguments(item),
-                    }
-                )
+        for raw_item in data.calls:
+            try:
+                item = PlanCallInput.model_validate(raw_item)
+            except ValidationError as exc:
+                trace_events.append({"type": "tool_schema_validation", "status": "failed",
+                                     "error": ", ".join(safe_validation_error(exc))})
                 continue
-            tool_key = str(item.get("tool_key") or "")
+            tool_key = item.tool_key
             definition = self.catalog.get_or_none(tool_key)
             if not definition or (allowed_tool_keys is not None and tool_key not in allowed_tool_keys):
                 trace_events.append(
@@ -569,39 +570,19 @@ class LLMToolPlanner:
                     }
                 )
                 continue
-            arguments = dict(item.get("arguments")) if isinstance(item.get("arguments"), dict) else {}
+            arguments = dict(item.arguments)
             raw_arguments = dict(arguments)
             # 只给显式声明 query 的工具补全原始问题。动态 MCP 工具可能使用
             # additionalProperties=false，向其强塞 query 会把一个合法调用变成非法调用。
             properties = (definition.input_schema or {}).get("properties") or {}
-            if "query" in properties:
+            if "query" in properties and not any(binding.target_argument == "query" for binding in item.result_bindings):
                 arguments.setdefault("query", query)
             defaults = dict(definition.adapter.get("default_arguments") or {})
             fixed_arguments = dict(definition.adapter.get("fixed_arguments") or {})
             result_bindings: list[ToolResultBinding] = []
-            raw_bindings_value = item.get("result_bindings", [])
-            raw_bindings = raw_bindings_value if isinstance(raw_bindings_value, list) else []
             binding_error = ""
-            if not isinstance(raw_bindings_value, list):
-                binding_error = "result_bindings 必须是 JSON array。"
-            if len(raw_bindings) > ToolResultBindingResolver.MAX_BINDINGS:
-                binding_error = "result_bindings 超过数量上限。"
-            for raw_binding in raw_bindings[: ToolResultBindingResolver.MAX_BINDINGS]:
-                if binding_error:
-                    break
-                if not isinstance(raw_binding, dict):
-                    binding_error = "result_binding 不是 JSON object。"
-                    break
-                raw_required = raw_binding.get("required", True)
-                if not isinstance(raw_required, bool):
-                    binding_error = "result_binding.required 必须是 boolean。"
-                    break
-                binding = ToolResultBinding(
-                    source_call_id=str(raw_binding.get("source_call_id") or "").strip(),
-                    source_path=str(raw_binding.get("source_path") or "").strip(),
-                    target_argument=str(raw_binding.get("target_argument") or "").strip(),
-                    required=raw_required,
-                )
+            for raw_binding in item.result_bindings:
+                binding = ToolResultBinding(**raw_binding.model_dump())
                 try:
                     ToolResultBindingResolver.validate_declaration(binding)
                 except ToolResultBindingError as exc:
@@ -696,19 +677,7 @@ class LLMToolPlanner:
                     "required": definition.input_schema.get("required") or [],
                 }
             )
-            call_id = str(item.get("id") or item.get("call_id") or uuid4()).strip()
-            if not call_id or len(call_id) > 64:
-                trace_events.append(
-                    {
-                        "type": "tool_schema_validation",
-                        "planner": "llm_tool_planner_v1",
-                        "tool_key": definition.tool_key,
-                        "display_name": definition.display_name,
-                        "status": "failed",
-                        "error": "tool call id 为空或超过 64 个字符。",
-                    }
-                )
-                continue
+            call_id = item.id or str(uuid4())
             if call_id in seen_call_ids:
                 trace_events.append(
                     {
@@ -722,7 +691,6 @@ class LLMToolPlanner:
                 )
                 continue
             seen_call_ids.add(call_id)
-            raw_depends_on = item.get("depends_on") if isinstance(item.get("depends_on"), list) else []
             calls.append(
                 PlannedToolCall(
                     call_id=call_id,
@@ -730,11 +698,11 @@ class LLMToolPlanner:
                     provider=definition.provider,
                     category=definition.category,
                     display_name=definition.display_name,
-                    confidence=float(item.get("confidence") or 0.75),
-                    reason=str(item.get("reason") or "LLM 根据工具 manifest 选择。"),
+                    confidence=item.confidence,
+                    reason=item.reason or "LLM 根据工具 manifest 选择。",
                     arguments=arguments,
-                    depends_on=[str(dep) for dep in raw_depends_on if str(dep).strip()],
-                    can_parallel=bool(item.get("can_parallel", True)),
+                    depends_on=list(item.depends_on),
+                    can_parallel=item.can_parallel,
                     result_bindings=result_bindings,
                 )
             )
@@ -779,6 +747,14 @@ class LLMToolPlanner:
                 )
             calls = [call for call in calls if call.call_id not in invalid_call_ids]
 
+        # Graph 使用相同的依赖方向，循环涉及的节点及其下游均不能执行。
+        ready = set()
+        for _ in calls:
+            ready.update(call.call_id for call in calls if set(call.depends_on) <= ready)
+        if len(ready) != len(calls):
+            trace_events.append({"type": "tool_schema_validation", "status": "failed", "error": "依赖存在环。"})
+            calls = [call for call in calls if call.call_id in ready]
+
         explicit_fallbacks = {
             definition.fallback_tool_key
             for call in calls
@@ -790,12 +766,12 @@ class LLMToolPlanner:
             plan_id=str(uuid4()),
             router="llm_tool_planner_v1",
             external_context_allowed=True,
-            should_use_tools=bool(data.get("should_use_tools")),
+            should_use_tools=data.should_use_tools,
             calls=calls,
             fallback_tool_key=next(iter(explicit_fallbacks)) if len(explicit_fallbacks) == 1 else None,
-            need_more_rounds=bool(data.get("need_more_rounds") or data.get("should_continue")),
-            execution_mode="durable_candidate" if data.get("execution_mode") == "durable_candidate" else "sync",
-            execution_reason=self._clean_execution_reason(data.get("execution_reason")),
+            need_more_rounds=data.need_more_rounds or data.should_continue,
+            execution_mode=data.execution_mode,
+            execution_reason=self._clean_execution_reason(data.execution_reason),
             trace_events=trace_events,
         )
 

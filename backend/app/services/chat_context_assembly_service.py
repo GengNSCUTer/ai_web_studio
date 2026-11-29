@@ -39,6 +39,7 @@ from app.services.citation_audit_service import is_smalltalk_query
 from app.services.mcp_resource_service import McpResourceService
 from app.services.tools.formatter import ExternalContextAssembler
 from app.services.tools.task_spec import build_task_spec
+from app.services.tools.agent_requirements import check_requirements
 from app.services.tools.completion_verifier import verify_final_completion, sources_from_final_map, FINAL_COMPLETION_GUIDANCE
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
 
@@ -319,7 +320,8 @@ class ChatContextAssemblyService:
         # 活动Skill的完整合同优先；没有适用合同时仍保留原问题的读取要求。
         spec = build_task_spec(query=getattr(assembly, "query", ""), skill_context=assembly.skill_context) or build_task_spec(
             query=getattr(assembly, "query", ""))
-        if spec:
+        agent_requirements = assembly.external_context_result.details.get("agent_declared_requirements", [])
+        if spec or agent_requirements:
             # 预先计入保守约束，治理后只作等预算内替换，不追加超预算消息或反复裁剪。
             evidence_guidance = FINAL_COMPLETION_GUIDANCE
         elif completion.get("status") in {"partial", "clarify", "blocked"}:
@@ -351,8 +353,8 @@ class ChatContextAssemblyService:
             assembly.prompt_result.messages, preferred_reference_layers=preferred,
             preserve_history=assembly.coverage_state is not None)
         assembly.prompt_result.diagnostics["prompt_preferred_reference_layers"] = ",".join(preferred)
-        if spec:
-            self._recheck_final_completion(assembly, spec)
+        if spec or agent_requirements:
+            self._recheck_final_completion(assembly, spec, agent_requirements)
         retained_memory = assembly.governed_context.retained_reference_texts.get("long_term_memory", "")
         retained_behavior = assembly.governed_context.retained_reference_texts.get("memory_behavior", "")
         assembly.memory_diagnostics = assembly.memory_bundle.after_governance(retained_memory, retained_behavior)
@@ -391,17 +393,32 @@ class ChatContextAssemblyService:
             layers.append("conversation_summary")
         return tuple(layers)
 
-    def _recheck_final_completion(self, assembly, spec) -> None:
+    def _recheck_final_completion(self, assembly, spec, agent_requirements=()) -> None:
         """最终Prompt与判定共用同一来源清单；不重新调用模型或触发工具。"""
         external = assembly.external_context_result
         prior = external.details.get("tool_task_completion", {})
-        verdict = verify_final_completion(spec=spec, final_source_map=assembly.governed_context.final_source_map,
-            terminal_reason=external.diagnostics.get("external_agent_terminal_reason", "no_tool_needed"),
-            next_action=external.diagnostics.get("external_tool_next_action", "stop"))
-        payload = verdict.to_public_dict()
-        assembly.evidence_sufficiency = assess_evidence_sufficiency(query=spec.goal,
-            sources=sources_from_final_map(assembly.governed_context.final_source_map),
-            skill_key=assembly.skill_context.skill_key if assembly.skill_context else None,
+        source_map = assembly.governed_context.final_source_map
+        final_sources = sources_from_final_map(source_map)
+        if spec:
+            verdict = verify_final_completion(spec=spec, final_source_map=source_map,
+                terminal_reason=external.diagnostics.get("external_agent_terminal_reason", "no_tool_needed"),
+                next_action=external.diagnostics.get("external_tool_next_action", "stop"))
+            payload = verdict.to_public_dict()
+        else:
+            payload = {**prior, "assessment_stage": "after_final_prompt_governance"}
+        for field in ("planning_tokens_reserved", "planning_compactions"):
+            if field in prior:
+                payload[field] = prior[field]
+        if agent_requirements:
+            report = check_requirements(agent_requirements, final_sources, complete=True)
+            payload["agent_requirements"] = report
+            if any(item["status"] != "verified" for item in report):
+                if payload["status"] in {"complete", "not_assessed"}:
+                    payload["status"] = "partial" if final_sources else "blocked"
+            elif not spec and external.diagnostics.get("external_agent_terminal_reason") == "completed":
+                payload["status"] = "complete"
+        assembly.evidence_sufficiency = assess_evidence_sufficiency(query=spec.goal if spec else assembly.query,
+            sources=final_sources, skill_key=assembly.skill_context.skill_key if assembly.skill_context else None,
             completion_contract=assembly.skill_context.completion_contract if assembly.skill_context else None)
         external.details.setdefault("tool_task_completion_before_governance", prior)
         external.details["tool_task_completion"] = payload
@@ -410,7 +427,7 @@ class ChatContextAssemblyService:
         external.tool_events.append(ToolTraceEvent(type="tool_task_completion", payload=payload))
         external.details["tool_events"] = [e.to_public_dict() for e in external.tool_events]
         status_text = ("最终必要工具证据完整保留；仅根据所给正文回答，不宣称已验证答案语义或整份原文。"
-                       if verdict.status == "complete" else
+                       if payload["status"] == "complete" else
                        "最终必要工具证据未齐全或尚待确认；仅回答已核实部分，明确缺口，不得声称任务全部完成。节选不等于全文，等待审批不等于文件已写入。")
         governed = assembly.governed_context
         candidate = [{**m, "content": m["content"].replace(FINAL_COMPLETION_GUIDANCE, status_text, 1)}
@@ -620,7 +637,7 @@ class ChatContextAssemblyService:
             executor.assistant_message_id = getattr(assistant_message, "id", None)
         external_context_kwargs = {
             "query": query,
-            "enabled": bool(web_search_enabled or skill_context),
+            "enabled": bool(web_search_enabled or skill_context or tool_run_mode == "auto"),
             "max_chars": max(1200, min(max_attachment_chars, 6000)),
             "recent_messages": list(history_rows),
             "planner_runtime": PlannerRuntime(
@@ -628,8 +645,11 @@ class ChatContextAssemblyService:
                 base_url=runtime.base_url,
                 api_key=runtime.provider_api_key,
                 model_name=runtime.resolved_model,
+                max_input_tokens=runtime.budget.max_total_tokens,
             ),
         }
+        if tool_run_mode == "auto":
+            external_context_kwargs["allow_external"] = bool(web_search_enabled or skill_context)
         if skill_context:
             external_context_kwargs["skill_context"] = skill_context
         external_context_result = await external_service.build_context(

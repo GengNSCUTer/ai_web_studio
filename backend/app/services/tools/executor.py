@@ -139,7 +139,7 @@ class ToolExecutor:
             from app.services.tools.action_guard import NO_EXTERNAL_TOOLS, NO_WEB
             task = self.action_guard.scope.original_task if self.action_guard.scope else ""
             explicit = re.search(r"在线.{0,8}(?:语义|embedding|向量)|online.{0,12}(?:semantic|embedding)", task, re.I)
-            if not explicit or NO_EXTERNAL_TOOLS.search(task) or NO_WEB.search(task):
+            if not explicit or (self.action_guard.scope and not self.action_guard.scope.allow_external) or NO_EXTERNAL_TOOLS.search(task) or NO_WEB.search(task):
                 # 本地能力不能借内部Embedding偷偷把私有预览发往外部模型。
                 result, skipped_events = self._skipped(call, "在线语义查找会发送授权预览，需用户明确允许；也可关闭semantic仅本地查找。")
                 return result, [*events, *skipped_events]
@@ -244,6 +244,13 @@ class ToolExecutor:
                     elapsed_ms=0, result_semantics='approval_draft', quality_status='valid', retryable=False), events
             if call.tool_key == "workspace.files.apply_edit" and self.db and self.user_id:
                 await check_chat_execution()
+                read_hash = None
+                if self.action_guard.scope and self.action_guard.scope.require_read_before_write:
+                    key = (call.arguments.get("file_id"), call.arguments.get("expected_revision_id") or None)
+                    read_hash = self.action_guard.read_revisions.get(key)
+                    if read_hash is None:
+                        result, skipped = self._skipped(call, "请先读取目标文件当前版本，然后使用读取返回的版本标识。")
+                        return result, [*events, *skipped]
                 from app.services.agent_runtime_service import AgentRuntimeError, AgentRuntimeService
 
                 # 该工具在审批服务内执行，不经过普通适配器；同样记录实际尝试的脱敏参数。
@@ -262,11 +269,13 @@ class ToolExecutor:
                         old_string=str(call.arguments.get("old_string") or ""),
                         new_string=str(call.arguments.get("new_string") or ""),
                         expected_revision_id=str(call.arguments.get("expected_revision_id") or "") or None,
+                        expected_content_hash=read_hash,
                         depends_on=call.depends_on,
                         conversation_id=self.conversation_id,
                         assistant_message_id=self.assistant_message_id,
                     )
                 except AgentRuntimeError as exc:
+                    self.db.rollback()
                     result, skipped_events = self._skipped(call, str(exc))
                     return result, [*events, *skipped_events]
                 # Patch 内容、文件名和前端 Trace 都可能来自用户文件，必须在
@@ -281,6 +290,7 @@ class ToolExecutor:
                             user_id=self.user_id,
                         )
                     except AgentRuntimeError as exc:
+                        self.db.rollback()
                         result, skipped_events = self._skipped(call, str(exc))
                         return result, [*events, *skipped_events]
                     applied_result = ToolCallResult(
@@ -517,6 +527,8 @@ class ToolExecutor:
                 source.metadata = redact_sensitive_arguments(source.metadata or {})
                 # Adapter 输出中的同名字段属于不可信数据；只有执行器能够写入最终结果语义。
                 source.metadata.pop("result_semantics", None)
+                if definition.adapter_type != "workspace_file" or call.tool_key != "workspace.files.inspect_csv":
+                    source.metadata.pop("verified_result", None)
                 # 这些字段是后续 Profile、Result Binding 与审计的 Tool 身份锚。
                 # 必须由执行器权威覆盖，不能让 Adapter/MCP 通过同名 metadata
                 # 伪装成另一个已获得更高 evidence 可见性的 Tool。

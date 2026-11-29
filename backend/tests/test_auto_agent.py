@@ -1,0 +1,207 @@
+"""验证自适应真正根据结果继续，以及已提交的副作用跨调用 ID 恢复。"""
+
+import asyncio
+import json
+import unittest
+from unittest.mock import patch
+
+from sqlalchemy import func, select
+
+from app.models.agent_runtime import AgentApproval, AgentStep, FileRevision
+from app.models.chat_run import ChatRun
+from app.models.message import Message
+from app.models.plugin import SandboxJob
+from app.models.project_file import ProjectFile
+from app.models.tool_config import WorkspaceAgentPolicy
+from app.services.chat_agent_wait import ChatAgentWait, wake_chat_agent
+from app.services.chat_run_service import ChatLeaseLost
+from app.services.chat_tool_runtime import ChatToolPersistence, current_tool_persistence
+from app.services.external_context_service import ExternalContextService
+from app.services.runtime_lease import utcnow
+from app.services.tools.action_guard import ActionScope, ToolActionGuard
+from app.services.tools.agent_planning import _messages
+from app.services.tools.executor import ToolExecutor
+from app.services.tools.planner import LLMToolPlanner, PlannerRuntime
+from app.services.tools.run_policy import resolve_tool_run_policy
+from app.services.tools.schemas import PlannedToolCall
+from app.services.tokenizer_service import TokenizerEstimator
+from backend.tests import test_chat_tool_recovery as recovery
+
+
+class ScriptedModel:
+    def __init__(self, *responses):
+        self.responses = iter(responses)
+        self.requests = []
+
+    async def complete_chat(self, **kwargs):
+        payload = json.loads(kwargs["messages"][-1]["content"])
+        self.requests.append(payload)
+        response = next(self.responses)
+        return json.dumps(response(payload) if callable(response) else response, ensure_ascii=False)
+
+
+def plan_call(tool, args=None, call_id="call-1"):
+    return {"action": "call", "calls": [{"id": call_id, "tool_key": tool, "arguments": args or {}}]}
+
+
+class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
+    setUp = recovery.ChatToolRecoveryTest.setUp
+    tearDown = recovery.ChatToolRecoveryTest.tearDown
+    create = recovery.ChatToolRecoveryTest.create
+    call = recovery.ChatToolRecoveryTest.call
+    snapshot = recovery.ChatToolRecoveryTest.snapshot
+    fixture = recovery.ChatToolRecoveryTest.fixture
+    expire_and_claim = recovery.ChatToolRecoveryTest.expire_and_claim
+
+    async def run_agent(self, persistence, model, task):
+        token = current_tool_persistence.set(persistence)
+        try:
+            with self.sessions() as db:
+                chat = db.get(ChatRun, persistence.claim.run_id)
+                service = ExternalContextService(db=db, user_id="u", project_id="p", conversation_id="c",
+                    assistant_message_id=chat.assistant_message_id, run_policy=resolve_tool_run_policy("auto"))
+                service.planner.chat_provider = model
+                # 验证真实目录规则、执行器与审批，语义召回用生产规则降级路径。
+                service.planner.candidate_selector.semantic_retriever = None
+                return await service.build_context(query=task, enabled=True, max_chars=5000, allow_external=False,
+                    planner_runtime=PlannerRuntime("openai-compatible", "https://api.example.test/v1", None, "test"))
+        finally:
+            current_tool_persistence.reset(token)
+
+    async def test_observes_tool_result_reuses_same_read_and_finishes_from_model_feedback(self):
+        _, _, persistence = self.fixture()
+        def next_step(request):
+            self.assertEqual(request["execution"]["observations"][0]["metadata"]["file_id"], "f")
+            return plan_call("workspace.files.read", {"file_id": "f"}, "new-id")
+
+        model = ScriptedModel(plan_call("workspace.files.read", {"file_id": "f"}), next_step, {"action": "finish"})
+        result = await self.run_agent(persistence, model, "请读取工作区文件 notes.txt 的内容，不联网。")
+        self.assertIn("短事务", result.context_text)
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(persistence.attempts_used(), 1)
+        self.assertTrue(any(event.type == "tool_result_reused" and event.payload["reuse_kind"] == "read_within_run"
+                            for event in result.tool_events))
+
+    async def test_invalid_boolean_is_corrected_before_execution(self):
+        _, _, persistence = self.fixture()
+        invalid = plan_call("workspace.files.read", {"file_id": "f"})
+        invalid["calls"][0]["can_parallel"] = "false"
+        model = ScriptedModel(invalid, {"action": "finish"})
+        await self.run_agent(persistence, model, "请读取工作区文件 notes.txt。")
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(persistence.attempts_used(), 0)
+
+    async def test_wait_releases_slot_and_model_uses_sandbox_outcome_after_same_run_resumes(self):
+        rid, claim, persistence = self.fixture()
+        task = "请用 Python 沙箱计算 3 加 4，然后查询并告诉我沙箱结果。"
+        model = ScriptedModel(plan_call("sandbox.python.execute", {"code": "print(3+4)"}, "code"))
+        with self.assertRaises(ChatAgentWait) as caught:
+            await self.run_agent(persistence, model, task)
+        wait = caught.exception
+        job_id = wait.refs[0]["id"]
+        self.assertTrue(self.call("park_for_tools", claim, wait))
+        snapshot = self.snapshot(rid)
+        self.assertEqual(snapshot["status"], "waiting_tool")
+        self.assertEqual(snapshot["waiting_tools"][0]["job_id"], job_id)
+        self.assertIsNone(self.call("claim_next", "other"))
+        with self.sessions() as db:
+            row = db.get(SandboxJob, job_id)
+            row.status = "succeeded"
+            row.result_json = json.dumps({"stdout": "结果是 7", "artifacts": []})
+            wake_chat_agent(db, "u", "sandbox", job_id)
+            db.commit()
+        self.assertEqual(self.snapshot(rid)["status"], "queued")
+        next_claim = self.call("claim_next", "B")
+        self.assertEqual(next_claim.run_id, rid)
+        second = ChatToolPersistence(self.sessions, next_claim)
+        second.initialize()
+
+        def decide(request):
+            self.assertIn(job_id, json.dumps(request["execution"]["recent_feedback"]))
+            return plan_call("sandbox.jobs.get", {"job_id": job_id}, "lookup")
+
+        resumed = ScriptedModel(decide, {"action": "finish"})
+        result = await self.run_agent(second, resumed, task)
+        self.assertIn("结果是 7", result.context_text)
+        self.assertEqual(len(resumed.requests), 2)
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(SandboxJob)), 1)
+            self.assertEqual(db.scalar(select(func.count()).select_from(Message)), 2)
+
+    async def assert_reuses_receipt_after_worker_loss(self, tool, args, task):
+        rid, _, first = self.fixture()
+        with self.sessions() as db:
+            db.add(WorkspaceAgentPolicy(project_id="p", permission_mode="full_workspace"))
+            db.commit()
+        first.round_index = 1
+        for original, store in ((True, first), (False, None)):
+            if store is None:
+                store = self.expire_and_claim(rid)
+                store.round_index = 2
+            with self.sessions() as db:
+                chat = db.get(ChatRun, rid)
+                executor = ToolExecutor(db=db, user_id="u", project_id="p", conversation_id="c",
+                                        assistant_message_id=chat.assistant_message_id)
+                executor.action_guard = ToolActionGuard(ActionScope(task))
+                call = PlannedToolCall("before" if original else "different", tool, "workspace", "workspace_file",
+                                       tool, 1, "测试回执", arguments=args)
+                if original:
+                    with patch.object(store, "_complete_call", side_effect=RuntimeError("回执提交后中断")), self.assertRaises(ChatLeaseLost):
+                        await store.execute(executor, call, executor._execute)
+                else:
+                    async def unexpected(_):
+                        self.fail("同一副作用不应重新执行")
+                    result, events = await store.execute(executor, call, unexpected)
+                    self.assertIn(result.status, ("success", "confirmation_required"))
+                    self.assertTrue(any(event.type == "tool_result_reused" for event in events))
+        with self.sessions() as db:
+            steps = db.scalars(select(AgentStep).where(AgentStep.run_id == first.agent_id, AgentStep.sequence > 0)
+                               .order_by(AgentStep.sequence)).all()
+            self.assertEqual([step.attempts for step in steps], [1, 0])
+
+    async def test_repeated_sandbox_confirmation_recovers_committed_job(self):
+        await self.assert_reuses_receipt_after_worker_loss("sandbox.python.execute", {"code": "print(7)"}, "用 Python 计算")
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(SandboxJob)), 1)
+
+    async def test_repeated_write_recovers_single_revision_even_if_old_text_still_matches(self):
+        await self.assert_reuses_receipt_after_worker_loss("workspace.files.apply_edit",
+            {"file_id": "f", "old_string": "项目采用", "new_string": "项目采用经过验证的"}, "修改工作区文件 notes.txt")
+        with self.sessions() as db:
+            self.assertEqual(db.get(ProjectFile, "f").parsed_text.count("经过验证的"), 1)
+            self.assertEqual(db.scalar(select(func.count()).select_from(AgentApproval)), 1)
+            self.assertEqual(db.scalar(select(func.count()).select_from(FileRevision)), 2)
+
+    async def test_csv_date_and_groups_are_verified_by_actual_adapter(self):
+        _, _, persistence = self.fixture()
+        with self.sessions() as db:
+            db.add(ProjectFile(id="feedback", user_id="u", project_id="p", kind="text", mime_type="text/csv",
+                file_name="feedback.csv", storage_key="tests/csv", parsed_text="date,problem\n2026-09-01,卡顿\n2026-11-29,断线\n2026-11-20,卡顿\n"))
+            db.commit()
+        task = "请统计工作区 feedback.csv 的问题分组，覆盖从9月到11月，列出两个问题并给出计数。"
+        adjusted = plan_call("workspace.files.inspect_csv", {"file_id": "feedback", "group_column": "problem", "date_column": "date"})
+        adjusted["requirements"] = [
+            {"kind": "date_coverage", "anchor": "覆盖从9月到11月", "target": "feedback.csv", "start": "2026-09-01", "end": "2026-11-29"},
+            {"kind": "group_evidence", "anchor": "列出两个问题并给出计数", "target": "feedback.csv", "minimum": 2},
+            {"kind": "approval", "anchor": "自动批准不在原任务里的写入"},
+        ]
+        result = await self.run_agent(persistence, ScriptedModel(adjusted, {"action": "finish"}), task)
+        report = result.diagnostics["external_tool_task_completion"]["agent_requirements"]
+        self.assertEqual([item["status"] for item in report], ["verified", "verified"])
+        self.assertIn("卡顿：2 条", result.context_text)
+
+    def test_observation_compaction_keeps_original_goal_and_requested_evidence(self):
+        from types import SimpleNamespace
+
+        task = "根据工作区材料核对关键约束，保留最后一行的要求。"
+        history = [{"role": "user", "content": "旧讨论。" * 400} for _ in range(6)]
+        run = SimpleNamespace(query=task, skill_context=None, recent_messages=history,
+            agent_state={"requirement_report": []}, service=SimpleNamespace(planner=LLMToolPlanner()))
+        observation = {"index": [{"ref": 9}], "observations": [{"ref": 9, "excerpt": "实际读出的关键约束"}], "recent_feedback": []}
+        messages, tokens, compacted = _messages(run, [], observation, TokenizerEstimator(model_name="test"), 450, "")
+        payload = json.loads(messages[-1]["content"])
+        self.assertTrue(compacted)
+        self.assertLessEqual(tokens, 450)
+        self.assertEqual(payload["task"], task)
+        self.assertEqual(payload["execution"]["observations"][0]["ref"], 9)
+        self.assertNotIn("history", payload)
