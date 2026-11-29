@@ -124,8 +124,8 @@ def reserve_round(state, context) -> bool:
         return False
     return True
 
-async def plan_round(state, context) -> bool:
-    """调用Planner并处理结果。本轮预算已经由上一个图节点分配。"""
+async def request_plan(state, context):
+    """模型请求和消耗随原生 Task 回执保存。"""
     planner_kwargs = {
         "query": state["routed_query"],
         "enabled": context.enabled,
@@ -148,17 +148,22 @@ async def plan_round(state, context) -> bool:
             timeout=max(0.0, state["budget"].deadline - time.perf_counter()),
         )
     except AgentPlanningBudgetExhausted as exc:
-        _agent_stop(state, context, str(exc), "工具规划达到上下文或累计 Token 预算，回答仅使用已核对的资料。")
-        return False
+        return {"budget_error": str(exc)}
     except asyncio.TimeoutError:
-        record_budget_timeout(state, context, round_index=state["round_index"], stage="planner")
-        return False
+        return {"timed_out": True}
     finally:
         state["planning_elapsed_ms"] += max(0, int((time.perf_counter() - planning_started) * 1000))
-    # 同步处理或取消清理可能越过截止时间，不能将晚到的计划记成正常结束。
-    if time.perf_counter() >= state["budget"].deadline:
+    return {"plan": state["plan"]}
+
+
+def apply_plan(state, context, reply) -> bool:
+    if "budget_error" in reply:
+        _agent_stop(state, context, reply["budget_error"], "工具规划达到上下文或累计 Token 预算，回答仅使用已核对的资料。")
+        return False
+    if reply.get("timed_out") or time.perf_counter() >= state["budget"].deadline:
         record_budget_timeout(state, context, round_index=state["round_index"], stage="planner")
         return False
+    state["plan"] = reply["plan"]
     if missing_file_targets(context.task_spec, state["sources"]):
         # 补证只省去已经完整读取的独立调用；有新依赖或范围/版本变化时仍交给原Workflow。
         depended = {key for call in state["plan"].calls for key in call.depends_on}

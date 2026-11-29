@@ -246,6 +246,7 @@ class PlannedToolCall:
     depends_on: list[str] = field(default_factory=list)
     can_parallel: bool = True
     result_bindings: list[ToolResultBinding] = field(default_factory=list)
+    _argument_ref: int | None = field(default=None, repr=False)
 
     def public_arguments(self) -> dict[str, Any]:
         arguments = self.arguments
@@ -255,6 +256,7 @@ class PlannedToolCall:
 
     def to_public_dict(self) -> dict[str, Any]:
         payload = asdict(self)
+        payload.pop("_argument_ref")
         payload["arguments"] = self.public_arguments()
         return payload
 

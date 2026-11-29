@@ -91,16 +91,12 @@ class ToolResultBindingResolver:
                 )
             )
 
-        defaults = dict(definition.adapter.get("default_arguments") or {})
-        fixed_arguments = dict(definition.adapter.get("fixed_arguments") or {})
         try:
-            validated = self.validator.validate(
-                definition=definition,
-                arguments={**defaults, **arguments, **fixed_arguments},
-            )
+            from app.services.tool_invocation_runtime import ToolInvocationRuntime
+
+            model_arguments, _ = ToolInvocationRuntime.validate_arguments(definition, arguments, validator=self.validator)
         except ToolSchemaValidationError as exc:
             raise ToolResultBindingError("绑定后的工具参数不符合 Input Schema。") from exc
-        model_arguments = {key: value for key, value in validated.items() if key not in fixed_arguments}
         return replace(call, arguments=model_arguments), events
 
     @staticmethod

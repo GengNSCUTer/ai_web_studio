@@ -22,6 +22,7 @@ from app.services.durable_tool_runtime import (
     DurableToolRunService,
     DurableToolRuntimeError,
     BackgroundAgentWorker,
+    BackgroundToolInvocation,
     utcnow,
 )
 from app.services.chat_tool_checkpoint import CheckpointLeaseLost
@@ -234,7 +235,7 @@ class HugeArtifactExecutor(SuccessfulExecutor):
                         source_type="test",
                         provider="test",
                         title="huge result",
-                        display_text="x" * (BackgroundAgentWorker.MAX_ARTIFACT_CHARS + 1),
+                        display_text="x" * (BackgroundToolInvocation.MAX_ARTIFACT_CHARS + 1),
                     )
                 ],
             ),
@@ -954,7 +955,10 @@ class DurableToolRuntimeTest(unittest.TestCase):
         claim = worker._claim()
         with self.SessionLocal() as db:
             step_id = db.scalar(select(AgentStep.id).where(AgentStep.run_id == run_id))
-        reply = asyncio.run(worker.invoke(claim, step_id))
+        invocation = BackgroundToolInvocation(self.SessionLocal, claim, SuccessfulExecutor)
+        prepared = invocation._prepare(step_id, 0)
+        result, events = asyncio.run(SuccessfulExecutor().execute(prepared["call"]))
+        reply = invocation._result_outcome(prepared["call"], result, events)
         with self.SessionLocal() as stale_db:
             stale_event = stale_db.get(AgentOutboxEvent, claim.outbox_id)
             self.assertEqual(stale_event.lease_owner, "old")
@@ -966,7 +970,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             with self.assertRaises(CheckpointLeaseLost):
                 DurableToolRunService(stale_db).locked_claim(claim)
         with self.assertRaises(CheckpointLeaseLost):
-            worker.commit(claim, step_id, reply)
+            invocation._commit(step_id, prepared["attempt"], reply)
         with self.SessionLocal() as db:
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
 

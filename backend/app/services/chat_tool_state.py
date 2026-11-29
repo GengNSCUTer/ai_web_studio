@@ -18,7 +18,6 @@ class AgentGraphState(TypedDict, total=False):
     call_ledger: ToolRunCallLedger
     plan: ToolPlan | None
     tool_snapshots: dict
-    parameters_redacted: bool
     used_call_ids: list[str]
     wave: dict | None
     round_index: int
@@ -42,7 +41,6 @@ class AgentGraphState(TypedDict, total=False):
     completed: bool
     background_steps: dict
     background_batch: list[str]
-    background_replies: list | None
     background_wake_at: float
     plan_only: bool
 

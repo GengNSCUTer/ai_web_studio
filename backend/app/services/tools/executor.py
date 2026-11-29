@@ -10,7 +10,7 @@ from app.services.tools.adapters import ToolAdapterRunner
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.credentials import ToolCredentialResolver
 from app.services.tools.quality import evaluate_tool_result_quality
-from app.services.tools.validation import ToolSchemaValidationError, ToolSchemaValidator
+from app.services.tools.validation import ToolSchemaValidationError
 from app.services.tools.schemas import (
     ExternalSource,
     PlannedToolCall,
@@ -91,34 +91,9 @@ class ToolExecutor:
         # the final boundary shared by fallback calls and direct internal callers.
         # Revalidate before permission/credential resolution or any network side effect.
         try:
-            validator = ToolSchemaValidator()
-            raw_arguments = call.arguments
-            normalized_arguments: dict[str, object] | None = None
-            if isinstance(raw_arguments, dict):
-                defaults = dict(definition.adapter.get("default_arguments") or {})
-                fixed_arguments = dict(definition.adapter.get("fixed_arguments") or {})
-                effective_arguments = {**defaults, **raw_arguments, **fixed_arguments}
-                validated_arguments = validator.validate(
-                    definition=definition,
-                    arguments=effective_arguments,
-                )
-                # 质量合同只能读取已完成 Schema 校验的参数，不能直接信任 Planner 原始 JSON。
-                normalized_arguments = dict(validated_arguments)
-                # Fixed arguments are trusted adapter-owned values. Keep them
-                # out of model-controlled calls and public traces after the
-                # effective input has been validated.
-                call.arguments = {
-                    key: value
-                    for key, value in validated_arguments.items()
-                    if key not in fixed_arguments
-                }
-            else:
-                # Preserve the fail-closed non-object check without attempting
-                # to merge adapter-owned mappings into an invalid value.
-                call.arguments = validator.validate(
-                    definition=definition,
-                    arguments=raw_arguments,
-                )
+            from app.services.tool_invocation_runtime import ToolInvocationRuntime
+
+            call.arguments, normalized_arguments = ToolInvocationRuntime.validate_arguments(definition, call.arguments)
         except ToolSchemaValidationError as exc:
             reason = f"工具参数校验失败：{str(exc)[:400]}"
             result, skipped_events = self._skipped(call, reason)

@@ -47,8 +47,7 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("wave", "wait"), edges)
         self.assertIn(("__start__", "background_wave"), edges)
         self.assertIn(("background_wave", "background_execute"), edges)
-        self.assertIn(("background_execute", "background_commit"), edges)
-        self.assertIn(("background_commit", "background_wave"), edges)
+        self.assertIn(("background_execute", "background_wave"), edges)
         self.assertIsNone(build_agent_graph().checkpointer)
 
     async def test_no_tool_skips_execution_and_finishes_once(self):
@@ -110,6 +109,34 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
         result = await self.run_service(service)
         calls = [e.payload["call_ids"] for e in result.tool_events if e.type == "tool_workflow_batch"]
         self.assertEqual(calls, [["write"], ["read-one", "read-two"]])
+
+    async def test_nonpersistent_parallel_calls_have_distinct_sessions(self):
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import Session
+        from app.services.tools.executor import ToolExecutor
+
+        engine = create_engine("sqlite://")
+        with Session(engine) as planning_db:
+            executor = ToolExecutor(db=planning_db)
+            entered = asyncio.Event()
+            sessions = []
+
+            async def execute(scoped, call):
+                self.assertEqual(scoped.db.scalar(text("select 1")), 1)
+                sessions.append(scoped.db)
+                if len(sessions) == 2:
+                    entered.set()
+                await asyncio.wait_for(entered.wait(), 1)
+                return await DeadlineExecutor(slow=set()).execute(call)
+
+            service, _, _ = self.service(executor=executor,
+                planner=DeadlinePlanner(make_plan([make_call("one"), make_call("two")])))
+            with patch.object(ToolExecutor, "_execute", execute):
+                result = await self.run_service(service)
+            self.assertEqual(result.details["tool_workflow_aggregate_status"], "succeeded")
+            self.assertEqual(len(set(sessions)), 2)
+            self.assertNotIn(planning_db, sessions)
+        engine.dispose()
 
     async def test_eight_round_budget_is_not_graph_recursion_limit(self):
         policy = resolve_tool_run_policy("guided_research")

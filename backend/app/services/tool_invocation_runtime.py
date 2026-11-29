@@ -1,15 +1,16 @@
-"""单次工具执行共用内核；调用方持有业务锁并负责最终事务提交。
-
-这里不领取任务、不扩大权限、不决定Chat是否继续规划，也不替代Executor。
-Chat、固定Durable计划与文档阶段分别保留自己的租约校验和产品状态。
-"""
+"""共享工具调用的身份、校验、执行会话和业务回执。"""
 
 from dataclasses import dataclass
 from contextvars import ContextVar
+from contextlib import nullcontext
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 from typing import Any
 
 from app.models.chat_run import ChatRun
-from app.models.agent_runtime import AgentArtifact
+from app.models.agent_runtime import AgentApproval, AgentArtifact, FileRevision
+from app.models.project_file import ProjectFile
+from app.services.workspace_file_provenance import content_hash
 from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
 from app.services.runtime_lease import aware, utcnow
 from app.services.tools.quality import is_usable_tool_result, quality_status_for_result
@@ -102,6 +103,52 @@ class ToolInvocationRuntime:
     """协调器共享的身份、尝试和产物提交协议，无独立commit与网络重试。"""
 
     @staticmethod
+    def validate_arguments(definition, arguments, *, validator=None):
+        from app.services.tools.validation import ToolSchemaValidator
+
+        validator = validator or ToolSchemaValidator()
+        if not isinstance(arguments, dict):
+            return validator.validate(definition=definition, arguments=arguments), None
+        defaults = dict(definition.adapter.get("default_arguments") or {})
+        fixed = dict(definition.adapter.get("fixed_arguments") or {})
+        validated = validator.validate(definition=definition, arguments={**defaults, **arguments, **fixed})
+        return {key: value for key, value in validated.items() if key not in fixed}, validated
+
+    @staticmethod
+    async def execute_scoped(call, *, executor=None, sessions=None, factory=None, checkpoint=None):
+        """主调用、备用调用和后台调用使用独立执行会话。"""
+        if sessions is None and getattr(executor, "db", None) is not None:
+            bind = executor.db.get_bind()
+            sessions = lambda: Session(bind)
+        with sessions() if sessions else nullcontext(None) as db:
+            if factory is not None:
+                scoped = factory(db)
+            elif db is not None:
+                scoped = executor.for_task(db)
+            else:
+                scoped = executor
+            return await (checkpoint(scoped.execute, call) if checkpoint else scoped.execute(call))
+
+    @classmethod
+    def resolve_verified_artifact(cls, db, run, step, artifact, *, executor, definition, call,
+                                  snapshot, decode, sources, check_revision=True, verify_access=True):
+        cls.validate_artifact(run, step, artifact)
+        cls.verify_artifact_content(artifact)
+        if definition is None:
+            raise InvocationRuntimeError("tool_missing", "工具已不可用。")
+        cls.verify_snapshot(definition, snapshot)
+        try:
+            result = decode(artifact.content_json)
+            evidence = sources(result)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise InvocationRuntimeError("artifact_integrity_conflict", "工具产物无法读取。") from exc
+        require_access = verify_access(result) if callable(verify_access) else verify_access
+        if require_access and not cls.reuse_allowed(db, executor, executor.credential_resolver, definition, call):
+            raise InvocationRuntimeError("artifact_permission_changed", "当前权限、凭据或资源范围已变化。")
+        cls.validate_sources(db, run, evidence, check_revision=check_revision)
+        return result
+
+    @staticmethod
     def verify_snapshot(definition, stored_snapshot):
         if not isinstance(stored_snapshot, dict) or not stored_snapshot.get("fingerprint"):
             raise InvocationRuntimeError("tool_snapshot_missing", "调用缺少工具执行快照。")
@@ -173,6 +220,45 @@ class ToolInvocationRuntime:
             if not item or not run or item.user_id != executor.user_id or run.user_id != executor.user_id or run.project_id != executor.project_id:
                 return False
         return True
+
+    @staticmethod
+    def validate_sources(db, chat, sources, *, check_revision=False):
+        checked_files = set()
+        for source in sources:
+            approval_id = source.metadata.get("approval_id")
+            if approval_id and not source.metadata.get("applied"):
+                approval = db.get(AgentApproval, approval_id, populate_existing=True)
+                if not approval or approval.status != "pending" or aware(approval.expires_at) <= utcnow():
+                    raise ValueError("审批状态已变化，请查看当前审批或文件版本，不复用旧等待说明")
+            if source.provider == "agent_runtime" and source.source_type in {"agent_artifact_read", "agent_artifact_list"}:
+                raw = source.metadata.get("raw") or {}
+                refs = raw.get("artifacts", ()) if source.source_type == "agent_artifact_list" else [source.metadata]
+                store = AgentArtifactStore(db)
+                for ref in refs:
+                    artifact = db.get(AgentArtifact, ref.get("artifact_id"), populate_existing=True) if ref.get("artifact_id") else None
+                    owner = store.owner(artifact) if artifact else None
+                    if (not owner or (owner.user_id, owner.project_id) != (chat.user_id, chat.project_id)
+                            or artifact.content_hash != ref.get("content_hash") or not store.reusable(owner, artifact, max_age_hours=720)):
+                        raise InvocationRuntimeError("artifact_scope_changed", "引用的历史产物已失效。")
+            if source.source_type not in {"workspace_file_read", "workspace_csv_profile"} or source.provider != "workspace":
+                continue
+            file_id, expected_hash = source.metadata.get("file_id"), source.metadata.get("content_hash")
+            if not isinstance(file_id, str) or not isinstance(expected_hash, str) or not chat.project_id:
+                raise InvocationRuntimeError("artifact_scope_changed", "文件证据缺少有效的来源版本")
+            if (file_id, expected_hash) not in checked_files:
+                item = db.scalar(select(ProjectFile).where(ProjectFile.id == file_id,
+                    ProjectFile.user_id == chat.user_id, ProjectFile.project_id == chat.project_id)
+                    .execution_options(populate_existing=True))
+                if item is None:
+                    raise InvocationRuntimeError("artifact_scope_changed", "文件证据范围已变化")
+                if content_hash(item.parsed_text or "") != expected_hash:
+                    raise InvocationRuntimeError("artifact_scope_changed", "文件证据正文已变化，不能复用旧结果")
+                if check_revision:
+                    latest = db.scalar(select(FileRevision.id).where(FileRevision.project_file_id == file_id)
+                                       .order_by(FileRevision.revision_number.desc()).limit(1))
+                    if latest != source.metadata.get("revision_id"):
+                        raise InvocationRuntimeError("artifact_scope_changed", "文件版本已变化，不能复用旧结果")
+                checked_files.add((file_id, expected_hash))
 
     @staticmethod
     def start_attempt(run, step, *, owner, lease_version, lease_expires_at):

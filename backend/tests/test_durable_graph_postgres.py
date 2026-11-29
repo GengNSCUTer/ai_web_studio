@@ -16,13 +16,16 @@ from sqlalchemy.orm import sessionmaker
 from app.core.migrations import upgrade_database
 from app.models.agent_runtime import AgentArtifact, AgentOutboxEvent, AgentRun, AgentStep
 from app.models.project import Project
+from app.models.project_file import ProjectFile
+from app.models.tool_config import WorkspaceToolSetting
+from app.services.tools.executor import ToolExecutor
 from app.models.user import User
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.services.durable_checkpoint_service import (
     checkpoint_pool_lifespan,
 )
-from app.services.durable_tool_runtime import DurableToolRunService, BackgroundAgentWorker, utcnow
+from app.services.durable_tool_runtime import DurableToolRunService, BackgroundAgentWorker, BackgroundToolInvocation, utcnow
 from backend.tests.test_durable_tool_runtime import SuccessfulExecutor, FailingExecutor
 
 
@@ -38,24 +41,29 @@ def crash_worker(url, window):
             return await super().execute(call)
 
     worker = BackgroundAgentWorker(session_factory=factory, owner="crash-worker", executor_factory=AuditExecutor)
-    original_invoke = worker.invoke
-    original_commit = worker.commit
+    original_commit = BackgroundToolInvocation._commit
+    original_read = BackgroundToolInvocation.read_checkpoint_reply
 
-    async def invoke(*args):
-        if window == "before_execute":
-            os._exit(81)
-        return await original_invoke(*args)
+    class FaultExecutor(AuditExecutor):
+        async def execute(self, call):
+            if window == "before_execute":
+                os._exit(81)
+            return await super().execute(call)
 
-    def commit(*args):
-        if window == "after_execute":
-            os._exit(81)
-        result = original_commit(*args)
+    def commit(self, *args):
+        result = original_commit(self, *args)
         if window == "after_commit":
             os._exit(81)
         return result
 
-    worker.invoke = invoke
-    worker.commit = commit
+    def read(self, *args):
+        if window == "after_native_reply":
+            os._exit(81)
+        return original_read(self, *args)
+
+    worker.executor_factory = FaultExecutor
+    BackgroundToolInvocation._commit = commit
+    BackgroundToolInvocation.read_checkpoint_reply = read
     if window == "before_message":
         def stop_before_projection(db, run):
             os._exit(81)
@@ -156,8 +164,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
             raise RuntimeError("模拟重排提交后退出")
 
         with patch.object(first, "_release", new=stop):
-            with self.assertRaisesRegex(RuntimeError, "模拟"):
-                asyncio.run(first.run_once())
+            self.assertTrue(asyncio.run(first.run_once()))
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid))
@@ -222,7 +229,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
                 process.kill()
                 process.join(5)
         with self.factory() as db:
-            if window in {"after_execute", "before_message"}:
+            if window in {"after_native_reply", "before_message"}:
                 self.assertGreater(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoints")), 0)
             # 真正的独立进程已结束，测试加速租约到期，不等待生产90秒。
             for event in db.scalars(select(AgentOutboxEvent).where(
@@ -251,8 +258,8 @@ class DurableGraphPostgresTest(unittest.TestCase):
     def test_process_crash_before_external_execution_resumes(self):
         self.crash_and_recover("before_execute")
 
-    def test_process_crash_after_native_checkpoint_before_artifact_commit_replays_result(self):
-        self.crash_and_recover("after_execute")
+    def test_process_crash_after_native_reply_reuses_committed_artifact(self):
+        self.crash_and_recover("after_native_reply")
 
     def test_process_crash_after_artifact_commit_does_not_repeat_completed_read(self):
         self.crash_and_recover("after_commit")
@@ -340,6 +347,103 @@ class DurableGraphPostgresTest(unittest.TestCase):
         with self.factory() as db:
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
+
+    def test_takeover_blocks_revoked_or_changed_source_from_binding_and_projection(self):
+        from unittest.mock import patch
+
+        for mode in ("permission", "version"):
+            with self.subTest(mode=mode):
+                private_body = f"验证专用旧正文 {mode}"
+                with self.factory.begin() as db:
+                    item = ProjectFile(project_id=self.pid, user_id=self.uid, kind="text", mime_type="text/plain",
+                        file_name=f"{mode}.txt", storage_key=f"tests/{mode}", parsed_text=private_body)
+                    db.add(item)
+                    db.flush()
+                    file_id = item.id
+                rid = self.enqueue([
+                    {"call_id": "A", "tool_key": "workspace.files.read", "arguments": {"file_id": file_id}},
+                    {"call_id": "B", "tool_key": "workspace.files.read", "arguments": {}, "depends_on": ["A"],
+                     "result_bindings": [{"source_call_id": "A", "source_path": "/sources/0/metadata/raw/file_id",
+                                          "target_argument": "file_id", "required": True}]},
+                ])
+                worker = BackgroundAgentWorker(session_factory=self.factory, owner="before-revocation")
+                claim = worker._claim()
+                invocation = BackgroundToolInvocation(self.factory, claim, ToolExecutor)
+                with self.factory() as db:
+                    step_id = db.scalar(select(AgentStep.id).where(AgentStep.run_id == rid, AgentStep.call_id == "A"))
+                receipt = asyncio.run(invocation.checkpoint_reply(step_id, 0))
+                self.assertEqual(receipt["status"], "succeeded")
+                self.assertEqual(set(receipt), {"step_id", "status", "attempt", "artifact_id"})
+                with self.factory.begin() as db:
+                    db.get(AgentOutboxEvent, claim.outbox_id).lease_expires_at = utcnow() - timedelta(seconds=1)
+                    if mode == "permission":
+                        db.add(WorkspaceToolSetting(project_id=self.pid, tool_key="workspace.files.read", is_enabled=False))
+                    else:
+                        db.get(ProjectFile, file_id).parsed_text = "用户已更新文件正文"
+                with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("不得使用失效产物执行工具")):
+                    self.assertTrue(asyncio.run(BackgroundAgentWorker(session_factory=self.factory, owner="takeover").run_once()))
+                with self.factory.begin() as db:
+                    self.assertEqual(db.get(AgentRun, rid).status, "failed")
+                    step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid, AgentStep.call_id == "B"))
+                    self.assertEqual((step.status, step.attempts), ("failed", 0))
+                    self.assertEqual(step.error_code, "artifact_permission_changed" if mode == "permission" else "artifact_scope_changed")
+                    messages = db.scalars(select(Message).where(Message.conversation_id == self.cid, Message.role == "assistant")).all()
+                    self.assertTrue(all(private_body not in message.content for message in messages))
+                    db.query(WorkspaceToolSetting).filter_by(project_id=self.pid).delete()
+
+    def test_graph_handles_twelve_serial_steps_at_full_attempt_budget(self):
+        from collections import Counter
+        from unittest.mock import patch
+
+        calls = [{"call_id": f"s{i}", "tool_key": "workspace.files.list", "arguments": {},
+                  "depends_on": [f"s{i - 1}"] if i else []} for i in range(12)]
+        rid = self.enqueue(calls)
+        with self.factory.begin() as db:
+            for step in db.scalars(select(AgentStep).where(AgentStep.run_id == rid)):
+                step.max_attempts = 5
+        counts = Counter()
+
+        class FifthTryExecutor(SuccessfulExecutor):
+            async def execute(self, call):
+                counts[call.call_id] += 1
+                executor = FailingExecutor() if counts[call.call_id] < 5 else SuccessfulExecutor()
+                return await executor.execute(call)
+
+        worker = BackgroundAgentWorker(session_factory=self.factory, executor_factory=FifthTryExecutor)
+        with patch.object(BackgroundToolInvocation, "retry_delay", return_value=timedelta(0)):
+            self.assertTrue(asyncio.run(worker.run_once()))
+        with self.factory() as db:
+            self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
+            self.assertEqual(counts, {f"s{i}": 5 for i in range(12)})
+            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 12)
+
+    def test_infrastructure_retry_limit_and_permanent_graph_failure_settle_run(self):
+        from unittest.mock import patch
+        from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+        worker = BackgroundAgentWorker(session_factory=self.factory, executor_factory=SuccessfulExecutor)
+        rid = self.enqueue()
+        with patch.object(worker, "execute_run", side_effect=PoolTimeout("test-only exception")):
+            for attempt in range(1, 5):
+                self.assertTrue(asyncio.run(worker.run_once()))
+                with self.factory.begin() as db:
+                    run = db.get(AgentRun, rid)
+                    event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid))
+                    self.assertEqual(json.loads(run.planner_state_json)["infrastructure_retries"], attempt)
+                    self.assertEqual(run.status, "queued" if attempt < 4 else "failed")
+                    self.assertEqual(event.error_code, "background_infrastructure_error")
+                    step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+                    self.assertEqual(step.attempts, 0)
+                    event.available_at = utcnow() - timedelta(seconds=1)
+        rid = self.enqueue([{"call_id": "new", "tool_key": "workspace.files.list", "arguments": {}}])
+        with patch.object(worker, "execute_run", side_effect=ValueError("故障细节不得入库")):
+            self.assertTrue(asyncio.run(worker.run_once()))
+        with self.factory() as db:
+            run = db.get(AgentRun, rid)
+            self.assertEqual(run.status, "failed")
+            self.assertNotIn("infrastructure_retries", json.loads(run.planner_state_json))
+            self.assertNotIn("故障细节", db.scalar(select(Message.content).where(Message.conversation_id == self.cid)
+                .order_by(Message.created_at.desc()).limit(1)))
 
     def test_replay_same_event_advances_old_lease_version(self):
         rid = self.enqueue()

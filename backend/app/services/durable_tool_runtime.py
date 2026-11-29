@@ -8,13 +8,15 @@ import json
 import logging
 import os
 import socket
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select, text
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, IntegrityError, TimeoutError as PoolTimeout
+import psycopg
 from sqlalchemy.orm import Session
 
 from app.models.agent_runtime import AgentArtifact, AgentRunAuditEvent, AgentOutboxEvent, AgentRun, AgentStep
@@ -34,6 +36,7 @@ from app.services.tools.quality import (
     quality_status_for_result,
 )
 from app.services.tools.schemas import (
+    ExternalSource,
     PlannedToolCall,
     ToolResultBinding,
     redact_sensitive_arguments,
@@ -61,7 +64,10 @@ class DurableToolRuntimeError(RuntimeError):
         super().__init__(message)
 
 
-ENGINE = "langgraph_background_run_v1"
+ENGINE = "langgraph_background_run_v2"
+BACKGROUND_PARALLELISM = 4
+BACKGROUND_WALL_SECONDS = 900
+BACKGROUND_INFRA_RETRIES = 3
 TERMINAL_STEPS = {"succeeded", "skipped", "cancelled", "failed", "dead_letter"}
 
 
@@ -296,6 +302,7 @@ class DurableToolRunService:
             planner_state_json=self._json(
                 {
                     "mode": "read_only_durable",
+                    "deadline_at": (utcnow() + timedelta(seconds=BACKGROUND_WALL_SECONDS)).isoformat(),
                     "runtime_engine": ENGINE,
                     "call_ids": [item["call_id"] for item in normalized_calls],
                     "request_hash": request_hash,
@@ -596,7 +603,8 @@ class DurableToolRunService:
         delivery.status, delivery.available_at = "pending", now
         delivery.lease_owner = delivery.lease_expires_at = None
         delivery.error_code = delivery.error_message = delivery.dead_lettered_at = None
-        state["runtime_engine"] = ENGINE
+        state.update(runtime_engine=ENGINE, infrastructure_retries=0,
+            deadline_at=(now + timedelta(seconds=BACKGROUND_WALL_SECONDS)).isoformat())
         run.planner_state_json = self._json(state)
         observations = []
         for replay_step in replay_steps:
@@ -883,7 +891,6 @@ class BackgroundAgentWorker:
 
     HEARTBEAT_SECONDS = 30
     RECONCILE_INTERVAL_SECONDS = 30
-    MAX_ARTIFACT_CHARS = 200_000
 
     def __init__(self, *, session_factory, owner=None, executor_factory=ToolExecutor):
         self.sessions = session_factory
@@ -925,6 +932,14 @@ class BackgroundAgentWorker:
                 raise
         except CheckpointLeaseLost:
             pass
+        except Exception as exc:
+            logger.warning("后台 Agent Run 执行异常，类型 %s", type(exc).__name__)
+            retryable = self._transient_failure(exc)
+            try:
+                await asyncio.to_thread(self._fail_or_retry, claim,
+                    "background_infrastructure_error" if retryable else "background_runtime_failed", retryable=retryable)
+            except (DBAPIError, psycopg.Error, PoolTimeout):
+                logger.warning("后台 Agent 暂时无法写入异常状态，将由租约到期恢复")
         finally:
             stop.set()
             await heartbeat
@@ -935,200 +950,69 @@ class BackgroundAgentWorker:
         with self.sessions() as db:
             return DurableToolRunService(db).renew_claim(claim=claim)
 
-    @staticmethod
-    def _step_state(step):
-        return {"id": step.id, "status": step.status, "attempt": step.attempts,
-                "available_at": aware(step.available_at).timestamp() if step.available_at else 0,
-                "depends_on": json.loads(step.depends_on_json or "[]")}
-
-    def _load(self, claim):
-        with self.sessions() as db:
-            run, _ = DurableToolRunService(db).locked_claim(claim)
-            steps = db.scalars(select(AgentStep).where(AgentStep.run_id == run.id).order_by(AgentStep.sequence)).all()
-            return db.get_bind(), DurableToolRunService._safe_json(run.planner_state_json).get("runtime_engine"), {
-                step.call_id: self._step_state(step) for step in steps}
-
     async def execute_run(self, claim):
         from app.services.agent_graph.agent_graph import run_background_graph
 
-        bind, engine, steps = await asyncio.to_thread(self._load, claim)
-        if engine != ENGINE:
-            for step in steps.values():
-                await asyncio.to_thread(self.skip, claim, step["id"], "unsupported_runtime_version")
-            await asyncio.to_thread(self._release, claim, None)
+        runtime = BackgroundToolInvocation(self.sessions, claim, self.executor_factory)
+        bind, state, steps = await asyncio.to_thread(runtime.load)
+        if state.get("runtime_engine") != ENGINE:
+            await asyncio.to_thread(self._fail_or_retry, claim, "unsupported_runtime_version")
             return
+        deadline = aware(datetime.fromisoformat(state["deadline_at"]))
+        limit = max(0, (deadline - utcnow()).total_seconds())
         identity = BackgroundCheckpointIdentity(claim.run_id, claim.outbox_id, claim.owner, claim.version)
-        wake_at = await run_background_graph(bind, identity, self, claim, steps)
+        budget = asyncio.timeout(limit)
+        try:
+            async with budget:
+                wake_at = await run_background_graph(bind, identity, runtime, steps, time.perf_counter() + limit)
+        except TimeoutError:
+            if not budget.expired():
+                raise
+            await asyncio.to_thread(self._fail_or_retry, claim, "background_deadline_exceeded")
+            return
         await asyncio.to_thread(self._release, claim,
             datetime.fromtimestamp(wake_at, timezone.utc) if wake_at is not None else None)
 
-    def _prepare(self, claim, step_id):
+    def _fail_or_retry(self, claim, code, *, retryable=False):
         with self.sessions() as db:
-            service = DurableToolRunService(db)
-            run, event = service.locked_claim(claim)
-            step = db.get(AgentStep, step_id)
-            if not step or step.run_id != run.id:
-                raise CheckpointLeaseLost()
-            if step.status in TERMINAL_STEPS or (step.available_at and aware(step.available_at) > utcnow()):
-                return {"step": self._step_state(step)}
             try:
-                call = self._build_call(db, run, step)
-                prepared = self._execution_scope(db, run)
-                artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.step_id == step.id))
-                expected = service._safe_json(step.result_json).get("artifact_id")
-                if artifact is not None or expected:
-                    if artifact is None or artifact.id != expected:
-                        raise InvocationRuntimeError("artifact_state_conflict", "业务产物与步骤状态不一致。")
-                    ToolInvocationRuntime.validate_artifact(run, step, artifact)
-                    ToolInvocationRuntime.verify_artifact_content(artifact)
-                    self._verify_result(db, run, prepared, call, json.loads(artifact.content_json))
-                    self._set_outcome(db, run, step, "succeeded", None, None)
-                    return {"step": self._step_state(step)}
-                ToolInvocationRuntime.start_attempt(run, step, owner=claim.owner,
-                    lease_version=claim.version, lease_expires_at=event.lease_expires_at)
-            except DurableToolRuntimeError as exc:
-                self._set_outcome(db, run, step, "skipped", exc.code, str(exc))
-                return {"step": self._step_state(step)}
-            except InvocationRuntimeError as exc:
-                self._set_outcome(db, run, step, "dead_letter" if exc.code == "attempts_exhausted" else "failed",
-                    "max_attempts_exhausted" if exc.code == "attempts_exhausted" else exc.code, str(exc))
-                return {"step": self._step_state(step)}
-            except ValueError:
-                self._set_outcome(db, run, step, "failed", "artifact_scope_changed", "工具证据的范围或版本已改变。")
-                return {"step": self._step_state(step)}
-            run.current_step = max(run.current_step, step.sequence)
+                run, event = DurableToolRunService(db).locked_claim(claim)
+            except CheckpointLeaseLost:
+                return
+            state = DurableToolRunService._safe_json(run.planner_state_json)
+            failures = state.get("infrastructure_retries", 0) + 1 if retryable else 0
+            if retryable:
+                state["infrastructure_retries"] = failures
+                run.planner_state_json = DurableToolRunService._json(state)
+            now = utcnow()
+            delay = now + timedelta(seconds=2 ** failures)
+            deadline = state.get("deadline_at")
+            event.error_code = code
+            if retryable and failures <= BACKGROUND_INFRA_RETRIES and deadline and delay < aware(datetime.fromisoformat(deadline)):
+                event.status, event.available_at, run.status = "pending", delay, "queued"
+            else:
+                for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run.id,
+                        AgentStep.status.not_in(TERMINAL_STEPS))):
+                    step.status = "skipped" if code == "unsupported_runtime_version" else "failed"
+                    step.error_code, step.finished_at = code, now
+                self._finish_run(db, run, event, "failed")
+            event.lease_owner = event.lease_expires_at = None
+            run.state_version += 1
+            DurableToolRunService(db)._record_audit(run, step=None,
+                observations=[{"type": "run_requeued" if run.status == "queued" else "run_failed", "error_code": code}])
             db.commit()
-            return {**prepared, "call": call, "attempt": step.attempts}
 
     @staticmethod
-    def _execution_scope(db, run):
-        values = {key: getattr(run, key) for key in ("user_id", "project_id", "conversation_id", "assistant_message_id")}
-        DurableToolRunService(db)._validate_scope(**values)
-        scope = DurableToolRunService._safe_json(run.input_json).get("action_scope") or {}
-        sources = []
-        for artifact in db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == run.id, AgentArtifact.user_id == run.user_id)):
-            sources.extend(json.loads(artifact.content_json).get("sources", []))
-        return {**values, "scope": scope, "sources": sources}
-
-    @staticmethod
-    def _executor(db, prepared, factory):
-        values = {key: prepared[key] for key in ("user_id", "project_id", "conversation_id", "assistant_message_id")}
-        catalog = ToolCatalog(db=db, user_id=values["user_id"], project_id=values["project_id"])
-        executor = factory(db=db, catalog=catalog, **values)
-        if isinstance(executor, ToolExecutor):
-            scope = prepared["scope"]
-            executor.action_guard = ToolActionGuard(ActionScope(str(scope.get("original_task") or ""),
-                frozenset(scope.get("confirmed_tool_keys") or ())))
-            executor.action_guard.remember_sources(prepared["sources"])
-        return executor
-
-    @classmethod
-    def _verify_result(cls, db, run, prepared, call, payload):
-        from app.services.chat_tool_runtime import ChatToolPersistence
-        from app.services.tools.schemas import ExternalSource
-
-        checker = cls._executor(db, prepared, ToolExecutor)
-        if not ToolInvocationRuntime.reuse_allowed(db, checker, checker.credential_resolver,
-                checker.catalog.get(call.tool_key), call):
-            raise InvocationRuntimeError("artifact_permission_changed", "当前权限或资源范围不再允许使用结果。")
-        sources = [ExternalSource(item["source_type"], item["provider"], item["title"], item["display_text"],
-            metadata=item.get("metadata") or {}) for item in payload["sources"]]
-        ChatToolPersistence._validate_sources(db, run, sources, check_revision=True)
-        return sources
-
-    async def invoke(self, claim, step_id):
-        prepared = await asyncio.to_thread(self._prepare, claim, step_id)
-        if "step" in prepared:
-            return prepared
-        call = prepared["call"]
-        try:
-            with self.sessions() as db:
-                result, events = await self._executor(db, prepared, self.executor_factory).execute(call)
-        except SQLAlchemyError:
-            raise
-        except Exception as exc:
-            logger.warning("后台工具执行中止，异常类型 %s", type(exc).__name__)
-            return {"attempt": prepared["attempt"], "status": "failed", "code": "tool_internal_error",
-                    "message": "工具执行遇到内部错误。"}
-        return {"attempt": prepared["attempt"], **self._result_outcome(call, result, events)}
-
-    def _result_outcome(self, call, result, events):
-        if result.status == "success":
-            if not InvocationOutcome.from_result(result).dependency_ready:
-                quality, _ = quality_status_for_result(result)
-                quality = quality if quality in {"invalid", "uncertain"} else "invalid"
-                return {"status": "failed", "code": f"tool_result_quality_{quality}",
-                        "message": redact_sensitive_text(quality_error_for_result(result) or "工具未返回可用结果。")}
-            payload = redact_sensitive_arguments(ToolInvocationRuntime.result_payload(call, result, events))
-            for source in payload["sources"]:
-                for field in ("title", "display_text", "url"):
-                    if source.get(field):
-                        source[field] = redact_sensitive_text(source[field])
-            try:
-                content = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
-            except (TypeError, ValueError):
-                return {"status": "failed", "code": "artifact_serialization_failed", "message": "工具结果无法安全持久化。"}
-            if len(content) > self.MAX_ARTIFACT_CHARS:
-                return {"status": "failed", "code": "artifact_too_large", "message": "工具结果超过持久化大小上限。"}
-            return {"status": "succeeded", "content": content}
-        if result.status in {"skipped", "confirmation_required"}:
-            return {"status": "skipped", "code": "tool_not_executable", "message": redact_sensitive_text(result.error_message)}
-        return {"status": "retry" if result.retryable else "failed", "code": "permanent_tool_error",
-                "message": redact_sensitive_text(result.error_message or "工具调用失败，请稍后重试。")}
-
-    def commit(self, claim, step_id, reply):
-        with self.sessions() as db:
-            run, _ = DurableToolRunService(db).locked_claim(claim)
-            step = db.get(AgentStep, step_id)
-            if not step or step.run_id != run.id:
-                raise CheckpointLeaseLost()
-            # 同一 Task 已提交后回放时，以业务回执为准，不再消耗尝试或覆盖产物。
-            if "step" in reply or step.status != "running" or step.attempts != reply["attempt"]:
-                return self._step_state(step)
-            status, code, message = reply["status"], reply.get("code"), reply.get("message")
-            if status == "succeeded":
-                try:
-                    call = self._build_call(db, run, step)
-                    payload = json.loads(reply["content"])
-                    sources = self._verify_result(db, run, self._execution_scope(db, run), call, payload)
-                    preview = "\n".join(str(item.get("display_text") or "") for item in payload["sources"])[:1500]
-                    artifact = ToolInvocationRuntime.create_artifact(db, run=run, step=step,
-                        content_json=reply["content"], preview=preview, max_chars=self.MAX_ARTIFACT_CHARS)
-                    step.result_json = DurableToolRunService._json({"artifact_id": artifact.id, "sources_count": len(sources)})
-                except (DurableToolRuntimeError, InvocationRuntimeError) as exc:
-                    status, code, message = "failed", exc.code, str(exc)
-                except ValueError:
-                    status, code, message = "failed", "artifact_scope_changed", "工具证据的范围或版本已改变。"
-            elif status == "retry":
-                if step.attempts >= step.max_attempts:
-                    status, code = "dead_letter", "max_attempts_exhausted"
-                else:
-                    status, code = "pending", "retryable_tool_error"
-                    step.available_at = utcnow() + timedelta(seconds=min(60, 2 ** (step.attempts - 1)))
-            self._set_outcome(db, run, step, status, code, message)
-            return self._step_state(step)
-
-    def skip(self, claim, step_id, code="dependency_failed"):
-        with self.sessions() as db:
-            run, _ = DurableToolRunService(db).locked_claim(claim)
-            step = db.get(AgentStep, step_id)
-            if not step or step.run_id != run.id:
-                raise CheckpointLeaseLost()
-            if step.status not in TERMINAL_STEPS:
-                self._set_outcome(db, run, step, "skipped", code,
-                    "依赖步骤未成功。" if code == "dependency_failed" else "后台工具任务的执行版本或依赖无效。")
-            return self._step_state(step)
-
-    def _set_outcome(self, db, run, step, status, code, message):
-        step.status, step.error_code, step.error_message = status, code, message[:500] if message else None
-        if status in TERMINAL_STEPS:
-            step.finished_at = utcnow()
-        if status == "dead_letter":
-            step.dead_lettered_at = step.finished_at
-        run.state_version += 1
-        DurableToolRunService(db)._record_audit(run, step=step,
-            observations=[{"type": "step_requeued" if status == "pending" else f"step_{status}", "error_code": code}])
-        db.commit()
+    def _transient_failure(exc):
+        if isinstance(exc, PoolTimeout):
+            return True
+        cause = exc.orig if isinstance(exc, DBAPIError) else exc
+        if isinstance(exc, DBAPIError) and exc.connection_invalidated:
+            return True
+        state = getattr(cause, "sqlstate", None)
+        if state:
+            return state[:2] in {"08", "40", "53"} or state in {"57P01", "57P02", "57P03", "55P03"}
+        return isinstance(cause, psycopg.OperationalError)
 
     def _release(self, claim, wake_at):
         with self.sessions() as db:
@@ -1142,100 +1026,23 @@ class BackgroundAgentWorker:
                 statuses = list(db.scalars(select(AgentStep.status).where(AgentStep.run_id == run.id)))
                 if any(value not in TERMINAL_STEPS for value in statuses):
                     raise RuntimeError("后台图尚有未结束步骤")
-                run.status = "dead_letter" if "dead_letter" in statuses else (
+                status = "dead_letter" if "dead_letter" in statuses else (
                     "succeeded" if statuses and set(statuses) == {"succeeded"} else "failed")
-                event.status, run.finished_at = run.status, utcnow()
-                if run.status == "dead_letter":
-                    event.dead_lettered_at = run.finished_at
-                self._project_terminal_message(db, run)
-                if db.get_bind().dialect.name == "postgresql":
-                    db.execute(text("DELETE FROM aiws_graph.runtime_threads WHERE thread_id=:id"),
-                        {"id": f"background-run:{run.id}"})
+                event.error_code = None
+                self._finish_run(db, run, event, status)
             event.lease_owner = event.lease_expires_at = None
             db.commit()
 
-    def _build_call(self, db: Session, run: AgentRun, step: AgentStep) -> PlannedToolCall:
-        catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
-        definition = catalog.get_or_none(step.tool_key)
-        if not definition or not definition.read_only or definition.risk_level != "low":
-            raise DurableToolRuntimeError("unsafe_or_missing_tool", "工具已失效或不再满足只读低风险约束。")
-        DurableToolRunService._verify_execution_snapshot(run=run, step=step, definition=definition, db=db)
-        state = DurableToolRunService._safe_json(run.planner_state_json)
-        skill = state.get("skill") if isinstance(state, dict) else None
-        if isinstance(skill, dict):
-            allowed = skill.get("allowed_tool_keys")
-            if not isinstance(allowed, list) or step.tool_key not in {str(item) for item in allowed}:
-                raise DurableToolRuntimeError("skill_scope_violation", "持久化 Step 超出当前 Skill 审核范围。")
-        try:
-            arguments = json.loads(step.arguments_json or "{}")
-            bindings = json.loads(step.result_bindings_json or "[]")
-        except json.JSONDecodeError as exc:
-            raise DurableToolRuntimeError("invalid_persisted_state", "持久化 Tool Step 格式损坏。") from exc
-        if not isinstance(arguments, dict) or not isinstance(bindings, list):
-            raise DurableToolRuntimeError("invalid_persisted_state", "持久化 Tool Step 格式损坏。")
-        arguments = self._resolve_bindings(db, run, step, arguments, bindings)
-        try:
-            defaults, fixed_arguments = DurableToolRunService._adapter_argument_layers(definition)
-            effective_arguments = {**defaults, **arguments, **fixed_arguments}
-            validated_arguments = ToolSchemaValidator().validate(
-                definition=definition,
-                arguments=effective_arguments,
-            )
-            arguments = {
-                key: value
-                for key, value in validated_arguments.items()
-                if key not in fixed_arguments
-            }
-        except ToolSchemaValidationError as exc:
-            raise DurableToolRuntimeError("schema_invalid", str(exc)) from exc
-        return PlannedToolCall(
-            call_id=step.call_id,
-            tool_key=definition.tool_key,
-            provider=definition.provider,
-            category=definition.category,
-            display_name=definition.display_name,
-            confidence=1.0,
-            reason="durable_tool_workflow",
-            arguments=arguments,
-            depends_on=json.loads(step.depends_on_json or "[]"),
-            can_parallel=True,
-            result_bindings=[ToolResultBinding(**binding) for binding in bindings],
-        )
-
-    def _resolve_bindings(self, db: Session, run: AgentRun, step: AgentStep, arguments: dict[str, Any], bindings: list[dict[str, Any]]) -> dict[str, Any]:
-        resolved = dict(arguments)
-        resolver = ToolResultBindingResolver()
-        for raw in bindings:
-            try:
-                binding = ToolResultBinding(**raw)
-                resolver.validate_declaration(binding)
-            except (TypeError, ToolResultBindingError) as exc:
-                raise DurableToolRuntimeError("invalid_bindings", "结果绑定格式非法。") from exc
-            source_step = db.scalars(
-                select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.call_id == binding.source_call_id).limit(1)
-            ).first()
-            artifact = (
-                db.scalars(select(AgentArtifact).where(AgentArtifact.step_id == source_step.id).order_by(AgentArtifact.created_at).limit(1)).first()
-                if source_step
-                else None
-            )
-            if not artifact:
-                if binding.required:
-                    raise DurableToolRuntimeError("required_binding_missing", f"未找到 {binding.target_argument} 所需的上游结果。")
-                continue
-            try:
-                ToolInvocationRuntime.validate_artifact(run, source_step, artifact)
-                ToolInvocationRuntime.verify_artifact_content(artifact)
-                value = resolver.resolve_bound_value(json.loads(artifact.content_json), binding.source_path)
-            except (json.JSONDecodeError, ToolResultBindingError) as exc:
-                if binding.required:
-                    raise DurableToolRuntimeError(
-                        "required_binding_missing",
-                        f"未找到 {binding.target_argument} 所需的上游结果。",
-                    ) from exc
-                continue
-            resolved[binding.target_argument] = value
-        return resolved
+    def _finish_run(self, db, run, event, status):
+        run.status = event.status = status
+        run.finished_at = utcnow()
+        if status == "dead_letter":
+            event.dead_lettered_at = run.finished_at
+        self._project_terminal_message(db, run)
+        event.status = run.status
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("DELETE FROM aiws_graph.runtime_threads WHERE thread_id=:id"),
+                {"id": f"background-run:{run.id}"})
 
     @staticmethod
     def _project_terminal_message(db: Session, run: AgentRun) -> None:
@@ -1261,12 +1068,25 @@ class BackgroundAgentWorker:
         steps = list(
             db.scalars(select(AgentStep).where(AgentStep.run_id == run.id).order_by(AgentStep.sequence)).all()
         )
-        artifacts = list(
-            db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == run.id).order_by(AgentArtifact.created_at)).all()
-        )
+        sections = []
+        try:
+            prepared = BackgroundToolInvocation._execution_scope(db, run)
+        except DurableToolRuntimeError:
+            prepared = {"verified": {}}
+        for step in steps:
+            if step.status != "succeeded":
+                continue
+            if payload := prepared["verified"].get(step.id):
+                preview = "\n".join(item["display_text"] for item in payload["sources"])[:1500].strip()
+                if preview:
+                    sections.append(preview)
+            else:
+                step.status, step.error_code = "failed", "artifact_unavailable_at_projection"
+                step.error_message = "权限或证据版本已变化，旧结果未写入会话。"
+                if run.status == "succeeded":
+                    run.status = "failed"
         if run.status == "succeeded":
             title = "后台任务已完成"
-            sections = [artifact.preview.strip() for artifact in artifacts if artifact.preview and artifact.preview.strip()]
             body = "\n\n".join(sections) or "只读工具已执行完成，但没有可展示的文本结果。"
         else:
             title = "后台任务未完成"
@@ -1276,10 +1096,8 @@ class BackgroundAgentWorker:
                 if step.status not in {"succeeded", "skipped"}
             ]
             body = "\n".join(errors) or "任务未能完成，请打开任务详情查看执行状态。"
-            if artifacts:
-                body = f"{body}\n\n已完成的只读步骤结果：\n" + "\n\n".join(
-                    artifact.preview.strip() for artifact in artifacts if artifact.preview and artifact.preview.strip()
-                )
+            if sections:
+                body = f"{body}\n\n已完成的只读步骤结果：\n" + "\n\n".join(sections)
         content = f"{title}（Run {run.id}）\n\n{body}"[:200000]
         external_sources = json.dumps(
             [{
@@ -1312,3 +1130,293 @@ class BackgroundAgentWorker:
         planner_state["durable_result_message_id"] = message.id
         planner_state["durable_result_projected_at"] = utcnow().isoformat()
         run.planner_state_json = DurableToolRunService._json(planner_state)
+
+
+class BackgroundToolInvocation:
+    """固定计划的租约和回执适配，工具请求由通用原生 Task 发起。"""
+
+    MAX_ARTIFACT_CHARS = 200_000
+
+    def __init__(self, sessions, claim, executor_factory):
+        self.sessions, self.claim, self.executor_factory = sessions, claim, executor_factory
+        self.write_lock = asyncio.Lock()
+
+    @staticmethod
+    def _step_state(step):
+        return {"id": step.id, "status": step.status, "attempt": step.attempts, "max_attempts": step.max_attempts,
+                "available_at": aware(step.available_at).timestamp() if step.available_at else 0,
+                "depends_on": json.loads(step.depends_on_json or "[]")}
+
+    def load(self):
+        with self.sessions() as db:
+            run, _ = DurableToolRunService(db).locked_claim(self.claim)
+            steps = db.scalars(select(AgentStep).where(AgentStep.run_id == run.id).order_by(AgentStep.sequence)).all()
+            return db.get_bind(), DurableToolRunService._safe_json(run.planner_state_json), {
+                step.call_id: self._step_state(step) for step in steps}
+
+    def _prepare(self, step_id, previous_attempt):
+        with self.sessions() as db:
+            service = DurableToolRunService(db)
+            run, event = service.locked_claim(self.claim)
+            step = self._step(db, run, step_id)
+            if step.status in TERMINAL_STEPS or (step.status == "pending" and step.attempts > previous_attempt):
+                return self._receipt(step)
+            try:
+                prepared = self._execution_scope(db, run)
+                for key in json.loads(step.depends_on_json):
+                    source = self._source_step(db, run, key)
+                    self._verified_artifact(db, run, source, prepared)
+                call = self._build_call(db, run, step, prepared)
+                if service._safe_json(step.result_json).get("artifact_id"):
+                    self._verified_artifact(db, run, step, prepared)
+                    self._set_outcome(db, run, step, "succeeded", None, None)
+                    return self._receipt(step)
+                ToolInvocationRuntime.start_attempt(run, step, owner=self.claim.owner,
+                    lease_version=self.claim.version, lease_expires_at=event.lease_expires_at)
+            except DurableToolRuntimeError as exc:
+                self._set_outcome(db, run, step, "skipped", exc.code, str(exc))
+                return self._receipt(step)
+            except InvocationRuntimeError as exc:
+                self._set_outcome(db, run, step, "dead_letter" if exc.code == "attempts_exhausted" else "failed",
+                    "max_attempts_exhausted" if exc.code == "attempts_exhausted" else exc.code, str(exc))
+                return self._receipt(step)
+            run.current_step = max(run.current_step, step.sequence)
+            db.commit()
+            return {**prepared, "call": call, "attempt": step.attempts}
+
+    @staticmethod
+    def _step(db, run, step_id):
+        step = db.get(AgentStep, step_id)
+        if not step or step.run_id != run.id:
+            raise CheckpointLeaseLost()
+        return step
+
+    @staticmethod
+    def _receipt(step):
+        return {"step_id": step.id, "status": step.status, "attempt": step.attempts,
+                "artifact_id": DurableToolRunService._safe_json(step.result_json).get("artifact_id")}
+
+    @classmethod
+    def _execution_scope(cls, db, run):
+        values = {key: getattr(run, key) for key in ("user_id", "project_id", "conversation_id", "assistant_message_id")}
+        DurableToolRunService(db)._validate_scope(**values)
+        scope = DurableToolRunService._safe_json(run.input_json).get("action_scope") or {}
+        prepared = {**values, "scope": scope, "sources": [], "verified": {}, "checking": set()}
+        for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.status == "succeeded")
+                               .order_by(AgentStep.sequence)):
+            try:
+                payload = cls._verified_artifact(db, run, step, prepared)
+            except (DurableToolRuntimeError, InvocationRuntimeError):
+                continue
+            prepared["sources"].extend(payload["sources"])
+        return prepared
+
+    @staticmethod
+    def _source_step(db, run, call_id):
+        step = db.scalar(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.call_id == call_id,
+                                               AgentStep.status == "succeeded"))
+        if step is None:
+            raise InvocationRuntimeError("dependency_failed", "依赖调用没有可复用的业务回执。")
+        return step
+
+    @classmethod
+    def _verified_artifact(cls, db, run, step, prepared):
+        verified, checking = prepared["verified"], prepared["checking"]
+        if step.id in verified:
+            return verified[step.id]
+        if step.id in checking:
+            raise InvocationRuntimeError("invalid_dependency_graph", "产物依赖存在循环。")
+        artifact_id = DurableToolRunService._safe_json(step.result_json).get("artifact_id")
+        artifact = db.get(AgentArtifact, artifact_id) if artifact_id else None
+        if not artifact or artifact.artifact_type != "tool_result":
+            raise InvocationRuntimeError("artifact_state_conflict", "业务回执缺少对应产物。")
+        checking.add(step.id)
+        try:
+            for key in json.loads(step.depends_on_json):
+                cls._verified_artifact(db, run, cls._source_step(db, run, key), prepared)
+            call = cls._build_call(db, run, step, prepared)
+            executor = cls._executor(db, prepared, ToolExecutor)
+            definition = executor.catalog.get_or_none(call.tool_key)
+            state = DurableToolRunService._safe_json(run.planner_state_json)
+            payload = ToolInvocationRuntime.resolve_verified_artifact(db, run, step, artifact,
+                executor=executor, definition=definition, call=call, snapshot=state.get("tool_snapshots", {}).get(step.tool_key),
+                decode=json.loads, sources=cls._sources)
+        finally:
+            checking.remove(step.id)
+        verified[step.id] = payload
+        return payload
+
+    @staticmethod
+    def _executor(db, prepared, factory):
+        values = {key: prepared[key] for key in ("user_id", "project_id", "conversation_id", "assistant_message_id")}
+        catalog = ToolCatalog(db=db, user_id=values["user_id"], project_id=values["project_id"])
+        executor = factory(db=db, catalog=catalog, **values)
+        if isinstance(executor, ToolExecutor):
+            scope = prepared["scope"]
+            executor.action_guard = ToolActionGuard(ActionScope(str(scope.get("original_task") or ""),
+                frozenset(scope.get("confirmed_tool_keys") or ())))
+            executor.action_guard.remember_sources(prepared["sources"])
+        return executor
+
+    @staticmethod
+    def _sources(payload):
+        return [ExternalSource(item["source_type"], item["provider"], item["title"], item["display_text"],
+            metadata=item.get("metadata") or {}) for item in payload["sources"]]
+
+    async def checkpoint_reply(self, step_id, previous_attempt):
+        async with self.write_lock:
+            prepared = await asyncio.to_thread(self._prepare, step_id, previous_attempt)
+        if "step_id" in prepared:
+            return prepared
+        call = prepared["call"]
+        result, events = await ToolInvocationRuntime.execute_scoped(call, sessions=self.sessions,
+            factory=lambda db: self._executor(db, prepared, self.executor_factory))
+        async with self.write_lock:
+            return await asyncio.to_thread(self._commit, step_id, prepared["attempt"],
+                                           self._result_outcome(call, result, events))
+
+    def read_checkpoint_reply(self, step_id, reply):
+        with self.sessions() as db:
+            run, _ = DurableToolRunService(db).locked_claim(self.claim)
+            step = self._step(db, run, step_id)
+            actual = self._receipt(step)
+            if reply != actual and not (reply == {**actual, "status": "succeeded"}
+                                        and actual["status"] == "failed" and actual["artifact_id"]):
+                raise RuntimeError("后台工具检查点与业务回执不一致")
+            if step.status == "succeeded":
+                try:
+                    self._verified_artifact(db, run, step, self._execution_scope(db, run))
+                except (DurableToolRuntimeError, InvocationRuntimeError) as exc:
+                    self._set_outcome(db, run, step, "failed", exc.code, str(exc))
+            return self._step_state(step)
+
+    def _result_outcome(self, call, result, events):
+        if result.status == "success":
+            if not InvocationOutcome.from_result(result).dependency_ready:
+                quality, _ = quality_status_for_result(result)
+                quality = quality if quality in {"invalid", "uncertain"} else "invalid"
+                return {"status": "failed", "code": f"tool_result_quality_{quality}",
+                        "message": redact_sensitive_text(quality_error_for_result(result) or "工具未返回可用结果。")}
+            payload = redact_sensitive_arguments(ToolInvocationRuntime.result_payload(call, result, events))
+            try:
+                content = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError):
+                return {"status": "failed", "code": "artifact_serialization_failed", "message": "工具结果无法安全持久化。"}
+            if len(content) > self.MAX_ARTIFACT_CHARS:
+                return {"status": "failed", "code": "artifact_too_large", "message": "工具结果超过持久化大小上限。"}
+            return {"status": "succeeded", "content": content}
+        if result.status in {"skipped", "confirmation_required"}:
+            return {"status": "skipped", "code": "tool_not_executable", "message": redact_sensitive_text(result.error_message)}
+        return {"status": "retry" if result.retryable else "failed", "code": "permanent_tool_error",
+                "message": redact_sensitive_text(result.error_message or "工具调用失败，请稍后重试。")}
+
+    @staticmethod
+    def retry_delay(attempt):
+        return timedelta(seconds=min(60, 2 ** (attempt - 1)))
+
+    def _commit(self, step_id, attempt, reply):
+        with self.sessions() as db:
+            run, _ = DurableToolRunService(db).locked_claim(self.claim)
+            step = self._step(db, run, step_id)
+            if step.status != "running" or step.attempts != attempt or step.lease_version != self.claim.version:
+                raise CheckpointLeaseLost()
+            status, code, message = reply["status"], reply.get("code"), reply.get("message")
+            if status == "succeeded":
+                try:
+                    prepared = self._execution_scope(db, run)
+                    for key in json.loads(step.depends_on_json):
+                        self._verified_artifact(db, run, self._source_step(db, run, key), prepared)
+                    call = self._build_call(db, run, step, prepared)
+                    executor = self._executor(db, prepared, ToolExecutor)
+                    if not ToolInvocationRuntime.reuse_allowed(db, executor, executor.credential_resolver,
+                            executor.catalog.get(call.tool_key), call):
+                        raise InvocationRuntimeError("artifact_permission_changed", "当前权限或资源范围已变化。")
+                    payload = json.loads(reply["content"])
+                    sources = self._sources(payload)
+                    ToolInvocationRuntime.validate_sources(db, run, sources, check_revision=True)
+                    preview = "\n".join(str(item.get("display_text") or "") for item in payload["sources"])[:1500]
+                    artifact = ToolInvocationRuntime.create_artifact(db, run=run, step=step,
+                        content_json=reply["content"], preview=preview, max_chars=self.MAX_ARTIFACT_CHARS)
+                    step.result_json = DurableToolRunService._json({"artifact_id": artifact.id, "sources_count": len(sources)})
+                except (DurableToolRuntimeError, InvocationRuntimeError) as exc:
+                    status, code, message = "failed", exc.code, str(exc)
+                except ValueError:
+                    status, code, message = "failed", "artifact_scope_changed", "工具证据的范围或版本已改变。"
+            elif status == "retry":
+                if step.attempts >= step.max_attempts:
+                    status, code = "dead_letter", "max_attempts_exhausted"
+                else:
+                    status, code = "pending", "retryable_tool_error"
+                    step.available_at = utcnow() + self.retry_delay(step.attempts)
+            self._set_outcome(db, run, step, status, code, message)
+            return self._receipt(step)
+
+    def skip(self, step_id, code="dependency_failed"):
+        with self.sessions() as db:
+            run, _ = DurableToolRunService(db).locked_claim(self.claim)
+            step = db.get(AgentStep, step_id)
+            if not step or step.run_id != run.id:
+                raise CheckpointLeaseLost()
+            if step.status not in TERMINAL_STEPS:
+                self._set_outcome(db, run, step, "skipped", code,
+                    "依赖步骤未成功。" if code == "dependency_failed" else "后台工具任务的执行版本或依赖无效。")
+            return self._step_state(step)
+
+    def _set_outcome(self, db, run, step, status, code, message):
+        step.status, step.error_code, step.error_message = status, code, message[:500] if message else None
+        if status in TERMINAL_STEPS:
+            step.finished_at = utcnow()
+        if status == "dead_letter":
+            step.dead_lettered_at = step.finished_at
+        run.state_version += 1
+        DurableToolRunService(db)._record_audit(run, step=step,
+            observations=[{"type": "step_requeued" if status == "pending" else f"step_{status}", "error_code": code}])
+        db.commit()
+
+    @classmethod
+    def _build_call(cls, db: Session, run: AgentRun, step: AgentStep, prepared) -> PlannedToolCall:
+        catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
+        definition = catalog.get_or_none(step.tool_key)
+        if not definition or not definition.read_only or definition.risk_level != "low":
+            raise DurableToolRuntimeError("unsafe_or_missing_tool", "工具已失效或不再满足只读低风险约束。")
+        DurableToolRunService._verify_execution_snapshot(run=run, step=step, definition=definition, db=db)
+        state = DurableToolRunService._safe_json(run.planner_state_json)
+        skill = state.get("skill") if isinstance(state, dict) else None
+        if isinstance(skill, dict):
+            allowed = skill.get("allowed_tool_keys")
+            if not isinstance(allowed, list) or step.tool_key not in {str(item) for item in allowed}:
+                raise DurableToolRuntimeError("skill_scope_violation", "持久化 Step 超出当前 Skill 审核范围。")
+        try:
+            arguments = json.loads(step.arguments_json or "{}")
+            bindings = json.loads(step.result_bindings_json or "[]")
+        except json.JSONDecodeError as exc:
+            raise DurableToolRuntimeError("invalid_persisted_state", "持久化 Tool Step 格式损坏。") from exc
+        if not isinstance(arguments, dict) or not isinstance(bindings, list):
+            raise DurableToolRuntimeError("invalid_persisted_state", "持久化 Tool Step 格式损坏。")
+        call = PlannedToolCall(
+            call_id=step.call_id,
+            tool_key=definition.tool_key,
+            provider=definition.provider,
+            category=definition.category,
+            display_name=definition.display_name,
+            confidence=1.0,
+            reason="durable_tool_workflow",
+            arguments=arguments,
+            depends_on=json.loads(step.depends_on_json or "[]"),
+            can_parallel=True,
+            result_bindings=[ToolResultBinding(**binding) for binding in bindings],
+        )
+
+        if call.result_bindings:
+            by_call = {binding.source_call_id: cls._sources(cls._verified_artifact(db, run,
+                cls._source_step(db, run, binding.source_call_id), prepared)) for binding in call.result_bindings}
+            try:
+                call, _ = ToolResultBindingResolver().resolve(call=call, sources_by_call_id=by_call, definition=definition)
+            except ToolResultBindingError as exc:
+                raise DurableToolRuntimeError("required_binding_missing", str(exc)) from exc
+        else:
+            try:
+                call.arguments, _ = ToolInvocationRuntime.validate_arguments(definition, call.arguments)
+            except ToolSchemaValidationError as exc:
+                raise DurableToolRuntimeError("schema_invalid", str(exc)) from exc
+        return call

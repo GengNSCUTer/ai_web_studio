@@ -57,15 +57,19 @@ def crash_child(url, rid, claim, window):
 
     async def put_writes(saver, config, writes, task_id, task_path=""):
         await original_writes(saver, config, writes, task_id, task_path)
-        if window == "parallel_pending_read" and any(channel == "__return__" for channel, _ in writes):
+        if window == "parallel_pending_read" and any(channel == "__return__" and "key" in value for channel, value in writes):
             saved_read.set()
-        if window == "pending_plan" and any(channel == "branch:to:execute" for channel, _ in writes):
+        if window in {"pending_plan", "protected_plan"} and any(
+                channel == "__return__" and "plan" in value for channel, value in writes):
             os._exit(81)
 
     persistence._complete_call = complete_call
     calls = [harness.tool("A")]
-    if window != "after_artifact":
+    if window not in {"after_artifact", "protected_plan"}:
         calls.append(harness.tool("B", "workspace.files.list", depends=None if window == "parallel_pending_read" else ["A"]))
+    if window == "protected_plan":
+        calls[0] = harness.tool("A", "workspace.files.search")
+        calls[0].arguments = {"query": "password=synthetic-private-marker"}
     planner = unit.FixedPlanner(calls)
     with patch.object(ToolExecutor, "_execute", execute), patch.object(ChatToolPostgresSaver, "aput_writes", put_writes):
         asyncio.run(harness.context(persistence, planner))
@@ -183,7 +187,7 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         self.assertEqual(process.exitcode, 81)
         with self.sessions() as db:
             self.assertIsNotNone(db.scalar(select(AgentArtifact.id).where(AgentArtifact.chat_run_id == rid)))
-            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'")), 0)
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'")), 1)
         second = self.expire_and_claim(rid)
         with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("不得重做已提交工具")):
             result = await self.context(second, unit.FixedPlanner([]))
@@ -199,13 +203,49 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         with self.sessions() as db:
             self.assertEqual(db.scalar(text("SELECT count(*) FROM chat_test_calls")), 0)
             channels = set(db.scalars(text("SELECT DISTINCT channel FROM aiws_graph.checkpoint_writes")))
-            self.assertIn("plan", channels)
-            self.assertIn("budget", channels)
+            self.assertIn("__return__", channels)
+            self.assertNotIn("branch:to:execute", channels)
             self.assertNotIn("tool_state", channels)
         planner = unit.FixedPlanner([])
         result = await self.context(self.expire_and_claim(rid), planner)
         self.assertEqual(planner.count, 0)
         self.assertIn("短事务", result.context_text)
+
+    async def test_protected_planner_arguments_resume_after_process_exit(self):
+        rid, claim, _ = self.fixture()
+        process = multiprocessing.get_context("spawn").Process(target=crash_child,
+            args=(self.engine.url.render_as_string(hide_password=False), rid, claim, "protected_plan"))
+        process.start()
+        await asyncio.to_thread(process.join, 30)
+        self.assertEqual(process.exitcode, 81)
+        with self.sessions() as db:
+            progress = db.get(ChatRun, rid).tool_progress_json
+            self.assertIn("enc::", progress)
+            self.assertNotIn("synthetic-private-marker", progress)
+            blobs = db.scalars(text("SELECT blob FROM aiws_graph.checkpoint_writes WHERE channel='__return__'")).all()
+            self.assertTrue(blobs)
+            self.assertTrue(all(b"synthetic-private-marker" not in blob for blob in blobs))
+        observed = []
+
+        class FollowupPlanner(unit.FixedPlanner):
+            async def plan(self, **kwargs):
+                if not observed:
+                    raise AssertionError("已落盘的第一轮模型请求不能重发")
+                return await super().plan(**kwargs)
+
+        planner = FollowupPlanner([])
+        original = ToolExecutor._execute
+
+        async def execute(executor, call):
+            observed.append(call.arguments["query"])
+            return await original(executor, call)
+
+        with patch.object(ToolExecutor, "_execute", execute):
+            await self.context(self.expire_and_claim(rid), planner, query="只搜索工作区文件名称")
+        self.assertEqual(observed, ["password=synthetic-private-marker"])
+        self.assertLessEqual(planner.count, 1)
+        with self.sessions() as db:
+            self.assertNotIn("protected_arguments", db.get(ChatRun, rid).tool_progress_json)
 
     async def test_stale_owner_native_checkpoint_write_denied(self):
         rid, claim, first = self.fixture()
