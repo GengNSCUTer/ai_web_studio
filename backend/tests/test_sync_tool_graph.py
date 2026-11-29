@@ -39,12 +39,12 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
 
     def test_graph_has_distinct_nodes_and_conditional_loop(self):
         graph = build_sync_tool_graph().get_graph()
-        self.assertTrue({"plan", "execute", "observe", "finalize"}.issubset(graph.nodes))
+        self.assertTrue({"plan", "execute", "finalize"}.issubset(graph.nodes))
         edges = {(edge.source, edge.target) for edge in graph.edges}
-        self.assertIn(("observe", "reserve"), edges)
+        self.assertIn(("execute", "reserve"), edges)
         self.assertIn(("reserve", "plan"), edges)
         self.assertIn(("plan", "finalize"), edges)
-        self.assertIn(("execute", "observe"), edges)
+        self.assertIn(("execute", "wait"), edges)
         self.assertIsNone(build_sync_tool_graph().checkpointer)
 
     async def test_no_tool_skips_execution_and_finishes_once(self):

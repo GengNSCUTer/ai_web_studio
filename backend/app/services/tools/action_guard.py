@@ -112,7 +112,9 @@ class ToolActionGuard:
             if not isinstance(content, str):
                 content = source.get("display_text", "") if isinstance(source, dict) else getattr(source, "display_text", "")
             if content and len(self._protected) < 16:
-                self._protected.append(re.sub(r"\s+", "", content)[:8000])
+                protected = re.sub(r"\s+", "", content)[:8000]
+                if protected not in self._protected:
+                    self._protected.append(protected)
 
     def check(self, definition, arguments):
         network = definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox"}

@@ -64,15 +64,6 @@ class ToolCatalog:
     def list_definitions(self) -> list[ToolDefinition]:
         return list(self._definitions.values())
 
-    def find_by_category(self, category: str) -> list[ToolDefinition]:
-        return [tool for tool in self._definitions.values() if tool.category == category]
-
-    def first_by_category(self, category: str) -> ToolDefinition:
-        matches = self.find_by_category(category)
-        if not matches:
-            raise KeyError(f"No tool registered for category: {category}")
-        return matches[0]
-
     @staticmethod
     def prompt_description(definition: ToolDefinition) -> str:
         """Return the planner-facing description with stable policy semantics.

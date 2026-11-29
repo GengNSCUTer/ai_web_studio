@@ -7,12 +7,12 @@ from app.services.tools.schemas import (
     redact_sensitive_arguments,
 )
 from app.services.tools.workflow import (
-    ToolStepOutcome, ToolStepResult, ToolWorkflowAggregate, ToolWorkflowFeedback, ToolWorkflowResult,
+    ToolStepOutcome, ToolWorkflowAggregate,
 )
 
 TYPES = {item.__name__: item for item in (
     ExternalSource, PlannedToolCall, ToolCallResult, ToolPlan, ToolResultBinding, ToolTraceEvent,
-    ToolStepOutcome, ToolStepResult, ToolWorkflowAggregate, ToolWorkflowFeedback, ToolWorkflowResult,
+    ToolStepOutcome, ToolWorkflowAggregate,
 )}
 
 
@@ -58,6 +58,10 @@ def loads(value):
 
 
 def sanitize(value):
+    if isinstance(value, ToolTraceEvent):
+        payload = value.to_public_dict()
+        payload.pop("type", None)
+        return ToolTraceEvent(value.type, payload)
     if is_dataclass(value):
         return type(value)(**{field.name: sanitize(getattr(value, field.name)) for field in fields(value)})
     if isinstance(value, tuple):

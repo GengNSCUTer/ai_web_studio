@@ -444,7 +444,7 @@ class DurableToolRunService:
         if current_skill.version != expected_version or current_skill.manifest_digest != expected_digest:
             raise DurableToolRuntimeError("skill_snapshot_mismatch", "Skill 版本或审核摘要已变化，不能直接回放。")
 
-    def claim_next(self, *, owner: str, lease_seconds: int | None = None, runtime_kinds: tuple[str, ...] = ("durable_tool_workflow",)) -> DurableStepClaim | None:
+    def claim_next(self, *, owner: str, lease_seconds: int | None = None) -> DurableStepClaim | None:
         now = utcnow()
         ttl = max(15, int(lease_seconds or self.LEASE_SECONDS))
         event = self.db.scalars(
@@ -452,7 +452,7 @@ class DurableToolRunService:
             .join(AgentStep, AgentStep.id == AgentOutboxEvent.step_id)
             .join(AgentRun, AgentRun.id == AgentOutboxEvent.run_id)
             .where(
-                AgentRun.runtime_kind.in_(runtime_kinds),
+                AgentRun.runtime_kind == "durable_tool_workflow",
                 AgentRun.status.in_(["queued", "running"]),
                 # 迟到的重复事件不能把已完成Step改回running；同Step另一个事件
                 # 也不能在当前租约有效时抢占，领取判断须同时看业务Step和投递事件。
@@ -721,7 +721,7 @@ class DurableToolRunService:
         self.db.refresh(run)
         return run
 
-    def reconcile_orphaned_steps(self, *, user_id: str | None = None, limit: int = 100, runtime_kind: str = "durable_tool_workflow") -> int:
+    def reconcile_orphaned_steps(self, *, user_id: str | None = None, limit: int = 100) -> int:
         """Recreate a delivery intent when non-terminal durable state lost its event.
 
         It closes the database-side crash/manual-removal window. Existing pending
@@ -732,7 +732,7 @@ class DurableToolRunService:
             select(AgentStep)
             .join(AgentRun, AgentRun.id == AgentStep.run_id)
             .where(
-                AgentRun.runtime_kind == runtime_kind,
+                AgentRun.runtime_kind == "durable_tool_workflow",
                 AgentStep.status.in_(["pending", "running"]),
             )
             .order_by(AgentStep.created_at.asc())
@@ -1047,12 +1047,10 @@ class DurableToolWorker:
         with self.session_factory() as db:
             service = DurableToolRunService(db)
             service.reconcile_orphaned_steps(limit=100)
-            service.reconcile_orphaned_steps(limit=100, runtime_kind="document_workflow")
 
     def _claim(self):
         with self.session_factory() as db:
-            return DurableToolRunService(db).claim_next(owner=self.owner,
-                runtime_kinds=("durable_tool_workflow", "document_workflow"))
+            return DurableToolRunService(db).claim_next(owner=self.owner)
 
     async def run_once(self) -> bool:
         if self._stop_requested.is_set():
@@ -1075,10 +1073,6 @@ class DurableToolWorker:
             return
         run = db.get(AgentRun, step.run_id)
         if not run or event.lease_owner != self.owner or event.lease_version != claim.outbox_lease_version:
-            return
-        if run.runtime_kind == "document_workflow":
-            from app.services.document_task_worker import execute_document_claim
-            await execute_document_claim(self, db, claim)
             return
         runtime_engine = self._json_object(run.planner_state_json).get("runtime_engine")
         if runtime_engine == "langgraph_tool_v1":
@@ -1235,10 +1229,12 @@ class DurableToolWorker:
         call: PlannedToolCall,
         claim: DurableStepClaim,
     ):
+        from app.services.agent_graph.agent_graph import run_fixed_tool
+
         stop = asyncio.Event()
         heartbeat = asyncio.create_task(self._heartbeat_loop(claim, stop))
         try:
-            return await executor.execute(call)
+            return await run_fixed_tool(executor, call)
         finally:
             stop.set()
             await heartbeat

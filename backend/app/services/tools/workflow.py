@@ -27,6 +27,14 @@ from app.services.tools.schemas import (
 )
 
 
+class ToolCallDeadlineExceeded(TimeoutError):
+    """当前实际调用超出一轮工具执行的截止时间。"""
+
+
+class ToolExecutionFailed(RuntimeError):
+    """执行器失败，未携带第三方异常正文。"""
+
+
 @dataclass(frozen=True)
 class ToolWorkflowAggregate:
     """一份同步工具计划的安全汇总结果。
@@ -301,14 +309,15 @@ class ToolWorkflowResult:
     # the workflow's source of truth; feedback and trace events are projections
     # for separate consumers.
     step_outcomes: list["ToolStepOutcome"] = field(default_factory=list)
-    # ``aggregate_status`` 保留给已有调用方兼容读取；新代码应优先读取
-    # ``aggregate``，以获得状态之外的安全计数摘要。
     aggregate: ToolWorkflowAggregate = field(default_factory=ToolWorkflowAggregate)
-    aggregate_status: str = "empty"
     selected_tool: str = "none"
     error_message: str = ""
     elapsed_ms: int = 0
     deadline_exhausted: bool = False
+
+    @property
+    def aggregate_status(self) -> str:
+        return self.aggregate.status
 
 
 @dataclass
@@ -774,7 +783,8 @@ class ToolWorkflowService:
             for call in ready:
                 record_state(call, "ready")
 
-            non_parallel = [call for call in ready if not call.can_parallel]
+            # 有备用路径的调用独占一波，保证 Task 的发起顺序在接管前后相同。
+            non_parallel = [call for call in ready if not self._can_parallel(call) or call.call_id in fallback_call_ids]
             if non_parallel:
                 ready = [non_parallel[0]]
             else:
@@ -982,9 +992,6 @@ class ToolWorkflowService:
                 pending.pop(step_result.call.call_id, None)
 
         result.aggregate = ToolWorkflowAggregate.from_outcomes(result.step_outcomes)
-        # 兼容既有 API、诊断字段和测试；阶段 3.1 起完整摘要以
-        # ``ToolWorkflowResult.aggregate`` 为唯一计算来源。
-        result.aggregate_status = result.aggregate.status
         result.elapsed_ms = int((time.perf_counter() - started) * 1000)
         result.events.append(
             ToolTraceEvent(
@@ -1014,71 +1021,49 @@ class ToolWorkflowService:
         deadline: float | None,
         dispatch=None,
     ) -> tuple[list[ToolStepResult], bool]:
-        """截止时仅取消未完成调用，保留已完成结果并清理所有子任务。"""
+        """汇总同一依赖波次，保留计划次序和截止前已完成的结果。"""
 
-        started = time.perf_counter()
-        tasks = {}
-        for call in calls:
-            arguments = dict(call=call, query=query, plan=plan, allow_fallback=call.call_id in fallback_call_ids,
-                             call_fingerprint=self.call_fingerprint_for(call))
-            definition = self.registry.get_or_none(call.tool_key) if dispatch else None
-            use_graph_task = bool(definition and definition.read_only and definition.risk_level == "low"
-                                  and not arguments["allow_fallback"])
-            invocation = dispatch(self._execute_call, **arguments) if use_graph_task else self._execute_call(**arguments)
-            tasks[asyncio.create_task(invocation)] = call
-        try:
-            done, unfinished = await asyncio.wait(
-                tasks,
-                timeout=None if deadline is None else max(0.0, deadline - time.perf_counter()),
-            )
-            for task in unfinished:
-                task.cancel()
-            if unfinished:
-                await asyncio.gather(*unfinished, return_exceptions=True)
-            results: list[ToolStepResult] = []
-            for task, call in tasks.items():
-                if task in done and not task.cancelled():
-                    results.append(task.result())
-                    continue
-                status = "timed_out" if task in unfinished else "cancelled"
-                reason = (
-                    "tool_wall_clock_budget_exhausted"
-                    if status == "timed_out"
-                    else "tool_call_cancelled"
-                )
-                elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
-                results.append(
-                    ToolStepResult(
-                        call=call,
-                        execution_status=status,
-                        quality_status="not_applicable",
-                        quality_reasons=[reason],
-                        quality_action="stop",
-                        error_category=reason,
-                        call_fingerprint=self.call_fingerprint_for(call),
-                        elapsed_ms=elapsed_ms,
-                        notices=[f"{call.display_name}未完成，未将其结果用于回答。"],
-                        events=[
-                            ToolTraceEvent(
-                                type="tool_call_timeout" if status == "timed_out" else "tool_call_cancelled",
-                                payload={
-                                    "call_id": call.call_id,
-                                    "tool_key": call.tool_key,
-                                    "status": status,
-                                    "elapsed_ms": elapsed_ms,
-                                    "reason": reason,
-                                },
-                            )
-                        ],
-                    )
-                )
-            return results, bool(unfinished)
-        finally:
-            # 外层主动取消或异常退出时仍等待清理；CancelledError 保持向上传播。
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        pending = {call.call_id: dispatch(call) for call in calls} if dispatch is not None else {}
+
+        async def receive(call):
+            resolve = pending.pop(call.call_id, None) or dispatch(call)
+            return await resolve()
+
+        async def evaluate(call):
+            started = time.perf_counter()
+            fingerprint = self.call_fingerprint_for(call)
+            try:
+                if dispatch is not None:
+                    return await self._execute_call(call=call, query=query, plan=plan,
+                        allow_fallback=call.call_id in fallback_call_ids, call_fingerprint=fingerprint, invoke=receive)
+                budget = asyncio.timeout(None if deadline is None else max(0.0, deadline - time.perf_counter()))
+                async with budget:
+                    result = await self._execute_call(call=call, query=query, plan=plan,
+                        allow_fallback=call.call_id in fallback_call_ids, call_fingerprint=fingerprint,
+                        invoke=self.executor.execute)
+                if not budget.expired():
+                    return result
+            except TimeoutError:
+                pass
+            reason = "tool_wall_clock_budget_exhausted"
+            elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
+            return ToolStepResult(call=call, execution_status="timed_out", quality_status="not_applicable",
+                quality_reasons=[reason], quality_action="stop", error_category=reason,
+                call_fingerprint=fingerprint, elapsed_ms=elapsed_ms,
+                notices=[f"{call.display_name}未完成，未将其结果用于回答。"],
+                events=[ToolTraceEvent(type="tool_call_timeout", payload={"call_id": call.call_id,
+                    "tool_key": call.tool_key, "status": "timed_out", "elapsed_ms": elapsed_ms, "reason": reason})])
+
+        if dispatch is not None:
+            # 已由 LangGraph 启动这一波的所有 Task；按计划顺序消费结果。
+            values = [await evaluate(call) for call in calls]
+        else:
+            values = await asyncio.gather(*(evaluate(call) for call in calls))
+        return values, any(item.execution_status == "timed_out" for item in values)
+
+    def _can_parallel(self, call):
+        definition = self.registry.get_or_none(call.tool_key)
+        return bool(call.can_parallel and definition and definition.read_only and definition.risk_level == "low")
 
     @classmethod
     def _blocked_outcome(
@@ -1148,7 +1133,11 @@ class ToolWorkflowService:
         plan: ToolPlan,
         allow_fallback: bool,
         call_fingerprint: str,
+        invoke,
     ) -> ToolStepResult:
+        from app.services.chat_run_service import ChatLeaseLost
+        from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
         events = [
             ToolTraceEvent(
                 type="tool_workflow_step",
@@ -1164,7 +1153,9 @@ class ToolWorkflowService:
             )
         ]
         try:
-            call_result, call_events = await self.executor.execute(call)
+            call_result, call_events = await invoke(call)
+        except (ChatLeaseLost, ChatToolStateUnavailable, ToolCallDeadlineExceeded):
+            raise
         except Exception:
             # 凭证解析、Catalog 或策略检查也可能在 Executor 的 Adapter try 之外抛错。
             # 单个工具故障不能击穿整个并行批次，且 Trace 不记录可能含 URL/凭证的原始异常。
@@ -1361,7 +1352,9 @@ class ToolWorkflowService:
             fallback_tool_key=plan.fallback_tool_key,
         )
         try:
-            fallback_result, fallback_events = await self.executor.execute(fallback_call)
+            fallback_result, fallback_events = await invoke(fallback_call)
+        except (ChatLeaseLost, ChatToolStateUnavailable, ToolCallDeadlineExceeded):
+            raise
         except Exception:
             safe_error = f"{fallback_call.display_name}调用失败，请稍后重试。"
             events.extend(

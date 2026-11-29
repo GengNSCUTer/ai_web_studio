@@ -56,7 +56,8 @@ class SyncToolRun:
         self.adaptive = service.run_policy.mode == "auto"
         self.agent_state = {"planning_tokens": 0, "clock_date": utcnow().date().isoformat(), "compactions": 0,
             "focus": "", "refs": [], "control_history": [], "requirements": [], "requirement_report": [],
-            "recent_call_ids": [], "stagnant_rounds": 0, "wait_refs": []}
+            "recent_call_ids": [], "stagnant_rounds": 0}
+        self.wait_refs = []
         selected = (frozenset(skill_context.allowed_tool_keys) if skill_context and
                     (self.adaptive or skill_context.source_kind.startswith("market_")) else frozenset())
         self.service.executor.action_guard = ToolActionGuard(ActionScope(self.query, selected, allow_external, self.adaptive))
@@ -88,7 +89,6 @@ class SyncToolRun:
         self.error_message = ""
         self.terminal_reason = "no_tool_needed"
         self.next_action = "stop"
-        self.workflow_aggregate_status = "empty"
         self.workflow_aggregate = ToolWorkflowAggregate()
         self.raw_sources_total = 0
         self.duplicate_sources_total = 0
@@ -433,7 +433,6 @@ class SyncToolRun:
         self.notices.extend(self.workflow_result.notices)
         self.selected_tool = self.workflow_result.selected_tool
         self.error_message = self.workflow_result.error_message or self.error_message
-        self.workflow_aggregate_status = self.workflow_result.aggregate_status
         self.workflow_aggregate = self.workflow_result.aggregate
         self.observations.extend(
             self.service._build_observations(
@@ -522,6 +521,14 @@ class SyncToolRun:
                     },
                 )
             )
+        if persistence:
+            for event in self.workflow_result.events:
+                ref = self._wait_reference(event)
+                if ref is not None and ref not in self.wait_refs:
+                    self.wait_refs.append(ref)
+            if self.wait_refs:
+                self.next_action = "wait"
+                return True
         if self.adaptive:
             self.agent_state["recent_call_ids"] = [call.call_id for call in self.plan.calls]
             self.agent_state["requirement_report"] = check_requirements(self.agent_state["requirements"], self.sources)
@@ -530,26 +537,6 @@ class SyncToolRun:
                    for event in self.workflow_result.events):
                 self._agent_stop("action_scope_denied", "工具动作超出任务授权范围，已保留取得的证据。")
                 return False
-            if persistence:
-                refs, events = [], []
-                for event in self.workflow_result.events:
-                    if event.type == "tool_confirmation_required" and event.payload.get("approval_id"):
-                        kind, field = "approval", "approval_id"
-                    elif event.type == "sandbox_confirmation_required" and event.payload.get("job_id"):
-                        kind, field = "sandbox", "job_id"
-                    else:
-                        continue
-                    ref = {"kind": kind, "id": event.payload[field], "call_id": event.payload.get("call_id")}
-                    if ref not in refs:
-                        refs.append(ref)
-                        safe_event = event.to_public_dict()
-                        if safe_event.get("diff_text"):
-                            safe_event["diff_text"] = safe_event["diff_text"][:6000]
-                        events.append(safe_event)
-                if refs:
-                    self.agent_state.update(wait_refs=refs, wait_events=events)
-                    self.next_action = "wait"
-                    return True
             if self.agent_state["stagnant_rounds"] >= 3:
                 self._agent_stop("agent_no_progress", "连续三次调用计划没有取得新的可用结果。")
                 return False
@@ -618,29 +605,64 @@ class SyncToolRun:
 
         return True
 
-    async def resume_tool_wait(self, persistence):
-        from app.services.chat_agent_wait import ChatAgentWait
+    @staticmethod
+    def _wait_reference(event):
+        if event.type == "tool_confirmation_required" and event.payload.get("approval_id"):
+            kind, field = "approval", "approval_id"
+        elif event.type == "sandbox_confirmation_required" and event.payload.get("job_id"):
+            kind, field = "sandbox", "job_id"
+        else:
+            return None
+        return {"kind": kind, "id": event.payload[field], "call_id": event.payload.get("call_id")}
 
-        state = self.agent_state
-        refs = state["wait_refs"]
-        result = await asyncio.to_thread(persistence.wait_result, self.round_index, refs)
-        if result is None:
-            raise ChatAgentWait(self.round_index, refs, state["wait_events"])
+    def wait_events(self):
+        events = []
+        seen = set()
+        for event in reversed(self.events):
+            ref = self._wait_reference(event)
+            if ref is None or ref not in self.wait_refs or ref["id"] in seen:
+                continue
+            seen.add(ref["id"])
+            public = event.to_public_dict()
+            if public.get("diff_text"):
+                public["diff_text"] = public["diff_text"][:6000]
+            events.append(public)
+        return list(reversed(events))
+
+    def accept_tool_resolution(self, persistence, result):
         states, sources, delay = result
         self.budget.started_at += delay.total_seconds()
         persistence.wall_deadline += delay
         ref_ids = {item["id"] for item in states}
+        edited_files = {source.metadata["file_id"] for source in sources if source.source_type == "workspace_file_revision"}
+        if self.adaptive:
+            self.agent_state["recent_call_ids"] = [call.call_id for call in self.plan.calls]
+            self.agent_state["stagnant_rounds"] = 0
         for source in self.sources:
-            if source.metadata.get("approval_id") in ref_ids or (source.source_type == "sandbox_approval"
-                    and source.metadata.get("job_id") in ref_ids):
+            if (source.metadata.get("approval_id") in ref_ids
+                    or (source.source_type == "sandbox_approval" and source.metadata.get("job_id") in ref_ids)
+                    or (source.source_type in {"workspace_file_read", "workspace_csv_profile"}
+                        and source.metadata.get("file_id") in edited_files)):
                 source.metadata["agent_evidence_stale"] = True
                 source.used_in_prompt = False
         self.service._merge_sources(self.sources, sources)
         self.observations.extend({"source_type": "agent_wait_result", "round": self.round_index, "metadata": item}
                                  for item in states)
         self.events.append(ToolTraceEvent("tool_agent_wait_resolved", {"round": self.round_index, "results": states}))
-        state.update(wait_refs=[], wait_events=[])
-        return self._agent_continue()
+        self.wait_refs = []
+        if self.adaptive:
+            return self._agent_continue()
+        if any(item["kind"] == "sandbox" and item["status"] == "succeeded" for item in states) and self.budget.can_replan():
+            self.budget.consume_replan()
+            self.next_action = "replan"
+            return True
+        self.next_action = "finalize" if sources else "finalize_partial"
+        self.terminal_reason = "tool_confirmation_resolved"
+        if not sources:
+            outcomes = {"rejected": "已拒绝", "expired": "已过期", "failed": "执行失败", "cancelled": "已取消",
+                        "succeeded": "执行成功，尚未读取输出"}
+            self.notices.extend(f"工具审批或任务{outcomes.get(item['status'], '状态待核实')}。" for item in states)
+        return False
 
     def finish(self) -> ExternalContextResult:
         """复用原证据组装和诊断，输出业务结果而非图内部状态。"""
@@ -691,11 +713,10 @@ class SyncToolRun:
                 "只可使用下列已有证据；没有取得的原文、行内容或外部事实应明确说明无法核实，"
                 "不得根据文件名、历史摘要或模型记忆编造，也不得声称已读取或已完成。"
             )[:max(0, self.max_chars)]
-        elif self.adaptive and self.next_action in {"clarify", "finalize_partial"}:
+        elif self.next_action in {"clarify", "finalize_partial"} and (self.adaptive or self.terminal_reason == "tool_confirmation_resolved"):
             execution_status_text = ("[工具执行状态（系统记录）]\n" + " ".join(self.notices[-3:]) +
                 " 只采用已核验的结果，说明缺少的数据，不得声称未核验的操作已完成。")[:max(0, self.max_chars)]
-        if self.adaptive:
-            self.sources = [source for source in self.sources if not source.metadata.get("agent_evidence_stale")]
+        self.sources = [source for source in self.sources if not source.metadata.get("agent_evidence_stale")]
         evidence_section = self.service.assembler.build_section(self.sources, max_chars=self.max_chars,
                                                        execution_status=execution_status_text)
         context_text = evidence_section.render() or None
@@ -740,7 +761,7 @@ class SyncToolRun:
                 "external_tool_next_action": self.next_action,
                 "external_tool_run_policy": self.service.run_policy.to_public_dict(),
                 "external_tool_run_budget": self.budget.to_trace_payload(),
-                "external_tool_workflow_aggregate_status": self.workflow_aggregate_status,
+                "external_tool_workflow_aggregate_status": self.workflow_aggregate.status,
                 "external_tool_workflow_aggregate": self.workflow_aggregate.to_trace_payload(),
                 "external_tool_task_completion": completion,
                 "skill_active": int(bool(self.skill_context)),
@@ -753,7 +774,7 @@ class SyncToolRun:
                 "tool_plan": self.last_plan.to_public_dict() if self.last_plan else None,
                 "tool_events": public_events,
                 "active_skill": self.skill_context.to_public_dict() if self.skill_context else None,
-                "tool_workflow_aggregate_status": self.workflow_aggregate_status,
+                "tool_workflow_aggregate_status": self.workflow_aggregate.status,
                 "tool_workflow_aggregate": self.workflow_aggregate.to_trace_payload(),
                 "tool_workflow_next_action": self.next_action,
                 "tool_task_completion": completion,

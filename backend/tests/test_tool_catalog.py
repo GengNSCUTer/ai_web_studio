@@ -153,7 +153,7 @@ class ToolCatalogTest(unittest.TestCase):
         self.assertEqual(route.adapter["mcp_tool_name"], "maps_direction_driving")
         self.assertEqual(distance.adapter["mcp_tool_name"], "maps_distance")
         self.assertEqual(poi.adapter["mcp_tool_name"], "maps_text_search")
-        self.assertEqual(catalog.first_by_category("map_poi").tool_key, "amap.maps.text_search")
+        self.assertEqual(catalog.get("amap.maps.text_search").category, "map_poi")
 
     def test_planner_description_reinforces_external_evidence_and_scope(self) -> None:
         catalog = ToolCatalog()

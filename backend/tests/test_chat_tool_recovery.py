@@ -108,7 +108,6 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(count, {"A": 1, "B": 2})
         self.assertEqual(untouched_planner.count, 0)
         self.assertIn("短事务", result.context_text)
-        self.assertTrue(any(event.type == "tool_result_reused" for event in result.tool_events))
         with self.sessions() as db:
             steps = list(db.scalars(select(AgentStep).where(AgentStep.sequence > 0).order_by(AgentStep.sequence)))
             self.assertEqual([s.attempts for s in steps], [1, 2])
@@ -218,6 +217,30 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 await task
         with self.sessions() as db:
             self.assertIsNone(db.scalar(select(AgentArtifact.id).where(AgentArtifact.chat_run_id == first.claim.run_id)))
+
+    async def test_guided_file_approval_parks_and_finishes_with_committed_revision(self):
+        from app.services.agent_runtime_service import AgentRuntimeService
+        from app.services.chat_agent_wait import ChatAgentWait
+
+        rid, claim, first = self.fixture()
+        query = "读取工作区 notes.txt，将项目采用替换为项目使用，等我确认后写入。"
+        edit = self.tool("edit", "workspace.files.apply_edit", depends=["read"])
+        edit.arguments.update(old_string="项目采用", new_string="项目使用")
+        with self.assertRaises(ChatAgentWait) as paused:
+            await self.context(first, FixedPlanner([self.tool("read"), edit]), query=query)
+        wait = paused.exception
+        self.assertTrue(self.call("park_for_tools", claim, wait))
+        approval = wait.refs[0]["id"]
+        with self.sessions() as db:
+            runtime = AgentRuntimeService(db)
+            challenge = runtime.issue_approval_challenge(approval_id=approval, user_id="u")
+            changed = runtime.apply_approved_file_edit(approval_id=approval, user_id="u", approval_token=challenge)
+        self.assertEqual(self.snapshot(rid)["status"], "queued")
+        second = ChatToolPersistence(self.sessions, self.call("claim_next", "B"))
+        with patch.object(ToolExecutor, "execute", side_effect=AssertionError("审批恢复不重发工具")):
+            result = await self.context(second, FixedPlanner([]), query=query)
+        self.assertEqual([item.source_type for item in result.sources], ["workspace_file_revision"])
+        self.assertEqual(result.sources[0].metadata["revision_id"], changed.revision_id)
 
     async def test_rendered_artifact_survives_lost_ack_and_download_is_private(self):
         from app.api.routes.artifacts import download_artifact
@@ -366,7 +389,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             read = db.scalar(select(AgentStep).where(AgentStep.call_id == "1:read"))
             self.assertEqual(json.loads(read.arguments_json)["file_id"], "f")
 
-    async def test_dependency_blocked_call_has_persistent_step_without_attempt(self):
+    async def test_dependency_blocked_call_is_traced_without_business_step(self):
         _, _, persistence = self.fixture()
         original = ToolExecutor._execute
         async def execute(executor, call):
@@ -384,9 +407,11 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 self.tool("C", "workspace.files.list")]))
         with self.sessions() as db:
             steps = {s.call_id: s for s in db.scalars(select(AgentStep).where(AgentStep.sequence > 0))}
-            self.assertEqual((steps["1:B"].status, steps["1:B"].attempts), ("blocked", 0))
+            self.assertNotIn("1:B", steps)
             self.assertEqual(steps["1:C"].status, "succeeded")
         self.assertTrue(result.sources)
+        self.assertTrue(any(event.type == "tool_workflow_step_outcome" and event.payload["call_id"] == "B"
+                            for event in result.tool_events))
 
     async def test_tool_deadline_after_crash_keeps_committed_evidence_without_new_requests(self):
         rid, _, first = self.fixture()
@@ -395,11 +420,11 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         original = ToolExecutor._execute
         checkpoint_state = first.checkpoint_state
 
-        def save_expired_deadline(run, *, route="reserve"):
+        def save_expired_deadline(run):
             # 模拟Worker离线期间到期，执行中的单调时钟仍可推进到指定故障点。
             if getattr(run, "plan", None):
                 first.wall_deadline = utcnow() - timedelta(seconds=1)
-            return checkpoint_state(run, route=route)
+            return checkpoint_state(run)
 
         first.checkpoint_state = save_expired_deadline
         async def execute(executor, call):

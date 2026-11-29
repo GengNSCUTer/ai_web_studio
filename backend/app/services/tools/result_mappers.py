@@ -260,12 +260,6 @@ def extract_mcp_payload(raw: dict[str, Any]) -> Any:
     return result
 
 
-def _extract_payload(raw: dict[str, Any]) -> Any:
-    """保留旧私有名称，避免历史测试或调用方在迁移期间中断。"""
-
-    return extract_mcp_payload(raw)
-
-
 def _try_parse_json(value: str) -> Any:
     text = value.strip()
     if not text or text[0] not in "[{":

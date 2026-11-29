@@ -343,14 +343,6 @@ def apply_approval(
         except ArtifactDeliveryError as exc:
             db.rollback()
             raise HTTPException(409, str(exc)) from exc
-    if approval and approval.action == "documents.save_to_workspace":
-        from app.services.document_task_service import DocumentTaskService, DocumentTaskError
-        try:
-            return DocumentTaskService(db).approve(current_user.id, approval_id, payload.approval_token,
-                                                   expected_state_version=payload.expected_state_version)
-        except DocumentTaskError as exc:
-            db.rollback()
-            raise HTTPException(409, str(exc)) from exc
     try:
         result = AgentRuntimeService(db).apply_approved_file_edit(
             approval_id=approval_id,
@@ -374,13 +366,6 @@ def reject_approval(
         try:
             return ArtifactDeliveryService(db).decide(current_user.id, approval_id)
         except ArtifactDeliveryError as exc:
-            db.rollback()
-            raise HTTPException(409, str(exc)) from exc
-    if approval and approval.action == "documents.save_to_workspace":
-        from app.services.document_task_service import DocumentTaskService, DocumentTaskError
-        try:
-            return DocumentTaskService(db).reject_workspace_save(current_user.id, approval_id)
-        except DocumentTaskError as exc:
             db.rollback()
             raise HTTPException(409, str(exc)) from exc
     try:

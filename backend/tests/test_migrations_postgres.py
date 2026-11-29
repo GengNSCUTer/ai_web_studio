@@ -237,7 +237,7 @@ class MigrationPostgresTest(unittest.TestCase):
             db.execute(text("insert into aiws_graph.checkpoint_writes(thread_id,checkpoint_ns,checkpoint_id,task_id,"
                             "idx,channel,type,blob) values ('prior-thread','','head','pending',0,'route','bytes',decode('6f6c64','hex'))"))
             db.commit()
-        upgrade_database(self.engine)
+        upgrade_database(self.engine, target="20261129_02")
         with self.engine.connect() as c:
             self.assertEqual(tuple(c.execute(text("select status, agent_wait_json, tool_progress_json from chat_runs")).one()),
                              ("waiting_tool", '{"refs":[{"id":"approval"}]}', '{"planning_tokens":123}'))
@@ -249,6 +249,31 @@ class MigrationPostgresTest(unittest.TestCase):
             for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
                 self.assertEqual(c.scalar(text(f"select thread_id from aiws_graph.{table}")), "chat-run:chat")
             self.assertEqual(c.scalar(text("select blob from aiws_graph.checkpoint_writes")), b"old")
+
+        with self.assertRaisesRegex(RuntimeError, "旧版聊天运行"):
+            upgrade_database(self.engine)
+        with self.engine.begin() as db:
+            self.assertEqual(MigrationContext.configure(db).get_current_revision(), "20261129_02")
+            db.execute(text("update chat_runs set status='succeeded' where id='chat'"))
+        upgrade_database(self.engine)
+        with self.engine.connect() as db:
+            self.assertEqual(db.scalar(text("select blob from aiws_graph.checkpoint_writes")), b"old")
+
+    def test_tool_task_cutover_requires_historical_document_delivery_to_finish(self):
+        from app.models.agent_runtime import AgentRun
+
+        upgrade_database(self.engine, target="20261129_02")
+        with sessionmaker(self.engine).begin() as db:
+            db.execute(text("insert into users(id,email) values ('doc-owner','doc-migration@example.test')"))
+            db.add(AgentRun(id="doc", user_id="doc-owner", runtime_kind="document_workflow",
+                status="waiting_approval", idempotency_key="doc"))
+        with self.assertRaisesRegex(RuntimeError, "历史文档任务"):
+            upgrade_database(self.engine)
+        with self.engine.begin() as db:
+            self.assertEqual(MigrationContext.configure(db).get_current_revision(), "20261129_02")
+            db.execute(text("update agent_runs set status='succeeded' where id='doc'"))
+        upgrade_database(self.engine)
+        require_current_schema(self.engine)
 
     def test_summary_upgrade_keeps_old_summary_and_can_downgrade(self):
         upgrade_database(self.engine,target='20261111_02')

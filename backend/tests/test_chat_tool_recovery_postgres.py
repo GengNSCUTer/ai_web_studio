@@ -23,9 +23,6 @@ from app.services.chat_run_service import ChatClaim, ChatLeaseLost
 from app.services.chat_tool_runtime import ChatToolPersistence
 from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, ChatToolPostgresSaver, CheckpointLeaseLost, chat_checkpointer
 from app.services.agent_graph import agent_graph
-from app.services.chat_tool_state import restore_channels
-from app.services.legacy_chat_checkpoint import FORMAT, dump_json
-from app.services.tools.runtime_codec import encode
 from app.services.runtime_lease import utcnow
 from app.services.tools.executor import ToolExecutor
 from backend.tests import test_chat_tool_recovery as unit
@@ -39,9 +36,8 @@ def crash_child(url, rid, claim, window):
     persistence = ChatToolPersistence(harness.sessions, claim)
     persistence.verify()
     original_execute = ToolExecutor._execute
-    original_record = persistence.record_outcomes
+    original_complete = persistence._complete_call
     original_writes = ChatToolPostgresSaver.aput_writes
-    original_state = persistence.checkpoint_state
     saved_read = asyncio.Event()
 
     async def execute(executor, call):
@@ -53,35 +49,26 @@ def crash_child(url, rid, claim, window):
             os._exit(81)
         return await original_execute(executor, call)
 
-    def record_outcomes(run):
+    def complete_call(step_id, result):
+        ref = original_complete(step_id, result)
         if window == "after_artifact":
             os._exit(81)
-        original_record(run)
+        return ref
 
     async def put_writes(saver, config, writes, task_id, task_path=""):
         await original_writes(saver, config, writes, task_id, task_path)
         if window == "parallel_pending_read" and any(channel == "__return__" for channel, _ in writes):
             saved_read.set()
-        if window in ("pending_plan", "legacy_pending_plan") and ("route", "execute") in writes:
+        if window == "pending_plan" and any(channel == "branch:to:execute" for channel, _ in writes):
             os._exit(81)
 
-    def legacy_state(run, *, route="reserve"):
-        return {"tool_state": dump_json({"format": FORMAT, "payload": encode(restore_channels(original_state(run, route=route)))})}
-
-
-    async def legacy_update(state, context, route):
-        return {"route": route, **await asyncio.to_thread(legacy_state, context.run, route=route)}
-
-    persistence.record_outcomes = record_outcomes
-    calls = [harness.tool("A"), harness.tool("B", "workspace.files.list", depends=None if window == "parallel_pending_read" else ["A"])]
+    persistence._complete_call = complete_call
+    calls = [harness.tool("A")]
+    if window != "after_artifact":
+        calls.append(harness.tool("B", "workspace.files.list", depends=None if window == "parallel_pending_read" else ["A"]))
     planner = unit.FixedPlanner(calls)
     with patch.object(ToolExecutor, "_execute", execute), patch.object(ChatToolPostgresSaver, "aput_writes", put_writes):
-        if window == "legacy_pending_plan":
-            with patch.object(persistence, "checkpoint_state", legacy_state), patch.object(agent_graph, "_update", legacy_update):
-                asyncio.run(harness.context(persistence, planner))
-        else:
-            asyncio.run(harness.context(persistence, planner))
-
+        asyncio.run(harness.context(persistence, planner))
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要真实PG隔离数据库")
 class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
@@ -146,6 +133,12 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
             for value in db.scalars(text("SELECT checkpoint FROM aiws_graph.checkpoints")):
                 self.assertNotIn("sources", value["channel_values"])
                 self.assertNotIn("arguments", value["channel_values"])
+        identity = ChatToolCheckpointIdentity(rid, "u", "p", second.claim.owner, second.claim.version)
+        async with chat_checkpointer(self.engine.url, identity) as saver:
+            state = await agent_graph._build_sync_tool_graph(saver).aget_state(identity.config)
+        self.assertNotIn("workflow_result", state.values["evidence_state"])
+        self.assertTrue(all("ref" in item for item in state.values["evidence_state"]["sources"]))
+
 
     async def test_parallel_pending_writes_preserve_finished_read_across_process_exit(self):
         rid, claim, _ = self.fixture()
@@ -163,24 +156,33 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
             channels = set(db.scalars(text("SELECT DISTINCT channel FROM aiws_graph.checkpoint_writes")))
             self.assertIn("__return__", channels)
         calls = []
-        original = ToolExecutor._execute
+        original = ToolExecutor.execute
 
         async def execute(executor, call):
             calls.append(call.call_id)
             return await original(executor, call)
 
-        with patch.object(ToolExecutor, "_execute", execute):
-            updated = await self.context(self.expire_and_claim(rid), unit.FixedPlanner([]))
+        second = self.expire_and_claim(rid)
+        identity = ChatToolCheckpointIdentity(rid, "u", "p", second.claim.owner, second.claim.version)
+        async with chat_checkpointer(self.engine.url, identity) as saver:
+            saved = await saver.aget_tuple(identity.config)
+            returns = [value for _, channel, value in saved.pending_writes if channel == "__return__"]
+        self.assertEqual([(item["key"][1], bool(item["artifact_id"])) for item in returns], [("A", True)])
+        with patch.object(ToolExecutor, "execute", execute):
+            updated = await self.context(second, unit.FixedPlanner([]))
         self.assertEqual(calls, ["B"])
         self.assertIn("短事务", updated.context_text)
 
-    async def test_real_exit_after_artifact_commit_before_node_checkpoint_does_not_reexecute(self):
+    async def test_real_exit_after_artifact_commit_before_task_result_does_not_reexecute(self):
         rid, claim, first = self.fixture()
         process = multiprocessing.get_context("spawn").Process(target=crash_child,
             args=(self.engine.url.render_as_string(hide_password=False), rid, claim, "after_artifact"))
         process.start()
         await asyncio.to_thread(process.join, 30)
         self.assertEqual(process.exitcode, 81)
+        with self.sessions() as db:
+            self.assertIsNotNone(db.scalar(select(AgentArtifact.id).where(AgentArtifact.chat_run_id == rid)))
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'")), 0)
         second = self.expire_and_claim(rid)
         with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("不得重做已提交工具")):
             result = await self.context(second, unit.FixedPlanner([]))
@@ -203,28 +205,6 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         result = await self.context(self.expire_and_claim(rid), planner)
         self.assertEqual(planner.count, 0)
         self.assertIn("短事务", result.context_text)
-
-    async def test_legacy_pending_plan_resumes_and_migrates_on_next_node(self):
-        rid, claim, first = self.fixture()
-        process = multiprocessing.get_context("spawn").Process(target=crash_child,
-            args=(self.engine.url.render_as_string(hide_password=False), rid, claim, "legacy_pending_plan"))
-        process.start()
-        await asyncio.to_thread(process.join, 30)
-        self.assertFalse(process.is_alive())
-        self.assertEqual(process.exitcode, 81)
-        planner = unit.FixedPlanner([])
-        second = self.expire_and_claim(rid)
-        with self.sessions() as db:
-            self.assertEqual(db.scalar(text("SELECT count(*) FROM chat_test_calls")), 0)
-        result = await self.context(second, planner)
-        self.assertEqual(planner.count, 0)
-        self.assertIn("短事务", result.context_text)
-        identity = ChatToolCheckpointIdentity(rid, "u", "p", second.claim.owner, second.claim.version)
-        async with chat_checkpointer(self.engine.url, identity) as saver:
-            snapshot = await agent_graph._build_sync_tool_graph(saver).aget_state(identity.config)
-        self.assertEqual(snapshot.values["checkpoint_schema"], 2)
-        self.assertEqual(snapshot.values["route"], "done")
-        self.assertIsNone(snapshot.values.get("tool_state"))
 
     async def test_stale_owner_native_checkpoint_write_denied(self):
         rid, claim, first = self.fixture()

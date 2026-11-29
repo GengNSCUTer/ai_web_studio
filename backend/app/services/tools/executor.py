@@ -518,27 +518,7 @@ class ToolExecutor:
                 definition=definition,
                 adapter_metadata=adapter_metadata,
             )
-            for source_index, source in enumerate(sources, start=1):
-                # Adapter output is untrusted evidence. Sanitize before it can
-                # reach observations, result bindings, public responses, or a
-                # durable Artifact.
-                source.display_text = redact_sensitive_text(source.display_text)
-                source.title = redact_sensitive_text(source.title)
-                source.url = redact_sensitive_text(source.url) if source.url else None
-                source.metadata = redact_sensitive_arguments(source.metadata or {})
-                # Adapter 输出中的同名字段属于不可信数据；只有执行器能够写入最终结果语义。
-                source.metadata.pop("result_semantics", None)
-                if definition.adapter_type != "workspace_file" or call.tool_key != "workspace.files.inspect_csv":
-                    source.metadata.pop("verified_result", None)
-                # 这些字段是后续 Profile、Result Binding 与审计的 Tool 身份锚。
-                # 必须由执行器权威覆盖，不能让 Adapter/MCP 通过同名 metadata
-                # 伪装成另一个已获得更高 evidence 可见性的 Tool。
-                source.metadata["call_id"] = call.call_id
-                source.metadata["tool_key"] = call.tool_key
-                source.metadata["tool_display_name"] = call.display_name
-                source.metadata["source_index"] = source_index
-                if result_semantics != "evidence":
-                    source.metadata["result_semantics"] = result_semantics
+            self._normalize_sources(definition, call, sources, result_semantics)
 
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             result = ToolCallResult(
@@ -633,6 +613,29 @@ class ToolExecutor:
                 )
             )
             return result, events
+
+    @staticmethod
+    def _normalize_sources(definition, call, sources, result_semantics):
+        """将适配器数据脱敏，并写入服务端认定的工具与结果身份。"""
+        for source_index, source in enumerate(sources, start=1):
+            # 适配器输出是外部证据，进入观察、绑定、响应或持久化前先脱敏。
+            source.display_text = redact_sensitive_text(source.display_text)
+            source.title = redact_sensitive_text(source.title)
+            source.url = redact_sensitive_text(source.url) if source.url else None
+            source.metadata = redact_sensitive_arguments(source.metadata or {})
+            # Adapter 输出中的同名字段属于不可信数据；只有执行器能够写入最终结果语义。
+            source.metadata.pop("result_semantics", None)
+            if definition.adapter_type != "workspace_file" or call.tool_key != "workspace.files.inspect_csv":
+                source.metadata.pop("verified_result", None)
+            # 这些字段是后续 Profile、Result Binding 与审计的 Tool 身份锚。
+            # 必须由执行器权威覆盖，不能让 Adapter/MCP 通过同名 metadata
+            # 伪装成另一个已获得更高 evidence 可见性的 Tool。
+            source.metadata["call_id"] = call.call_id
+            source.metadata["tool_key"] = call.tool_key
+            source.metadata["tool_display_name"] = call.display_name
+            source.metadata["source_index"] = source_index
+            if result_semantics != "evidence":
+                source.metadata["result_semantics"] = result_semantics
 
     @staticmethod
     def _apply_quality(

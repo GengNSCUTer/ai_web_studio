@@ -21,7 +21,7 @@ from app.api.routes import (
     prompt_templates,    # 提示词模板接口
     projects,            # 项目管理接口
     plugins,             # 审核插件与独立沙箱授权控制面
-    document_tasks,      # 可恢复文档取证、生成、导出与审批交付
+    document_tasks,      # 历史文档及其已交付产物
     providers,           # AI模型服务商配置接口
     settings,            # 系统全局设置接口
     shares,              # 会话/内容分享接口
