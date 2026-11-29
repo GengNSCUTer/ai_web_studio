@@ -320,7 +320,7 @@ def _background_wait(state):
 def _build_agent_graph(checkpointer=None):
     graph = StateGraph(AgentGraphState, context_schema=AgentGraphContext)
     graph.add_conditional_edges(START, lambda state: "background_wave" if "background_steps" in state else
-        "wave" if state.get("plan_only") else "reserve", ("background_wave", "wave", "reserve"))
+        "wave" if state.get("plan_only") else "reserve", ["background_wave", "wave", "reserve"])
     graph.add_node("background_wave", _background_wave,
         destinations=("background_wave", "background_wait", "background_execute", END))
     graph.add_node("background_execute", _background_execute, destinations=("background_commit",))

@@ -45,6 +45,10 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("reserve", "plan"), edges)
         self.assertIn(("plan", "finalize"), edges)
         self.assertIn(("wave", "wait"), edges)
+        self.assertIn(("__start__", "background_wave"), edges)
+        self.assertIn(("background_wave", "background_execute"), edges)
+        self.assertIn(("background_execute", "background_commit"), edges)
+        self.assertIn(("background_commit", "background_wave"), edges)
         self.assertIsNone(build_agent_graph().checkpointer)
 
     async def test_no_tool_skips_execution_and_finishes_once(self):
