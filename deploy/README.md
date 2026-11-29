@@ -10,7 +10,7 @@
 
 2026-11-29 起，Supervisor 使用一个 `agent-worker` 执行聊天和存量后台任务。默认有四个聊天并发槽位和一个后台槽位。关闭浏览器后任务继续，主动取消仍使用原接口。`/health/workers` 保留两个检查字段，统一进程的心跳覆盖这两个字段。
 
-从旧版升级时，先按[升级流程](#升级)暂停旧写入者，包括 `chat-worker` 和 `durable-worker`，以仓库外的正式部署备份为迁移前提。执行 `20261129_02` 后，使用 `bash deploy/run_services.sh ctl reread` 和 `ctl update` 加载 `agent-worker`，检查旧角色已移除。`deploy/data_backup.py` 默认识别新角色。迁移原子转移调用、产物和检查点线程，包括待执行写入，保留审批 ID。回退需停写并恢复部署前快照，旧应用无法写入新结构。见 [256 聊天执行归并与统一调度](../docs/256_聊天执行归并与统一调度_2026-11-29.md)。
+从旧版升级时，先按[升级流程](#升级)暂停旧写入者，包括 `chat-worker` 和 `durable-worker`，以仓库外的正式部署备份为迁移前提。执行 `20261129_02` 后，使用 `bash deploy/run_services.sh ctl reread` 和 `ctl update` 加载 `agent-worker`，检查旧角色已移除。`deploy/data_backup.py` 可识别切换前后的写入进程。迁移原子转移调用、产物和检查点线程，包括待执行写入，保留审批 ID。回退需停写并恢复部署前快照，旧应用无法写入新结构。见 [256 聊天执行归并与统一调度](../docs/256_聊天执行归并与统一调度_2026-11-29.md)。
 
 PostgreSQL/pgvector 复用已有服务。Supervisor 同时管理 API、Next.js、知识索引、记忆和摘要 Worker。沙箱 Worker 与本机 Redis 按部署配置启用。
 
@@ -138,11 +138,11 @@ systemctl --user status aiws.service
 
 ```bash
 PYTHONPATH=backend backend/.venv/bin/python deploy/data_backup.py backup /path/to/backup --pg-bin /path/to/pg-bin
-PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database upgrade
+PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database upgrade --backup-dir /path/to/backup
 PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database check
 ```
 
-只有未受 Alembic 管理的非空历史库需要在 upgrade 命令上加 `--adopt-legacy --backup-dir /path/to/backup`。它会校验备份清单、表、列和索引。迁移失败时版本号随事务回滚。若 `20261126_01` 检测到重复的非空消息序号，应在停写窗口人工核对受影响会话及摘要、记忆游标。历史空序号可以保留。
+已有业务表时，升级命令校验当前数据库的备份清单。尚未受 Alembic 管理的历史库额外使用 `--adopt-legacy`，并验证表、列和索引。备份命令会恢复进入备份时的托管状态，执行迁移前确认写入者均已暂停。迁移失败时版本号随事务回滚。若 `20261126_01` 检测到重复的非空消息序号，应在停写窗口人工核对受影响会话及摘要、记忆游标。历史空序号可以保留。
 
 ## 恢复演练
 

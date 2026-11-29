@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 from app.core.config import settings
 
-WRITERS = ("backend", "knowledge-worker", "memory-worker", "summary-worker", "agent-worker")
+# 切换 Supervisor 前旧实例也需要暂停，避免数据库备份与文件快照不一致。
+WRITERS = ("backend", "knowledge-worker", "memory-worker", "summary-worker", "agent-worker", "durable-worker", "chat-worker")
 
 
 def pg_env(url):
