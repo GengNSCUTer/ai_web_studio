@@ -97,6 +97,16 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(e.type == "tool_workflow_step_outcome" for e in result.tool_events))
         self.assertTrue(any(e.type == "tool_graph_node" for e in result.tool_events))
 
+    async def test_catalog_serializes_write_even_when_plan_requests_parallel(self):
+        write = make_call("write")
+        write.tool_key = "workspace.files.apply_edit"
+        write.can_parallel = True
+        plan = make_plan([make_call("read-one"), write, make_call("read-two")])
+        service, _, _ = self.service(planner=DeadlinePlanner(plan))
+        result = await self.run_service(service)
+        calls = [e.payload["call_ids"] for e in result.tool_events if e.type == "tool_workflow_batch"]
+        self.assertEqual(calls, [["write"], ["read-one", "read-two"]])
+
     async def test_eight_round_budget_is_not_graph_recursion_limit(self):
         policy = resolve_tool_run_policy("guided_research")
         plans = [make_plan([make_call(str(i))], continue_planning=True) for i in range(8)]

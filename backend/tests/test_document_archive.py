@@ -11,12 +11,12 @@ from app.models.agent_runtime import AgentRun, AgentStep
 from app.models.project import Project
 from app.models.user import User
 from app.services.agent_artifact_store import AgentArtifactStore
-from backend.tests.test_chat_runs import ChatRunTest
+from backend.tests import test_chat_runs as chat_unit
 
 
 class DocumentArchiveTest(unittest.TestCase):
-    setUp = ChatRunTest.setUp
-    tearDown = ChatRunTest.tearDown
+    setUp = chat_unit.ChatRunTest.setUp
+    tearDown = chat_unit.ChatRunTest.tearDown
 
     def test_historical_export_can_be_downloaded_only_by_its_owner(self):
         with self.sessions() as db:
