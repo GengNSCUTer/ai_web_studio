@@ -276,15 +276,30 @@ class DurableGraphPostgresTest(unittest.TestCase):
             {"call_id": name, "tool_key": "workspace.files.list", "arguments": {}} for name in ("A", "B")
         ])
 
-        class SlowExecutor(SuccessfulExecutor):
-            async def execute(self, call):
-                await asyncio.sleep(0.1)
-                return await super().execute(call)
-
         async def execute():
+            entered = asyncio.Queue()
+            release = asyncio.Event()
+
+            class BlockingExecutor(SuccessfulExecutor):
+                async def execute(self, call):
+                    await entered.put(call.call_id)
+                    await release.wait()
+                    return await super().execute(call)
+
+            async def poll(worker):
+                # 另一领取事务可能暂时锁住同一 Run，实际 Worker 会继续轮询。
+                while not await worker.run_once():
+                    await asyncio.sleep(0.02)
+
             workers = [DurableToolWorker(session_factory=self.factory, owner=f"parallel-{i}",
-                        executor_factory=SlowExecutor) for i in range(2)]
-            self.assertEqual(await asyncio.gather(*(worker.run_once() for worker in workers)), [True, True])
+                        executor_factory=BlockingExecutor) for i in range(2)]
+            tasks = [asyncio.create_task(poll(worker)) for worker in workers]
+            try:
+                calls = {await asyncio.wait_for(entered.get(), timeout=5) for _ in workers}
+                self.assertEqual(calls, {"A", "B"})
+            finally:
+                release.set()
+                await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
 
         asyncio.run(execute())
         with self.factory() as db:
