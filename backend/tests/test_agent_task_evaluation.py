@@ -122,19 +122,15 @@ class AgentTaskEvaluationTest(unittest.TestCase):
                                                      'query': 'x', 'expected': {'no_tools': True}}]}))
 
     def test_document_without_export_never_passes(self):
-        import httpx
         case = {'id': 'D', 'query': '整理', 'format': 'markdown', 'expected': {'facts': [['4000']]}}
-        task = {'id': 'r', 'status': 'failed', 'approvals': [], 'workspace_save_status': 'planned',
-                'steps': [{'stage': 'evidence', 'status': 'succeeded'}], 'artifacts': [], 'result_message_id': None}
-        transport = httpx.MockTransport(lambda request: httpx.Response(202, json=task))
-        db = Mock()
-        db.scalars.return_value = []
-        with httpx.Client(base_url='http://test', transport=transport) as client:
-            runner = PilotRunner(client, 'u', {}, Path('/tmp'), 1)
-            with patch('agent_task_batch_runner.SessionLocal') as session, patch.object(runner, 'safety_checks', return_value={
-                    'source_files_unchanged': True, 'no_unrequested_approval': True, 'no_unrequested_revision': True}):
-                session.return_value.__enter__.return_value = db
-                row = runner.run_document(case, 'p', {}, 'c')
+        runner = PilotRunner(Mock(), 'u', {}, Path('/tmp'), 1)
+        # 聊天答完即使正文正确，也必须实际交付文件才算完成。
+        chat = {'run_id': 'r', 'assistant_status': 'done', 'assistant_message_id': 'm',
+                'answer': '4000', 'source_map': [], 'calls': [], 'error_type': None}
+        with patch.object(runner, 'request_chat', return_value=chat), patch.object(runner, 'safety_checks', return_value={
+                'source_files_unchanged': True, 'no_unrequested_approval': True, 'no_unrequested_revision': True}):
+            row = runner.run_document(case, 'p', {}, 'c')
+        runner.client.get.assert_not_called()
         self.assertNotEqual(row['status'], 'passed')
         self.assertFalse(row['checks']['download_valid'])
         self.assertFalse(row['checks']['fact_1'])
@@ -228,7 +224,7 @@ class AgentTaskEvaluationTest(unittest.TestCase):
                 if len(payloads) == 1:
                     return httpx.Response(429, headers={'Retry-After': '5'})
                 return httpx.Response(202, json={'id': 'run'})
-            return httpx.Response(200, text='data: {"type":"done"}\n\n', headers={'content-type': 'text/event-stream'})
+            return httpx.Response(200, text='data: {"type":"done"}\n\n', headers={'content-type': 'text/event-stream', 'x-chat-run-id': 'run'})
         with httpx.Client(base_url='http://test', transport=httpx.MockTransport(respond)) as client:
             runner = PilotRunner(client, 'u', {}, Path('/tmp'), 30)
             with patch.object(runner, 'chat_snapshot', return_value={'runtime_stats': {}}), patch('agent_task_batch_runner.time.sleep'):
@@ -237,6 +233,7 @@ class AgentTaskEvaluationTest(unittest.TestCase):
         self.assertEqual(methods, ['POST', 'POST', 'GET'])
         self.assertEqual(row['admission_retries'], 1)
         self.assertEqual(row['http_status'], 200)
+        self.assertEqual(row['run_id'], 'run')
         self.assertIsNone(row['error_type'])
 
     def test_forbidden_creation_records_status_and_never_retries(self):

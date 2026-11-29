@@ -213,10 +213,12 @@ class PilotRunner:
             'web_search_enabled': True, 'tool_run_mode': case['mode'],
             'knowledge_base_ids': [knowledge['id']] if knowledge else [], 'client_request_id': str(uuid4())}
         admission_retries = 0
+        run_id = None
         for attempt in range(4):
             try:
                 with chat_stream(self.client, '/api/chat/runs', json=payload) as response:
                     http_status = response.status_code
+                    run_id = response.headers.get('x-chat-run-id')
                     for event in iter_sse_events(response.iter_lines()):
                         if time.monotonic() > deadline:
                             raise RuntimeError('Chat超过总时长上限')
@@ -244,10 +246,7 @@ class PilotRunner:
                 error_type = type(exc).__name__
                 break
         row = self.chat_snapshot(conversation_id)
-        with SessionLocal() as db:
-            row['run_id'] = db.scalar(select(ChatRun.id).where(ChatRun.user_id == self.user_id,
-                ChatRun.client_request_id == payload['client_request_id']))
-        row.update(stream_events=stream_events, provider_usage_events=usage_count, final_provider_usage=final_usage,
+        row.update(run_id=run_id, stream_events=stream_events, provider_usage_events=usage_count, final_provider_usage=final_usage,
                    error_type=error_type, knowledge_target=knowledge, http_status=http_status,
                    admission_retries=admission_retries)
         row['final_answer_input_tokens'] = row['runtime_stats'].get('provider_input_tokens')
