@@ -1,15 +1,19 @@
 """工具循环使用原生图检查点；业务事务独立提交工具结果。"""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from weakref import WeakKeyDictionary
 
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.errors import NodeCancelledError
+from langgraph.func import task
 from langgraph.graph import END, START, StateGraph
-from langgraph.runtime import Runtime
+from langgraph.runtime import Runtime, get_runtime
+from langgraph.types import Command, interrupt
 from langsmith import tracing_context
 
+from app.services.chat_agent_wait import ChatAgentWait
 from app.services.chat_tool_snapshot import CHANNEL_FIELDS, ChatToolCheckpointState
 from app.services.tools.loop_runtime import SyncToolRun
 from app.services.tools.schemas import ToolTraceEvent
@@ -25,6 +29,7 @@ class SyncToolGraphState(ChatToolCheckpointState, total=False):
 class SyncToolGraphContext:
     run: SyncToolRun
     persistence: object = None
+    pending_reads: dict = field(default_factory=dict)
 
 
 async def _update(state, context, route):
@@ -59,12 +64,47 @@ async def _plan(state, runtime: Runtime[SyncToolGraphContext]):
     return await _update(state, context, route)
 
 
+@task
+async def _execute_read_call(call_id: str, fingerprint: str) -> str:
+    # 检查点只保存已完成调用的标识。正文和权限复核由既有业务结果存储负责。
+    context = get_runtime(SyncToolGraphContext).context
+    pending = context.pending_reads[(call_id, fingerprint)]
+    pending["result"] = await pending["execute"](**pending["arguments"])
+    return fingerprint
+
+
+def _dispatch_read(context, execute, **arguments):
+    call_id = arguments["call"].call_id
+    fingerprint = arguments["call_fingerprint"]
+    pending = {"execute": execute, "arguments": arguments}
+    context.pending_reads[(call_id, fingerprint)] = pending
+    completion = _execute_read_call(call_id, fingerprint)
+
+    async def resolve():
+        if await completion != fingerprint:
+            from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
+            raise ChatToolStateUnavailable("恢复的工具调用与计划参数不一致")
+        if "result" in pending:
+            return pending["result"]
+        # 框架从 Pending Writes 恢复时，经执行器重读已落库结果并重新核验权限、版本与新鲜度。
+        return await execute(**arguments)
+
+    return resolve()
+
+
 async def _execute(state, runtime: Runtime[SyncToolGraphContext]):
     context = runtime.context
     if context.persistence is not None:
         # 计划已进入图状态；业务步骤仍记录实际调用、依赖阻断和产物关系。
         await asyncio.to_thread(context.persistence.record_plan, context.run)
-    ready = await context.run.execute_round()
+    if context.persistence is not None:
+        try:
+            ready = await context.run.execute_round(dispatch=lambda execute, **args: _dispatch_read(context, execute, **args))
+        finally:
+            context.pending_reads.clear()
+    else:
+        ready = await context.run.execute_round()
     if ready and context.persistence is not None:
         await asyncio.to_thread(context.persistence.record_outcomes, context.run)
     _record(context.run, "execute")
@@ -87,7 +127,12 @@ async def _observe(state, runtime: Runtime[SyncToolGraphContext]):
 
 async def _wait(state, runtime: Runtime[SyncToolGraphContext]):
     context = runtime.context
-    again = await context.run.resume_tool_wait(context.persistence)
+    try:
+        again = await context.run.resume_tool_wait(context.persistence)
+    except ChatAgentWait as wait:
+        # 中断只记录等待标识。批准决定和执行结果由业务表验证。
+        interrupt({"round": wait.round_index, "refs": wait.refs})
+        raise
     _record(context.run, "wait")
     return await _update(state, context, "reserve" if again else "finalize")
 
@@ -157,11 +202,23 @@ async def _invoke(graph, config, context):
     # 终态只重新渲染证据，不再执行节点。
     if node == "done" and packed is not None:
         return
-    if packed is not None:
-        await graph.ainvoke(None, context=context, config=config, durability="sync")
-        return
-    initial = {"route": "reserve", **await asyncio.to_thread(persistence.checkpoint_state, run)}
-    await graph.ainvoke(initial, context=context, config=config, durability="sync")
+    graph_input = None
+    if packed is None:
+        graph_input = {"route": "reserve", **await asyncio.to_thread(persistence.checkpoint_state, run)}
+    elif previous.interrupts:
+        refs = run.agent_state["wait_refs"]
+        if await asyncio.to_thread(persistence.wait_result, run.round_index, refs) is None:
+            raise ChatAgentWait(run.round_index, refs, run.agent_state["wait_events"])
+        graph_input = Command(resume={item.id: "business_result_ready" for item in previous.interrupts})
+    try:
+        result = await graph.ainvoke(graph_input, context=context, config=config, durability="sync")
+    except NodeCancelledError as exc:
+        if isinstance(exc.__cause__, asyncio.CancelledError):
+            raise exc.__cause__ from None
+        raise
+    if result.get("__interrupt__"):
+        raise ChatAgentWait(run.round_index, run.agent_state["wait_refs"], run.agent_state["wait_events"])
+
 
 
 async def run_sync_tool_graph(run: SyncToolRun):

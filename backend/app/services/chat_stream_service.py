@@ -18,7 +18,7 @@ from app.services.chat_execution_service import (
 from app.services.chat_provider_service import ChatProviderService, ChatStreamEvent
 from app.services.chat_persistence_service import ChatPersistenceSnapshot, persist_stream_result
 from app.services.citation_audit_service import audit_answer_citations
-from app.services.agent_graph.chat_stream_graph import ChatStreamGraphContext, stream_chat_graph
+from app.services.agent_answer_review import review_agent_answer
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +275,11 @@ def _stream_citation_audit(context, *, content: str, status_value: str) -> dict:
     audit = audit_answer_citations(content, sources=context.external_sources, generation_status=status_value,
         smalltalk=context.context_details.get("citation_smalltalk", False),
         known_labels=context.context_details.get("known_source_labels", ()))
+    if review_status := context.context_stats.get("answer_review_status"):
+        audit["answer_review_status"] = review_status
+        audit["support_checked"] = review_status in {"passed", "revised"}
+        if not audit["support_checked"] and status_value == "done":
+            audit["status"] = "needs_review"
     context.context_details["citation_audit"] = audit
     context.context_stats.update({"citation_audit_status": audit["status"],
         "citation_unknown_count": len(audit["unknown_labels"]), "citation_excluded_count": len(audit["excluded_labels"]),
@@ -343,17 +348,19 @@ def generate_chat_events(
     conversation_id = str(context.conversation.id)
     user_id = str(context.conversation.user_id)
     assistant_message_id = str(context.assistant_message.id)
+    review_required = getattr(context, "review_required", False) and not getattr(context, "verified_file_edit_answer", None)
+    query = str(getattr(context.user_message, "content", "") or "") if review_required else ""
     if getattr(context, 'verified_file_edit_answer', None) is not None:
         context.context_stats['answer_origin'] = 'verified_file_edit_status'
 
     async def text_generator():
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
-        stream_context = None
+        error = None
+        persisted = None
         async def save(status_value):
             if persist_callback is not None:
-                return await persist_callback(status_value, content_parts, reasoning_parts,
-                    stream_context.error if stream_context else None)
+                return await persist_callback(status_value, content_parts, reasoning_parts, error)
             return await _persist_stream_result_nonblocking(
                 context, status_value=status_value, content_parts=content_parts,
                 reasoning_parts=reasoning_parts, assistant_message_id=assistant_message_id,
@@ -397,21 +404,16 @@ def generate_chat_events(
                     prompt_cache_key=context.prompt_cache_key,
                     prompt_cache_breakpoint=context.prompt_cache_breakpoint,
                 )
-            async def persist_terminal(status_value: str) -> bool:
-                return await save(status_value)
-
-            stream_context = ChatStreamGraphContext(
-                source=_iter_with_stream_timeouts(
-                    provider_events,
-                    first_token_timeout_seconds=settings.chat_first_token_timeout_seconds,
-                    idle_timeout_seconds=settings.chat_stream_idle_timeout_seconds,
-                    total_timeout_seconds=settings.chat_stream_total_timeout_seconds,
-                ),
-                persist=persist_terminal, content_parts=content_parts, reasoning_parts=reasoning_parts,
-                context_details=context.context_details, context_stats=context.context_stats,
+            provider_events = _iter_with_stream_timeouts(
+                provider_events,
+                first_token_timeout_seconds=settings.chat_first_token_timeout_seconds,
+                idle_timeout_seconds=settings.chat_stream_idle_timeout_seconds,
+                total_timeout_seconds=settings.chat_stream_total_timeout_seconds,
             )
-            async with aclosing(stream_chat_graph(stream_context)) as graph_events:
-                async for event in graph_events:
+            draft_parts = []
+            draft_chars = 0
+            async with aclosing(provider_events):
+                async for event in provider_events:
                     if event.type == "provider_finish" and event.data:
                         reason = str(event.data.get("finish_reason") or "unknown")
                         context.context_stats["provider_finish_reason"] = reason
@@ -420,10 +422,20 @@ def generate_chat_events(
                             raise ChatOutputLimitError()
                         continue
                     if event.type == "reasoning_delta":
+                        if review_required:
+                            continue
+                        reasoning_parts.append(event.text)
                         # reasoning_delta 是深度思考过程；单独存储，避免混入最终回答正文。
                         yield _stream_event("reasoning_delta", text=event.text)
                         continue
                     if event.type == "answer_delta":
+                        if review_required:
+                            draft_chars += len(event.text)
+                            if draft_chars > settings.chat_run_max_chars:
+                                raise ChatOutputLimitError()
+                            draft_parts.append(event.text)
+                            continue
+                        content_parts.append(event.text)
                         # answer_delta 才是最终回答正文。
                         yield _stream_event("answer_delta", text=event.text)
                         continue
@@ -452,10 +464,22 @@ def generate_chat_events(
                         )
                         yield _stream_event("provider_usage", **event.data)
 
-            # 图生成节点结束后由独立节点保存；路由只按保存结果输出终态事件。
-            if stream_context.error is not None:
-                raise stream_context.error
-            persisted = stream_context.persisted
+            if review_required:
+                yield _stream_event("run_phase", phase="review")
+                approved, status_value = await review_agent_answer(context, provider_service, query=query,
+                    draft="".join(draft_parts))
+                context.context_stats["answer_review_status"] = status_value
+                if approved and len(approved) <= settings.chat_run_max_chars:
+                    content_parts.append(approved)
+                else:
+                    message = "本次未能核实完整回答。"
+                    if context.external_sources:
+                        message += "可以查看本轮已取得的来源，或缩小问题范围后重试。"
+                    else:
+                        message += "可以补充可核实的材料，或缩小问题范围后重试。"
+                    content_parts.append(message)
+                # 审核后的正文仅随正式结果写入，避免取消时保存未核实的草稿。
+            persisted = await save("done")
             if not persisted:
                 yield _stream_event(
                     "model_error",
@@ -464,6 +488,8 @@ def generate_chat_events(
                     assistant_message_id=assistant_message_id,
                 )
                 return
+            if review_required:
+                yield _stream_event("answer_delta", text="".join(content_parts))
             yield _stream_event("citation_audit", audit=context.context_details["citation_audit"])
             yield _stream_event("done", assistant_message_id=assistant_message_id)
         except asyncio.CancelledError:
@@ -484,12 +510,8 @@ def generate_chat_events(
                 logger.warning("Chat provider stream timed out: %s", exc.timeout_kind)
             else:
                 logger.error("Chat provider stream failed: %s", type(exc).__name__)
-            if stream_context is not None and stream_context.error is None:
-                stream_context.error = exc
-            # 生成错误已由图终态节点保存，避免重复写入和重复派发后台记忆任务。
-            if stream_context is not None and stream_context.persisted is not None:
-                persisted = stream_context.persisted
-            else:
+            error = exc
+            if persisted is None:
                 persisted = await save("failed")
             if not persisted:
                 yield _stream_event(

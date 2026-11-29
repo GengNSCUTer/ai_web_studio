@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from time import perf_counter
@@ -115,9 +116,6 @@ class ChatContextAssemblyService:
         generation_id: str | None = None,
         history_mode: str = "complete",
     ) -> ChatExecutionContext:
-        # 独立图节点调用原业务步骤，不再在一个函数里顺序编排所有上下文来源。
-        from app.services.agent_graph.context_graph import run_context_graph
-
         assembly = ChatAssemblyRuntime(
             conversation=conversation, history_rows=history_rows,
             user_message=user_message, assistant_message=assistant_message,
@@ -127,7 +125,36 @@ class ChatContextAssemblyService:
             skill_context=skill_context, tool_run_mode=tool_run_mode,
             assistant_generation_id=generation_id, history_mode=history_mode,
         )
-        return await run_context_graph(self, assembly)
+        return await self.assemble(assembly)
+
+    async def assemble(self, assembly: ChatAssemblyRuntime) -> ChatExecutionContext:
+        self.snapshot(assembly)
+        assembly.phases.append("snapshot")
+        await self.summary_preflight(assembly)
+        assembly.phases.append("summary_preflight")
+        # 召回各用独立会话。共享会话的阶段仍顺序执行，并保留原始异常类型。
+        tasks = [asyncio.create_task(operation(assembly)) for operation in (self.retrieve_memory, self.retrieve_knowledge)]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        assembly.phases.extend(("memory", "rag"))
+        await self.execute_tools(assembly)
+        assembly.phases.append("tools")
+        await self.refresh_summary(assembly)
+        assembly.phases.append("summary")
+        await self.govern_prompt(assembly)
+        assembly.phases.append("govern")
+        if assembly.retrieval_log_ids:
+            await self.persist_knowledge_links(assembly)
+        result = self.finalize_context(assembly)
+        assembly.phases.append("context_ready")
+        result.context_details["context_phases"] = list(assembly.phases)
+        result.context_stats["context_phases"] = list(assembly.phases)
+        return result
 
     def snapshot(self, assembly: ChatAssemblyRuntime) -> None:
         """固定原文、历史边界和生成版本，防止后续提交刷新ORM属性。"""
@@ -241,7 +268,7 @@ class ChatContextAssemblyService:
             if assembly.resource_notices:
                 status_text += "\n所选MCP资料未成功读取。不要声称已查阅这些资料，相关问题应说明资料不足。"
             section = ExternalContextAssembler.build_section(all_sources,
-                max_chars=max(1200, min(assembly.runtime.budget.max_attachment_chars, 6000)), execution_status=status_text)
+                max_chars=assembly.runtime.budget.max_attachment_chars, execution_status=status_text)
             assembly.external_context_result = replace(assembly.external_context_result, sources=all_sources,
                 evidence_section=section, context_text=section.render() or None,
                 notices=[*assembly.external_context_result.notices, *assembly.resource_notices])
@@ -471,6 +498,7 @@ class ChatContextAssemblyService:
             "attachment_chunks": assembly.attachment_context_result.details.get("attachment_chunks", []),
             "external_sources": combined_public_sources,
             "final_source_map": final_source_map,
+            "review_attachment_context": assembly.governed_context.retained_reference_texts.get("attachment_context"),
             "known_source_labels": list(dict.fromkeys([source.citation_label for source in original_sources
                 if source.citation_label] + assembly.knowledge_context_result.details.get("knowledge_known_source_labels", []))),
             "knowledge_sources": [source for source in combined_public_sources if source["source_type"] == "knowledge"],
@@ -484,6 +512,10 @@ class ChatContextAssemblyService:
             "tool_run_budget": assembly.external_context_result.details.get("tool_run_budget"),
             "evidence_sufficiency": assembly.evidence_sufficiency.to_public_dict(),
         }
+
+        completion = assembly.external_context_result.details.get("tool_task_completion") or {}
+        review_required = bool(combined_public_sources or assembly.resource_selections or
+            assembly.attachment_context_result.context_text or completion.get("status") not in (None, "not_assessed"))
 
         return ChatExecutionContext(
             conversation_repo=self.conversation_repo,
@@ -589,6 +621,7 @@ class ChatContextAssemblyService:
             },
             context_details=context_details,
             verified_file_edit_answer=verified_file_edit_answer,
+            review_required=review_required,
             context_summary=assembly.summary_bundle.summary,
             thinking_enabled=assembly.thinking_enabled,
             thinking_budget=assembly.thinking_budget,
@@ -638,7 +671,7 @@ class ChatContextAssemblyService:
         external_context_kwargs = {
             "query": query,
             "enabled": bool(web_search_enabled or skill_context or tool_run_mode == "auto"),
-            "max_chars": max(1200, min(max_attachment_chars, 6000)),
+            "max_chars": max_attachment_chars,
             "recent_messages": list(history_rows),
             "planner_runtime": PlannerRuntime(
                 provider_type=runtime.provider_type,

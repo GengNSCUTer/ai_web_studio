@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { MessageMarkdown } from "@/components/message-markdown";
-import type { Project } from "@/lib/types";
 
 export type DocumentTask = { id: string; project_id: string; conversation_id: string | null; file_name: string;
   status: string; current_step: number; generation_status: string; workspace_save_status: string;
@@ -23,16 +22,9 @@ const BTN = "rounded-xl border border-[var(--hairline)] px-3 py-2 text-sm hover:
 const STAGES: Record<string, string> = { evidence: "取证", draft: "生成草稿", export: "导出", delivery: "保存到工作区（可选）" };
 const SAVE_STATES: Record<string, string> = { planned: "未保存（可选）", waiting_approval: "等待保存确认", pending: "保存排队中", running: "正在保存", succeeded: "已保存", failed: "保存失败，仍可下载", dead_letter: "保存失败，待处理", cancelled: "保存已取消，仍可下载" };
 
-export function DocumentTasks({ initialTasks, projects, initialRunId }: { initialTasks: DocumentTask[]; projects: Project[]; initialRunId: string | null }) {
+export function DocumentTasks({ initialTasks, initialRunId }: { initialTasks: DocumentTask[]; initialRunId: string | null }) {
   const [tasks, setTasks] = useState(initialTasks);
   const [selectedId, setSelectedId] = useState(initialRunId ?? initialTasks[0]?.id ?? null);
-  const [projectId, setProjectId] = useState("");
-  const [files, setFiles] = useState<{ id: string; file_name: string }[]>([]);
-  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
-  const [instruction, setInstruction] = useState("请根据资料整理一份结构清晰的中文说明，列出来源与尚不确定的内容。");
-  const [sections, setSections] = useState("");
-  const [name, setName] = useState("资料整理");
-  const [format, setFormat] = useState("docx");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
@@ -60,30 +52,10 @@ export function DocumentTasks({ initialTasks, projects, initialRunId }: { initia
 
   return <main className="min-h-screen bg-[var(--page-bg)] px-4 py-8 text-[var(--ink-strong)]">
     <div className="mx-auto max-w-6xl space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">文档任务与产物</h1>
+      <header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">任务产物</h1>
         <p className="mt-2 text-sm text-[var(--ink-muted)]">生成成功即可预览下载。需要在项目中保留时，再选择保存到工作区；不会自动创建项目文件。</p></div>
         <nav className="flex gap-4 text-sm"><Link href="/chat">问答台</Link><Link href="/plugins">插件中心</Link><Link href="/tasks">工具任务</Link></nav></header>
       {error ? <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
-      <details className="rounded-2xl border border-[var(--hairline)] p-4"><summary className="cursor-pointer font-medium">从工作区资料创建文档任务</summary>
-        <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void act(async () => {
-          const task = await request<DocumentTask>("/document-tasks", "POST", { project_id: projectId, file_ids: selectedFiles,
-            required_sections: sections.split("\n").map((item) => item.trim()).filter(Boolean),
-            instruction, file_name: `${name}.${format === "docx" ? "docx" : "md"}`, format, idempotency_key: crypto.randomUUID() });
-          setSelectedId(task.id); setTasks((old) => [task, ...old]);
-        }); }}>
-          <select aria-label="文档工作区" required value={projectId} disabled={busy} className="max-w-full rounded-xl border p-2" onChange={(e) => {
-            const id = e.target.value; setProjectId(id); setSelectedFiles([]); setFiles([]);
-            if (id) void act(async () => setFiles(await request(`/projects/${id}/files`)));
-          }}><option value="">选择工作区</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-          <div className="max-h-48 overflow-auto">{files.map((f) => <label key={f.id} className="flex gap-2 py-1 text-sm"><input type="checkbox" checked={selectedFiles.includes(f.id)} onChange={(e) => setSelectedFiles((old) => e.target.checked ? [...old, f.id] : old.filter((x) => x !== f.id))} />{f.file_name}</label>)}</div>
-          <textarea aria-label="文档任务要求" required maxLength={2000} value={instruction} onChange={(e) => setInstruction(e.target.value)} className="min-h-24 w-full rounded-xl border p-3 text-sm" />
-          <label className="block text-sm">必需章节（可选，每行一个，最多12个）
-            <textarea aria-label="必需章节" maxLength={971} value={sections} onChange={(e) => setSections(e.target.value)} placeholder={"背景\n方案\n结论"} className="mt-2 min-h-20 w-full rounded-xl border p-3 text-sm" />
-          </label>
-          <div className="flex flex-wrap gap-3"><input aria-label="文档名称" required maxLength={150} value={name} onChange={(e) => setName(e.target.value)} className="min-w-0 rounded-xl border p-2" />
-            <select aria-label="文档格式" value={format} onChange={(e) => setFormat(e.target.value)} className="rounded-xl border p-2"><option value="docx">Word</option><option value="markdown">Markdown</option></select>
-            <button className={BTN} disabled={busy || !selectedFiles.length}>创建后台文档任务</button></div>
-        </form></details>
       <div className="grid gap-5 md:grid-cols-[240px_minmax(0,1fr)]"><aside className="space-y-2">
         <button className={BTN} disabled={busy} onClick={() => void act(refresh)}>刷新任务</button>
         {tasks.map((t) => <button key={t.id} className={`block w-full break-words rounded-xl border p-3 text-left text-sm ${selectedId === t.id ? "border-[var(--accent-strong)]" : "border-[var(--hairline)]"}`} onClick={() => { setSelectedId(t.id); setPreview(null); }}>

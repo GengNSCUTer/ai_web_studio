@@ -49,6 +49,7 @@ class PlannerObservationProjection:
         round_index: int,
         sources: list[object],
         definition_resolver: Callable[[str], object | None] | None = None,
+        max_sources: int | None = None,
     ) -> list[dict[str, Any]]:
         """生成不含外部自由文本的 Planner observation 列表。"""
 
@@ -56,6 +57,7 @@ class PlannerObservationProjection:
             round_index=round_index,
             sources=sources,
             definition_resolver=definition_resolver,
+            max_sources=max_sources,
         )
         return observations
 
@@ -66,6 +68,7 @@ class PlannerObservationProjection:
         round_index: int,
         sources: list[object],
         definition_resolver: Callable[[str], object | None] | None = None,
+        max_sources: int | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """生成 Planner observation，并返回不含正文的预算诊断。"""
 
@@ -73,7 +76,8 @@ class PlannerObservationProjection:
         excerpt_usage: dict[str, dict[str, int]] = {}
         status_counts: dict[str, int] = {}
         profile_diagnostics: dict[str, dict[str, Any]] = {}
-        for index, source in enumerate(sources[: cls.MAX_SOURCES], start=1):
+        limit = cls.MAX_SOURCES if max_sources is None else max_sources
+        for index, source in enumerate(sources[:limit], start=1):
             source_type = str(getattr(source, "source_type", "") or "unknown")
             provider = str(getattr(source, "provider", "") or "unknown")
             profile, profile_status = cls._resolve_profile(

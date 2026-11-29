@@ -2,7 +2,6 @@
 
 import json
 import re
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -11,13 +10,13 @@ from pydantic import ValidationError
 
 from app.services.chat_provider_service import NativeToolsUnavailable
 from app.services.tokenizer_service import TokenizerEstimator
+from app.services.provider_capabilities import resolve_provider_capabilities
 from app.services.tools.db_boundary import release_read_transaction
 from app.services.tools.observation_projection import PlannerObservationProjection
 from app.services.tools.plan_input import AgentDecisionInput, safe_validation_error
 from app.services.tools.schemas import ToolPlan
 from app.services.tools.validation import ToolSchemaValidationError
 
-PLANNING_TOKEN_LIMIT = 64_000
 PLANNING_OUTPUT_RESERVE = 1_400
 
 
@@ -48,22 +47,23 @@ def _ranked_sources(run):
     for entry in rank:
         key = entry[1].metadata.get("call_id") or entry[1].source_type
         latest_by_call.setdefault(key, entry[0])
-    chosen.update(list(latest_by_call.values())[:4])
+    chosen.update(latest_by_call.values())
     requested = set(run.agent_state.get("refs", []))
     bounded = [entry for entry in rank if entry[0] in chosen or entry[0] in requested]
     bounded.sort(key=lambda entry: entry[0] not in requested)
-    return entries, bounded[:8]
+    return entries, bounded
 
 
 def prepare_observations(run):
     entries, selected = _ranked_sources(run)
     projected = PlannerObservationProjection.project_sources(round_index=run.round_index,
-        sources=[source for _, source in selected], definition_resolver=run.service.registry.get_or_none)
+        sources=[source for _, source in selected], definition_resolver=run.service.registry.get_or_none,
+        max_sources=len(selected))
     for (index, _), observation in zip(selected, projected):
         observation["ref"] = index
     # 索引显示覆盖范围和可申请的引用。内容仍经每个工具审核后的投影规则处理。
     catalog = [{"ref": index, "tool": source.metadata.get("tool_key"), "kind": source.source_type}
-               for index, source in entries[-64:]]
+               for index, source in entries]
     feedback = [item for item in run.observations if item.get("source_type") in {
         "tool_quality_feedback", "tool_error_feedback", "task_completion_feedback", "agent_wait_result"}]
     return {"total_sources": len(entries), "index": catalog, "observations": projected,
@@ -109,7 +109,7 @@ def _messages(run, candidates, observation, tokenizer, input_limit, correction):
                 {**item, "excerpt": None, "excerpt_status": "compacted"} if item.get("excerpt") else item
                 for item in execution["observations"]]}
         elif len(execution["observations"]) > 1:
-            context["execution"] = {**execution, "observations": execution["observations"][:-1]}
+            context["execution"] = {**execution, "observations": execution["observations"][:max(1, len(execution["observations"]) // 2)]}
         elif execution.get("recent_feedback"):
             context["execution"] = {**execution, "recent_feedback": []}
         else:
@@ -117,9 +117,8 @@ def _messages(run, candidates, observation, tokenizer, input_limit, correction):
 
 
 def native_tool_names(runtime, candidates):
-    # 兼容网关可声明类 OpenAI 协议，不能据此假定支持 function calling。
-    if (urlsplit(runtime.base_url).hostname != "api.openai.com"
-            or not re.match(r"^(gpt-|o[134](?:-|$))", runtime.model_name)):
+    capabilities = resolve_provider_capabilities(provider_type=runtime.provider_type, base_url=runtime.base_url)
+    if not capabilities.try_native_tools:
         return {}
     return {f"capability_{index}": item for index, item in enumerate(candidates, 1)}
 
@@ -161,7 +160,7 @@ async def decide_agent_step(planner, run, runtime, persistence):
     correction = ""
     for _ in range(2):
         tool_tokens = tokenizer.estimate_text_tokens(_json(tools)) if tools else 0
-        allowed_tokens = min(runtime.max_input_tokens, PLANNING_TOKEN_LIMIT - run.agent_state["planning_tokens"])
+        allowed_tokens = min(runtime.max_input_tokens, run.planning_token_limit - run.agent_state["planning_tokens"])
         try:
             messages, tokens, compacted = _messages(run, candidates, observation, tokenizer,
                 allowed_tokens - PLANNING_OUTPUT_RESERVE - tool_tokens, correction)

@@ -63,7 +63,7 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
     <div className="mx-auto max-w-6xl space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div><h1 className="text-2xl font-semibold">审核插件中心</h1><p className="mt-2 text-sm text-[var(--ink-muted)]">按任务组织已有工具、Skill 和文档产物。安装、会话激活、具体写入审批分别进行。</p></div>
-        <nav className="flex flex-wrap gap-3 text-sm"><Link href="/">工作台</Link><Link href="/chat">问答台</Link><Link href="/documents">文档任务</Link><Link href="/settings?tab=tools">工具设置</Link></nav>
+        <nav className="flex flex-wrap gap-3 text-sm"><Link href="/">工作台</Link><Link href="/chat">问答台</Link><Link href="/tasks?view=artifacts">任务产物</Link><Link href="/settings?tab=tools">工具设置</Link></nav>
       </header>
       <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--hairline)] p-4">
         <label htmlFor="plugin-project">当前工作区</label>

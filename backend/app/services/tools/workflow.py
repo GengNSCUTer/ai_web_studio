@@ -576,6 +576,7 @@ class ToolWorkflowService:
         max_tool_calls: int | None = None,
         max_parallel_calls: int | None = None,
         deadline: float | None = None,
+        dispatch=None,
     ) -> ToolWorkflowResult:
         """执行有限计划，按共用截止时间收口，并保留已完成的有效结果。
 
@@ -941,6 +942,7 @@ class ToolWorkflowService:
                 plan=plan,
                 fallback_call_ids=fallback_call_ids,
                 deadline=deadline,
+                dispatch=dispatch,
             )
             result.deadline_exhausted = result.deadline_exhausted or batch_timed_out
             for step_result in step_results:
@@ -1010,22 +1012,20 @@ class ToolWorkflowService:
         plan: ToolPlan,
         fallback_call_ids: set[str],
         deadline: float | None,
+        dispatch=None,
     ) -> tuple[list[ToolStepResult], bool]:
         """截止时仅取消未完成调用，保留已完成结果并清理所有子任务。"""
 
         started = time.perf_counter()
-        tasks = {
-            asyncio.create_task(
-                self._execute_call(
-                    call=call,
-                    query=query,
-                    plan=plan,
-                    allow_fallback=call.call_id in fallback_call_ids,
-                    call_fingerprint=self.call_fingerprint_for(call),
-                )
-            ): call
-            for call in calls
-        }
+        tasks = {}
+        for call in calls:
+            arguments = dict(call=call, query=query, plan=plan, allow_fallback=call.call_id in fallback_call_ids,
+                             call_fingerprint=self.call_fingerprint_for(call))
+            definition = self.registry.get_or_none(call.tool_key) if dispatch else None
+            use_graph_task = bool(definition and definition.read_only and definition.risk_level == "low"
+                                  and not arguments["allow_fallback"])
+            invocation = dispatch(self._execute_call, **arguments) if use_graph_task else self._execute_call(**arguments)
+            tasks[asyncio.create_task(invocation)] = call
         try:
             done, unfinished = await asyncio.wait(
                 tasks,

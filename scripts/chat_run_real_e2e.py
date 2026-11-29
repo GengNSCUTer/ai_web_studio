@@ -193,7 +193,7 @@ def run(output):
             assert {"workspace.files.search", "workspace.files.read"}.issubset(keys)
             metric = db.scalar(select(ChatRuntimeMetric).where(ChatRuntimeMetric.assistant_message_id == tool_final["assistant_message_id"]))
             stats = json.loads(metric.stats_json)
-            assert stats["chat_stream_orchestrator"] == "langgraph"
+            assert stats["answer_review_status"] in {"passed", "revised"}
         # SSE尾游标再次订阅只拿快照，不触发生成。
         replay = client.get(f"/api/chat/runs/{tool_run}/events", headers={"Last-Event-ID": f"{tool_run}:{tool_final['last_event_id']}"})
         replay.raise_for_status()

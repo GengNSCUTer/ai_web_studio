@@ -231,10 +231,10 @@ export function TaskDashboard({
       <div className="mx-auto max-w-6xl">
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--hairline)] pb-5">
           <div>
-            <p className="text-xs text-[var(--ink-muted)]">AI Web Studio / Durable</p>
             <h1 className="mt-1 text-2xl font-semibold">后台任务</h1>
           </div>
           <nav className="flex items-center gap-4 text-sm text-[var(--ink-soft)]">
+            <Link href="/tasks?view=artifacts" className="hover:text-[var(--accent-strong)]">任务产物</Link>
             <Link href="/chat" className="hover:text-[var(--accent-strong)]">返回会话</Link>
             <Link href="/" className="hover:text-[var(--accent-strong)]">工作台</Link>
             <button type="button" onClick={() => void refresh()} disabled={busy} className="rounded-md border border-[var(--control-border)] px-3 py-2 disabled:opacity-50">

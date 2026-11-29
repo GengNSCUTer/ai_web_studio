@@ -81,7 +81,7 @@ export function ExternalSourceCard({
   const contentPreview = source.display_text;
   const runId = ["durable_run", "document_task"].includes(source.source_type) ? sourceMeta(source, "run_id") : "";
   const runHref = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId)
-    ? `${source.source_type === "document_task" ? "/documents" : "/tasks"}?run=${encodeURIComponent(runId)}`
+    ? `/tasks?${source.source_type === "document_task" ? "view=artifacts&" : ""}run=${encodeURIComponent(runId)}`
     : null;
 
   const cardBody =

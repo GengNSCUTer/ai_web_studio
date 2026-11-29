@@ -4,8 +4,7 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 
-from app.services.agent_graph.chat_graph import run_chat_graph
-from app.services.agent_graph.chat_graph_state import ChatGraphContext
+from app.services.chat_execution_service import ChatExecutionService
 
 
 class FakeAssembly:
@@ -37,7 +36,7 @@ class FakeBootstrapper:
         return None
 
 
-class FakeService:
+class FakeService(ChatExecutionService):
     def __init__(self):
         self.current_user = SimpleNamespace(id="user-1")
         self.setting_service = SimpleNamespace(
@@ -59,8 +58,8 @@ class FakeService:
         return None
 
 
-class ChatGraphTests(unittest.TestCase):
-    def test_new_turn_uses_all_prepare_nodes_and_keeps_state_primitive(self):
+class ChatPreparationTests(unittest.TestCase):
+    def test_new_turn_prepares_assistant_message(self):
         service = FakeService()
         payload = SimpleNamespace(
             skill_key=None,
@@ -71,11 +70,7 @@ class ChatGraphTests(unittest.TestCase):
             knowledge_base_ids=None,
             tool_run_mode="quick_chat",
         )
-        result = asyncio.run(run_chat_graph(ChatGraphContext(service=service, turn_kind="new", payload=payload)))
-        self.assertEqual(
-            result.context_details["chat_graph_phases"],
-            ["bootstrap", "runtime", "assemble", "finalize"],
-        )
+        result = asyncio.run(service.prepare_chat_execution(payload))
         self.assertEqual(result.context_stats["total_tokens_estimate"], 42)
         self.assertEqual(result.assistant_message.id, "assistant-1")
 
@@ -96,11 +91,7 @@ class ChatGraphTests(unittest.TestCase):
             knowledge_base_ids=None,
             history_mode="complete", tool_run_mode="quick_chat",
         )
-        result = asyncio.run(run_chat_graph(ChatGraphContext(
-            service=service,
-            turn_kind="existing",
-            execution_input=execution_input,
-        )))
+        result = asyncio.run(service.prepare_existing_turn_execution(execution_input))
         self.assertEqual(result.assistant_message.id, "assistant-2")
         self.assertEqual(result.conversation.id, "conversation-2")
 

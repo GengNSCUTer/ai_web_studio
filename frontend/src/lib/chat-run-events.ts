@@ -5,6 +5,7 @@ export type ChatRunSnapshot = {
   conversation_id: string;
   assistant_message_id: string;
   status: string;
+  phase?: string;
   waiting_tools?: ToolTraceEvent[];
   error_code?: string | null;
   history_mode?: "complete" | "current_turn_only";

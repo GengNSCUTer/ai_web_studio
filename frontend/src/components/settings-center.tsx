@@ -1745,7 +1745,7 @@ export function SettingsCenter({
                     <input
                       type="number"
                       min="8192"
-                      max="262144"
+                      max="1048576"
                       value={userSettings.model_context_window}
                       onChange={(event) =>
                         setUserSettings((current) => ({

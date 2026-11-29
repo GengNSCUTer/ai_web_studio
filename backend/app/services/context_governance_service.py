@@ -65,7 +65,7 @@ class ContextBudgetConfig:
 
 
 class ContextBudgetPlanner:
-    HARD_MAX_CONTEXT_WINDOW = 262144
+    HARD_MAX_CONTEXT_WINDOW = 1_048_576
     MIN_CONTEXT_WINDOW = 8192
     RESERVED_OUTPUT_TOKENS = 8192
 
@@ -76,9 +76,9 @@ class ContextBudgetPlanner:
     }
 
     MODE_CHAR_RATIOS = {
-        "conservative": 0.32,
-        "balanced": 0.45,
-        "long-context": 0.6,
+        "conservative": 0.85,
+        "balanced": 0.95,
+        "long-context": 0.98,
     }
 
     MODE_ATTACHMENT_RATIOS = {
@@ -113,8 +113,8 @@ class ContextBudgetPlanner:
 
         ratio_budget = int(input_token_budget * cls.MODE_CHAR_RATIOS[normalized_mode])
         max_total_tokens = min(input_token_budget, max(min(4096, input_token_budget), ratio_budget))
-        # 字符限制是 tokenizer 估算之外的第二道保护，按约 2 字符/token 保守映射。
-        max_total_chars = max(4000, max_total_tokens * 2)
+        # 字符限制保护请求体规模，实际内容主要按模型 Token 估算。
+        max_total_chars = max(4000, max_total_tokens * 8)
         max_attachment_tokens = max(512, int(max_total_tokens * cls.MODE_ATTACHMENT_RATIOS[normalized_mode]))
         max_attachment_chars = max(1000, int(max_total_chars * cls.MODE_ATTACHMENT_RATIOS[normalized_mode]))
         max_summary_tokens = max(256, int(max_total_tokens * cls.MODE_SUMMARY_RATIOS[normalized_mode]))

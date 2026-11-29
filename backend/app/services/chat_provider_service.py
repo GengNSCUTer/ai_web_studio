@@ -286,7 +286,10 @@ class ChatProviderService:
                     max_completion_tokens=max_tokens,
                 )
             except APIStatusError as exc:
-                if exc.status_code in (400, 422):
+                detail = str(getattr(exc, "message", "")).casefold()
+                mentions_tools = any(term in detail for term in ("tool", "function calling"))
+                unsupported = any(term in detail for term in ("unsupported", "not supported", "does not support", "not enabled"))
+                if exc.status_code in (400, 422, 501) and mentions_tools and unsupported:
                     raise NativeToolsUnavailable() from None
                 raise
         if not response.choices:

@@ -37,11 +37,9 @@ def run_browser(output: Path):
                     ChatRuntimeMetric.user_id == kwargs["user_id"]).order_by(
                         ChatRuntimeMetric.created_at.desc()).limit(1))
             stats = json.loads(metric.stats_json)
-            assert stats["context_graph_phases"] == ["snapshot", "memory", "tools_subgraph", "rag",
-                                                     "summary", "govern", "context_ready"]
-            assert stats["chat_stream_graph_phases"] == ["generate", "persist_terminal"]
-            result["context_nodes"] = stats["context_graph_phases"]
-            result["stream_nodes"] = stats["chat_stream_graph_phases"]
+            assert stats["context_phases"] == ["snapshot", "summary_preflight", "memory", "rag",
+                                                     "tools", "summary", "govern", "context_ready"]
+            result["context_nodes"] = stats["context_phases"]
         return result
 
     smoke.collect_result = collect
@@ -105,10 +103,8 @@ def run(output: Path):
                 metric = db.scalar(select(ChatRuntimeMetric).where(ChatRuntimeMetric.assistant_message_id == aid))
                 stats = json.loads(metric.stats_json)
                 assert row.status == "done" and row.content == answer, name
-                assert stats["context_graph_phases"] == ["snapshot", "memory", "tools_subgraph", "rag",
-                                                         "summary", "govern", "context_ready"]
-                assert stats["chat_stream_graph_phases"] == ["generate", "persist_terminal"]
-                assert stats["chat_graph_phases"] == ["bootstrap", "runtime", "assemble", "finalize"]
+                assert stats["context_phases"] == ["snapshot", "summary_preflight", "memory", "rag",
+                                                     "tools", "summary", "govern", "context_ready"]
                 assert json.loads(row.external_sources or "[]") == sources, name
                 assert {s["citation_label"] for s in sources} == set(audit["available_labels"])
                 if tool:
@@ -126,8 +122,8 @@ def run(output: Path):
                 gid = row.generation_id
             report["cases"].append({"case": name, "status": "passed", "assistant_status": "done",
                 "elapsed_ms": round((time.monotonic()-started)*1000), "answer_chars": len(answer),
-                "source_count": len(sources), "context_nodes": stats["context_graph_phases"],
-                "stream_nodes": stats["chat_stream_graph_phases"], "citation_map_consistent": True})
+                "source_count": len(sources), "context_nodes": stats["context_phases"],
+                "citation_map_consistent": True})
             report.pop("latest_attempt", None)
             save()
             return aid, gid

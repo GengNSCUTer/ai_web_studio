@@ -241,6 +241,14 @@ class PromptContextGovernanceTest(unittest.TestCase):
             requested_budget.model_context_window,
         )
 
+    def test_long_context_uses_declared_model_window(self):
+        for window in (256_000, 1_000_000):
+            with self.subTest(window=window):
+                budget = ContextBudgetPlanner.build(model_context_window=window, context_mode="balanced")
+                self.assertEqual(budget.model_context_window, window)
+                self.assertGreater(budget.max_total_tokens, window * 0.90)
+                self.assertLess(budget.max_total_tokens + budget.reserved_output_tokens, window)
+
     def test_current_query_evidence_precedes_memory_when_reference_is_truncated(self) -> None:
         builder = ContextPromptBuilder()
         result = builder.build_chat_messages(

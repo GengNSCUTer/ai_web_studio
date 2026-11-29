@@ -8,8 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.user import User
 from app.repositories.attachment_repo import AttachmentRepository
 from app.repositories.conversation_repo import ConversationRepository
-from app.repositories.message_repo import MessageRepository
-from app.repositories.message_repo import MessageGenerationConflict
+from app.repositories.message_repo import ContextHistory, MessageGenerationConflict, MessageRepository
 from app.repositories.project_repo import ProjectRepository
 from app.repositories.setting_repo import UserSettingRepository
 from app.repositories.tool_trace_repo import ToolTraceRepository
@@ -30,12 +29,7 @@ from app.services.tokenizer_service import TokenizerEstimator
 
 
 class ChatExecutionService:
-    """Chat准备图门面，不直接调用最终回答模型。
-
-    正式HTTP入口先在ChatRunService原子创建消息与任务；独立Worker以existing输入
-    组装记忆、工具、RAG、摘要和预算。new图入口仍供独立服务测试及显式内部调用，
-    不再由Web请求持有生成生命周期。
-    """
+    """准备普通或已落库的对话轮次，模型和终态由执行器处理。"""
 
     def __init__(self, *, db: Session, current_user: User, manage_prepare_failure: bool = True) -> None:
         self.db = db
@@ -71,61 +65,56 @@ class ChatExecutionService:
         ChatTurnBootstrapper.validate_attachment_context_inputs(attachments)
 
     async def prepare_chat_execution(self, payload: ChatStreamRequest) -> ChatExecutionContext:
-        # 新问题入口由 Chat 图负责：消息骨架、运行时配置、上下文组装和流式交接分成独立节点。
-        # 图只保存阶段诊断；数据库对象和认证信息留在请求级 Runtime Context。
-        from app.services.agent_graph.chat_graph import run_chat_graph
-        from app.services.agent_graph.chat_graph_state import ChatGraphContext
-
-        graph_context = ChatGraphContext(service=self, turn_kind="new", payload=payload)
+        assistant = None
+        generation_id = None
         try:
-            return await run_chat_graph(graph_context)
+            defaults = self.setting_service.get_or_create_user_settings(self.current_user.id)
+            turn = self.turn_bootstrapper.bootstrap_new_turn(payload=payload, default_settings=defaults)
+            assistant = turn.assistant_message
+            generation_id = getattr(assistant, "generation_id", None)
+            return await self._assemble_turn(turn, payload, turn.history_rows, generation_id)
         except MessageGenerationConflict as exc:
             self.db.rollback()
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except asyncio.CancelledError:
-            if graph_context.assistant_message is not None:
-                self._mark_prepare_cancelled(
-                    graph_context.assistant_message,
-                    generation_id=graph_context.generation_id,
-                )
+            if assistant is not None:
+                self._mark_prepare_cancelled(assistant, generation_id=generation_id)
             raise
         except Exception:
-            # 流式响应尚未创建，图准备阶段失败时必须先收口 assistant 占位消息。
-            if graph_context.assistant_message is not None:
-                self._mark_prepare_failed(
-                    graph_context.assistant_message,
-                    generation_id=graph_context.generation_id,
-                )
+            if assistant is not None:
+                self._mark_prepare_failed(assistant, generation_id=generation_id)
             raise
 
-    async def prepare_existing_turn_execution(
-        self,
-        execution_input: ExistingTurnExecutionInput,
-    ) -> ChatExecutionContext:
-        # 重生成/编辑重答复用同一张图，但不创建新的 user/assistant 消息。
-        from app.services.agent_graph.chat_graph import run_chat_graph
-        from app.services.agent_graph.chat_graph_state import ChatGraphContext
-
-        graph_context = ChatGraphContext(
-            service=self,
-            turn_kind="existing",
-            execution_input=execution_input,
-            generation_id=getattr(execution_input.assistant_message, "generation_id", None),
-        )
+    async def prepare_existing_turn_execution(self, execution_input: ExistingTurnExecutionInput) -> ChatExecutionContext:
+        assistant = execution_input.assistant_message
+        generation_id = getattr(assistant, "generation_id", None)
         try:
-            return await run_chat_graph(graph_context)
+            history_rows = execution_input.history_rows
+            if isinstance(history_rows, ContextHistory):
+                history_rows = self.message_repo.freeze_context_history(history_rows)
+            self.turn_bootstrapper.apply_turn_overrides(conversation=execution_input.conversation,
+                model_name=execution_input.model_name, system_prompt=execution_input.system_prompt)
+            self.validate_attachment_context_inputs(list(getattr(execution_input.user_message, "attachments", []) or []))
+            self.db.commit()
+            return await self._assemble_turn(execution_input, execution_input, history_rows, generation_id)
         except asyncio.CancelledError:
-            self._mark_prepare_cancelled(
-                execution_input.assistant_message,
-                generation_id=graph_context.generation_id,
-            )
+            self._mark_prepare_cancelled(assistant, generation_id=generation_id)
             raise
         except Exception:
-            self._mark_prepare_failed(
-                execution_input.assistant_message,
-                generation_id=graph_context.generation_id,
-            )
+            self._mark_prepare_failed(assistant, generation_id=generation_id)
             raise
+
+    async def _assemble_turn(self, turn, payload, history_rows, generation_id):
+        runtime = self._build_runtime_config(turn.conversation)
+        skill = self._resolve_skill_execution_context(skill_key=payload.skill_key, conversation=turn.conversation)
+        return await self.context_assembly_service.build_execution_context(
+            conversation=turn.conversation, history_rows=history_rows if history_rows is not None else [],
+            user_message=turn.user_message, assistant_message=turn.assistant_message, runtime=runtime,
+            skill_context=skill, generation_id=generation_id, thinking_enabled=payload.thinking_enabled,
+            thinking_budget=payload.thinking_budget, web_search_enabled=payload.web_search_enabled,
+            knowledge_base_id=payload.knowledge_base_id, knowledge_base_ids=payload.knowledge_base_ids,
+            tool_run_mode=payload.tool_run_mode, history_mode=getattr(payload, "history_mode", "complete"),
+        )
 
     def _mark_prepare_cancelled(self, assistant_message: object, *, generation_id: str | None) -> None:
         """准备阶段被上游任务取消时，按生成版本收口，避免遗留 streaming 占位。"""

@@ -1,4 +1,4 @@
-"""后台图的敏感状态边界、租约续期与索引半成品/ACK业务回归。"""
+"""后台任务的租约、游标、索引半成品与 ACK 回归。"""
 
 import asyncio
 from datetime import timedelta
@@ -17,38 +17,22 @@ from app.models.knowledge import KnowledgeJob, KnowledgeIndexGeneration, OutboxE
 from app.repositories.knowledge_repo import KnowledgeBaseRepository
 from app.models.user_memory import MemoryExtractionJob, UserMemory
 from app.services.memory_candidate_runtime import MemoryCandidateWorker, utcnow
-from app.services.agent_graph.memory_extraction_graph import build_memory_extraction_graph, MemoryExtractionContext
 from app.services.knowledge_job_runtime import KnowledgeJobWorker
 from app.services.knowledge_index_service import KnowledgeEmbeddingService
 
 
-class MemoryExtractionGraphTest(unittest.TestCase):
+class MemoryExtractionJobTest(unittest.TestCase):
     setUp = memory_fixture.MemoryAutomationTest.setUp
     tearDown = memory_fixture.MemoryAutomationTest.tearDown
     turn = memory_fixture.MemoryAutomationTest.turn
     enqueue = memory_fixture.MemoryAutomationTest.enqueue
     candidate = memory_fixture.MemoryAutomationTest.candidate
 
-    def test_graph_updates_exclude_model_text_secret_and_suggestions_but_commit_cursor(self):
+    def test_extraction_job_persists_candidates_and_cursor(self):
         job = self.enqueue()
-        worker = MemoryCandidateWorker(session_factory=self.sessions, owner="graph-memory",
+        worker = MemoryCandidateWorker(session_factory=self.sessions,
             provider_service=SimpleNamespace(complete_chat=AsyncMock(return_value=json.dumps([self.candidate()], ensure_ascii=False))))
-        job_id, version = worker._claim()
-        original = worker._load_snapshot
-        def snapshot(*args):
-            value = original(*args)
-            value["provider_call"]["api_key"] = "synthetic-memory-secret"
-            return value
-        worker._load_snapshot = snapshot
-        async def collect():
-            return [update async for update in build_memory_extraction_graph().astream(
-                {"job_id": job_id, "lease_version": version}, context=MemoryExtractionContext(worker, job_id, version),
-                stream_mode="updates")]
-        updates = asyncio.run(collect())
-        self.assertEqual([next(iter(update)) for update in updates], ["snapshot", "extract", "verify", "conflicts", "persist", "backlog"])
-        text = json.dumps(updates, ensure_ascii=False)
-        self.assertNotIn("synthetic-memory-secret", text)
-        self.assertNotIn("PostgreSQL", text)
+        self.assertTrue(asyncio.run(worker.run_once()))
         with self.sessions() as db:
             self.assertEqual(db.get(MemoryExtractionJob, job.id).status, "succeeded")
             self.assertEqual(db.get(Conversation, self.conv).memory_extraction_cursor, 1)
@@ -106,7 +90,7 @@ class MemoryExtractionGraphTest(unittest.TestCase):
             self.assertEqual(db.get(Conversation, self.conv).memory_extraction_cursor, 0)
 
 
-class KnowledgeIndexGraphTest(unittest.TestCase):
+class KnowledgeIndexJobTest(unittest.TestCase):
     _job = knowledge_fixture.KnowledgeJobRuntimeTest._job
 
     def setUp(self):
@@ -146,7 +130,7 @@ class KnowledgeIndexGraphTest(unittest.TestCase):
             return db
         return KnowledgeJobWorker(redis, session_factory=factory, worker_id="graph-index")
 
-    def test_actual_index_graph_commits_generation_before_redis_ack(self):
+    def test_index_job_commits_generation_before_redis_ack(self):
         job = self._job("index_document")
         observed = []
         outer = self

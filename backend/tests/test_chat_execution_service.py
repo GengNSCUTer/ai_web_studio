@@ -383,7 +383,12 @@ class ChatExecutionServiceTest(unittest.TestCase):
 
             async def stream_chat_events(self, **kwargs: object):
                 self.received_messages = list(kwargs["messages"])
-                yield SimpleNamespace(type="answer_delta", text="已基于可用参考资料给出安全回答。")
+                yield SimpleNamespace(type="answer_delta", text="资料不足，无法核实。")
+
+            async def complete_chat(self, **kwargs):
+                review_prompt = kwargs["messages"]
+                assert MaliciousEvidenceExternalContextService.malicious_text not in review_prompt[0]["content"]
+                return '{"supported":true}'
 
         async def run_test() -> None:
             service = ChatExecutionService(db=self.db, current_user=self.user)
@@ -404,7 +409,8 @@ class ChatExecutionServiceTest(unittest.TestCase):
 
             self.db.refresh(context.assistant_message)
             self.assertEqual(context.assistant_message.status, "done")
-            self.assertEqual(context.assistant_message.content, "已基于可用参考资料给出安全回答。")
+            self.assertEqual(context.assistant_message.content, "资料不足，无法核实。")
+            self.assertEqual(context.context_stats["answer_review_status"], "passed")
             self.assertEqual(context.context_stats["prompt_external_context_injected"], 1)
             self.assertIn('"type": "done"', body)
             self.assertIn('"type": "context_info"', body)

@@ -1,0 +1,107 @@
+"""验证上下文阶段、取消和请求隔离。"""
+
+import asyncio
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from app.services.chat_context_assembly_service import ChatContextAssemblyService
+from app.services.chat_assembly_runtime import ChatAssemblyRuntime
+
+
+class StageService(ChatContextAssemblyService):
+    def __init__(self):
+        self.thread = threading.get_ident()
+        self.calls = []
+
+    def mark(self, name):
+        assert threading.get_ident() == self.thread, "共享Session步骤不能被送到线程池"
+        self.calls.append(name)
+
+    def snapshot(self, assembly):
+        self.mark("snapshot")
+
+    async def summary_preflight(self, assembly):
+        self.mark("summary_preflight")
+
+    async def retrieve_memory(self, assembly):
+        self.mark("memory")
+        assembly.memory_bundle = SimpleNamespace(count=0)
+
+    async def execute_tools(self, assembly):
+        self.mark("tools")
+        assembly.external_context_result = SimpleNamespace(sources=[])
+
+    async def retrieve_knowledge(self, assembly):
+        self.mark("rag")
+        assembly.knowledge_context_result = SimpleNamespace(sources=[])
+
+    async def refresh_summary(self, assembly):
+        self.mark("summary")
+
+    async def govern_prompt(self, assembly):
+        self.mark("govern")
+        assembly.governed_context = SimpleNamespace(
+            stats=SimpleNamespace(total_tokens_estimate=30), final_source_map={"[KB1]": {}}
+        )
+
+    def finalize_context(self, assembly):
+        self.mark("ready")
+        return SimpleNamespace(context_details={}, context_stats={})
+
+
+def assembly():
+    return ChatAssemblyRuntime(None, [], None, None, None, False, None, False)
+
+
+class ChatContextStagesTest(unittest.IsolatedAsyncioTestCase):
+    async def test_actual_context_stages_run_once_on_same_thread(self):
+        service = StageService()
+        result = await service.assemble(assembly())
+        self.assertEqual(service.calls, ["snapshot", "summary_preflight", "memory", "rag", "tools", "summary", "govern", "ready"])
+        self.assertEqual(result.context_details["context_phases"],
+                         ["snapshot", "summary_preflight", "memory", "rag", "tools", "summary", "govern", "context_ready"])
+
+    async def test_context_error_does_not_replay_tools_or_enter_later_nodes(self):
+        service = StageService()
+        service.retrieve_knowledge = AsyncMock(side_effect=RuntimeError("controlled"))
+        with self.assertRaisesRegex(RuntimeError, "controlled"):
+            await service.assemble(assembly())
+        self.assertEqual(service.calls, ["snapshot", "summary_preflight", "memory"])
+
+    async def test_summary_preflight_block_prevents_retrieval_tools_and_prompt(self):
+        from app.services.conversation_summary_service import SummaryRebuildRequired
+
+        service = StageService()
+        service.summary_preflight = AsyncMock(side_effect=SummaryRebuildRequired())
+        with self.assertRaises(SummaryRebuildRequired):
+            await service.assemble(assembly())
+        self.assertEqual(service.calls, ["snapshot"])
+
+    async def test_independent_retrievals_overlap_and_failure_cancels_sibling(self):
+        service = StageService()
+        memory_started, memory_closed = asyncio.Event(), asyncio.Event()
+
+        async def memory(_):
+            try:
+                memory_started.set()
+                await asyncio.Event().wait()
+            finally:
+                memory_closed.set()
+
+        async def knowledge(_):
+            await memory_started.wait()
+            raise RuntimeError("controlled")
+
+        service.retrieve_memory, service.retrieve_knowledge = memory, knowledge
+        with self.assertRaisesRegex(RuntimeError, "controlled"):
+            await asyncio.wait_for(service.assemble(assembly()), 2)
+        self.assertTrue(memory_closed.is_set())
+        self.assertEqual(service.calls, ["snapshot", "summary_preflight"])
+
+    async def test_context_instances_never_share_phases(self):
+        first, second = assembly(), assembly()
+        await asyncio.gather(StageService().assemble(first), StageService().assemble(second))
+        self.assertEqual(first.phases, second.phases)
+        self.assertIsNot(first.phases, second.phases)

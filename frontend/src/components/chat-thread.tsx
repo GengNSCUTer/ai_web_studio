@@ -68,6 +68,7 @@ type ThreadMessage = {
   citationAudit?: CitationAudit | null;
   toolEvents?: ToolTraceEvent[];
   agentWaiting?: boolean;
+  answerReview?: boolean;
   agentProgress?: { round: number; toolCalls: number; compactions: number };
   status: "done" | "streaming" | "failed" | "cancelled" | string;
   created_at: string;
@@ -515,6 +516,7 @@ type ChatStreamEvent =
   | { type: "model_error"; error?: string; error_code?: string; assistant_message_id?: string; can_answer_current_turn?: boolean }
   | { type: "stream_error"; error?: string }
   | { type: "run_status"; status: string }
+  | { type: "run_phase"; phase: string }
   | { type: "tool_agent_progress"; round: number; tool_calls: number; compactions: number }
   | { type: "run_snapshot"; run: ChatRunSnapshot }
   | ToolTraceEvent
@@ -914,7 +916,9 @@ export function ChatThread({
   const displayError = localError;
   const hasServerStreamingMessage = Boolean(activeStreamingAssistantMessage);
   const streamingStatusLabel =
-    isGenerating && !activeStreamingAssistantMessage
+    activeStreamingAssistantMessage?.answerReview
+      ? uiLanguage === "zh-CN" ? "正在核对回答和证据…" : "Checking the answer and its evidence…"
+      : isGenerating && !activeStreamingAssistantMessage
       ? `${uiLanguage === "zh-CN" ? "模型正在思考，等待首个 token..." : "Model is thinking, waiting for the first token..."} ${formatElapsedLabel(streamingElapsedSeconds)}${
           selectedModel.includes("27b")
             ? uiLanguage === "zh-CN"
@@ -943,7 +947,7 @@ export function ChatThread({
       const restore = (content: string, reasoning: string, sources: ExternalSource[], audit: CitationAudit | null, status: string, events?: ToolTraceEvent[]) => {
         setThreadMessages((current) => current.map((message) => message.id === run.assistant_message_id ? {
           ...message, content, reasoningContent: reasoning, externalSources: sources, citationAudit: audit,
-          status, agentWaiting: run.status === "waiting_tool", ...(events ? { toolEvents: events } : {}),
+          status, answerReview: run.phase === "review", agentWaiting: run.status === "waiting_tool", ...(events ? { toolEvents: events } : {}),
           currentTurnOnly: run.history_mode === "current_turn_only",
           canAnswerCurrentTurn: run.can_answer_current_turn,
         } : message));
@@ -1416,6 +1420,7 @@ export function ChatThread({
     let sources: ExternalSource[] = [], audit: CitationAudit | null = null;
     let events = run.waiting_tools ?? [];
     let agentWaiting = run.status === "waiting_tool";
+    let answerReview = run.phase === "review";
     let agentProgress: ThreadMessage["agentProgress"];
     let status = "streaming";
     let canAnswerCurrentTurn = false;
@@ -1427,6 +1432,7 @@ export function ChatThread({
       else if (event.type === "tool_sources") sources = event.sources ?? [];
       else if (event.type === "citation_audit") audit = event.audit;
       else if (event.type === "context_info") onContextInfoChange(event.info, event.conversation_id);
+      else if (event.type === "run_phase") answerReview = event.phase === "review";
       else if (event.type === "run_status") {
         status = runMessageStatus(event.status);
         agentWaiting = event.status === "waiting_tool";
@@ -1449,6 +1455,7 @@ export function ChatThread({
         canAnswerCurrentTurn = Boolean(event.run.can_answer_current_turn);
         currentTurnOnly = event.run.history_mode === "current_turn_only";
         agentWaiting = event.run.status === "waiting_tool";
+        answerReview = event.run.phase === "review";
         events = event.run.waiting_tools ?? [];
         onContextInfoChange(event.run.context_info, run.conversation_id);
       } else if (isToolTraceEvent(event)) {
@@ -1457,7 +1464,7 @@ export function ChatThread({
       }
       setThreadMessages((current) => current.map((message) => message.id === messageId ? {
         ...message, content: answer, reasoningContent: reasoning, externalSources: sources,
-        citationAudit: audit, toolEvents: events, status, canAnswerCurrentTurn, currentTurnOnly, agentWaiting, agentProgress,
+        citationAudit: audit, toolEvents: events, status, canAnswerCurrentTurn, currentTurnOnly, agentWaiting, agentProgress, answerReview,
       } : message));
     });
     return status;
@@ -1838,7 +1845,7 @@ export function ChatThread({
 
       <footer className="composer-footer border-t px-3 py-2.5 sm:px-5">
         {documentTaskId ? <div className="mx-auto mb-2 max-w-[74rem] rounded-xl bg-[var(--soft-bg)] p-3 text-sm">
-          文档任务已创建，完成导出后可预览下载；保存工作区仍需确认。 <a className="text-[var(--accent-strong)] underline" href={`/documents?run=${documentTaskId}`}>打开任务与产物</a>
+          文档任务已创建，完成导出后可预览下载；保存工作区仍需确认。 <a className="text-[var(--accent-strong)] underline" href={`/tasks?view=artifacts&run=${documentTaskId}`}>打开任务与产物</a>
         </div> : null}
         {activeConversationId ? <MemoryActivityPanel
           key={activeConversationId}

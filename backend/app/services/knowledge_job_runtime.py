@@ -517,11 +517,18 @@ class KnowledgeJobWorker:
             daemon=True,
         )
         heartbeat.start()
-        from app.services.agent_graph.knowledge_index_graph import KnowledgeJobContext, run_knowledge_job_graph
-        graph_context = KnowledgeJobContext(self, lease, lost_lease)
+        generation_id = None
         try:
-            outcome = run_knowledge_job_graph(graph_context)
-            state = outcome["outcome"]
+            if lease.job_type == "parse_document":
+                result = self._execute_parse(lease)
+                completed = not lost_lease.is_set() and self.coordinator.complete_parse(lease, result)
+                state = "succeeded" if completed else "lease_lost"
+            elif lease.job_type == "index_document":
+                generation_id, result = self._execute_index(lease)
+                state = ("lease_lost" if lost_lease.is_set() else
+                         self.coordinator.activate_generation(lease, generation_id, result))
+            else:
+                raise ValueError("不支持的知识库 Job 类型")
             if state != "lease_lost":
                 self._ack(message_id)
             return state
@@ -529,8 +536,8 @@ class KnowledgeJobWorker:
             return "lease_lost"
         except Exception as exc:
             # 构建阶段失败时也保留本attempt generation身份，原失败策略可以标记半成品。
-            generation_id = graph_context.generation_id or (self.coordinator.generation_id(lease)
-                                                           if lease.job_type == "index_document" else None)
+            if generation_id is None and lease.job_type == "index_document":
+                generation_id = self.coordinator.generation_id(lease)
             transitioned = self.coordinator.fail(lease, exc, generation_id=generation_id)
             if transitioned:
                 self._ack(message_id)

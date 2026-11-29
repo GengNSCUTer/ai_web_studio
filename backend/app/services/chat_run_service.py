@@ -327,6 +327,8 @@ class ChatRunService:
                 reasoning.append(str(event.get("text") or ""))
             elif kind == "context_info":
                 run.context_json = json.dumps(event.get("info") or {}, ensure_ascii=False, default=str)
+            elif kind == "run_phase" and event.get("phase") == "review":
+                run.phase = "review"
             elif kind == "tool_sources":
                 run.sources_json = json.dumps(event.get("sources") or [], ensure_ascii=False, default=str)
             self._event(run, event)
@@ -355,6 +357,8 @@ class ChatRunService:
         elif run.deadline_at and aware(run.deadline_at) <= utcnow():
             status, error_code = "expired", "run_total_timeout"
         if content is not None:
+            if run.phase == "review" and status == "succeeded" and content:
+                self._event(run, {"type": "answer_delta", "text": content})
             run.content = content[:settings.chat_run_max_chars]
         if reasoning is not None:
             run.reasoning_content = reasoning[:max(0, settings.chat_run_max_chars - len(run.content))]

@@ -6,7 +6,7 @@ import asyncio
 import time
 
 from app.services.runtime_lease import utcnow
-from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, PLANNING_TOKEN_LIMIT, decide_agent_step
+from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, decide_agent_step
 from app.services.tools.agent_requirements import check_requirements, merge_requirements
 from app.services.tools.planner import LLMToolPlanner
 
@@ -308,11 +308,16 @@ class SyncToolRun:
 
         return True
 
+    @property
+    def planning_token_limit(self):
+        # 允许多次使用完整窗口，同时持久核算失败与恢复前已经发送的请求。
+        return 4 * (self.planner_runtime.max_input_tokens if self.planner_runtime else 8192)
+
     async def charge_planning(self, tokens, persistence):
         total = self.agent_state["planning_tokens"] + tokens
         if persistence:
-            total = await asyncio.to_thread(persistence.reserve_planning_tokens, tokens, PLANNING_TOKEN_LIMIT)
-        if total is None or total > PLANNING_TOKEN_LIMIT:
+            total = await asyncio.to_thread(persistence.reserve_planning_tokens, tokens, self.planning_token_limit)
+        if total is None or total > self.planning_token_limit:
             raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted")
         self.agent_state["planning_tokens"] = total
 
@@ -370,7 +375,7 @@ class SyncToolRun:
             self._agent_stop("completed" if self.sources else "no_tool_needed", action="finalize" if self.sources else "stop")
         return False
 
-    async def execute_round(self) -> bool:
+    async def execute_round(self, *, dispatch=None) -> bool:
         """执行当前计划；超时保留既有证据，取消继续向上传递。"""
         workflow_kwargs = {
             "plan": self.plan,
@@ -392,6 +397,7 @@ class SyncToolRun:
                     ),
                     "max_parallel_calls": self.service.run_policy.max_parallel_calls,
                     "deadline": self.budget.deadline,
+                    "dispatch": dispatch,
                 }
             )
         execution_started = time.perf_counter()

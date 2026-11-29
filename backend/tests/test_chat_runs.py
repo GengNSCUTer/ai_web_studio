@@ -326,12 +326,12 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"type": "run_snapshot"', events[0])
         self.assertEqual(self.snapshot(run)["model_attempts"], 0)
 
-    def fake_prepare(self):
+    def fake_prepare(self, *, review_required=False):
         async def prepare(service, data):
             return ChatExecutionContext(service.conversation_repo, service.message_service,
                 data.conversation, data.user_message, data.assistant_message, [], "test", "openai-compatible",
                 "http://not-used.invalid", None, .2, 1, 100, [], {}, {}, None, False, None, [], [],
-                generation_id=data.assistant_message.generation_id)
+                generation_id=data.assistant_message.generation_id, review_required=review_required)
         return patch("app.services.chat_execution_service.ChatExecutionService.prepare_existing_turn_execution", prepare)
 
     async def test_close_subscription_worker_continues_and_replay_calls_model_once(self):
@@ -358,6 +358,37 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.snapshot(run)["status"], "succeeded")
         self.assertTrue(self.snapshot(run)["content"].endswith("最终完整内容"))
         self.assertIn("最终完整内容", "".join(events))
+
+    async def test_answer_review_persists_only_final_text_after_review(self):
+        run_id = self.create()
+        reviewing, release = asyncio.Event(), asyncio.Event()
+
+        class Provider:
+            async def stream_chat_events(self, **kwargs):
+                yield ChatStreamEvent("answer_delta", "未审核草稿")
+
+            async def complete_chat(self, **kwargs):
+                answer = json.loads(kwargs["messages"][-1]["content"])["answer"]
+                if answer == "未审核草稿":
+                    reviewing.set()
+                    await release.wait()
+                    return '{"supported":false,"revision":"审核后的正文"}'
+                return '{"supported":true}'
+
+        worker = ChatRunWorker(session_factory=self.sessions, provider_factory=Provider)
+        with self.fake_prepare(review_required=True):
+            task = asyncio.create_task(worker.run_once())
+            await asyncio.wait_for(reviewing.wait(), 5)
+            snapshot = self.snapshot(run_id)
+            self.assertEqual(snapshot["phase"], "review")
+            self.assertEqual(snapshot["content"], "")
+            release.set()
+            await asyncio.wait_for(task, 5)
+        self.assertEqual(self.snapshot(run_id)["content"], "审核后的正文")
+        with self.sessions() as db:
+            events = [json.loads(event.event_json) for event in db.scalars(select(ChatRunEvent)
+                .where(ChatRunEvent.run_id == run_id).order_by(ChatRunEvent.sequence))]
+        self.assertEqual([event["text"] for event in events if event["type"] == "answer_delta"], ["审核后的正文"])
 
     async def test_stop_cancels_provider_saves_partial_and_allows_new_request(self):
         run = self.create()

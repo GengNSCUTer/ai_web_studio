@@ -39,7 +39,9 @@ from app.services.memory_extraction_policy import (
 from app.services.setting_service import SettingService
 from app.services.memory_conflict_service import MemoryConflictService
 from app.services.memory_trigger_policy import POLICY_VERSION, classify_memory_signal, forget_target, read_trigger_state
-from app.services.memory_semantic_gate import semantic_prompt, MIN_BUFFER_MESSAGES, COOLDOWN_SECONDS
+from app.services.memory_semantic_gate import (
+    COOLDOWN_SECONDS, MIN_BUFFER_MESSAGES, TIMEOUT_SECONDS, parse_semantic_result, semantic_prompt,
+)
 from app.services.memory_source_service import source_bound, source_message_ids
 from app.services.runtime_lease import aware
 from app.services.tokenizer_service import TokenizerEstimator
@@ -415,9 +417,8 @@ class MemoryCandidateWorker:
         claimed = self._claim()
         if claimed:
             job_id, lease_version = claimed
-            from app.services.agent_graph.memory_extraction_graph import run_memory_extraction_graph
             await self._with_heartbeat(MemoryExtractionJob, job_id, lease_version,
-                                       run_memory_extraction_graph(self, job_id, lease_version), self._fail)
+                                       self._process_extraction(job_id, lease_version), self._fail)
             self._extraction_streak += 1
         maintained, indexed = False, False
         if not claimed or self._extraction_streak >= self.EXTRACTION_QUOTA:
@@ -428,6 +429,55 @@ class MemoryCandidateWorker:
             self._last_queue_sample = monotonic()
             self._log_queue_depths()
         return bool(scanned or claimed or maintained or indexed)
+
+    async def _process_extraction(self, job_id, lease_version):
+        snapshot = self._load_snapshot(job_id, lease_version)
+        if snapshot is None:
+            return
+        if snapshot.get("control_request"):
+            if self._complete_control(job_id, lease_version):
+                self._enqueue_backlog(job_id)
+            return
+
+        suggestions = snapshot.get("staged_candidates")
+        if snapshot.get("semantic_eligible") or snapshot.get("semantic_resume"):
+            action = await self._resolve_semantic_action(job_id, lease_version, snapshot)
+            if action == "stop":
+                return
+            if action in {"skip", "buffer"}:
+                complete = self._complete_semantic_skip if action == "skip" else self._defer_semantic_buffer
+                if complete(job_id, lease_version):
+                    self._enqueue_backlog(job_id)
+                return
+            suggestions = None
+
+        if suggestions is None:
+            raw = await asyncio.wait_for(self.provider.complete_chat(**snapshot["provider_call"]), 45)
+            decoded = self._decode_candidates(raw, snapshot)
+            suggestions = self._stage_batch(job_id, lease_version, snapshot, decoded)
+            if suggestions is None:
+                return
+        suggestions = await self.conflicts.assess(user_id=snapshot["user_id"],
+            project_id=snapshot["project_id"], suggestions=suggestions)
+        if self._complete(job_id, lease_version, suggestions):
+            self._enqueue_backlog(job_id)
+
+    async def _resolve_semantic_action(self, job_id, lease_version, snapshot):
+        if saved := snapshot.get("semantic_resume"):
+            return "skip" if saved == "skip" else "buffer"
+        if not self._reserve_semantic_call(job_id, lease_version):
+            return "extract"
+        try:
+            raw = await asyncio.wait_for(self.provider.complete_chat(**snapshot["semantic_call"]), TIMEOUT_SECONDS)
+            action, confidence, _ = parse_semantic_result(raw)
+        except Exception:
+            action, confidence = "buffer", "low"
+        if not self._record_semantic_decision(job_id, lease_version, action, confidence):
+            return "stop"
+        if confidence == "high" and (action == "skip" or (action == "buffer" and not snapshot.get("semantic_buffer_full"))):
+            return action
+        # 缓冲满或低置信度时继续抽取，给新来源留出扫描空间。
+        return "extract"
 
     async def _run_index(self):
         from app.services.memory_index_service import MemoryIndexWorker

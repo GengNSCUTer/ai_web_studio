@@ -358,8 +358,7 @@ class MemoryTriggerEvaluationTest(unittest.TestCase):
         job_id, version = worker._claim()
         self.assertTrue(worker._reserve_semantic_call(job_id, version))
         self.assertTrue(worker._record_semantic_decision(job_id, version, "skip", "high"))
-        from app.services.agent_graph.memory_extraction_graph import run_memory_extraction_graph
-        asyncio.run(run_memory_extraction_graph(worker, job_id, version))
+        asyncio.run(worker._process_extraction(job_id, version))
         provider.complete_chat.assert_not_called()
         with self.sessions() as db:
             self.assertEqual(db.get(MemoryExtractionJob, job.id).status, "succeeded")

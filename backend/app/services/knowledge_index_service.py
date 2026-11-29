@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -11,6 +12,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 
 import httpx
 from openai import AsyncOpenAI
@@ -24,6 +26,9 @@ from app.services.knowledge_vector_search import CURRENT_EMBEDDING_VERSION, Know
 from app.services.knowledge_lexical_cache import lexical_index_cache
 from app.services.knowledge_relevance import LEXICAL_MIN_COVERAGE
 from app.services.knowledge_search_text import metadata_at, structural_markers, retrieval_text
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -44,9 +49,8 @@ class IndexResult:
 
 @dataclass
 class IndexBuildRuntime:
-    """本次索引构建的正文/向量只在Runtime，不进入图State或外部Trace。"""
+    """当前索引构建的临时数据，日志只记录规模和耗时。"""
 
-    service: object
     user_id: str
     knowledge_base: object
     document: object
@@ -632,10 +636,26 @@ class KnowledgeIndexService:
         document: KnowledgeDocument,
         generation_id: str,
     ) -> IndexResult:
-        """通过图构建未激活的完整快照，最后指针切换仍由Job租约事务完成。"""
-        from app.services.agent_graph.knowledge_index_graph import run_index_build_graph
-        runtime = IndexBuildRuntime(self, user_id, knowledge_base, document, generation_id)
-        return run_index_build_graph(runtime)
+        """构建未激活快照，最后指针切换由 Job 的租约事务完成。"""
+        runtime = IndexBuildRuntime(user_id, knowledge_base, document, generation_id)
+        for stage, action in (("chunks", self._prepare_generation_chunks),
+                              ("embed", self._embed_generation_chunks),
+                              ("persist_chunks", self._persist_generation_chunks),
+                              ("lexical_manifest", self._publish_generation_lexical)):
+            started = perf_counter()
+            logger.info("knowledge_index_start generation=%s stage=%s embedding_inputs=%d",
+                        generation_id, stage, len(runtime.missing or []) if stage == "embed" else 0)
+            outcome = "failed"
+            try:
+                action(runtime)
+                outcome = "finished"
+            finally:
+                logger.info("knowledge_index_stage generation=%s stage=%s outcome=%s elapsed_ms=%.1f "
+                            "retained_chunks=%d new_chunks=%d embedding_requests=%d bm25_bytes=%d",
+                            generation_id, stage, outcome, (perf_counter() - started) * 1000,
+                            runtime.retained_count, len(runtime.snapshot_chunks or []) - runtime.retained_count,
+                            runtime.embedding_requests if stage == "embed" else 0, runtime.bm25_bytes)
+        return runtime.result
 
     def _prepare_generation_chunks(self, runtime: IndexBuildRuntime):
         user_id, knowledge_base, document, generation_id = (

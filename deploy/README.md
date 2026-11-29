@@ -16,11 +16,11 @@
 
 ## 安装
 
-在仓库根目录执行，使用 Python 3.10+ 和 Node.js 22.18+（本轮验证 Node 24）：
+在仓库根目录执行，使用 Python 3.11+ 和 Node.js 22.18+（本轮验证 Node 24）：
 
 ```bash
 python3 -m venv backend/.venv
-backend/.venv/bin/python -m pip install -r backend/requirements.txt -r deploy/requirements.txt -c deploy/constraints-py310.txt
+backend/.venv/bin/python -m pip install -r backend/requirements.txt -r deploy/requirements.txt -c deploy/constraints-py311.txt
 backend/.venv/bin/python -m pip check
 cd frontend
 npm ci
@@ -60,7 +60,7 @@ npm run build
 bash deploy/run_services.sh
 ```
 
-`constraints-py310.txt` 固定本轮 Linux/Python 3.10 验证过的间接依赖。使用其他 Python 或平台需重新验证，而不是假定所有环境等价。
+`constraints-py311.txt` 固定本轮 Linux/Python 3.11 验证过的间接依赖。使用其他 Python 或平台需重新验证，而不是假定所有环境等价。
 
 这个命令以前台形式运行 Supervisor；日常查看和控制：
 

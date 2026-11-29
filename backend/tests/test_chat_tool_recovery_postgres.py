@@ -41,11 +41,14 @@ def crash_child(url, rid, claim, window):
     original_record = persistence.record_outcomes
     original_writes = ChatToolPostgresSaver.aput_writes
     original_state = persistence.checkpoint_state
+    saved_read = asyncio.Event()
 
     async def execute(executor, call):
         with engine.begin() as db:
             db.execute(text("INSERT INTO chat_test_calls(call_id) VALUES (:call)"), {"call": call.call_id})
-        if call.call_id == "B" and window == "inflight_b":
+        if call.call_id == "B" and window in {"inflight_b", "parallel_pending_read"}:
+            if window == "parallel_pending_read":
+                await asyncio.wait_for(saved_read.wait(), timeout=10)
             os._exit(81)
         return await original_execute(executor, call)
 
@@ -56,6 +59,8 @@ def crash_child(url, rid, claim, window):
 
     async def put_writes(saver, config, writes, task_id, task_path=""):
         await original_writes(saver, config, writes, task_id, task_path)
+        if window == "parallel_pending_read" and any(channel == "__return__" for channel, _ in writes):
+            saved_read.set()
         if window in ("pending_plan", "legacy_pending_plan") and ("route", "execute") in writes:
             os._exit(81)
 
@@ -71,7 +76,7 @@ def crash_child(url, rid, claim, window):
         return {"route": route, **await asyncio.to_thread(legacy_state, context.run)}
 
     persistence.record_outcomes = record_outcomes
-    calls = [harness.tool("A"), harness.tool("B", "workspace.files.list", depends=["A"])]
+    calls = [harness.tool("A"), harness.tool("B", "workspace.files.list", depends=None if window == "parallel_pending_read" else ["A"])]
     planner = unit.FixedPlanner(calls)
     with patch.object(ToolExecutor, "_execute", execute), patch.object(ChatToolPostgresSaver, "aput_writes", put_writes):
         if window == "legacy_pending_plan":
@@ -144,6 +149,33 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
             for value in db.scalars(text("SELECT checkpoint FROM aiws_graph.checkpoints")):
                 self.assertNotIn("sources", value["channel_values"])
                 self.assertNotIn("arguments", value["channel_values"])
+
+    async def test_parallel_pending_writes_preserve_finished_read_across_process_exit(self):
+        rid, claim, _ = self.fixture()
+        process = multiprocessing.get_context("spawn").Process(target=crash_child,
+            args=(self.engine.url.render_as_string(hide_password=False), rid, claim, "parallel_pending_read"))
+        process.start()
+        try:
+            await asyncio.to_thread(process.join, 30)
+            self.assertEqual(process.exitcode, 81)
+        finally:
+            if process.is_alive():
+                process.terminate()
+                await asyncio.to_thread(process.join, 5)
+        with self.sessions() as db:
+            channels = set(db.scalars(text("SELECT DISTINCT channel FROM aiws_graph.checkpoint_writes")))
+            self.assertIn("__return__", channels)
+        calls = []
+        original = ToolExecutor._execute
+
+        async def execute(executor, call):
+            calls.append(call.call_id)
+            return await original(executor, call)
+
+        with patch.object(ToolExecutor, "_execute", execute):
+            updated = await self.context(self.expire_and_claim(rid), unit.FixedPlanner([]))
+        self.assertEqual(calls, ["B"])
+        self.assertIn("短事务", updated.context_text)
 
     async def test_real_exit_after_artifact_commit_before_node_checkpoint_does_not_reexecute(self):
         rid, claim, first = self.fixture()

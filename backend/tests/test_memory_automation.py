@@ -342,7 +342,7 @@ class MemoryAutomationTest(unittest.TestCase):
         with patch.object(worker, "_claim", return_value=("job", 1)), \
                 patch.object(worker, "_run_maintenance", side_effect=maintain), \
                 patch.object(worker, "_run_index", side_effect=index), \
-                patch("app.services.agent_graph.memory_extraction_graph.run_memory_extraction_graph", side_effect=run_extraction):
+                patch.object(worker, "_process_extraction", side_effect=run_extraction):
             asyncio.run(run_round())
         self.assertEqual(steps, (["extraction"] * 4 + ["maintenance", "index"]) * 2)
 

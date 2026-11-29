@@ -23,6 +23,7 @@ class ProviderCapabilities:
     request_cache_key_field: str | None = None
     request_cache_key_in_extra_body: bool = False
     request_stream_usage: bool = False
+    try_native_tools: bool = False
     cache_usage_support: Literal["none", "provider", "server_config"] = "none"
 
 
@@ -45,6 +46,7 @@ def resolve_provider_capabilities(*, provider_type: str, base_url: str) -> Provi
             request_cache_key_field="cache_salt",
             request_cache_key_in_extra_body=True,
             request_stream_usage=True,
+            try_native_tools=True,
             # vLLM only returns cached token details when its server is started
             # with the corresponding prompt-token-details option.
             cache_usage_support="server_config",
@@ -55,11 +57,13 @@ def resolve_provider_capabilities(*, provider_type: str, base_url: str) -> Provi
             prompt_cache_mode="provider_automatic",
             request_cache_key_field="prompt_cache_key",
             request_stream_usage=True,
+            try_native_tools=True,
             cache_usage_support="provider",
         )
     if host in {"api.siliconflow.cn", "api.siliconflow.com"}:
         return ProviderCapabilities(
             family="siliconflow",
+            try_native_tools=True,
             prompt_cache_mode="provider_automatic",
             # SiliconFlow documents cache hit/miss usage, but not OpenAI's
             # prompt_cache_key request field. Stable prefixes are sufficient.
