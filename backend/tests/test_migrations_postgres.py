@@ -141,7 +141,7 @@ class MigrationPostgresTest(unittest.TestCase):
             self.assertEqual(conn.scalar(text("select count(*) from resource_leases")), 0)
 
     def test_native_checkpoint_cutover_drains_chat_and_keeps_business_audit(self):
-        from app.models.agent_runtime import AgentRun, AgentStep
+        from app.models.agent_runtime import AgentRun
         from app.models.user import User
 
         upgrade_database(self.engine, target="20261117_01")
@@ -163,9 +163,9 @@ class MigrationPostgresTest(unittest.TestCase):
                 db.add(AgentRun(id=rid, user_id="u", runtime_kind=kind, idempotency_key=rid,
                     chat_run_id="chat" if index == 0 else None, planner_state_json='{"runtime_engine":"kept"}'))
                 db.flush()
-                db.add(AgentStep(id=rid, run_id=rid, sequence=0, call_id="step", tool_key="test",
-                    arguments_json="{}", arguments_hash=""))
-                db.flush()
+                db.execute(text("insert into agent_steps (id,run_id,sequence,call_id,tool_key,arguments_json,arguments_hash,"
+                    "status,attempts,depends_on_json,result_bindings_json,max_attempts,lease_version) "
+                    "values (:id,:id,0,'step','test','{}','','planned',0,'[]','[]',3,0)"), {"id": rid})
                 db.execute(text("insert into agent_checkpoints (id,run_id,step_sequence,state_version,planner_state_json,"
                     "observations_json,remaining_budget_json) values (:id,:id,0,1,'old state',:details,'{}')"),
                     {"id": rid, "details": '[{"event":"created"}]'})
