@@ -6,8 +6,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from app.services.chat_context_assembly_service import ChatContextAssemblyService
+from app.services.chat_context_assembly_service import ChatContextAssemblyService, published_chat_sources
 from app.services.chat_assembly_runtime import ChatAssemblyRuntime
+from app.services.tools.schemas import ExternalSource
 
 
 class StageService(ChatContextAssemblyService):
@@ -56,6 +57,18 @@ def assembly():
 
 
 class ChatContextStagesTest(unittest.IsolatedAsyncioTestCase):
+    def test_download_remains_available_after_its_citation_is_trimmed(self):
+        artifact = ExternalSource("agent_artifact_file", "agent_runtime", "结果.md", "已生成文件",
+            citation_label="[T9]", metadata={"artifact_id": "file-1", "tool_key": "agent.artifacts.render"})
+        citation = {"source_type": "knowledge", "citation_label": "[KB1]", "used_in_prompt": True}
+        sources = published_chat_sources({"[KB1]": citation}, [artifact, artifact])
+        self.assertEqual(len(sources), 2)
+        self.assertEqual(sources[1]["metadata"]["artifact_id"], "file-1")
+        self.assertIsNone(sources[1]["citation_label"])
+        self.assertFalse(sources[1]["used_in_prompt"])
+        self.assertEqual(published_chat_sources({"[T9]": artifact.to_public_dict()}, [artifact]),
+                         [artifact.to_public_dict()])
+
     async def test_actual_context_stages_run_once_on_same_thread(self):
         service = StageService()
         result = await service.assemble(assembly())

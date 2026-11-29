@@ -45,6 +45,23 @@ from app.services.tools.completion_verifier import verify_final_completion, sour
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
 
 
+def published_chat_sources(final_source_map, tool_sources):
+    """文件下载是业务交付，即使证据预算移除了对应引用也要公开已提交的文件。"""
+    sources = list(final_source_map.values())
+    included = {item.get("metadata", {}).get("artifact_id") for item in sources
+                if item.get("source_type") == "agent_artifact_file"}
+    for source in tool_sources:
+        artifact_id = source.metadata.get("artifact_id")
+        if (source.source_type != "agent_artifact_file" or source.provider != "agent_runtime"
+                or source.metadata.get("tool_key") != "agent.artifacts.render"
+                or source.metadata.get("quality_status", "valid") != "valid"
+                or not isinstance(artifact_id, str) or not artifact_id or artifact_id in included):
+            continue
+        sources.append({**source.to_public_dict(), "citation_label": None, "used_in_prompt": False})
+        included.add(artifact_id)
+    return sources
+
+
 def clean_optional_str(value: str | None) -> str | None:
     if value is None:
         return None
@@ -488,7 +505,7 @@ class ChatContextAssemblyService:
             provider_type=assembly.runtime.provider_type,
             base_url=assembly.runtime.base_url,
         )
-        combined_public_sources = list(final_source_map.values())
+        combined_public_sources = published_chat_sources(final_source_map, assembly.external_context_result.sources)
         verified_file_edit_answer = build_file_edit_response(query=assembly.query, mode=assembly.tool_run_mode,
             sources=assembly.external_context_result.sources, final_source_map=final_source_map,
             events=assembly.external_context_result.tool_events)
