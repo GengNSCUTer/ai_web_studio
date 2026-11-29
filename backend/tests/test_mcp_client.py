@@ -6,7 +6,6 @@ import unittest
 import httpx
 
 from app.services.tools.mcp_client import McpHttpClient
-from app.services.tools.result_mappers import _extract_payload
 from app.services.tools.result_mappers import map_mcp_result
 
 
@@ -25,8 +24,9 @@ class McpHttpClientTest(unittest.TestCase):
         self.assertEqual(parsed["result"]["tools"][0]["name"], "tavily_search")
 
     def test_result_mapper_prefers_structured_content_over_compatibility_text(self) -> None:
-        payload = _extract_payload(
-            {
+        sources = map_mcp_result(
+            mapper="", provider="test", category="weather", display_name="Test", query="深圳",
+            raw={
                 "result": {
                     "structuredContent": {"temperature": 22.5, "city": "深圳"},
                     "content": [
@@ -39,7 +39,8 @@ class McpHttpClientTest(unittest.TestCase):
             }
         )
 
-        self.assertEqual(payload, {"temperature": 22.5, "city": "深圳"})
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0].metadata["raw"], {"temperature": 22.5, "city": "深圳"})
 
     def test_empty_mcp_result_does_not_become_protocol_source(self) -> None:
         for raw in (

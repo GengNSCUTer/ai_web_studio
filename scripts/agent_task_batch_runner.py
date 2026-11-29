@@ -9,6 +9,7 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlencode, quote
 from uuid import uuid4
 
 import httpx
@@ -464,10 +465,12 @@ def execute_batch(dataset, *, base_url, email, output, html_path, timeout, brows
                         case = dataset['cases'][index]
                         rows[index] = future.result()
                         if (browser_smoke and case['runner']=='document_task' and case.get('format')=='docx'
-                            and rows[index].get('run_id') and rows[index]['status']=='passed' and not metadata.get('browser')):
+                            and rows[index]['status']=='passed' and not metadata.get('browser')):
                             save()
                             try:
-                                metadata['browser'] = check_browser(rows[index]['run_id'], token, output.parent, html_path)
+                                row = rows[index]
+                                metadata['browser'] = check_browser(row['conversation_id'], row['downloads'][0]['artifact_id'],
+                                    token, output.parent, html_path)
                             except Exception as exc:
                                 metadata['browser'] = {'status': 'failed', 'error_type': type(exc).__name__}
                         save()
@@ -492,26 +495,26 @@ def execute_batch(dataset, *, base_url, email, output, html_path, timeout, brows
     return payload
 
 
-def check_browser(run_id, token, output_dir, html_path):
+def check_browser(conversation_id, artifact_id, token, output_dir, html_path, *, base_url="http://127.0.0.1:32008"):
     """从实际业务页面下载一次Word；不点击工作区保存，不追加审批。"""
     from playwright.sync_api import sync_playwright, expect
 
-    base = 'http://127.0.0.1:32008'
     errors = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-        context.add_cookies([{'name': 'aiws_token', 'value': token, 'url': base,
+        context.add_cookies([{'name': 'aiws_token', 'value': token, 'url': base_url,
                              'httpOnly': True, 'sameSite': 'Lax'}])
         page = context.new_page()
         page.on('pageerror', lambda error: errors.append(type(error).__name__))
         page.on('console', lambda message: errors.append('console_error') if message.type == 'error' else None)
-        page.goto(f'{base}/documents?run={run_id}', wait_until='networkidle')
-        expect(page.get_by_role('heading', name='文档任务与产物', exact=True)).to_be_visible()
-        expect(page.get_by_text('文档：已生成，可预览下载', exact=True)).to_be_visible()
-        page.get_by_role('button', name='打开产物', exact=True).last.click()
+        query = urlencode({"conversation": conversation_id})
+        page.goto(f"{base_url}/chat?{query}", wait_until="domcontentloaded")
+        href = f"/api/backend/artifacts/{quote(artifact_id, safe='')}/download"
+        link = page.get_by_role("link", name="下载文件", exact=True).and_(page.locator(f'a[href="{href}"]'))
+        expect(link).to_be_visible()
         with page.expect_download() as download:
-            page.get_by_role('link', name='下载导出文件', exact=True).click()
+            link.click()
         path = output_dir / 'artifacts/browser-download.docx'
         download.value.save_as(path)
         inspect_download(path.read_bytes(), 'docx')
