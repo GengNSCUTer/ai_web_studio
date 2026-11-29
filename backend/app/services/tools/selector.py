@@ -348,11 +348,17 @@ class ToolCandidateSelector:
                     skill_scope: bool = False) -> ToolCandidate:
         score = 0.0
         reasons: list[str] = []
+        if tool.adapter_type == "workspace_file":
+            hints = tool.adapter.get("candidate_query_terms", [])
+            if hints and not any(term.casefold() in query.casefold() for term in hints):
+                # 专用处理能力应有相应的输入线索；下一轮发现文件类型后可从新焦点召回。
+                return ToolCandidate(definition=tool, score=0.0, reasons=["specific_input_hint_absent"])
         if preview_requested(query) and tool.read_only and tool.quality_contract.get("semantic_profile") == "approval_draft":
             score += 2.0
             reasons.append("explicit_edit_preview")
         if approval_requested(query) and tool.tool_key == "workspace.files.apply_edit":
-            score += 2.0
+            # 明确申请审批时给实际审批能力保留位置，避免被同类别的一般只读能力挤出。
+            score += 3.0
             reasons.append("explicit_file_approval_request")
         if skill_scope:
             score += .2

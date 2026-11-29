@@ -13,6 +13,7 @@ from app.models.message import Message
 from app.models.plugin import SandboxJob
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceAgentPolicy
+from app.services.agent_runtime_service import AgentRuntimeService
 from app.services.chat_agent_wait import ChatAgentWait, wake_chat_agent
 from app.services.chat_run_service import ChatLeaseLost
 from app.services.chat_tool_runtime import ChatToolPersistence, current_tool_persistence
@@ -127,6 +128,34 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             self.assertEqual(db.scalar(select(func.count()).select_from(SandboxJob)), 1)
             self.assertEqual(db.scalar(select(func.count()).select_from(Message)), 2)
+
+    async def test_read_approval_and_revision_are_linked_across_file_resume(self):
+        rid, claim, first = self.fixture()
+        task = "请读取工作区文件 notes.txt，把‘项目采用’替换为‘项目采用精简的’，生成修改审批，等我确认后写入。"
+
+        def edit(request):
+            source = request["execution"]["observations"][0]["metadata"]
+            return plan_call("workspace.files.apply_edit", {"file_id": source["file_id"], "old_string": "项目采用",
+                "new_string": "项目采用精简的", "expected_revision_id": source["revision_id"]}, "edit")
+
+        model = ScriptedModel(plan_call("workspace.files.read", {"file_id": "f"}), edit, {"action": "finish"})
+        with self.assertRaises(ChatAgentWait) as caught:
+            await self.run_agent(first, model, task)
+        wait = caught.exception
+        self.assertTrue(self.call("park_for_tools", claim, wait))
+        approval_id = wait.refs[0]["id"]
+        with self.sessions() as db:
+            edit_service = AgentRuntimeService(db)
+            token = edit_service.issue_approval_challenge(approval_id=approval_id, user_id="u")
+            edited = edit_service.apply_approved_file_edit(approval_id=approval_id, user_id="u", approval_token=token)
+            self.assertEqual(edited.status, "applied")
+        self.assertEqual(self.snapshot(rid)["status"], "queued")
+        resumed = ChatToolPersistence(self.sessions, self.call("claim_next", "resume"))
+        resumed.initialize()
+        result = await self.run_agent(resumed, ScriptedModel({"action": "finish"}), task)
+        self.assertEqual(result.diagnostics["external_tool_task_completion"]["status"], "complete")
+        self.assertEqual([source.source_type for source in result.sources], ["workspace_file_revision"])
+        self.assertEqual(result.sources[0].metadata["revision_id"], edited.revision_id)
 
     async def assert_reuses_receipt_after_worker_loss(self, tool, args, task):
         rid, _, first = self.fixture()

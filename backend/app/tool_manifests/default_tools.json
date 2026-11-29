@@ -1053,7 +1053,7 @@
     },
     "output_schema": {},
     "adapter_type": "workspace_file",
-    "adapter": {"auth_type": "none"},
+    "adapter": {"auth_type": "none", "candidate_query_terms": ["csv", "表格", "分组统计", "group by", "row count"]},
     "source_type": "local_workspace",
     "quality_contract": {"min_sources": 1, "allow_empty": false},
     "evidence_projection": {
