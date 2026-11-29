@@ -31,6 +31,7 @@ POLICIES = {
     "chat_tool_result": ArtifactPolicy("tool_result", False),
     "document_evidence": ArtifactPolicy("evidence_snapshot", True),
     "document_draft": ArtifactPolicy("document_draft", True),
+    "rendered_file": ArtifactPolicy("exported_file", True),
     "document_export": ArtifactPolicy("exported_file", True),
     "document_delivery": ArtifactPolicy("delivery_receipt", True),
     "chat_generation_partial": ArtifactPolicy("generation_partial", False),

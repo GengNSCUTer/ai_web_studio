@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import re
 from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.models.agent_runtime import AgentArtifact
+from app.models.agent_runtime import AgentArtifact, AgentRun
+from app.services.artifact_rendering import render_text_artifact
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolExecutionFeedbackError
 from app.services.agent_artifact_store import AgentArtifactStore, POLICIES
 
@@ -26,6 +29,8 @@ class AgentArtifactToolProvider:
     async def run(self, *, call: PlannedToolCall) -> tuple[list[ExternalSource], dict[str, Any]]:
         if not self.db or not self.user_id:
             raise ToolExecutionFeedbackError("Agent Artifact 工具缺少用户数据库上下文。")
+        if call.tool_key == "agent.artifacts.render":
+            return await self._render(call)
         if not self.project_id:
             raise ToolExecutionFeedbackError("Agent Artifact 工具必须在明确的工作区中使用。")
         if call.tool_key == "agent.artifacts.list":
@@ -33,6 +38,34 @@ class AgentArtifactToolProvider:
         if call.tool_key == "agent.artifacts.read":
             return self._read(call)
         raise ToolExecutionFeedbackError("未知 Agent Artifact 工具。")
+
+    async def _render(self, call):
+        from app.services.tools.business_receipt import lock_business_receipt, link_business_receipt
+
+        text = call.arguments["text"]
+        file_format = call.arguments["format"]
+        try:
+            name, _, data = await asyncio.to_thread(render_text_artifact, file_name=call.arguments["file_name"],
+                                                    file_format=file_format, text=text)
+        except ValueError as exc:
+            raise ToolExecutionFeedbackError(str(exc)) from exc
+        step = lock_business_receipt(self.db, call.tool_key)
+        run = self.db.get(AgentRun, step.run_id) if step else None
+        if not run or not run.chat_run_id or (run.user_id, run.project_id) != (self.user_id, self.project_id):
+            raise ToolExecutionFeedbackError("文件生成仅可在当前可恢复聊天任务内执行。")
+        payload = {"file_name": name, "format": file_format, "text": text,
+                   "data_base64": base64.b64encode(data).decode("ascii")}
+        item = AgentArtifactStore(self.db).create(run=run, step=step, artifact_type="rendered_file",
+            content_json=json.dumps(payload, ensure_ascii=False), preview=name, max_bytes=5 * 1024 * 1024)
+        link_business_receipt(step, "rendered_file", item.id)
+        self.db.commit()
+        return [self.rendered_source(item.id, name, file_format)], {"operation": "render", "artifact_id": item.id}
+
+    @staticmethod
+    def rendered_source(artifact_id, name, file_format):
+        return ExternalSource("agent_artifact_file", "agent_runtime", name, f"已生成可下载文件 {name}。",
+                              metadata={"artifact_id": artifact_id, "file_name": name, "format": file_format,
+                                        "tool_key": "agent.artifacts.render"})
 
     def _base_statement(self):
         return AgentArtifactStore(self.db).visible_statement(user_id=self.user_id, project_id=self.project_id)
@@ -157,7 +190,7 @@ class AgentArtifactToolProvider:
                 max_age_hours=self._bounded_int(call.arguments.get("max_age_hours"), default=168, lower=1, upper=720)):
             raise ToolExecutionFeedbackError("该产物已过期、来源变化或当前范围不再允许使用；请重新取得证据。")
         visible = artifact.content_json
-        if artifact.artifact_type == "document_export":
+        if artifact.artifact_type in {"document_export", "rendered_file"}:
             # 二进制文档供下载；工具按需读取正文与来源，避免把 base64 当证据送给模型。
             payload = json.loads(visible)
             visible = json.dumps({k: v for k, v in payload.items() if k != "data_base64"}, ensure_ascii=False)

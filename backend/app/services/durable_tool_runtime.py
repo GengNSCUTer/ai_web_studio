@@ -1071,14 +1071,6 @@ class DurableToolWorker:
                 raise RuntimeError("Worker 实例已失去注册身份，停止领取任务。")
 
     async def run_forever(self, *, poll_interval_seconds: float = 1.0) -> None:
-        """独立Worker生命周期内复用图检查点连接池，退出时统一关闭。"""
-        from app.services.durable_checkpoint_service import checkpoint_pool_lifespan
-        with self.session_factory() as db:
-            url = db.get_bind().url
-        async with checkpoint_pool_lifespan(url):
-            await self._run_forever(poll_interval_seconds=poll_interval_seconds)
-
-    async def _run_forever(self, *, poll_interval_seconds: float = 1.0) -> None:
         """空队列时持续轮询，隔离瞬时故障并响应优雅停机。"""
 
         delay = min(30.0, max(0.1, float(poll_interval_seconds)))
@@ -1132,10 +1124,13 @@ class DurableToolWorker:
             return
         runtime_engine = self._json_object(run.planner_state_json).get("runtime_engine")
         if runtime_engine == "langgraph_tool_v1":
-            from app.services.agent_graph.durable_graph import run_durable_graph
-            await run_durable_graph(self, db, claim, run)
+            prepared = self._prepare_tool_execution(db, claim)
+            if prepared is not None:
+                executor, call, run, step, event = prepared
+                result, events = await self._execute_with_heartbeat(executor, call, claim)
+                self._complete_tool_execution(db, claim, run, step, event, call, result, events)
             return
-        # 阶段7已核对生产无旧Run；缺版本的导入任务也不能绕过图执行。
+        # 未知版本缺少可核验的业务记录，拒绝执行。
         self._finish_terminal(db, run, step, event, claim, status="failed",
             error_code="unsupported_runtime_version", error_message="任务运行时版本不受当前Worker支持，请重新发起任务。")
 
@@ -1228,7 +1223,7 @@ class DurableToolWorker:
         return executor, call, run, step, event
 
     def _complete_tool_execution(self, db, claim, run, step, event, call, result, events):
-        """依据原业务质量规则提交产物、重排或失败；图检查点不能替代本事务。"""
+        """在本事务提交产物、重排或失败。"""
         if result.status == "success":
             if not InvocationOutcome.from_result(result).dependency_ready:
                 quality_status, _ = quality_status_for_result(result)

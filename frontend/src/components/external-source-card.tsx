@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 
 import type { ExternalSource } from "@/lib/types";
 
@@ -17,6 +18,7 @@ function sourceKindLabel(source: ExternalSource) {
   if (source.source_type === "durable_run") {
     return "后台任务";
   }
+  if (source.source_type === "agent_artifact_file") return "文件产物";
   if (source.source_type === "document_task") return "文档任务";
   const tool = sourceMeta(source, "tool");
   if (source.source_type === "knowledge") {
@@ -44,6 +46,7 @@ type ExternalSourceCardProps = {
   source: ExternalSource;
   index: number;
   sourceId?: string;
+  canSaveArtifact?: boolean;
   onOpenKnowledgeSource?: (source: ExternalSource) => void;
 };
 
@@ -51,6 +54,7 @@ export function ExternalSourceCard({
   source,
   index,
   sourceId,
+  canSaveArtifact = false,
   onOpenKnowledgeSource,
 }: ExternalSourceCardProps) {
   const label = source.citation_label ?? `[${index + 1}]`;
@@ -80,6 +84,10 @@ export function ExternalSourceCard({
   const callId = sourceMeta(source, "call_id");
   const contentPreview = source.display_text;
   const runId = ["durable_run", "document_task"].includes(source.source_type) ? sourceMeta(source, "run_id") : "";
+  const artifactId = source.source_type === "agent_artifact_file" ? sourceMeta(source, "artifact_id") : "";
+  const artifactHref = /^[0-9a-f-]{36}$/i.test(artifactId)
+    ? `/api/backend/artifacts/${encodeURIComponent(artifactId)}/download`
+    : null;
   const runHref = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId)
     ? `/tasks?${source.source_type === "document_task" ? "view=artifacts&" : ""}run=${encodeURIComponent(runId)}`
     : null;
@@ -156,6 +164,7 @@ export function ExternalSourceCard({
         <p className="mt-2 text-[var(--ink-muted)]">此来源为预算治理后的节选，未向模型提供完整原文。</p>
       ) : null}
       <div className="mt-2 flex flex-wrap gap-2">
+        {artifactHref ? <a href={artifactHref} download className="text-[var(--accent-strong)] hover:underline">下载文件</a> : null}
         {runHref ? <Link href={runHref} className="text-[var(--accent-strong)] hover:underline">查看任务详情</Link> : null}
         {toolDisplayName ? (
           <span className="rounded-full bg-[var(--soft-bg)] px-2 py-0.5 text-[10px] text-[var(--ink-muted)]">
@@ -190,6 +199,7 @@ export function ExternalSourceCard({
           </a>
         ) : null}
       </div>
+      {artifactHref && canSaveArtifact ? <SaveArtifactButton artifactId={artifactId} /> : null}
       <details className="mt-2 rounded-lg border border-[var(--hairline)] bg-[var(--soft-bg)] px-2 py-1">
         <summary className="cursor-pointer select-none text-[10px] font-medium text-[var(--ink-strong)]">
           查看原始结果
@@ -198,6 +208,67 @@ export function ExternalSourceCard({
           {JSON.stringify({ ...source, metadata: source.metadata ?? {} }, null, 2)}
         </pre>
       </details>
+    </div>
+  );
+}
+
+
+async function requestApproval<T>(path: string, body?: Record<string, unknown>): Promise<T> {
+  const response = await fetch(`/api/backend${path}`, {
+    method: "POST",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(typeof result.detail === "string" ? result.detail : result.detail?.message ?? "保存失败，请重试。");
+  }
+  return result as T;
+}
+
+function SaveArtifactButton({ artifactId }: { artifactId: string }) {
+  const [phase, setPhase] = useState<"idle" | "confirm" | "saving" | "saved">("idle");
+  const [error, setError] = useState("");
+
+  async function confirmSave() {
+    setPhase("saving");
+    setError("");
+    try {
+      const approval = await requestApproval<{ approval_id: string; status: string }>(
+        `/artifacts/${encodeURIComponent(artifactId)}/workspace-save`,
+      );
+      if (approval.status !== "consumed") {
+        const path = `/agent-runtime/approvals/${encodeURIComponent(approval.approval_id)}`;
+        const challenge = await requestApproval<{ approval_token: string; state_version: number }>(`${path}/challenge`);
+        await requestApproval(`${path}/apply`, {
+          approval_token: challenge.approval_token,
+          expected_state_version: challenge.state_version,
+        });
+      }
+      setPhase("saved");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "保存失败，请重试。");
+      setPhase("confirm");
+    }
+  }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      {phase === "idle" ? (
+        <button type="button" className="text-[var(--accent-strong)] hover:underline" onClick={() => setPhase("confirm")}>
+          保存到工作区
+        </button>
+      ) : phase === "confirm" ? (
+        <>
+          <button type="button" className="text-[var(--accent-strong)] hover:underline" onClick={() => void confirmSave()}>
+            确认创建工作区文件
+          </button>
+          <button type="button" onClick={() => { setError(""); setPhase("idle"); }}>取消</button>
+        </>
+      ) : (
+        <span role="status">{phase === "saving" ? "正在保存文件…" : "已保存到工作区"}</span>
+      )}
+      {error ? <span role="alert" className="text-[var(--danger-text)]">{error}</span> : null}
     </div>
   );
 }

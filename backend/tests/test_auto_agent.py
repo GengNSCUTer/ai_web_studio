@@ -83,6 +83,27 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event.type == "tool_result_reused" and event.payload["reuse_kind"] == "read_within_run"
                             for event in result.tool_events))
 
+    async def test_render_uses_observed_file_and_confirms_verified_artifact(self):
+        _, _, persistence = self.fixture()
+        task = "请阅读工作区 notes.txt，生成可下载 Word 文件成果.docx，不联网。"
+
+        def render(request):
+            self.assertIn("agent.artifacts.render", {tool["tool_key"] for tool in request["tools"]})
+            observed = request["execution"]["observations"][0]
+            self.assertIn("短事务", observed["excerpt"])
+            result = plan_call("agent.artifacts.render", {"file_name": "成果.docx", "format": "docx",
+                "text": "# 成果\n" + observed["excerpt"]}, "render")
+            result["requirements"] = [{"kind": "artifact", "anchor": "生成可下载 Word 文件", "target": "成果.docx"}]
+            return result
+
+        model = ScriptedModel(plan_call("workspace.files.read", {"file_id": "f"}), render, {"action": "finish"})
+        result = await self.run_agent(persistence, model, task)
+        self.assertEqual(len(model.requests), 3)
+        verified = result.diagnostics["external_tool_task_completion"]["agent_requirements"]
+        self.assertEqual(verified[0]["status"], "verified")
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(AgentApproval)), 0)
+
     async def test_invalid_boolean_is_corrected_before_execution(self):
         _, _, persistence = self.fixture()
         invalid = plan_call("workspace.files.read", {"file_id": "f"})

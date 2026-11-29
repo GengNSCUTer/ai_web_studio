@@ -152,7 +152,8 @@ class ToolInvocationRuntime:
         from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
         if not definition.enabled_by_default or not executor.action_guard.check(definition, call.arguments).allowed:
             return False
-        if not definition.read_only and resolver.get_workspace_permission_mode(project_id=executor.project_id) == "read_only":
+        if (not definition.read_only and not definition.private_artifact_output
+                and resolver.get_workspace_permission_mode(project_id=executor.project_id) == "read_only"):
             return False
         if not resolver.is_tool_enabled_for_workspace(project_id=executor.project_id, tool_key=call.tool_key):
             return False

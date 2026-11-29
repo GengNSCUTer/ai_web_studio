@@ -7,11 +7,8 @@ from datetime import timedelta
 import hashlib
 import hmac
 import json
-import os
 from pathlib import Path
-import re
-from tempfile import TemporaryDirectory, NamedTemporaryFile
-from uuid import uuid5, NAMESPACE_URL
+from tempfile import TemporaryDirectory
 
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
@@ -29,6 +26,7 @@ from app.schemas.document_task import DocumentTaskCreate
 from app.services.agent_runtime_service import AgentRuntimeService
 from app.services.document_delivery_service import DocumentDeliveryService
 from app.services.runtime_lease import utcnow
+from app.services.workspace_artifact_delivery import store_workspace_artifact
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
 from app.services.document_completion import verify_document_draft, verify_document_export
@@ -205,7 +203,7 @@ class DocumentTaskService:
         run.state_version += 1
         run.current_step = step.sequence
         self.db.flush()
-        # 转换由图提交节点明确给出，业务保存函数不另行决定下一阶段。
+        # 阶段产物和后续队列事件一起提交。
         if transition in {"draft", "export", "download"}:
             next_step = self.db.scalar(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.sequence == step.sequence + 1))
             if transition == "download":
@@ -221,7 +219,7 @@ class DocumentTaskService:
             run.status, run.finished_at = "succeeded", utcnow()
             self.project_message(run, "文档任务已完成", f"已交付：{result['file_name']}")
         else:
-            raise DocumentTaskError("未知文档图转换，拒绝提交。")
+            raise DocumentTaskError("未知文档阶段转换，拒绝提交。")
         self.record_audit(run, step, f"{step.call_id}_succeeded")
 
     def validate_completion(self, run, stage, result):
@@ -268,24 +266,11 @@ class DocumentTaskService:
                 "approvals": [{"id": a.id, "status": a.status, "action": a.action} for a in self.db.scalars(
                     select(AgentApproval).where(AgentApproval.run_id == run.id))]}
 
-    def _uses_graph(self, run):
-        engine = json.loads(run.planner_state_json or "{}").get("runtime_engine")
-        if engine != DOCUMENT_GRAPH_VERSION:
-            raise DocumentTaskError("未知或缺失文档运行时，请重新发起任务。")
-        return engine == DOCUMENT_GRAPH_VERSION
-
     def request_workspace_save(self, user_id, run_id):
-        snapshot = self._request_workspace_save_business(user_id, run_id)
-        run = self.get(user_id, run_id)
-        if snapshot["status"] == "waiting_approval" and self._uses_graph(run):
-            from app.services.agent_graph.document_approval_nodes import run_document_approval_graph
-            approval_id = snapshot["approvals"][0]["id"]
-            run_document_approval_graph(self, user_id, approval_id)
-        return snapshot
-
-    def _request_workspace_save_business(self, user_id, run_id):
         """仅在用户主动保存时准备审批；重复请求不重复创建审批或执行事件。"""
         run = self.get(user_id, run_id, lock=True)
+        if json.loads(run.planner_state_json or "{}").get("runtime_engine") != DOCUMENT_GRAPH_VERSION:
+            raise DocumentTaskError("未知或缺失文档运行时，请重新发起任务。")
         step = self.db.scalar(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.call_id == "delivery"))
         self.artifact(run.id, "export")
         approval = self.db.scalar(select(AgentApproval).where(AgentApproval.step_id == step.id))
@@ -317,16 +302,7 @@ class DocumentTaskService:
         self.db.commit()
         return self.snapshot(user_id, run.id)
 
-    def reject_workspace_save(self, user_id, approval_id):
-        approval = self.db.scalar(select(AgentApproval).where(AgentApproval.id == approval_id, AgentApproval.user_id == user_id)
-                                  .execution_options(populate_existing=True))
-        run = self.get(user_id, approval.run_id) if approval else None
-        if approval and self._uses_graph(run) and approval.status not in {"rejected", "consumed"}:
-            from app.services.agent_graph.document_approval_nodes import run_document_approval_graph
-            return run_document_approval_graph(self, user_id, approval_id, decision="reject")
-        return self._reject_workspace_save_business(user_id, approval_id)
-
-    def _reject_workspace_save_business(self, user_id, approval_id, *, expected_state_version=None):
+    def reject_workspace_save(self, user_id, approval_id, *, expected_state_version=None):
         """撤回可选保存不取消已完成的文档生成。"""
         approval = self.db.scalar(select(AgentApproval).where(AgentApproval.id == approval_id, AgentApproval.user_id == user_id))
         if not approval or approval.action != "documents.save_to_workspace":
@@ -337,6 +313,8 @@ class DocumentTaskService:
         if approval.status == "rejected":
             self.db.commit()
             return self.snapshot(user_id, run.id)
+        if json.loads(run.planner_state_json or "{}").get("runtime_engine") != DOCUMENT_GRAPH_VERSION:
+            raise DocumentTaskError("未知或缺失文档运行时，请重新发起任务。")
         if expected_state_version is not None and run.state_version != expected_state_version:
             raise DocumentTaskError("文档保存审批版本已变化。")
         if approval.status not in {"pending", "expired"} or run.status != "waiting_approval":
@@ -350,37 +328,6 @@ class DocumentTaskService:
         return self.snapshot(user_id, run.id)
 
     def approve(self, user_id, approval_id, token, *, expected_state_version=None):
-        approval = self.db.scalar(select(AgentApproval).where(AgentApproval.id == approval_id, AgentApproval.user_id == user_id)
-                                  .execution_options(populate_existing=True))
-        run = self.get(user_id, approval.run_id) if approval else None
-        if approval and self._uses_graph(run) and approval.status != "consumed":
-            from app.services.agent_graph.document_approval_nodes import run_document_approval_graph
-            return run_document_approval_graph(self, user_id, approval_id, decision="approve", token=token,
-                                               expected_state_version=expected_state_version)
-        return self._approve_workspace_save_business(user_id, approval_id, token, expected_state_version=expected_state_version)
-
-    def _validate_save_decision(self, user_id, approval_id, decision, token, state_version):
-        approval = self.db.scalar(select(AgentApproval).where(AgentApproval.id == approval_id, AgentApproval.user_id == user_id))
-        if not approval or approval.action != "documents.save_to_workspace":
-            raise DocumentTaskError("文档审批不存在。")
-        run = self.get(user_id, approval.run_id, lock=True)
-        self.db.refresh(approval, with_for_update=True)
-        step = self.db.get(AgentStep, approval.step_id)
-        if run.state_version != state_version or run.status != "waiting_approval" or step.status != "waiting_approval":
-            raise DocumentTaskError("文档保存版本或状态已变化。")
-        if decision == "reject" and approval.status in {"pending", "expired"}:
-            return
-        if decision != "approve":
-            raise DocumentTaskError("不支持的文档审批决定。")
-        expiry = approval.expires_at.replace(tzinfo=approval.expires_at.tzinfo or utcnow().tzinfo)
-        policy = self.db.get(WorkspaceAgentPolicy, run.project_id)
-        if (approval.status != "pending" or expiry <= utcnow() or not approval.nonce_hash
-                or not hmac.compare_digest(approval.nonce_hash, hashlib.sha256(token.encode()).hexdigest())
-                or approval.arguments_hash != step.arguments_hash
-                or (policy and policy.permission_mode == "read_only")):
-            raise DocumentTaskError("审批已过期、权限撤销或确认挑战不匹配。")
-
-    def _approve_workspace_save_business(self, user_id, approval_id, token, *, expected_state_version=None):
         # 与 Worker 保持 event→run→step 的写入顺序；审批不能锁完对象再等待网络。
         approval = self.db.scalar(select(AgentApproval).where(AgentApproval.id == approval_id, AgentApproval.user_id == user_id))
         if not approval or approval.action != "documents.save_to_workspace":
@@ -389,7 +336,10 @@ class DocumentTaskService:
         self.db.refresh(approval, with_for_update=True)
         step = self.db.get(AgentStep, approval.step_id)
         if approval.status == "consumed":
+            self.db.commit()
             return self.snapshot(user_id, run.id)
+        if json.loads(run.planner_state_json or "{}").get("runtime_engine") != DOCUMENT_GRAPH_VERSION:
+            raise DocumentTaskError("未知或缺失文档运行时，请重新发起任务。")
         if expected_state_version is not None and run.state_version != expected_state_version:
             raise DocumentTaskError("文档保存审批版本已变化。")
         expiry = approval.expires_at.replace(tzinfo=approval.expires_at.tzinfo or utcnow().tzinfo)
@@ -498,38 +448,10 @@ class DocumentTaskService:
             raise DocumentTaskError("工作区已改为只读，拒绝写入。")
         _, exported = self.artifact(run.id, "export")
         data = base64.b64decode(exported["data_base64"], validate=True)
-        file_id = str(uuid5(NAMESPACE_URL, f"aiws-document-delivery:{run.id}"))
-        existing = self.db.get(ProjectFile, file_id)
-        if existing:
-            if existing.user_id != run.user_id or existing.project_id != run.project_id:
-                raise DocumentTaskError("交付记录归属不一致。")
-            return {"file_id": existing.id, "file_name": existing.file_name}
-        root = Path(settings.upload_dir).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        directory = root / run.user_id / "project_documents" / run.project_id
-        # 目录逃逸和预置符号链接必须在写入前拒绝，不能仅检查最终 resolve 后的路径。
-        parent = root
-        for part in (run.user_id, "project_documents", run.project_id):
-            if not re.fullmatch(r"[a-zA-Z0-9_-]+", part):
-                raise DocumentTaskError("文件归属标识非法。")
-            parent = parent / part
-            if parent.is_symlink():
-                raise DocumentTaskError("交付目录包含符号链接。")
-            parent.mkdir(exist_ok=True)
-        storage_name = f"document-run-{run.id}{Path(exported['file_name']).suffix}"
-        target = directory / storage_name
-        if target.is_symlink():
-            raise DocumentTaskError("产物路径包含符号链接。")
-        with NamedTemporaryFile(dir=directory, prefix=".document.", delete=False) as tmp:
-            tmp.write(data)
-            temp = Path(tmp.name)
         try:
-            os.replace(temp, target)
-        finally:
-            temp.unlink(missing_ok=True)
-        item = ProjectFile(id=file_id, project_id=run.project_id, user_id=run.user_id, kind="generated_document",
-            file_name=exported["file_name"], mime_type=exported["mime_type"], file_size=len(data), parsed_text=exported["text"],
-            storage_key=str(target.relative_to(root)))
-        self.db.add(item)
-        self.db.flush()
+            item = store_workspace_artifact(self.db, upload_dir=settings.upload_dir,
+                delivery_id=f"aiws-document-delivery:{run.id}", user_id=run.user_id, project_id=run.project_id,
+                file_name=exported["file_name"], mime_type=exported["mime_type"], text=exported["text"], data=data)
+        except ValueError as exc:
+            raise DocumentTaskError(str(exc)) from exc
         return {"file_id": item.id, "file_name": item.file_name}

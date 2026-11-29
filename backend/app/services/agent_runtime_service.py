@@ -27,7 +27,6 @@ from app.models.project_file import ProjectFile
 from app.services.chat_agent_wait import wake_chat_agent
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.workspace_file_provenance import content_hash, ensure_current_revision
-from app.services.approval_checkpoint_service import APPROVAL_GRAPH_VERSION
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.credentials import ToolCredentialResolver
 from app.services.tools.schemas import tool_execution_snapshot
@@ -35,6 +34,10 @@ from app.services.tools.schemas import tool_execution_snapshot
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+# 现有提案继续按相同业务版本校验。
+FILE_APPROVAL_VERSION = "langgraph_approval_v1"
 
 
 class AgentRuntimeError(RuntimeError):
@@ -190,7 +193,7 @@ class AgentRuntimeService:
             if invocation_step is not None:
                 link_business_receipt(invocation_step, "file_edit", proposal.approval_id)
                 self.db.commit()
-            return self._with_approval_graph(proposal, user_id)
+            return proposal
 
         diff_text = "\n".join(
             difflib.unified_diff(
@@ -213,7 +216,7 @@ class AgentRuntimeService:
             status="waiting_approval",
             input_json=json.dumps({"file_id": file_id, "tool_key": "workspace.files.apply_edit"}),
             planner_state_json=json.dumps({"call_id": call_id, "depends_on": depends_on or [],
-                "runtime_engine": APPROVAL_GRAPH_VERSION,
+                "runtime_engine": FILE_APPROVAL_VERSION,
                 "tool_snapshot": tool_execution_snapshot(ToolCatalog().get("workspace.files.apply_edit"))}),
             idempotency_key=idempotency_key,
             state_version=1,
@@ -291,7 +294,7 @@ class AgentRuntimeService:
                 invocation_step = lock_business_receipt(self.db, "workspace.files.apply_edit")
                 link_business_receipt(invocation_step, "file_edit", proposal.approval_id)
                 self.db.commit()
-            return self._with_approval_graph(proposal, user_id)
+            return proposal
         proposal = FileEditProposal(
             run_id=run.id,
             step_id=step.id,
@@ -303,22 +306,21 @@ class AgentRuntimeService:
             arguments_hash=arguments_hash,
             expires_at=expires_at,
         )
-        return self._with_approval_graph(proposal, user_id)
-
-    def _with_approval_graph(self, proposal, user_id):
-        """草稿已提交后进入图等待，恢复时必须具有已验证的运行时版本。"""
-        run = self.db.get(AgentRun, proposal.run_id)
-        if self._file_edit_uses_graph(run) and run.status == "waiting_approval":
-            from app.services.agent_graph.approval_nodes import run_approval_graph
-            run_approval_graph(self, approval_id=proposal.approval_id, user_id=user_id)
         return proposal
 
     @staticmethod
-    def _file_edit_uses_graph(run):
-        engine = json.loads(run.planner_state_json or "{}").get("runtime_engine") if run else None
-        if engine != APPROVAL_GRAPH_VERSION:
+    def _validate_file_approval_run(approval, run, step, expected_state_version):
+        if (approval.action != "workspace.files.apply_edit" or run.user_id != approval.user_id
+                or step.run_id != run.id or step.id != approval.step_id):
+            raise AgentRuntimeError("approval_not_found", "审批不存在。")
+        state = json.loads(run.planner_state_json or "{}")
+        if run.runtime_kind != "file_edit" or state.get("runtime_engine") != FILE_APPROVAL_VERSION:
             raise AgentRuntimeError("unsupported_runtime_version", "未知或缺失文件审批运行时，请重新生成提案。")
-        return engine == APPROVAL_GRAPH_VERSION
+        if expected_state_version is not None and run.state_version != expected_state_version:
+            raise AgentRuntimeError("approval_version_conflict", "审批版本已变化，请重新查看提案。")
+        if run.status != "waiting_approval" or step.status != "waiting_approval":
+            raise AgentRuntimeError("approval_not_pending", "当前任务不再等待文件审批。")
+        return state
 
     def issue_approval_challenge(self, *, approval_id: str, user_id: str) -> str:
         approval = self.db.scalars(
@@ -330,8 +332,10 @@ class AgentRuntimeService:
             raise AgentRuntimeError("approval_not_found", "审批不存在。")
         if approval.status == "consumed":
             raise AgentRuntimeError("already_consumed", "该审批已完成，无需重复获取确认挑战。")
-        if approval.status != "pending" or self._as_utc(approval.expires_at) <= utcnow():
-            approval.status = "expired"
+        if approval.status != "pending":
+            raise AgentRuntimeError("approval_not_pending", "当前审批无法取得确认挑战。")
+        if self._as_utc(approval.expires_at) <= utcnow():
+            approval.status, approval.nonce_hash = "expired", None
             self.db.commit()
             raise AgentRuntimeError("approval_expired", "审批已失效，请重新生成编辑提案。")
         token = secrets.token_urlsafe(32)
@@ -380,58 +384,14 @@ class AgentRuntimeService:
         approval_token: str,
         expected_state_version: int | None = None,
     ) -> FileEditApplyResult:
-        approval = self.db.scalar(select(AgentApproval).where(
-            AgentApproval.id == approval_id, AgentApproval.user_id == user_id).execution_options(populate_existing=True))
-        run = self.db.get(AgentRun, approval.run_id) if approval else None
-        if approval and self._file_edit_uses_graph(run) and approval.status != "consumed":
-            from app.services.agent_graph.approval_nodes import run_approval_graph
-            return run_approval_graph(self, approval_id=approval_id, user_id=user_id,
-                decision="approve", token=approval_token, expected_state_version=expected_state_version)
-        return self._apply_file_edit_business(approval_id=approval_id, user_id=user_id,
-            approval_token=approval_token, expected_state_version=expected_state_version)
-
-    def _validate_file_edit_decision(self, identity, decision, token):
-        """恢复前与实际写入前都检查数据库现值，令牌不会进入图State。"""
-        self.db.expire_all()
-        approval = self.db.scalar(select(AgentApproval).where(
-            AgentApproval.id == identity.approval_id, AgentApproval.user_id == identity.user_id).with_for_update())
-        run = self.db.get(AgentRun, identity.run_id)
-        if not approval or not run or approval.run_id != run.id or approval.step_id != identity.step_id:
-            raise AgentRuntimeError("approval_not_found", "审批不存在。")
-        if run.state_version != identity.state_version or run.status != "waiting_approval":
-            raise AgentRuntimeError("approval_version_conflict", "审批版本或任务状态已变化。")
-        if decision == "reject":
-            if approval.status not in {"pending", "expired"}:
-                raise AgentRuntimeError("approval_not_pending", "当前审批不能拒绝。")
-            return
-        if decision != "approve":
-            raise AgentRuntimeError("invalid_approval_decision", "不支持的审批决定。")
-        if approval.status != "pending" or self._as_utc(approval.expires_at) <= utcnow():
-            raise AgentRuntimeError("approval_expired", "审批已失效，请重新生成编辑提案。")
-        if not approval.nonce_hash or not hmac.compare_digest(self._hash_text(token or ""), approval.nonce_hash):
-            raise AgentRuntimeError("invalid_approval_token", "确认挑战不匹配，请重新获取。")
-        resolver = ToolCredentialResolver(self.db)
-        mode = resolver.get_workspace_permission_mode(project_id=run.project_id)
-        if (mode == "read_only" or not resolver.is_tool_enabled_for_workspace(
-                project_id=run.project_id, tool_key="workspace.files.apply_edit")
-                or (approval.decision_mode == "full_workspace_policy" and mode != "full_workspace")):
-            raise AgentRuntimeError("permission_changed", "当前工作区权限已变化，拒绝应用旧提案。")
-        state = json.loads(run.planner_state_json or "{}")
-        if self._file_edit_uses_graph(run) and state.get("tool_snapshot") != tool_execution_snapshot(
-                ToolCatalog().get("workspace.files.apply_edit")):
-            raise AgentRuntimeError("tool_snapshot_mismatch", "工具定义已变化，请重新生成提案。")
-        self._validate_context_scope(user_id=identity.user_id, project_id=run.project_id,
-            conversation_id=run.conversation_id, assistant_message_id=run.assistant_message_id)
-
-    def _apply_file_edit_business(self, *, approval_id, user_id, approval_token, expected_state_version=None):
-        """唯一实际写入入口；图只负责何时调用，审批/CAS与版本提交仍在本短事务。"""
+        """在一个事务内校验挑战、权限和文件版本，并提交修订和审批结果。"""
         self.db.expire_all()
         approval = self.db.scalars(
             select(AgentApproval)
             .where(AgentApproval.id == approval_id, AgentApproval.user_id == user_id)
             .with_for_update()
         ).first()
-        if not approval:
+        if not approval or approval.action != "workspace.files.apply_edit":
             raise AgentRuntimeError("approval_not_found", "审批不存在。")
         draft = self.db.scalars(select(PatchDraft).where(PatchDraft.step_id == approval.step_id)).first()
         if not draft:
@@ -445,9 +405,12 @@ class AgentRuntimeService:
                 )
                 .limit(1)
             ).first()
+            self.db.commit()
             return self._apply_result(approval, draft, revision, status="applied")
-        if approval.status != "pending" or self._as_utc(approval.expires_at) <= utcnow():
-            approval.status = "expired"
+        if approval.status != "pending":
+            raise AgentRuntimeError("approval_not_pending", "当前任务不再等待文件审批。")
+        if self._as_utc(approval.expires_at) <= utcnow():
+            approval.status, approval.nonce_hash = "expired", None
             draft.status = "expired"
             self.db.commit()
             raise AgentRuntimeError("approval_expired", "审批已失效，请重新生成编辑提案。")
@@ -464,10 +427,17 @@ class AgentRuntimeService:
         ).first()
         if not run or not step or not project_file:
             raise AgentRuntimeError("runtime_state_missing", "Agent 恢复状态不完整，拒绝写入。")
-        from app.services.approval_checkpoint_service import ApprovalIdentity
-        self._validate_file_edit_decision(ApprovalIdentity(user_id, run.project_id, run.id, step.id,
-            approval_id, expected_state_version if expected_state_version is not None else run.state_version),
-            "approve", approval_token)
+        state = self._validate_file_approval_run(approval, run, step, expected_state_version)
+        resolver = ToolCredentialResolver(self.db)
+        mode = resolver.get_workspace_permission_mode(project_id=run.project_id)
+        if (mode == "read_only" or not resolver.is_tool_enabled_for_workspace(
+                project_id=run.project_id, tool_key="workspace.files.apply_edit")
+                or (approval.decision_mode == "full_workspace_policy" and mode != "full_workspace")):
+            raise AgentRuntimeError("permission_changed", "当前工作区权限已变化，拒绝应用旧提案。")
+        if state.get("tool_snapshot") != tool_execution_snapshot(ToolCatalog().get("workspace.files.apply_edit")):
+            raise AgentRuntimeError("tool_snapshot_mismatch", "工具定义已变化，请重新生成提案。")
+        self._validate_context_scope(user_id=user_id, project_id=run.project_id,
+            conversation_id=run.conversation_id, assistant_message_id=run.assistant_message_id)
         if project_file.project_id != run.project_id or WorkspaceFileToolProvider.is_sensitive_file_name(project_file.file_name):
             raise AgentRuntimeError("file_scope_changed", "文件范围或敏感级别已变化，拒绝应用提案。")
         if approval.arguments_hash != step.arguments_hash or approval.arguments_hash != draft.arguments_hash:
@@ -551,52 +521,37 @@ class AgentRuntimeService:
         return self._apply_result(approval, draft, revision, status="applied")
 
     def reject_approval(self, *, approval_id: str, user_id: str, expected_state_version=None) -> FileEditApplyResult:
-        approval = self.db.scalar(select(AgentApproval).where(
-            AgentApproval.id == approval_id, AgentApproval.user_id == user_id).execution_options(populate_existing=True))
-        run = self.db.get(AgentRun, approval.run_id) if approval else None
-        if approval and self._file_edit_uses_graph(run) and approval.status not in {"rejected", "consumed"}:
-            from app.services.agent_graph.approval_nodes import run_approval_graph
-            return run_approval_graph(self, approval_id=approval_id, user_id=user_id,
-                decision="reject", expected_state_version=expected_state_version)
-        return self._reject_file_edit_business(approval_id=approval_id, user_id=user_id,
-            expected_state_version=expected_state_version)
-
-    def _reject_file_edit_business(self, *, approval_id, user_id, expected_state_version=None):
         self.db.expire_all()
         approval = self.db.scalars(
             select(AgentApproval)
             .where(AgentApproval.id == approval_id, AgentApproval.user_id == user_id)
             .with_for_update()
         ).first()
-        if not approval:
+        if not approval or approval.action != "workspace.files.apply_edit":
             raise AgentRuntimeError("approval_not_found", "审批不存在。")
         draft = self.db.scalars(select(PatchDraft).where(PatchDraft.step_id == approval.step_id)).first()
-        step = self.db.get(AgentStep, approval.step_id)
-        run = self.db.get(AgentRun, approval.run_id)
+        run = self.db.get(AgentRun, approval.run_id, with_for_update=True)
+        step = self.db.get(AgentStep, approval.step_id, with_for_update=True)
         if approval.status == "consumed":
             raise AgentRuntimeError("already_consumed", "已应用的编辑不能再拒绝。")
         if approval.status == "rejected" and draft:
             return self._apply_result(approval, draft, None, status="rejected")
-        if run:
-            from app.services.approval_checkpoint_service import ApprovalIdentity
-            self._validate_file_edit_decision(ApprovalIdentity(user_id, run.project_id, run.id, approval.step_id,
-                approval_id, expected_state_version if expected_state_version is not None else run.state_version), "reject", "")
+        if not run or not step or not draft:
+            raise AgentRuntimeError("runtime_state_missing", "审批状态不完整。")
+        self._validate_file_approval_run(approval, run, step, expected_state_version)
+        if approval.status not in {"pending", "expired"}:
+            raise AgentRuntimeError("approval_not_pending", "当前审批不能拒绝。")
         approval.status = "rejected"
         approval.nonce_hash = None
-        if draft:
-            draft.status = "rejected"
-        if step:
-            step.status = "cancelled"
-            step.finished_at = utcnow()
-        if run:
-            run.status = "cancelled"
-            run.finished_at = utcnow()
-            run.state_version += 1
-            self._record_audit(run, step, [{"type": "approval_rejected"}])
+        draft.status = "rejected"
+        step.status = "cancelled"
+        step.finished_at = utcnow()
+        run.status = "cancelled"
+        run.finished_at = utcnow()
+        run.state_version += 1
+        self._record_audit(run, step, [{"type": "approval_rejected"}])
         wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
         self.db.commit()
-        if not draft:
-            raise AgentRuntimeError("draft_missing", "编辑提案不存在。")
         return self._apply_result(approval, draft, None, status="rejected")
 
     def list_runs(self, *, user_id: str, limit: int = 30) -> list[AgentRun]:

@@ -353,8 +353,8 @@ class DocumentTasksTest(unittest.IsolatedAsyncioTestCase):
             app.dependency_overrides[get_current_user] = lambda: db.get(User, "u")
             created = client.post("/api/document-tasks", json={"project_id": "p", "conversation_id": "c", "file_ids": ["f"],
                  "file_name": "api.md", "format": "markdown", "idempotency_key": "api-test"})
-            self.assertEqual(created.status_code, 202)
-            run_id = created.json()["id"]
+            self.assertEqual(created.status_code, 405)
+            run_id = self.create(file_name="api.md", format="markdown", idempotency_key="api-test")["id"]
             db.rollback()
             await self.advance(3)
             state = client.get(f"/api/document-tasks/{run_id}").json()

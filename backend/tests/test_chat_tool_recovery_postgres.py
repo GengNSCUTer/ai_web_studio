@@ -22,7 +22,7 @@ from app.models.user import User
 from app.services.chat_run_service import ChatClaim, ChatLeaseLost
 from app.services.chat_tool_runtime import ChatToolPersistence
 from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, ChatToolPostgresSaver
-from app.services.agent_graph import sync_tool_graph
+from app.services.agent_graph import agent_graph
 from app.services.chat_tool_snapshot import CHANNEL_FIELDS, CONTROL_FIELDS, FORMAT, dump_json
 from app.services.durable_checkpoint_service import durable_checkpointer, CheckpointLeaseLost
 from app.services.runtime_lease import utcnow
@@ -80,7 +80,7 @@ def crash_child(url, rid, claim, window):
     planner = unit.FixedPlanner(calls)
     with patch.object(ToolExecutor, "_execute", execute), patch.object(ChatToolPostgresSaver, "aput_writes", put_writes):
         if window == "legacy_pending_plan":
-            with patch.object(persistence, "checkpoint_state", legacy_state), patch.object(sync_tool_graph, "_update", legacy_update):
+            with patch.object(persistence, "checkpoint_state", legacy_state), patch.object(agent_graph, "_update", legacy_update):
                 asyncio.run(harness.context(persistence, planner))
         else:
             asyncio.run(harness.context(persistence, planner))
@@ -225,7 +225,7 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         identity = ChatToolCheckpointIdentity("u", "p", first.agent_id, first.coordinator_id,
             "", second.claim.owner, second.claim.version, rid)
         async with durable_checkpointer(self.engine.url, identity, saver_type=ChatToolPostgresSaver) as saver:
-            snapshot = await sync_tool_graph._build_sync_tool_graph(saver).aget_state(identity.config)
+            snapshot = await agent_graph._build_sync_tool_graph(saver).aget_state(identity.config)
         self.assertEqual(snapshot.values["checkpoint_schema"], 1)
         self.assertEqual(snapshot.values["route"], "done")
         self.assertIsNone(snapshot.values.get("tool_state"))

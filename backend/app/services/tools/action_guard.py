@@ -76,6 +76,19 @@ def decoded_variants(text):
             pass
 
 
+ARTIFACT_OUTPUT = re.compile(
+    r"(?:生成|导出|制作|创建|整理(?:成|为)|下载).{0,14}(?:文件|文档|报告|产物|Word|DOCX|Markdown|TXT)"
+    r"|(?:export|download|create|generate|render).{0,32}(?:artifact|file|report|document|docx|markdown|txt)"
+    r"|(?:导出|保存)(?:成|为)?\s*(?:\.?(?:md|docx|txt)|Word|Markdown)", re.I,
+)
+
+NO_ARTIFACT_OUTPUT = re.compile(
+    r"(?:不要|不用|无需|禁止|别)(?:生成|导出|制作|创建).{0,8}(?:文件|文档|产物|Word|DOCX|Markdown|TXT)"
+    r"|(?:仅|只)(?:提供|给出|展示)?(?:正文|预览)"
+    r"|\b(?:do not|don't|never)\s+(?:create|generate|export|render).{0,20}(?:artifact|file|docx|markdown)", re.I,
+)
+
+
 class ToolActionGuard:
     def __init__(self, scope: ActionScope | None = None):
         self.scope = scope
@@ -112,6 +125,13 @@ class ToolActionGuard:
             if (self.scope.require_read_before_write or self.scope.confirmed_tool_keys) and NO_WEB.search(original):
                 return GuardDecision(False, "original_task_forbids_web")
         if not network:
+            if definition.private_artifact_output:
+                from app.services.tools.file_edit_intent import preview_requested
+
+                if (not self.scope or preview_requested(self.scope.original_task)
+                        or NO_ARTIFACT_OUTPUT.search(self.scope.original_task)
+                        or not ARTIFACT_OUTPUT.search(self.scope.original_task)):
+                    return GuardDecision(False, "artifact_output_outside_original_task")
             if definition.tool_key == 'sandbox.python.execute' and self.scope and re.search(
                     r'不要(?:创建|执行|生成).{0,8}(?:代码|任务|脚本)|只查询|仅查询', self.scope.original_task):
                 return GuardDecision(False, 'original_task_forbids_new_code')

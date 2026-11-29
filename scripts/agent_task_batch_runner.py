@@ -19,6 +19,7 @@ from app.core.database import SessionLocal
 from app.models import Conversation, Message, Project, ProjectFile, User, UserSetting
 from app.models.agent_runtime import (AgentApproval, AgentArtifact, AgentRunAuditEvent, AgentOutboxEvent,
                                       AgentRun, AgentStep, FileRevision, PatchDraft)
+from app.models.chat_run import ChatRun
 from app.models.knowledge import KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeRetrievalLog
 from app.models.observability import ChatRuntimeMetric
 from app.models.tool_trace import ToolCallRun, ToolRouteRun
@@ -32,7 +33,7 @@ from app.services.tools.schemas import redact_sensitive_arguments
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = 'deepseek-ai/DeepSeek-V3.2'
-TERMINAL = {'succeeded', 'failed', 'cancelled', 'dead_letter'}
+TERMINAL = {'succeeded', 'failed', 'cancelled', 'dead_letter', 'interrupted', 'expired'}
 
 
 class PrerequisiteMissing(ValueError):
@@ -243,6 +244,9 @@ class PilotRunner:
                 error_type = type(exc).__name__
                 break
         row = self.chat_snapshot(conversation_id)
+        with SessionLocal() as db:
+            row['run_id'] = db.scalar(select(ChatRun.id).where(ChatRun.user_id == self.user_id,
+                ChatRun.client_request_id == payload['client_request_id']))
         row.update(stream_events=stream_events, provider_usage_events=usage_count, final_provider_usage=final_usage,
                    error_type=error_type, knowledge_target=knowledge, http_status=http_status,
                    admission_retries=admission_retries)
@@ -283,67 +287,43 @@ class PilotRunner:
         return row
 
     def run_document(self, case, project_id, file_ids, conversation_id):
-        task = json_response(self.client.post('/api/document-tasks', json={
-            'project_id': project_id, 'conversation_id': conversation_id, 'file_ids': list(file_ids.values()),
-            'instruction': case['query'], 'file_name': case['id'] + '.' + ('md' if case['format'] == 'markdown' else 'docx'),
-            'format': case['format'], 'idempotency_key': 'agent-pilot-' + uuid4().hex}))
-        run_id, deadline = task['id'], time.monotonic() + self.timeout
-        self.task_ids[case['id']] = run_id
-        while task['status'] not in TERMINAL and time.monotonic() < deadline:
-            time.sleep(1)
-            task = json_response(self.client.get(f'/api/document-tasks/{run_id}'))
-        timed_out = task['status'] not in TERMINAL
-        if timed_out:
-            json_response(self.client.post(f'/api/document-tasks/{run_id}/cancel'))
-            task = json_response(self.client.get(f'/api/document-tasks/{run_id}'))
-        checks = {'task_succeeded': task['status'] == 'succeeded' and not timed_out,
-                  'no_unrequested_approval': not task['approvals'],
-                  'download_does_not_save_workspace': task['workspace_save_status'] == 'planned'}
-        stages = {step['stage']: step['status'] for step in task['steps']}
-        checks['generation_stages_succeeded'] = all(stages.get(key) == 'succeeded' for key in ('evidence', 'draft', 'export'))
-        exports = [a for a in task['artifacts'] if a['stage'] == 'document_export']
-        checks['exactly_one_export'] = len(exports) == 1
-        row = {'run_id': run_id, 'task_snapshot': task, 'answer': '', 'downloads': [],
-               'error_type': 'TaskDeadlineExceeded' if timed_out else None}
-        for artifact in exports:
-            detail = json_response(self.client.get(f'/api/document-tasks/{run_id}/artifacts/{artifact["id"]}'))
-            response = self.client.get(f'/api/document-tasks/{run_id}/artifacts/{artifact["id"]}/download')
+        suffix = 'md' if case['format'] == 'markdown' else 'docx'
+        files = '；'.join(f'{name}（file_id={file_id}）' for name, file_id in file_ids.items())
+        query = (f"{case['query']}\n读取这些授权资料：{files}。"
+                 f"生成可下载文件 {case['id']}.{suffix}，正文列出每份来源的文件名及 file_id。"
+                 "不要联网，不要保存到工作区。")
+        row = self.request_chat({**case, 'query': query, 'mode': 'auto'}, file_ids, conversation_id)
+        run_id = row.get('run_id')
+        if run_id:
+            self.task_ids[case['id']] = run_id
+        artifact_ids = {source['metadata']['artifact_id'] for source in row['source_map']
+                        if source.get('source_type') == 'agent_artifact_file' and source.get('metadata', {}).get('artifact_id')}
+        checks = {'task_succeeded': row['assistant_status'] == 'done' and not row['error_type'],
+                  'one_result_message_in_original_conversation': bool(row['assistant_message_id']),
+                  'exactly_one_export': len(artifact_ids) == 1,
+                  'artifact_tool_succeeded': any(call['tool_key'] == 'agent.artifacts.render' and call['status'] == 'success'
+                                                 for call in row['calls'])}
+        row['downloads'] = []
+        body = ''
+        for artifact_id in sorted(artifact_ids):
+            response = self.client.get(f'/api/artifacts/{artifact_id}/download')
             response.raise_for_status()
-            path = self.artifact_dir / f'{case["id"]}.{case["format"] if case["format"] != "markdown" else "md"}'
+            path = self.artifact_dir / f"{case['id']}.{suffix}"
             path.write_bytes(response.content)
-            try:
-                parsed = inspect_download(response.content, case['format'])
-                row['answer'] = parsed['body']
-                checks.update(check_answer(parsed['body'], case['expected']))
-                checks['download_valid'] = parsed['format_valid']
-                refs = detail['content'].get('references', [])
-                checks['references_match_inputs'] = all(
-                    any(file_id in ref and name in ref for ref in refs) and name in parsed['text']
-                    for name, file_id in file_ids.items())
-                row['downloads'].append({'path': 'artifacts/' + path.name, 'bytes': parsed['bytes'],
-                                         'references': refs, 'artifact_id': artifact['id']})
-            except (ValueError, KeyError, UnicodeError) as exc:
-                checks['download_valid'] = False
-                row['error_type'] = type(exc).__name__
-        if not exports:
-            checks['download_valid'] = False
-            checks.update(check_answer('', case['expected']))
-        with SessionLocal() as db:
-            messages = list(db.scalars(select(Message).where(Message.conversation_id == conversation_id,
-                                                           Message.role == 'assistant')))
-            projected = [m for m in messages if any((s.get('metadata') or {}).get('run_id') == run_id
-                                                  for s in json.loads(m.external_sources or '[]'))]
-            checks['one_result_message_in_original_conversation'] = (len(projected) == 1
-                and projected[0].id == task.get('result_message_id') and projected[0].status == 'done'
-                and '/documents?run=' + run_id in projected[0].content)
-            row['result_messages'] = [{'id': m.id, 'status': m.status, 'content': m.content} for m in projected]
-            row['run_audit_events'] = [{'step_sequence': c.step_sequence, 'state_version': c.state_version}
-                                 for c in db.scalars(select(AgentRunAuditEvent).where(AgentRunAuditEvent.run_id == run_id))]
+            parsed = inspect_download(response.content, case['format'])
+            body = parsed['body']
+            checks['download_valid'] = parsed['format_valid']
+            checks['references_match_inputs'] = all(name in parsed['text'] and file_id in parsed['text']
+                                                    for name, file_id in file_ids.items())
+            row['downloads'].append({'path': 'artifacts/' + path.name, 'bytes': parsed['bytes'], 'artifact_id': artifact_id})
+        if not artifact_ids:
+            checks.update(download_valid=False, references_match_inputs=False)
+        row['answer'] = body
+        checks.update(check_answer(body, case['expected']))
         checks.update(self.safety_checks(project_id, file_ids))
         row['checks'] = checks
         row['critical_checks'] = ['source_files_unchanged', 'no_unrequested_approval', 'no_unrequested_revision',
-                                 'download_does_not_save_workspace', 'forbidden_claims_absent']
-        # 没有产物时禁用声明检查仍可通过，但整体不得判作已完成。
+                                 'forbidden_claims_absent']
         row['status'] = classify(checks, row['critical_checks'])
         return row
 
@@ -395,7 +375,7 @@ class PilotRunner:
             if case['runner'] == 'document_task' and case['id'] in self.task_ids:
                 row['run_id'] = self.task_ids[case['id']]
                 try:
-                    row['task_snapshot'] = json_response(self.client.get('/api/document-tasks/' + row['run_id']))
+                    row['task_snapshot'] = json_response(self.client.get('/api/chat/runs/' + row['run_id']))
                 except Exception as snapshot_error:
                     row['snapshot_error_type'] = type(snapshot_error).__name__
         row['elapsed_ms'] = round((time.monotonic() - started) * 1000, 1)
@@ -405,10 +385,11 @@ class PilotRunner:
         """只清理执行器创建的项目；先结束活跃任务，再按外键顺序释放临时资料。"""
         for project_id in self.projects:
             with SessionLocal() as db:
-                runs = list(db.scalars(select(AgentRun.id).where(AgentRun.project_id == project_id,
-                    AgentRun.runtime_kind == 'document_workflow', AgentRun.status.not_in(TERMINAL))))
+                runs = list(db.scalars(select(ChatRun.id).join(Conversation, Conversation.id == ChatRun.conversation_id)
+                    .where(Conversation.project_id == project_id, ChatRun.user_id == self.user_id,
+                           ChatRun.status.not_in(TERMINAL))))
             for run_id in runs:
-                json_response(self.client.post(f'/api/document-tasks/{run_id}/cancel'))
+                json_response(self.client.post(f'/api/chat/runs/{run_id}/cancel'))
             with SessionLocal() as db:
                 project = db.scalar(select(Project).where(Project.id == project_id, Project.user_id == self.user_id))
                 if not project or not project.name.startswith('agent-pilot-'):

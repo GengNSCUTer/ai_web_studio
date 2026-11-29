@@ -8,7 +8,7 @@ from app.services.tools.catalog import ToolCatalog
 from app.services.tools.schemas import ToolDefinition
 from app.services.tools.semantic_retrieval import ToolSemanticRetriever
 from app.services.tools.file_edit_intent import edit_requested, preview_requested, approval_requested
-from app.services.tools.action_guard import NO_EXTERNAL_TOOLS, NO_TOOLS
+from app.services.tools.action_guard import ARTIFACT_OUTPUT, NO_EXTERNAL_TOOLS, NO_TOOLS
 
 
 @dataclass(frozen=True)
@@ -55,7 +55,7 @@ class ToolCandidateSelector:
         "map_poi": re.compile(r"(附近|周边|位置|地址|在哪|哪里|地图|服务区|景点|酒店|餐厅|医院|学校|车站)"),
         "map_geo": re.compile(r"(经纬度|坐标|地理编码|行政区|区划|地址解析)"),
         "workspace_file": re.compile(r"(工作区|项目文件|文件|文档|资料|附件|报告|代码|读取|查找|修改|编辑|替换|重构|diff)"),
-        "agent_artifact": re.compile(r"产物|历史.{0,8}(?:报告|草稿|结果)|之前.{0,8}(?:报告|草稿)|artifact", re.I),
+        "agent_artifact": re.compile(r"导出|下载|docx|markdown|产物|历史.{0,8}(?:报告|草稿|结果)|之前.{0,8}(?:报告|草稿)|artifact", re.I),
         'sandbox': re.compile(r'python|沙箱|脚本|统计|计算|清洗|聚合|去重|csv|数据分析|执行结果', re.I),
     }
 
@@ -76,7 +76,7 @@ class ToolCandidateSelector:
     def _knowledge_only(cls, query: str) -> bool:
         """仅知识库证据请求不再走Tool目录；混合工作区/产物任务保留本地能力。"""
         return bool(cls.KNOWLEDGE_ONLY_PATTERN.search(query) and cls.EXTERNAL_TOOL_EXCLUSION_PATTERN.search(query)
-                    and not cls.FILE_NAME_PATTERN.search(query)
+                    and not cls.FILE_NAME_PATTERN.search(query) and not ARTIFACT_OUTPUT.search(query)
                     and not re.search(r'工作区|附件|项目文件|产物|artifact|workspace', query, re.I))
 
     def _eligible(self, query: str, allowed_tool_keys: set[str] | None) -> list[ToolDefinition]:
@@ -90,7 +90,10 @@ class ToolCandidateSelector:
             and not (tool.category == 'workspace_file' and self.FILE_EXCLUSION_PATTERN.search(query))
             and not (preview_requested(query) and not tool.read_only)
             and not ((not tool.read_only or tool.quality_contract.get('semantic_profile') in {'approval_draft', 'file_revision'})
-                     and not (self._edit_intent(query) or (tool.adapter_type == 'sandbox'
+                     and not (self._edit_intent(query)
+                         or (tool.tool_key == "agent.artifacts.render" and (
+                             ARTIFACT_OUTPUT.search(query) or (allowed_tool_keys and tool.tool_key in allowed_tool_keys)))
+                         or (tool.adapter_type == 'sandbox'
                          and self.CATEGORY_PATTERNS['sandbox'].search(query))))]
 
     async def select_async(self, *, query: str, enabled: bool,
@@ -360,6 +363,9 @@ class ToolCandidateSelector:
             # 明确申请审批时给实际审批能力保留位置，避免被同类别的一般只读能力挤出。
             score += 3.0
             reasons.append("explicit_file_approval_request")
+        if tool.private_artifact_output and ARTIFACT_OUTPUT.search(query):
+            score += 3.0
+            reasons.append("explicit_artifact_output")
         if skill_scope:
             score += .2
             reasons.append("explicit_skill_capability")

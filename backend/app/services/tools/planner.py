@@ -831,8 +831,8 @@ class LLMToolPlanner:
                     "tool_key": call.tool_key,
                     "display_name": call.display_name,
                     "status": "passed" if definition else "skipped",
-                    "raw_arguments": redact_sensitive_arguments(call.arguments),
-                    "normalized_arguments": redact_sensitive_arguments(call.arguments),
+                    "raw_arguments": call.public_arguments(),
+                    "normalized_arguments": call.public_arguments(),
                     "required": (definition.input_schema.get("required") or []) if definition else [],
                     "reason": "确定性规划器生成的参数已按工具 manifest 结构使用。",
                 }

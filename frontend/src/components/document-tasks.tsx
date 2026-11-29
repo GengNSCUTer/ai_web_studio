@@ -102,7 +102,7 @@ export function DocumentTasks({ initialTasks, initialRunId }: { initialTasks: Do
                 setPreview(result.content.text || result.content.sources?.map((x) => `## ${x.title}\n\n${x.content}`).join("\n\n") || result.content.file_name || "阶段结果已保存");
               })}>打开产物</button>{a.download_url ? <a href={a.download_url.replace(/^\/api\//, "/api/backend/")} className="text-[var(--accent-strong)]">下载导出文件</a> : null}</div></article>)}</div>
             {preview ? <div className="mt-5 max-h-[560px] overflow-auto rounded-xl bg-[var(--soft-bg)] p-4"><MessageMarkdown content={preview} /></div> : null}
-          </> : <p className="text-sm text-[var(--ink-muted)]">从左侧选择任务，或从问答消息保存为文档。</p>}
+          </> : <p className="text-sm text-[var(--ink-muted)]">从左侧选择历史任务，查看已生成的产物。</p>}
         </section></div>
     </div></main>;
 }

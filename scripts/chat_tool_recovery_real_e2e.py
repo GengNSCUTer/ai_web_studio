@@ -22,7 +22,6 @@ def child(run_id):
     from app.services.chat_tool_runtime import ChatToolPersistence
     from app.services.chat_run_worker import ChatRunWorker
     from app.services.durable_checkpoint_service import checkpoint_pool_lifespan
-    from app.services.approval_checkpoint_service import approval_pool_lifespan
     from app.services.provider_client_pool import start_provider_client_pool, close_provider_client_pool
     original = ChatToolPersistence._complete_call
     def stop_after_commit(self, step_id, result):
@@ -33,9 +32,8 @@ def child(run_id):
     async def execute():
         start_provider_client_pool()
         try:
-            with approval_pool_lifespan(engine.url):
-                async with checkpoint_pool_lifespan(engine.url):
-                    await ChatRunWorker(session_factory=SessionLocal, owner="chat-worker:e2e-crash").run_once()
+            async with checkpoint_pool_lifespan(engine.url):
+                await ChatRunWorker(session_factory=SessionLocal, owner="chat-worker:e2e-crash").run_once()
         finally:
             await close_provider_client_pool()
     asyncio.run(execute())

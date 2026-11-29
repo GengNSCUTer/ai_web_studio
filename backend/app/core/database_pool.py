@@ -12,7 +12,6 @@ class DatabasePoolBudget:
     timeout: int
     async_size: int
     graph_size: int
-    approval_size: int
 
     def sqlalchemy_options(self, *, asynchronous: bool = False) -> dict:
         return {
@@ -24,16 +23,16 @@ class DatabasePoolBudget:
         }
 
 
-# 同步常驻额、同步溢出额、图检查点、文件审批检查点。
+# 同步常驻额、同步溢出额、图检查点。
 ROLE_DEFAULTS = {
-    "api": (5, 3, 2, 2),
-    "chat-worker": (5, 3, 4, 2),
-    "durable-worker": (3, 1, 2, 1),
-    "knowledge-worker": (3, 1, 1, 1),
-    "memory-worker": (2, 1, 1, 1),
-    "summary-worker": (2, 1, 1, 1),
-    "sandbox-worker": (2, 0, 1, 1),
-    "cli": (2, 1, 1, 1),
+    "api": (5, 3, 2),
+    "chat-worker": (5, 3, 4),
+    "durable-worker": (3, 1, 2),
+    "knowledge-worker": (3, 1, 1),
+    "memory-worker": (2, 1, 1),
+    "summary-worker": (2, 1, 1),
+    "sandbox-worker": (2, 0, 1),
+    "cli": (2, 1, 1),
 }
 
 
@@ -55,7 +54,7 @@ def resolve_database_pool_budget(role: str, env: Mapping[str, str]) -> DatabaseP
             raise ValueError(f"{name} 必须是大于等于 {minimum} 的整数")
         return default
 
-    size, overflow, graph, approval = ROLE_DEFAULTS[role]
+    size, overflow, graph = ROLE_DEFAULTS[role]
     return DatabasePoolBudget(
         role=role,
         size=read("POOL_SIZE", size),
@@ -63,5 +62,4 @@ def resolve_database_pool_budget(role: str, env: Mapping[str, str]) -> DatabaseP
         timeout=read("POOL_TIMEOUT_SECONDS", 10),
         async_size=read("ASYNC_POOL_SIZE", 2),
         graph_size=read("GRAPH_POOL_SIZE", graph),
-        approval_size=read("APPROVAL_POOL_SIZE", approval),
     )

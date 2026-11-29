@@ -317,7 +317,7 @@ class ChatToolPersistence:
             if sequence > agent.max_steps:
                 raise ValueError("计划步骤超过持久化上限")
             db.add(AgentStep(run_id=agent.id, sequence=sequence, call_id=call_id, tool_key=call.tool_key,
-                arguments_json=json.dumps(redact_sensitive_arguments(call.arguments), ensure_ascii=False),
+                arguments_json=json.dumps(call.public_arguments(), ensure_ascii=False),
                 arguments_hash=ToolWorkflowService.call_fingerprint_for(call).split(":", 1)[1],
                 depends_on_json=json.dumps(call.depends_on), result_bindings_json=json.dumps([asdict(b) for b in call.result_bindings]),
                 result_json=json.dumps({"tool_snapshot": tool_execution_snapshot(definition)}), status="planned"))
@@ -462,7 +462,7 @@ class ChatToolPersistence:
                 if sequence > agent.max_steps:
                     return "blocked", "持久化工具步骤已达到上限。"
                 step = AgentStep(run_id=agent.id, sequence=sequence, call_id=key, tool_key=call.tool_key,
-                    arguments_json=json.dumps(redact_sensitive_arguments(call.arguments), ensure_ascii=False),
+                    arguments_json=json.dumps(call.public_arguments(), ensure_ascii=False),
                     arguments_hash=signature, status="running", attempts=0, max_attempts=3,
                     depends_on_json=json.dumps(call.depends_on), result_bindings_json=json.dumps([asdict(b) for b in call.result_bindings]),
                     result_json=json.dumps({"tool_snapshot": tool_execution_snapshot(definition)}))
@@ -476,7 +476,7 @@ class ChatToolPersistence:
                     state["business_receipt"] = receipt
                     step.result_json = json.dumps(state)
                     step.arguments_hash = signature
-                    step.arguments_json = json.dumps(redact_sensitive_arguments(call.arguments), ensure_ascii=False)
+                    step.arguments_json = json.dumps(call.public_arguments(), ensure_ascii=False)
                     self._store_result(db, agent, step, restored)
                     db.commit()
                     return "reused", restored
@@ -486,14 +486,14 @@ class ChatToolPersistence:
                 restored = self._reusable_read(db, agent, step, definition, call, signature)
                 if restored:
                     step.arguments_hash = signature
-                    step.arguments_json = json.dumps(redact_sensitive_arguments(call.arguments), ensure_ascii=False)
+                    step.arguments_json = json.dumps(call.public_arguments(), ensure_ascii=False)
                     self._store_result(db, agent, step, restored)
                     db.commit()
                     return "reused", restored, "read_within_run"
             if self.policy and self._attempts(db, agent.id) >= self.policy["max_total_tool_calls"]:
                 return "blocked", "该任务实际工具请求已达到总预算，不再发起新的调用。"
             step.arguments_hash = signature
-            step.arguments_json = json.dumps(redact_sensitive_arguments(call.arguments), ensure_ascii=False)
+            step.arguments_json = json.dumps(call.public_arguments(), ensure_ascii=False)
             try:
                 ToolInvocationRuntime.start_attempt(agent, step, owner=self.claim.owner,
                     lease_version=self.claim.version, lease_expires_at=utcnow() + timedelta(seconds=45))

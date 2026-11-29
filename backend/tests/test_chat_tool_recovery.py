@@ -60,14 +60,14 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         return PlannedToolCall(cid, key, "workspace", "workspace_file", key, 1, "读取已授权资料",
             arguments={"file_id": "f"} if key != "workspace.files.list" else {}, depends_on=depends or [])
 
-    async def context(self, persistence, planner):
+    async def context(self, persistence, planner, *, query="仅阅读工作区资料，不联网，汇总已核实内容"):
         token = current_tool_persistence.set(persistence)
         try:
             with self.sessions() as db:
                 chat = db.get(ChatRun, persistence.claim.run_id)
                 service = ExternalContextService(db=db, user_id="u", project_id="p", conversation_id="c",
                     assistant_message_id=chat.assistant_message_id, planner=planner)
-                return await service.build_context(query="仅阅读工作区资料，不联网，汇总已核实内容", enabled=True, max_chars=4000)
+                return await service.build_context(query=query, enabled=True, max_chars=4000)
         finally:
             current_tool_persistence.reset(token)
 
@@ -218,6 +218,77 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 await task
         with self.sessions() as db:
             self.assertIsNone(db.scalar(select(AgentArtifact.id).where(AgentArtifact.run_id == first.agent_id)))
+
+    async def test_rendered_artifact_survives_lost_ack_and_download_is_private(self):
+        from app.api.routes.artifacts import download_artifact
+        from app.models.user import User
+        from fastapi import HTTPException
+
+        rid, _, first = self.fixture()
+        call = PlannedToolCall("export", "agent.artifacts.render", "agent_runtime", "agent_artifact", "生成文件",
+            1, "导出回答", arguments={"file_name": "项目报告", "format": "markdown", "text": "# 结论\n\n已核实正文。"})
+        query = "将分析结果导出为 Markdown 文件，不联网。"
+        with patch.object(first, "_complete_call", side_effect=RuntimeError("模拟产物提交后进程退出")):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.context(first, FixedPlanner([call]), query=query)
+        second = self.expire_and_claim(rid)
+        with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("已提交产物不能重复渲染")):
+            result = await self.context(second, FixedPlanner([]), query=query)
+        with self.sessions() as db:
+            artifacts = list(db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == first.agent_id,
+                AgentArtifact.artifact_type == "rendered_file")))
+            self.assertEqual(len(artifacts), 1)
+            ref = artifacts[0].id
+            self.assertEqual(result.details["external_sources"][0]["metadata"]["artifact_id"], ref)
+            response = download_artifact(ref, db, db.get(User, "u"))
+            self.assertIn("已核实正文", response.body.decode())
+            self.assertIn("attachment", response.headers["Content-Disposition"])
+            with self.assertRaises(HTTPException) as denied:
+                download_artifact(ref, db, db.get(User, "v"))
+            self.assertEqual(denied.exception.status_code, 404)
+
+    async def test_rendered_artifact_workspace_save_requires_actual_approval_and_is_idempotent(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+
+        from app.services.agent_runtime_service import AgentRuntimeService
+        from app.services.artifact_delivery_service import ArtifactDeliveryError, ArtifactDeliveryService
+
+        rid, claim, persistence = self.fixture()
+        call = PlannedToolCall("export", "agent.artifacts.render", "agent_runtime", "agent_artifact", "生成文件", 1,
+            "导出回答", arguments={"file_name": "成果.txt", "format": "text", "text": "可保存的产物"})
+        await self.context(persistence, FixedPlanner([call]), query="生成可下载 TXT 文件，不联网。")
+        self.assertTrue(self.call("finish", claim, status="succeeded", content="文件已经生成。"))
+        with TemporaryDirectory() as upload_dir, patch("app.services.artifact_delivery_service.settings",
+                SimpleNamespace(upload_dir=upload_dir)), self.sessions() as db:
+            artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.run_id == persistence.agent_id,
+                AgentArtifact.artifact_type == "rendered_file"))
+            delivery = ArtifactDeliveryService(db)
+            receipt = delivery.prepare("u", artifact.id)
+            self.assertEqual(delivery.prepare("u", artifact.id), receipt)
+            approval_id = receipt["approval_id"]
+            self.assertEqual(len(list(db.scalars(select(ProjectFile)))), 1)
+            with self.assertRaises(ArtifactDeliveryError):
+                delivery.decide("u", approval_id, token="invalid")
+            db.rollback()
+            with self.assertRaises(ArtifactDeliveryError):
+                delivery.prepare("v", artifact.id)
+            db.rollback()
+            token = AgentRuntimeService(db).issue_approval_challenge(approval_id=approval_id, user_id="u")
+            db.add(WorkspaceAgentPolicy(project_id="p", permission_mode="read_only"))
+            db.commit()
+            with self.assertRaisesRegex(ArtifactDeliveryError, "只读"):
+                delivery.decide("u", approval_id, token=token)
+            db.rollback()
+            db.get(WorkspaceAgentPolicy, "p").permission_mode = "ask"
+            db.commit()
+            approved = delivery.decide("u", approval_id, token=token, expected_state_version=receipt["state_version"])
+            self.assertEqual(delivery.decide("u", approval_id, token=token), approved)
+            item = db.get(ProjectFile, approved["file_id"])
+            self.assertEqual((Path(upload_dir) / item.storage_key).read_text(), "可保存的产物\n")
+            self.assertEqual(len(list(db.scalars(select(ProjectFile)))), 2)
+            self.assertEqual(db.get(ChatRun, rid).status, "succeeded")
 
     def test_claim_and_recovery_record_are_committed_together(self):
         rid = self.create()

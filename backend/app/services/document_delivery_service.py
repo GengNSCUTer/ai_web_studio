@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -54,7 +55,7 @@ class DocumentDeliveryService:
         return f"{content.rstrip()}\n\n## 来源\n\n{sources}\n"
 
     @staticmethod
-    def _render_docx(content: str, references: list[str], target: Path) -> None:
+    def _render_docx(content: str, references: list[str], target: Path | BytesIO) -> None:
         document = Document()
         normal = document.styles["Normal"]
         normal.font.name = "Microsoft YaHei"
@@ -77,7 +78,7 @@ class DocumentDeliveryService:
             document.add_heading("来源", level=2)
             for reference in references:
                 document.add_paragraph(reference, style="List Bullet")
-        document.save(str(target))
+        document.save(str(target) if isinstance(target, Path) else target)
 
     def create_draft(
         self,

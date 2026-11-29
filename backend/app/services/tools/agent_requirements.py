@@ -44,6 +44,10 @@ def check_requirements(requirements, sources, *, complete=False):
         elif kind == "artifact":
             matched = any((source.source_type == "agent_artifact_read" and source.metadata.get("artifact_id")
                            and (not target or target == source.metadata["artifact_id"]))
+                          or (source.source_type == "agent_artifact_file"
+                              and source.metadata.get("tool_key") == "agent.artifacts.render"
+                              and source.metadata.get("artifact_id")
+                              and (not target or target in (source.metadata["artifact_id"], source.metadata.get("file_name"))))
                           or (source.source_type == "sandbox_result" and source.metadata.get("tool_key") == "sandbox.jobs.get"
                               and source.metadata.get("status") == "succeeded"
                               and source.metadata.get("artifact_names")

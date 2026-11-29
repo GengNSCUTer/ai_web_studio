@@ -57,6 +57,10 @@ async function proxy(request: NextRequest, path: string[]) {
     responseHeaders.set("cache-control", upstreamCacheControl);
   }
   if (upstreamContentType?.includes("text/event-stream")) responseHeaders.set("x-accel-buffering", "no");
+  const upstreamContentTypeOptions = upstream.headers.get("x-content-type-options");
+  if (upstreamContentTypeOptions) {
+    responseHeaders.set("x-content-type-options", upstreamContentTypeOptions);
+  }
   if (upstreamContentDisposition) {
     responseHeaders.set("content-disposition", upstreamContentDisposition);
   }

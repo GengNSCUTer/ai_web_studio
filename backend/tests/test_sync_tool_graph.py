@@ -5,7 +5,7 @@ from copy import deepcopy
 import unittest
 from unittest.mock import patch
 
-from app.services.agent_graph.sync_tool_graph import build_sync_tool_graph
+from app.services.agent_graph.agent_graph import build_sync_tool_graph
 from app.services.external_context_service import ExternalContextService
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.run_policy import resolve_tool_run_policy

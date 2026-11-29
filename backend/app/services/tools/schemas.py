@@ -144,6 +144,10 @@ class ToolDefinition:
     evidence_projection: dict[str, Any] = field(default_factory=dict)
 
     @property
+    def private_artifact_output(self) -> bool:
+        return self.tool_key == "agent.artifacts.render" and self.adapter_type == "agent_artifact"
+
+    @property
     def credential_provider(self) -> str:
         return str(self.adapter.get("credential_provider") or self.provider)
 
@@ -241,9 +245,15 @@ class PlannedToolCall:
     can_parallel: bool = True
     result_bindings: list[ToolResultBinding] = field(default_factory=list)
 
+    def public_arguments(self) -> dict[str, Any]:
+        arguments = self.arguments
+        if self.tool_key == "agent.artifacts.render" and isinstance(arguments.get("text"), str):
+            arguments = {**arguments, "text": f"[正文 {len(arguments['text'])} 字符]"}
+        return redact_sensitive_arguments(arguments)
+
     def to_public_dict(self) -> dict[str, Any]:
         payload = asdict(self)
-        payload["arguments"] = redact_sensitive_arguments(self.arguments)
+        payload["arguments"] = self.public_arguments()
         return payload
 
 

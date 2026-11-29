@@ -25,6 +25,7 @@ from app.schemas.agent_runtime import (
     PatchDraftResponse,
 )
 from app.services.durable_tool_runtime import DurableToolRunService, DurableToolRuntimeError
+from app.services.artifact_delivery_service import ArtifactDeliveryError, ArtifactDeliveryService, SAVE_ACTION
 from app.services.agent_runtime_service import AgentRuntimeError, AgentRuntimeService
 from app.services.durable_handoff_service import DurableHandoffError, DurableHandoffService
 from app.services.durable_audit_service import DurableAuditError, DurableAuditService
@@ -335,6 +336,13 @@ def apply_approval(
     current_user: User = Depends(get_current_user),
 ) -> FileEditApplyResponse | dict[str, object]:
     approval = db.scalar(select(AgentApproval).where(AgentApproval.id == approval_id, AgentApproval.user_id == current_user.id))
+    if approval and approval.action == SAVE_ACTION:
+        try:
+            return ArtifactDeliveryService(db).decide(current_user.id, approval_id, token=payload.approval_token,
+                                                      expected_state_version=payload.expected_state_version)
+        except ArtifactDeliveryError as exc:
+            db.rollback()
+            raise HTTPException(409, str(exc)) from exc
     if approval and approval.action == "documents.save_to_workspace":
         from app.services.document_task_service import DocumentTaskService, DocumentTaskError
         try:
@@ -362,6 +370,12 @@ def reject_approval(
     current_user: User = Depends(get_current_user),
 ) -> FileEditApplyResponse | dict[str, object]:
     approval = db.scalar(select(AgentApproval).where(AgentApproval.id == approval_id, AgentApproval.user_id == current_user.id))
+    if approval and approval.action == SAVE_ACTION:
+        try:
+            return ArtifactDeliveryService(db).decide(current_user.id, approval_id)
+        except ArtifactDeliveryError as exc:
+            db.rollback()
+            raise HTTPException(409, str(exc)) from exc
     if approval and approval.action == "documents.save_to_workspace":
         from app.services.document_task_service import DocumentTaskService, DocumentTaskError
         try:

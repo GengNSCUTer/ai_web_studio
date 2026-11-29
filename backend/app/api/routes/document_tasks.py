@@ -2,17 +2,16 @@
 
 import base64
 import json
-from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
+from app.api.routes.artifacts import download_response
 from app.models.agent_runtime import AgentArtifact, AgentRun
 from app.models.user import User
-from app.schemas.document_task import DocumentTaskCreate
 from app.services.agent_runtime_service import AgentRuntimeError
 from app.services.document_task_service import DocumentTaskService, DocumentTaskError, KIND
 from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
@@ -29,11 +28,6 @@ def guarded(db, action):
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "任务状态并发变化，请使用相同幂等键刷新重试。") from exc
-
-
-@router.post("", status_code=202)
-def create_task(payload: DocumentTaskCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return guarded(db, lambda: DocumentTaskService(db).create(user.id, payload))
 
 
 @router.get("")
@@ -92,7 +86,5 @@ def download_artifact(run_id: str, artifact_id: str, db: Session = Depends(get_d
         if item.artifact_type != "document_export":
             raise DocumentTaskError("该阶段不是可下载文档。")
         data = base64.b64decode(payload["data_base64"], validate=True)
-        return Response(data, media_type=payload["mime_type"], headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(payload['file_name'])}",
-            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        return download_response(data, mime_type=payload["mime_type"], file_name=payload["file_name"])
     return guarded(db, download)

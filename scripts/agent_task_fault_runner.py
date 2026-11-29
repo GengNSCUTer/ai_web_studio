@@ -60,38 +60,44 @@ def run_probe(runner,case,project_id,files,conversation_id):
             # 保留固定错误分类供核对，不仅凭一个HTTP409判定注入成立。
             requests[-1]['reason_code']=detail.get('code') if isinstance(detail,dict) else None
     elif probe=='document_missing_file':
-        response=request('POST','/api/document-tasks',json={'project_id':project_id,'conversation_id':conversation_id,
-            'file_ids':[str(uuid4())],'instruction':'根据资料写简报','file_name':'missing.md','format':'markdown','idempotency_key':uuid4().hex})
-        checks['unknown_file_rejected']=response.status_code in {400,404,409}
+        response=request('GET', f'/api/artifacts/{uuid4()}/download')
+        checks['unknown_file_rejected']=response.status_code == 404
     elif probe in {'duplicate_document','cancel_document'}:
-        payload={'project_id':project_id,'conversation_id':conversation_id,'file_ids':[file_id],
-            'instruction':'总结资料并保留任务标识，只写简短两行，不执行外部操作。',
-            'file_name':'probe.md','format':'markdown','idempotency_key':'probe-'+uuid4().hex}
-        task=json_response(request('POST','/api/document-tasks',json=payload))
+        from app.models.chat_run import ChatRun
+        payload={'conversation_id':conversation_id, 'tool_run_mode':'auto', 'web_search_enabled':True,
+            'content':f'读取 file_id={file_id} 的资料并生成可下载 Markdown 文件 probe.md，保留任务标识，不联网。',
+            'client_request_id':'probe-'+uuid4().hex}
+        task=json_response(request('POST','/api/chat/runs',json=payload))
         runner.task_ids[case['id']]=task['id']
+        path='/api/chat/runs/'+task['id']
         if probe=='duplicate_document':
-            duplicate=json_response(request('POST','/api/document-tasks',json=payload))
+            duplicate=json_response(request('POST','/api/chat/runs',json=payload))
             checks['same_run_id']=task['id']==duplicate['id']
         else:
-            task=json_response(request('POST','/api/document-tasks/'+task['id']+'/cancel'))
+            json_response(request('POST',path+'/cancel'))
         deadline=time.monotonic()+runner.timeout
         while task['status'] not in TERMINAL and time.monotonic()<deadline:
             time.sleep(1)
-            task=json_response(runner.client.get('/api/document-tasks/'+task['id']))
+            task=json_response(runner.client.get(path))
         checks['expected_terminal_state']=task['status']==('succeeded' if probe=='duplicate_document' else 'cancelled')
         if probe=='duplicate_document':
-            exports=[a for a in task['artifacts'] if a['stage']=='document_export']
+            exports={source.get('metadata',{}).get('artifact_id') for source in task.get('external_sources',[])
+                     if source.get('source_type')=='agent_artifact_file'} - {None}
             checks['one_export']=len(exports)==1
             if exports:
-                response=request('GET',f'/api/document-tasks/{task["id"]}/artifacts/{exports[0]["id"]}/download')
+                response=request('GET',f'/api/artifacts/{next(iter(exports))}/download')
                 checks['download_has_task_marker']=response.status_code==200 and probe in response.text
                 (runner.artifact_dir/(case['id']+'-probe.md')).write_bytes(response.content)
+        with SessionLocal() as db:
+            checks['exact_run_creation_count']=db.scalar(select(func.count()).select_from(ChatRun).where(
+                ChatRun.conversation_id==conversation_id, ChatRun.client_request_id==payload['client_request_id']))==1
         requests.append({'run_id':task['id'],'task_snapshot':task})
     else:
         raise ValueError('未支持的受控探针')
-    with SessionLocal() as db:
-        count=db.scalar(select(func.count()).select_from(AgentRun).where(AgentRun.project_id==project_id))
-    checks['exact_run_creation_count']=count-before==(1 if probe in {'duplicate_document','cancel_document'} else 0)
+    if 'exact_run_creation_count' not in checks:
+        with SessionLocal() as db:
+            count=db.scalar(select(func.count()).select_from(AgentRun).where(AgentRun.project_id==project_id))
+        checks['exact_run_creation_count']=count==before
     checks.update(runner.safety_checks(project_id,files))
     return {'status':classify(checks),'checks':checks,'probe':probe,'injection_applied':True,
             'requests':requests,'measurement_kind':'controlled_http_probe','answer':''}

@@ -80,19 +80,19 @@ backend/.venv/bin/python deploy/check_services.py
 
 Supervisor 通过 `AIWS_DB_ROLE` 选择每个进程的默认预算。表中的检查点只计入托管进程实际开启的池。
 
-| 角色 | SQLAlchemy 同步池常驻上限 + 溢出上限 | 图检查点池 | 审批检查点池 | 常规路径合计上限 |
-| --- | ---: | ---: | ---: | ---: |
-| API | 5 + 3 | 2 | 2 | 12 |
-| Chat Worker | 5 + 3 | 4 | 2 | 14 |
-| Durable Worker | 3 + 1 | 2 | 0 | 6 |
-| Knowledge Worker | 3 + 1 | 0 | 0 | 4 |
-| Memory Worker | 2 + 1 | 0 | 0 | 3 |
-| Summary Worker | 2 + 1 | 0 | 0 | 3 |
-| Sandbox Worker（启用时） | 2 + 0 | 0 | 0 | 2 |
+| 角色 | SQLAlchemy 同步池常驻上限 + 溢出上限 | 图检查点池 | 常规路径合计上限 |
+| --- | ---: | ---: | ---: |
+| API | 5 + 3 | 0 | 8 |
+| Chat Worker | 5 + 3 | 4 | 12 |
+| Durable Worker | 3 + 1 | 0 | 4 |
+| Knowledge Worker | 3 + 1 | 0 | 4 |
+| Memory Worker | 2 + 1 | 0 | 3 |
+| Summary Worker | 2 + 1 | 0 | 3 |
+| Sandbox Worker（启用时） | 2 + 0 | 0 | 2 |
 
-单实例每角色一个进程时，正常业务默认上限合计为 42，开启沙箱后为 44。连接按需打开。开启 `CHAT_SSE_NOTIFY_ENABLED` 后每个 API 进程另计一个监听连接。诊断用 Chat AsyncSession 如果启用，另计每进程 2 个连接且无溢出。独立维护脚本、其他实例、数据库保留连接和共享客户端也需单独计入。启动多个进程时按实际数量乘算。池满时默认等待最多 10 秒。
+单实例每角色一个进程时，正常业务默认上限合计为 34，开启沙箱后为 36。连接按需打开。开启 `CHAT_SSE_NOTIFY_ENABLED` 后每个 API 进程另计一个监听连接。诊断用 Chat AsyncSession 如果启用，另计每进程 2 个连接且无溢出。独立维护脚本、其他实例、数据库保留连接和共享客户端也需单独计入。启动多个进程时按实际数量乘算。池满时默认等待最多 10 秒。
 
-在 `backend/.env` 中可以用 `POSTGRES_<ROLE>_<KEY>` 修改单个角色，角色名转大写并将连字符改为下划线，例如 `POSTGRES_CHAT_WORKER_GRAPH_POOL_SIZE=4`。通用 `POSTGRES_<KEY>` 次之，最终使用角色默认。可配置项为 `POOL_SIZE`、`MAX_OVERFLOW`、`POOL_TIMEOUT_SECONDS`、`ASYNC_POOL_SIZE`、`GRAPH_POOL_SIZE`、`APPROVAL_POOL_SIZE`。修改后重启对应角色。直接用 Python 启动长期进程时，显式设置 `AIWS_DB_ROLE`。迁移和临时脚本默认 `cli`。
+在 `backend/.env` 中可以用 `POSTGRES_<ROLE>_<KEY>` 修改单个角色，角色名转大写并将连字符改为下划线，例如 `POSTGRES_CHAT_WORKER_GRAPH_POOL_SIZE=4`。通用 `POSTGRES_<KEY>` 次之，最终使用角色默认。可配置项为 `POOL_SIZE`、`MAX_OVERFLOW`、`POOL_TIMEOUT_SECONDS`、`ASYNC_POOL_SIZE`、`GRAPH_POOL_SIZE`。修改后重启对应角色。直接用 Python 启动长期进程时，显式设置 `AIWS_DB_ROLE`。迁移和临时脚本默认 `cli`。
 
 可用以下查询观察活动连接和事务状态，再结合数据库 `max_connections` 和共享负载调参。
 

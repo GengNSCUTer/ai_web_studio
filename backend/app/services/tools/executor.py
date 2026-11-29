@@ -202,7 +202,8 @@ class ToolExecutor:
             result, skipped_events = self._skipped(call, "当前工作区已禁用该工具。")
             return result, [*events, *skipped_events]
 
-        requires_confirmation = bool(not definition.read_only or definition.risk_level == "high")
+        # 私有下载产物由父Run租约保护。工作区文件写入仍走独立的权限与审批检查。
+        requires_confirmation = not definition.private_artifact_output and (not definition.read_only or definition.risk_level == "high")
         if requires_confirmation:
             if permission_mode == "read_only":
                 events.append(
@@ -257,7 +258,7 @@ class ToolExecutor:
                 events.append(ToolTraceEvent(type='tool_call_start', payload={
                     'call_id': call.call_id, 'tool_key': call.tool_key, 'provider': call.provider,
                     'category': call.category, 'display_name': call.display_name,
-                    'arguments': redact_sensitive_arguments(call.arguments),
+                    'arguments': call.public_arguments(),
                 }))
                 try:
                     runtime_service = AgentRuntimeService(self.db)
@@ -489,7 +490,7 @@ class ToolExecutor:
                     "provider": call.provider,
                     "category": call.category,
                     "display_name": call.display_name,
-                    "arguments": redact_sensitive_arguments(call.arguments),
+                    "arguments": call.public_arguments(),
                     "credential_source": credential_source,
                     "adapter_type": definition.adapter_type,
                     "source_type": definition.source_type,

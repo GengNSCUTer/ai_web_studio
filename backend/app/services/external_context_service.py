@@ -152,7 +152,7 @@ class ExternalContextService:
             )
 
         from app.services.tools.loop_runtime import SyncToolRun
-        from app.services.agent_graph.sync_tool_graph import run_sync_tool_graph
+        from app.services.agent_graph.agent_graph import run_sync_tool_graph
 
         # 后续commit会使ORM对象过期；规划只需要角色/正文，先复制为请求级值。
         history = [{"role": message.get("role"), "content": message.get("content")} if isinstance(message, dict)

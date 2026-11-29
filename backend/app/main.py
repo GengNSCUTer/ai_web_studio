@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 # 导入项目所有业务路由模块
 from app.api.routes import (
+    artifacts,           # 私有文件产物下载
     agent_runtime,       # 可恢复 Agent Run/Step/Approval 控制面
     auth,                # 认证/登录授权相关接口
     chat_runs,           # 独立生成任务与事件订阅
@@ -34,25 +35,21 @@ from app.core.startup import ensure_runtime_schema
 from app.services.chat_persistence_service import dispose_async_engine
 from app.services.chat_event_listener import chat_event_listener_lifespan
 from app.services.provider_client_pool import start_provider_client_pool, close_provider_client_pool
-from app.services.durable_checkpoint_service import checkpoint_pool_lifespan
-from app.services.approval_checkpoint_service import approval_pool_lifespan
 from app.core.database import engine as database_engine
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """启动检查版本，退出时释放Provider、Chat与图检查点的独立连接池。"""
+    """启动检查版本，退出时释放 Provider、异步数据库池和 SSE 监听连接。"""
     if app_settings.memory_conflict_shadow_enabled:
         logging.basicConfig(level=logging.WARNING)
         logging.getLogger("app.services.memory_conflict_service").setLevel(logging.INFO)
     await anyio.to_thread.run_sync(ensure_runtime_schema)
     start_provider_client_pool()
     try:
-        with approval_pool_lifespan(database_engine.url):
-            async with checkpoint_pool_lifespan(database_engine.url):
-                async with chat_event_listener_lifespan(app, database_engine.url,
-                    enabled=app_settings.chat_sse_notify_enabled):
-                    yield
+        async with chat_event_listener_lifespan(app, database_engine.url,
+                enabled=app_settings.chat_sse_notify_enabled):
+            yield
     finally:
         try:
             await close_provider_client_pool()
@@ -108,6 +105,7 @@ app.include_router(providers.router, prefix="/api")
 # 注册工具插件路由
 app.include_router(tools.router, prefix="/api")
 app.include_router(plugins.router, prefix="/api")
+app.include_router(artifacts.router, prefix="/api")
 app.include_router(document_tasks.router, prefix="/api")
 # 注册聊天交互主路由
 app.include_router(chat_runs.router, prefix="/api")

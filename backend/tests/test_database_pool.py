@@ -17,9 +17,9 @@ class DatabasePoolTest(unittest.TestCase):
             "POSTGRES_POOL_SIZE": "4", "POSTGRES_CHAT_WORKER_POOL_SIZE": "6",
             "POSTGRES_MAX_OVERFLOW": "0", "POSTGRES_ASYNC_POOL_SIZE": "3",
             "POSTGRES_GRAPH_POOL_SIZE": "5", "POSTGRES_CHAT_WORKER_GRAPH_POOL_SIZE": "3",
-            "POSTGRES_APPROVAL_POOL_SIZE": "2", "POSTGRES_POOL_TIMEOUT_SECONDS": "7",
+            "POSTGRES_POOL_TIMEOUT_SECONDS": "7",
         })
-        self.assertEqual((budget.size, budget.overflow, budget.graph_size, budget.approval_size), (6, 0, 3, 2))
+        self.assertEqual((budget.size, budget.overflow, budget.graph_size), (6, 0, 3))
         options = budget.sqlalchemy_options(asynchronous=True)
         self.assertEqual((options["pool_size"], options["max_overflow"], options["pool_timeout"]), (3, 0, 7))
 

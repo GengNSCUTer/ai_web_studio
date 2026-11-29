@@ -3,7 +3,7 @@
 from contextvars import ContextVar
 import json
 
-from app.models.agent_runtime import AgentApproval, AgentRun, AgentStep, FileRevision, PatchDraft
+from app.models.agent_runtime import AgentApproval, AgentArtifact, AgentRun, AgentStep, FileRevision, PatchDraft
 from app.models.plugin import SandboxJob
 from app.services.runtime_lease import aware, utcnow
 from app.services.tools.schemas import ExternalSource, ToolCallResult, ToolTraceEvent, redact_sensitive_text
@@ -53,6 +53,25 @@ def restore_business_receipt(db, run, call, receipt):
                                       ToolTraceEvent("tool_call_end", payload)]
         return ToolCallResult(call, "confirmation_required", [source], 0, result_semantics="approval_draft",
                               quality_status="valid", retryable=False), [ToolTraceEvent("sandbox_confirmation_required", payload)]
+    if kind == "rendered_file" and call.tool_key == "agent.artifacts.render":
+        from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
+        from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
+
+        artifact = db.get(AgentArtifact, reference, populate_existing=True)
+        step = db.get(AgentStep, artifact.step_id) if artifact else None
+        if not artifact or artifact.artifact_type != "rendered_file" or not step:
+            return None
+        if artifact.prompt_state != "stored" or step.tool_key != call.tool_key:
+            return None
+        try:
+            AgentArtifactStore.validate_scope(run, step, artifact)
+            AgentArtifactStore.verify_content(artifact)
+            payload = json.loads(artifact.content_json)
+            source = AgentArtifactToolProvider.rendered_source(artifact.id, payload["file_name"], payload["format"])
+        except (ArtifactStoreError, ValueError, KeyError, TypeError):
+            return None
+        return ToolCallResult(call, "success", [source], 0, quality_status="valid"), [
+            ToolTraceEvent("tool_call_end", {**metadata, "artifact_id": artifact.id})]
     if kind != "file_edit":
         return None
     approval = db.get(AgentApproval, reference, populate_existing=True)

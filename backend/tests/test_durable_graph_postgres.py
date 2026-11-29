@@ -11,7 +11,6 @@ from uuid import uuid4
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
-from langgraph.runtime import Runtime
 
 from app.core.migrations import upgrade_database
 from app.models.agent_runtime import AgentArtifact, AgentOutboxEvent, AgentRun, AgentStep
@@ -23,7 +22,6 @@ from app.services.durable_checkpoint_service import (
     CheckpointIdentity, CheckpointLeaseLost, durable_checkpointer, checkpoint_pool_lifespan,
 )
 from app.services.durable_tool_runtime import DurableToolRunService, DurableToolWorker, utcnow
-from app.services.agent_graph.durable_graph import build_durable_graph, DurableGraphContext
 from backend.tests.test_durable_tool_runtime import SuccessfulExecutor, FailingExecutor
 
 
@@ -109,20 +107,14 @@ class DurableGraphPostgresTest(unittest.TestCase):
             return CheckpointIdentity(self.uid, self.pid, step.run_id, step.id,
                                       claim.outbox_event_id, owner, claim.outbox_lease_version)
 
-    def test_native_graph_writes_real_checkpoints_and_business_artifact(self):
+    def test_legacy_job_commits_business_artifact_without_checkpoints(self):
         rid = self.enqueue()
         worker = DurableToolWorker(session_factory=self.factory, owner="graph-a", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
-            checkpoints = db.execute(text("SELECT checkpoint FROM aiws_graph.checkpoints ORDER BY checkpoint_id DESC")).all()
-            self.assertGreaterEqual(len(checkpoints), 4)
-            state = checkpoints[0][0]["channel_values"]
-            self.assertEqual(state["phase"], "reconciled")
-            self.assertEqual(state["status"], "succeeded")
-            self.assertNotIn("sources", state)
-            self.assertNotIn("arguments", state)
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.runtime_threads")), 0)
 
     def test_checkpoint_late_writer_is_rejected_after_new_owner_claims(self):
         self.enqueue()
@@ -189,7 +181,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
 
         asyncio.run(check())
 
-    def test_retry_under_new_lease_starts_new_graph_without_old_runtime(self):
+    def test_retry_under_new_lease_reloads_business_state(self):
         rid = self.enqueue()
         worker = DurableToolWorker(session_factory=self.factory, owner="graph-a", executor_factory=FailingExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
@@ -207,7 +199,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
             self.assertEqual(step.attempts, 2)
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
 
-    def test_unmarked_run_cannot_bypass_graph_version_check(self):
+    def test_unmarked_run_cannot_bypass_version_check(self):
         rid = self.enqueue()
         with self.factory() as db:
             run = db.get(AgentRun, rid)
@@ -222,14 +214,18 @@ class DurableGraphPostgresTest(unittest.TestCase):
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 0)
             self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.checkpoints")).scalar(), 0)
 
-    def test_new_lease_after_retry_commit_does_not_resume_old_reconcile_only(self):
-        """已提交重排但图停在对账时，新租约必须开始本次执行而非空转90秒。"""
+    def test_new_lease_uses_requeue_after_commit_and_worker_exit(self):
+        """重排提交后执行者立即退出，新租约仍能按业务记录领取。"""
         from unittest.mock import patch
         rid = self.enqueue()
         first = DurableToolWorker(session_factory=self.factory, owner="retry-old", executor_factory=FailingExecutor)
-        async def stop(state, runtime: Runtime[DurableGraphContext]):
-            raise RuntimeError("模拟对账前退出")
-        with patch("app.services.agent_graph.durable_graph._reconcile", new=stop):
+        original = first._complete_tool_execution
+
+        def stop(*args):
+            original(*args)
+            raise RuntimeError("模拟重排提交后退出")
+
+        with patch.object(first, "_complete_tool_execution", new=stop):
             with self.assertRaisesRegex(RuntimeError, "模拟"):
                 asyncio.run(first.run_once())
         with self.factory() as db:
@@ -322,7 +318,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
             expected = 2 if window in {"after_execute", "before_message"} else 1
             self.assertEqual(request_count, expected)
             # 完成Step的Artifact恰好一份；外部响应未提交时，只读请求可按至少一次重做。
-            self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.runtime_threads")).scalar(), len(calls))
+            self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.runtime_threads")).scalar(), 0)
 
     def test_process_crash_before_external_execution_resumes(self):
         self.crash_and_recover("before_execute")

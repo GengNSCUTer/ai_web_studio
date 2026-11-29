@@ -55,7 +55,7 @@ type ChatMessageListText = {
   copyAnswer: string;
   copied: string;
   regenerateAnswer: string;
-  saveAsDocument: string;
+  exportAnswer: string;
   editLastUser: string;
   saveAndRetry: string;
   editingMessage: string;
@@ -98,7 +98,6 @@ type ChatMessageListProps = {
   onCancelEditLastUser: () => void;
   onSubmitEditLastUser: (messageId: string) => void | Promise<void>;
   onCopyMessage: (messageId: string, content: string) => void | Promise<void>;
-  onSaveAsDocument: (messageId: string, content: string, sources: ExternalSource[]) => void | Promise<void>;
   onEnterManageMode: (messageId?: string) => void;
   onRegenerateLastAssistant: (assistantMessageId: string) => void | Promise<void>;
   onBeginEditLastUser: (message: ThreadMessage) => void;
@@ -138,7 +137,6 @@ export function ChatMessageList({
   onCancelEditLastUser,
   onSubmitEditLastUser,
   onCopyMessage,
-  onSaveAsDocument,
   onEnterManageMode,
   onRegenerateLastAssistant,
   onBeginEditLastUser,
@@ -226,7 +224,6 @@ export function ChatMessageList({
             onCancelEditLastUser={onCancelEditLastUser}
             onSubmitEditLastUser={onSubmitEditLastUser}
             onCopyMessage={onCopyMessage}
-            onSaveAsDocument={onSaveAsDocument}
             onEnterManageMode={onEnterManageMode}
             onRegenerateLastAssistant={onRegenerateLastAssistant}
             onBeginEditLastUser={onBeginEditLastUser}
@@ -296,7 +293,6 @@ function MessageItem({
   onCancelEditLastUser,
   onSubmitEditLastUser,
   onCopyMessage,
-  onSaveAsDocument,
   onEnterManageMode,
   onRegenerateLastAssistant,
   onBeginEditLastUser,
@@ -309,6 +305,8 @@ function MessageItem({
 }) {
   const isUser = message.role === "user";
   const evidenceSources = visibleEvidenceSources(message.externalSources);
+  const fileSources = (message.externalSources ?? []).filter((source) => source.source_type === "agent_artifact_file");
+  const referenceSources = evidenceSources.filter((source) => source.source_type !== "agent_artifact_file");
   const isEditingThisUser = isUser && editingUserMessageId === message.id;
   const isStreamingAssistant = message.role === "assistant" && message.status === "streaming";
   const isLatestStreamingAssistant = message.id === activeStreamingAssistantMessageId;
@@ -425,13 +423,27 @@ function MessageItem({
         />
       ) : null}
 
-      {!isUser && evidenceSources.length > 0 ? (
+      {!isUser && fileSources.length > 0 ? (
+        <div className="mt-3 grid gap-2">
+          {fileSources.map((source, index) => (
+            <ExternalSourceCard
+              key={String(source.metadata?.artifact_id ?? index)}
+              source={source}
+              canSaveArtifact={Boolean(projectId) && message.status === "done"}
+              index={index}
+              sourceId={source.citation_label ? citationAnchorId(message.id, source.citation_label) : undefined}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      {!isUser && referenceSources.length > 0 ? (
         <details className="reasoning-panel mt-3 rounded-2xl border border-[var(--hairline)] bg-[var(--soft-bg)] px-3 py-2 text-xs text-[var(--ink-soft)]">
           <summary className="cursor-pointer select-none font-medium text-[var(--ink-strong)]">
-            {text.sourcesTitle} · {evidenceSources.length}
+            {text.sourcesTitle} · {referenceSources.length}
           </summary>
           <div className="mt-2 grid gap-2">
-            {evidenceSources.map((source, index) => (
+            {referenceSources.map((source, index) => (
               <ExternalSourceCard
                 key={`${source.provider}-${source.title}-${index}`}
                 source={source}
@@ -482,10 +494,10 @@ function MessageItem({
         latestAssistantMessageId={latestAssistantMessageId}
         isDeletingMessages={isDeletingMessages}
         onCopyMessage={onCopyMessage}
-        onSaveAsDocument={onSaveAsDocument}
         onEnterManageMode={onEnterManageMode}
         onRegenerateLastAssistant={onRegenerateLastAssistant}
         onBeginEditLastUser={onBeginEditLastUser}
+        conversationId={conversationId}
       />
     </article>
   );
@@ -729,6 +741,7 @@ function StreamingBadge({ label }: { label: string }) {
 
 function MessageActions({
   message,
+  conversationId,
   text,
   copiedMessageId,
   showAssistantActionBar,
@@ -736,12 +749,12 @@ function MessageActions({
   latestAssistantMessageId,
   isDeletingMessages,
   onCopyMessage,
-  onSaveAsDocument,
   onEnterManageMode,
   onRegenerateLastAssistant,
   onBeginEditLastUser,
 }: {
   message: ThreadMessage;
+  conversationId?: string | null;
   text: ChatMessageListText;
   copiedMessageId: string | null;
   showAssistantActionBar: boolean;
@@ -749,7 +762,6 @@ function MessageActions({
   latestAssistantMessageId: string | null;
   isDeletingMessages: boolean;
   onCopyMessage: (messageId: string, content: string) => void | Promise<void>;
-  onSaveAsDocument: (messageId: string, content: string, sources: ExternalSource[]) => void | Promise<void>;
   onEnterManageMode: (messageId?: string) => void;
   onRegenerateLastAssistant: (assistantMessageId: string) => void | Promise<void>;
   onBeginEditLastUser: (message: ThreadMessage) => void;
@@ -766,15 +778,15 @@ function MessageActions({
         >
           {copiedMessageId === message.id ? <CheckIcon /> : <CopyIcon />}
         </button>
-        <button
-          type="button"
-          onClick={() => void onSaveAsDocument(message.id, message.content, message.externalSources ?? [])}
-          className="inline-flex h-8 items-center justify-center rounded-full border border-[rgba(22,34,27,0.12)] bg-[rgba(248,244,234,0.92)] px-3 text-[11px] text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
-          aria-label={text.saveAsDocument}
-          title={text.saveAsDocument}
-        >
-          {text.saveAsDocument}
-        </button>
+        {conversationId && message.status === "done" ? (
+          <a
+            href={`/api/backend/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(message.id)}/export`}
+            download
+            className="inline-flex h-8 items-center justify-center rounded-full border border-[rgba(22,34,27,0.12)] bg-[rgba(248,244,234,0.92)] px-3 text-[11px] text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
+          >
+            {text.exportAnswer}
+          </a>
+        ) : null}
         <button
           type="button"
           onClick={() => onEnterManageMode(message.id)}

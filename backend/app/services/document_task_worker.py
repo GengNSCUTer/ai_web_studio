@@ -3,8 +3,9 @@
 import asyncio
 import json
 
-from app.models.agent_runtime import AgentArtifact, AgentOutboxEvent, AgentRun, AgentStep
 from sqlalchemy import select
+
+from app.models.agent_runtime import AgentArtifact, AgentOutboxEvent, AgentRun, AgentStep
 from app.repositories.setting_repo import UserSettingRepository
 from app.services.chat_provider_service import ChatProviderService, resolve_provider_base_url
 from app.services.document_task_service import DocumentTaskService, DocumentTaskError, MAX_DRAFT_CHARS, DOCUMENT_GRAPH_VERSION
@@ -70,12 +71,12 @@ def prepare_document_claim(worker, db, claim):
             lease_version=claim.outbox_lease_version, lease_expires_at=event.lease_expires_at)
     stage, user_id, run_id = step.call_id, run.user_id, run.id
     db.commit()
-    return service, event, step, run, stage, user_id, run_id
+    return service, event, step, run, stage, user_id, run_id, saved
 
 
 async def execute_document_stage(worker, db, claim, prepared):
-    """单阶段业务动作；只返回本次Runtime里的结果，不写图State。"""
-    service, event, step, run, stage, user_id, run_id = prepared
+    """单阶段业务动作；结果由后续持租约的业务事务提交。"""
+    service, event, step, run, stage, user_id, run_id, _ = prepared
     if stage == "evidence":
         return service.collect(run)
     if stage == "draft":
@@ -103,7 +104,7 @@ async def execute_document_stage(worker, db, claim, prepared):
 
 def commit_document_result(worker, db, claim, prepared, result, *, transition, existing_artifact=None):
     """产物、下一阶段事件与原会话结果仍在同一业务事务中提交。"""
-    service, event, step, run, stage, user_id, run_id = prepared
+    service, event, step, run, stage, user_id, run_id, _ = prepared
     if not fence(worker, db, run, step, event, claim):
         return False
     service.get(user_id, run_id)
@@ -158,11 +159,16 @@ async def execute_document_claim(worker, db, claim):
     stop = asyncio.Event()
     heartbeat = asyncio.create_task(worker._heartbeat_loop(claim, stop))
     try:
-        if engine == DOCUMENT_GRAPH_VERSION:
-            from app.services.agent_graph.document_graph import run_document_graph
-            await run_document_graph(worker, db, claim, run)
-        else:
+        if engine != DOCUMENT_GRAPH_VERSION:
             raise DocumentTaskError("未知或缺失文档运行时版本，请重新发起任务。")
+        prepared = prepare_document_claim(worker, db, claim)
+        if prepared is None:
+            return
+        artifact = prepared[-1]
+        result = json.loads(artifact.content_json) if artifact else await execute_document_stage(worker, db, claim, prepared)
+        # 可选保存的文件与产物必须同事务提交，执行期间不写独立检查点。
+        transition = {"evidence": "draft", "draft": "export", "export": "download", "delivery": "finish"}[prepared[4]]
+        commit_document_result(worker, db, claim, prepared, result, transition=transition, existing_artifact=artifact)
     except asyncio.CancelledError:
         # Worker 被杀或退出，保持租约；新 Worker 到期后从本阶段重做，旧产物不丢失。
         db.rollback()

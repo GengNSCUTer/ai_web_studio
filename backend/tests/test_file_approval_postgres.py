@@ -1,4 +1,4 @@
-"""真实PG审批暂停/重启/并发与文件CAS；不向框架状态传入正文或令牌。"""
+"""真实PG审批业务事务、重启、并发与文件 CAS。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -19,9 +19,6 @@ from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceAgentPolicy, WorkspaceToolSetting
 from app.models.user import User
 from app.services.agent_runtime_service import AgentRuntimeError, AgentRuntimeService, utcnow
-from app.services.approval_checkpoint_service import ApprovalIdentity, approval_checkpointer, approval_pool_lifespan, _pools
-from app.services.durable_checkpoint_service import checkpoint_conninfo
-from app.services.agent_graph.approval_nodes import build_approval_graph
 
 
 def approval_process(url, uid, pid, fid, action, approval_id=None, token=""):
@@ -36,16 +33,16 @@ def approval_process(url, uid, pid, fid, action, approval_id=None, token=""):
         if action == "before_commit":
             service._record_audit = lambda *args: os._exit(82)
         elif action == "after_commit":
-            original = service._apply_file_edit_business
+            original = service.apply_approved_file_edit
             def apply(**kwargs):
                 original(**kwargs)
                 os._exit(82)
-            service._apply_file_edit_business = apply
+            service.apply_approved_file_edit = apply
         service.apply_approved_file_edit(approval_id=approval_id, user_id=uid, approval_token=token)
 
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离PostgreSQL环境")
-class ApprovalGraphPostgresTest(unittest.TestCase):
+class FileApprovalPostgresTest(unittest.TestCase):
     def setUp(self):
         url = make_url(os.environ["TEST_POSTGRES_URL"])
         self.name = f"aiws_approval_test_{uuid4().hex[:12]}"
@@ -89,56 +86,35 @@ class ApprovalGraphPostgresTest(unittest.TestCase):
             return AgentRuntimeService(db).apply_approved_file_edit(approval_id=proposal.approval_id,
                 user_id=self.uid, approval_token=token, **kwargs)
 
-    def graph_state(self, proposal):
-        identity = ApprovalIdentity(self.uid, self.pid, proposal.run_id, proposal.step_id, proposal.approval_id, 1)
-        with approval_checkpointer(self.engine.url, identity) as saver:
-            return build_approval_graph(saver).get_state(identity.config)
-
     def assert_unchanged(self):
         with self.factory() as db:
             self.assertIn("old value", db.get(ProjectFile, self.fid).parsed_text)
             self.assertEqual(db.query(FileRevision).count(), 1)
 
-    def test_proposal_persists_interrupt_without_mutation_or_worker_event(self):
+    def test_proposal_persists_pending_receipt_without_worker_event(self):
         proposal = self.propose()
-        state = self.graph_state(proposal)
-        self.assertEqual(state.next, ("wait_for_user",))
-        self.assertTrue(state.tasks[0].interrupts)
+        with self.factory() as db:
+            self.assertEqual(db.get(AgentApproval, proposal.approval_id).status, "pending")
+            self.assertEqual(db.get(AgentRun, proposal.run_id).status, "waiting_approval")
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.runtime_threads")), 0)
         self.assert_unchanged()
         with self.factory() as db:
             self.assertEqual(db.scalar(text("SELECT count(*) FROM agent_outbox_events")), 0)
             self.assertEqual(db.scalar(text("SELECT count(*) FROM agent_approvals")), 1)
         self.assertEqual(self.propose().approval_id, proposal.approval_id)
 
-    def test_authorized_resume_applies_once_and_clears_interrupt(self):
+    def test_authorized_approval_applies_once_and_consumes_challenge(self):
         proposal = self.propose()
         token = self.challenge(proposal)
         result = self.apply(proposal, token, expected_state_version=1)
         self.assertEqual(result.status, "applied")
         self.assertEqual(self.apply(proposal, "duplicate").revision_id, result.revision_id)
-        state = self.graph_state(proposal)
-        self.assertEqual(state.next, ())
-        self.assertEqual(state.values["phase"], "reconciled")
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, proposal.run_id).status, "succeeded")
             self.assertEqual(db.query(FileRevision).count(), 2)
-            data = str(db.execute(text("SELECT checkpoint FROM aiws_graph.checkpoints")).all())
-            writes = bytes().join(row[0] for row in db.execute(text("SELECT blob FROM aiws_graph.checkpoint_writes")))
-            self.assertNotIn(token, data)
-            self.assertNotIn(token.encode(), writes)
-            self.assertNotIn(b"old value", writes)
-            self.assertNotIn("new value", data)
-
-    def test_paused_graph_returns_connection_to_managed_pool_and_lifespan_closes_it(self):
-        key = checkpoint_conninfo(self.engine.url)
-        with approval_pool_lifespan(self.engine.url):
-            self.propose()
-            pool = _pools[key]
-            stats = pool.get_stats()
-            self.assertEqual(stats["pool_available"], stats["pool_size"])
-            self.assertEqual(stats["requests_waiting"], 0)
-        self.assertTrue(pool.closed)
-        self.assertNotIn(key, _pools)
+            receipt = db.get(AgentApproval, proposal.approval_id)
+            self.assertEqual(receipt.status, "consumed")
+            self.assertIsNone(receipt.nonce_hash)
 
     def test_reject_and_repeated_reject_do_not_mutate_or_increment_version_again(self):
         proposal = self.propose()
@@ -149,7 +125,6 @@ class ApprovalGraphPostgresTest(unittest.TestCase):
         self.assert_unchanged()
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, proposal.run_id).state_version, 2)
-        self.assertEqual(self.graph_state(proposal).next, ())
 
     def test_wrong_user_and_token_never_resume_interrupt(self):
         proposal = self.propose()
@@ -160,7 +135,6 @@ class ApprovalGraphPostgresTest(unittest.TestCase):
         self.challenge(proposal)
         with self.assertRaisesRegex(AgentRuntimeError, "确认挑战"):
             self.apply(proposal, "invalid")
-        self.assertEqual(self.graph_state(proposal).next, ("wait_for_user",))
         self.assert_unchanged()
 
     def test_expired_challenge_and_stale_version_do_not_resume(self):
@@ -173,7 +147,6 @@ class ApprovalGraphPostgresTest(unittest.TestCase):
             db.commit()
         with self.assertRaisesRegex(AgentRuntimeError, "失效"):
             self.apply(proposal, token)
-        self.assertEqual(self.graph_state(proposal).next, ("wait_for_user",))
         self.assert_unchanged()
 
     def test_current_file_change_becomes_conflict_without_overwrite(self):
@@ -255,18 +228,6 @@ class ApprovalGraphPostgresTest(unittest.TestCase):
             self.apply(proposal, token)
         self.assert_unchanged()
 
-    def test_model_or_checkpoint_cannot_resume_without_authenticated_decision(self):
-        from langgraph.types import Command
-        from app.services.agent_graph.approval_nodes import ApprovalContext
-        from app.services.approval_checkpoint_service import ApprovalCheckpointConflict
-        proposal = self.propose()
-        identity = ApprovalIdentity(self.uid, self.pid, proposal.run_id, proposal.step_id, proposal.approval_id, 1)
-        with self.factory() as db, approval_checkpointer(self.engine.url, identity) as saver:
-            with self.assertRaises(ApprovalCheckpointConflict):
-                build_approval_graph(saver).invoke(Command(resume="approve"), config=identity.config,
-                    context=ApprovalContext(AgentRuntimeService(db), identity), durability="sync")
-        self.assert_unchanged()
-
     def test_unknown_and_unmarked_approval_runtime_rejected(self):
         proposal = self.propose()
         token = self.challenge(proposal)
@@ -314,7 +275,6 @@ class ApprovalGraphPostgresTest(unittest.TestCase):
         proc.join(30)
         self.assertEqual(proc.exitcode, 82)
         proposal = self.propose()
-        self.assertEqual(self.graph_state(proposal).next, ("wait_for_user",))
         self.assertEqual(self.apply(proposal, self.challenge(proposal)).status, "applied")
 
     def _crash_then_resume(self, window):
@@ -335,7 +295,7 @@ class ApprovalGraphPostgresTest(unittest.TestCase):
     def test_crash_before_file_transaction_commit_resumes_once(self):
         self._crash_then_resume("before_commit")
 
-    def test_crash_after_file_commit_before_graph_record_does_not_apply_twice(self):
+    def test_crash_after_file_commit_does_not_apply_twice(self):
         self._crash_then_resume("after_commit")
 
     def test_user_can_reject_after_prior_approval_crashes_before_commit(self):
@@ -352,4 +312,3 @@ class ApprovalGraphPostgresTest(unittest.TestCase):
             result = AgentRuntimeService(db).reject_approval(approval_id=proposal.approval_id, user_id=self.uid)
             self.assertEqual(result.status, "rejected")
         self.assert_unchanged()
-        self.assertEqual(self.graph_state(proposal).values["decision"], "reject")

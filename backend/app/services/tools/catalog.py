@@ -96,7 +96,9 @@ class ToolCatalog:
                 "不要使用："
                 + "；".join(str(item).strip() for item in definition.when_not_to_use if str(item).strip())
             )
-        if definition.read_only:
+        if definition.private_artifact_output:
+            notes.append("权限：只生成当前聊天可下载的私有文件；工作区保存必须另行获得授权。")
+        elif definition.read_only:
             notes.append("权限：只读；不得把本工具当作写入、删除或授权工具。")
         else:
             notes.append("权限：非只读/高风险；只能在执行器通过风险校验并完成用户确认后继续。")
@@ -216,7 +218,7 @@ class ToolCatalog:
         if policy and policy.permission_mode == "read_only":
             # 初筛不能提升项目写入权限；执行时仍会重新读取当前策略。
             for definition in self._definitions.values():
-                if not definition.read_only or definition.risk_level == "high":
+                if not definition.private_artifact_output and (not definition.read_only or definition.risk_level == "high"):
                     definition.enabled_by_default = False
 
     @staticmethod

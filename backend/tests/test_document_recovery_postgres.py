@@ -1,4 +1,4 @@
-"""文档原生图的阶段恢复、审批线程隔离与独立进程宕机验证。"""
+"""历史文档任务的阶段恢复、审批与独立进程宕机验证。"""
 
 import asyncio
 from datetime import timedelta
@@ -52,7 +52,7 @@ def document_process(url, upload_root, window):
 
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离PostgreSQL环境")
-class DocumentGraphPostgresTest(unittest.TestCase):
+class DocumentRecoveryPostgresTest(unittest.TestCase):
     create = fixtures.DocumentTasksPostgresTest.create
 
     def setUp(self):
@@ -108,7 +108,7 @@ class DocumentGraphPostgresTest(unittest.TestCase):
             proc.join(5)
         self.assertEqual(proc.exitcode, 83)
 
-    def test_native_stage_graphs_complete_before_optional_approval_and_download_stays_available(self):
+    def test_stage_output_download_is_available_before_approval(self):
         rid = self.create("native-document")
         self.advance(3)
         snapshot = self.snapshot(rid)
@@ -117,22 +117,21 @@ class DocumentGraphPostgresTest(unittest.TestCase):
         self.assertEqual(snapshot["workspace_save_status"], "planned")
         self.assertTrue(snapshot["artifacts"][-1]["download_url"])
         with self.sessions() as db:
-            self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.runtime_threads")).scalar(), 3)
+            self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.runtime_threads")).scalar(), 0)
             self.assertEqual(db.query(ProjectFile).count(), 1)
             states = db.execute(text("SELECT checkpoint FROM aiws_graph.checkpoints")).all()
             self.assertNotIn(BODY, str(states))
             self.assertNotIn("data_base64", str(states))
 
-    def test_save_approval_and_execution_have_separate_threads_for_same_delivery_step(self):
+    def test_save_approval_enqueues_single_delivery_without_graph_thread(self):
         rid = self.create("save-two-graphs")
         self.advance(3)
         aid = self.prepare_save(rid)
         self.approve(aid)
         self.advance()
         with self.sessions() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid, AgentStep.call_id == "delivery"))
-            roles = db.execute(text("SELECT runtime_key FROM aiws_graph.runtime_threads WHERE step_id=:sid"), {"sid": step.id}).scalars().all()
-            self.assertEqual(set(roles), {"langgraph_document_v1", "langgraph_document_approval_v1"})
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.runtime_threads")), 0)
+            self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=rid).count(), 4)
             generated = db.scalar(select(ProjectFile).where(ProjectFile.kind == "generated_document"))
             self.assertTrue((Path(self.tmp.name) / generated.storage_key).is_file())
             self.assertEqual(db.query(AgentArtifact).count(), 4)
@@ -145,8 +144,7 @@ class DocumentGraphPostgresTest(unittest.TestCase):
         self.assertEqual(self.prepare_save(rid), aid)
         with self.sessions() as db:
             first_version = db.get(AgentRun, rid).state_version
-            checkpoint = db.execute(text("SELECT checkpoint FROM aiws_graph.checkpoints ORDER BY checkpoint_id DESC LIMIT 1")).scalar()
-            self.assertEqual(checkpoint["channel_values"]["phase"], "waiting_approval")
+            self.assertEqual(db.get(AgentApproval, aid).status, "pending")
             DocumentTaskService(db).reject_workspace_save("doc-user", aid)
         self.assertEqual(self.snapshot(rid)["status"], "succeeded")
         self.assertEqual(self.prepare_save(rid), aid)
@@ -210,7 +208,7 @@ class DocumentGraphPostgresTest(unittest.TestCase):
             self.assertEqual(db.execute(text("SELECT count(*) FROM graph_test_model_requests")).scalar(), 2)
             self.assertEqual(db.query(AgentArtifact).filter_by(artifact_type="document_draft").count(), 1)
 
-    def test_delivery_commit_before_graph_record_is_not_repeated(self):
+    def test_delivery_commit_before_process_exit_is_not_repeated(self):
         rid = self.create("delivery-commit-crash")
         self.advance(3)
         aid = self.prepare_save(rid)
@@ -248,7 +246,7 @@ class DocumentGraphPostgresTest(unittest.TestCase):
         self.assertEqual(snapshot["status"], "cancelled")
         self.assertTrue(snapshot["artifacts"][-1]["download_url"])
 
-    def test_deleting_run_cascades_all_document_graph_threads(self):
+    def test_deleting_run_cascades_document_artifacts_and_approvals(self):
         rid = self.create("delete-graphs")
         self.advance(3)
         self.prepare_save(rid)
@@ -256,7 +254,8 @@ class DocumentGraphPostgresTest(unittest.TestCase):
             db.delete(db.get(AgentRun, rid))
             db.commit()
             self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.runtime_threads")).scalar(), 0)
-            self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.checkpoints")).scalar(), 0)
+            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 0)
+            self.assertEqual(db.query(AgentApproval).filter_by(run_id=rid).count(), 0)
 
     def test_late_duplicate_event_cannot_reopen_completed_stage(self):
         rid = self.create("late-event")
