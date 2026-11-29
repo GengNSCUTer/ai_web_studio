@@ -21,7 +21,6 @@ from app.services.chat_provider_service import ChatProviderService
 from app.services.chat_run_guard import current_chat_guard
 from app.services.chat_run_service import ChatLeaseLost, ChatRunOutputBudgetExceeded, ChatRunService
 from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, current_tool_persistence
-from app.services.durable_worker_registry import DurableWorkerRegistry
 from app.services.runtime_lease import aware, utcnow, watch_lease
 
 logger = logging.getLogger(__name__)
@@ -32,7 +31,7 @@ class ChatRunWorker:
 
     def __init__(self, *, session_factory, owner=None, provider_factory=ChatProviderService):
         self.sessions = session_factory
-        self.owner = owner or f"chat-worker:{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
+        self.owner = owner or f"agent-worker:{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
         self.provider_factory = provider_factory
         self.stop = asyncio.Event()
         self.active = set()
@@ -108,7 +107,7 @@ class ChatRunWorker:
         persistence = ChatToolPersistence(self.sessions, claim)
         persistence_token = current_tool_persistence.set(persistence)
         try:
-            await asyncio.to_thread(persistence.initialize)
+            await asyncio.to_thread(persistence.verify)
             with self.sessions() as db:
                 run = db.get(ChatRun, claim.run_id)
                 if not run:
@@ -135,8 +134,7 @@ class ChatRunWorker:
                     assistant_message=assistant, history_mode=request.get("history_mode", "complete"), **options))
                 context.max_tokens = min(context.max_tokens or output_tokens, output_tokens)
                 context.context_stats.update(chat_run_id=claim.run_id, chat_run_lease_version=claim.version,
-                                             chat_run_output_token_limit=context.max_tokens,
-                                             chat_tool_run_id=persistence.agent_id)
+                                             chat_run_output_token_limit=context.max_tokens)
                 if not await asyncio.to_thread(self._call, "start_generation", claim,
                     uses_model=context.verified_file_edit_answer is None):
                     raise ChatLeaseLost()
@@ -208,41 +206,8 @@ class ChatRunWorker:
             current_tool_persistence.reset(persistence_token)
             current_chat_guard.reset(token)
 
-    async def run_forever(self):
-        instance = await asyncio.to_thread(self._registry, "register", owner=self.owner)
-        tasks = set()
-        last_prune = last_reconcile = 0
-        try:
-            while not self.stop.is_set():
-                registered = await asyncio.to_thread(self._registry, "heartbeat", owner=self.owner, instance_id=instance,
-                    status="running" if tasks else "idle")
-                if not registered:
-                    raise RuntimeError("ChatWorker已失去注册身份")
-                if time.monotonic() - last_reconcile >= 2:
-                    try:
-                        await asyncio.to_thread(self._call, "reconcile")
-                    except Exception:
-                        logger.warning("ChatWorker回收过期任务失败，稍后重试")
-                    last_reconcile = time.monotonic()
-                while len(tasks) < settings.chat_worker_concurrency and not self.stop.is_set():
-                    tasks.add(asyncio.create_task(self.run_once()))
-                await asyncio.sleep(.5)
-                # 取出已完成任务异常，避免循环任务静默失败。
-                for task in list(tasks):
-                    if task.done():
-                        try:
-                            task.result()
-                        except Exception:
-                            logger.warning("ChatWorker轮询失败，稍后重试")
-                        tasks.discard(task)
-                if time.monotonic() - last_prune > 60:
-                    await asyncio.to_thread(self._call, "prune_events")
-                    last_prune = time.monotonic()
-        finally:
-            self.request_stop()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await asyncio.to_thread(self._registry, "stop", owner=self.owner, instance_id=instance)
+    def _reconcile(self):
+        self._call("reconcile")
 
-    def _registry(self, method, **values):
-        with self.sessions() as db:
-            return getattr(DurableWorkerRegistry(db), method)(**values)
+    def _prune_events(self):
+        self._call("prune_events")

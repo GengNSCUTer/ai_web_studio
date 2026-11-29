@@ -2,7 +2,7 @@ from datetime import datetime
 import json
 from uuid import uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -18,7 +18,7 @@ class AgentRun(Base):
         ForeignKey("conversations.id", deferrable=True, initially="DEFERRED"), nullable=True, index=True)
     assistant_message_id: Mapped[str | None] = mapped_column(
         ForeignKey("messages.id", deferrable=True, initially="DEFERRED"), nullable=True, index=True)
-    # 普通Chat工具图与父ChatRun一对一；删除父消息时一并清理工具产物和图线程。
+    # 已交付文件的保存审批及迁移前任务链接可追溯到聊天。
     chat_run_id: Mapped[str | None] = mapped_column(
         ForeignKey("chat_runs.id", ondelete="CASCADE"), nullable=True, unique=True, index=True)
     # file_edit / durable_tool_workflow。运行类型让恢复器知道如何解释 checkpoint，
@@ -43,10 +43,14 @@ class AgentStep(Base):
     __table_args__ = (
         UniqueConstraint("run_id", "sequence", name="uq_agent_steps_run_sequence"),
         UniqueConstraint("run_id", "call_id", name="uq_agent_steps_run_call"),
+        UniqueConstraint("chat_run_id", "sequence", name="uq_agent_steps_chat_sequence"),
+        UniqueConstraint("chat_run_id", "call_id", name="uq_agent_steps_chat_call"),
+        CheckConstraint("(run_id IS NULL) <> (chat_run_id IS NULL)", name="ck_agent_steps_run_owner"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
+    chat_run_id: Mapped[str | None] = mapped_column(ForeignKey("chat_runs.id", ondelete="CASCADE"))
     sequence: Mapped[int] = mapped_column(Integer)
     call_id: Mapped[str] = mapped_column(String(128))
     tool_key: Mapped[str] = mapped_column(String(160), index=True)
@@ -161,10 +165,16 @@ class AgentArtifact(Base):
     """
 
     __tablename__ = "agent_artifacts"
+    __table_args__ = (
+        CheckConstraint("(run_id IS NULL) <> (chat_run_id IS NULL)", name="ck_agent_artifacts_run_owner"),
+        CheckConstraint("step_id IS NOT NULL OR (chat_run_id IS NOT NULL AND artifact_type='chat_generation_partial')",
+                        name="ck_agent_artifacts_invocation"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
-    step_id: Mapped[str] = mapped_column(ForeignKey("agent_steps.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
+    chat_run_id: Mapped[str | None] = mapped_column(ForeignKey("chat_runs.id", ondelete="CASCADE"), index=True)
+    step_id: Mapped[str | None] = mapped_column(ForeignKey("agent_steps.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     artifact_type: Mapped[str] = mapped_column(String(64), default="tool_result")
     content_hash: Mapped[str] = mapped_column(String(64), index=True)
@@ -173,6 +183,11 @@ class AgentArtifact(Base):
     char_count: Mapped[int] = mapped_column(Integer, default=0)
     prompt_state: Mapped[str] = mapped_column(String(32), default="stored", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+    @property
+    def owner_run_id(self) -> str:
+        return self.chat_run_id or self.run_id
 
 
 class AgentOutboxEvent(Base):

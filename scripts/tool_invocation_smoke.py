@@ -65,12 +65,11 @@ def run(output, *, artifact_review=False):
             assert chat["status"] == "succeeded" and "# 阶段 4.6A 临时文件" in chat["content"]
             assert events[-1]["type"] == "done"
             with SessionLocal() as db:
-                agent = db.scalar(select(AgentRun).where(AgentRun.chat_run_id == chat["id"]))
-                steps = list(db.scalars(select(AgentStep).where(AgentStep.run_id == agent.id, AgentStep.sequence > 0)))
+                steps = list(db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat["id"], AgentStep.sequence > 0)))
                 assert {"workspace.files.search", "workspace.files.read"} <= {s.tool_key for s in steps}
                 assert all(s.status == "succeeded" and s.attempts == 1 for s in steps)
                 report["native_checkpoints"] = db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoints c "
-                    "JOIN aiws_graph.runtime_threads t USING(thread_id) WHERE t.run_id=:id"), {"id": agent.id})
+                    "JOIN aiws_graph.runtime_threads t USING(thread_id) WHERE t.chat_run_id=:id"), {"id": chat["id"]})
                 assert report["native_checkpoints"] > 0
             report["cases"].append({"name": "chat_search_read_answer", "passed": True,
                 "elapsed_ms": round((time.monotonic() - started) * 1000), "steps": len(steps),
@@ -104,8 +103,7 @@ def run(output, *, artifact_review=False):
             response.raise_for_status()
             body = "\n".join(paragraph.text for paragraph in Document(io.BytesIO(response.content)).paragraphs)
             assert "stage46a-readme.md" in body and "工作区" in body
-            with SessionLocal() as db:
-                artifact_run_id = db.scalar(select(AgentRun.id).where(AgentRun.chat_run_id == document["id"]))
+            artifact_run_id = document["id"]
             report["cases"].append({"name": "agent_artifact_export", "passed": True,
                 "elapsed_ms": round((time.monotonic() - started) * 1000),
                 "docx_bytes": len(response.content), "download_requires_approval": False})
@@ -117,7 +115,7 @@ def run(output, *, artifact_review=False):
                 from app.services.tools.schemas import PlannedToolCall
                 from app.services.tools.catalog import ToolCatalog
                 with SessionLocal() as db:
-                    document_steps = {s.id: s.attempts for s in db.scalars(select(AgentStep).where(AgentStep.run_id == artifact_run_id))}
+                    document_steps = {s.id: s.attempts for s in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == artifact_run_id))}
                     executor = ToolExecutor(db=db, user_id=uid, project_id=pid, catalog=ToolCatalog(db=db,user_id=uid,project_id=pid),
                         original_task="允许使用在线语义Embedding查找当前项目的历史报告预览")
                     result, _ = asyncio.run(executor.execute(PlannedToolCall("semantic-history", "agent.artifacts.list",
@@ -144,10 +142,9 @@ def run(output, *, artifact_review=False):
                 history_chat = api("/chat/runs/" + response.headers["x-chat-run-id"])
                 assert history_chat["status"] == "succeeded" and "只读" in history_chat["content"]
                 with SessionLocal() as db:
-                    runtime = db.scalar(select(AgentRun).where(AgentRun.chat_run_id == history_chat["id"]))
-                    history_steps = list(db.scalars(select(AgentStep).where(AgentStep.run_id == runtime.id, AgentStep.sequence > 0)))
+                    history_steps = list(db.scalars(select(AgentStep).where(AgentStep.chat_run_id == history_chat["id"], AgentStep.sequence > 0)))
                     assert {"agent.artifacts.list","agent.artifacts.read"} <= {s.tool_key for s in history_steps}
-                    assert document_steps == {s.id:s.attempts for s in db.scalars(select(AgentStep).where(AgentStep.run_id == artifact_run_id))}
+                    assert document_steps == {s.id:s.attempts for s in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == artifact_run_id))}
                 report["cases"].append({"name":"history_artifact_discovery_and_reuse", "passed":True,
                     "online_embedding":retrieval,"new_chat_without_old_ids":True,"document_stages_reexecuted":0,
                     "answer_chars":len(history_chat["content"])})

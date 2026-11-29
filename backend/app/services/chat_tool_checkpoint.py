@@ -1,23 +1,67 @@
-"""复用Durable原生PG池；Chat工具图使用父ChatRun的租约作为保存权限。"""
+"""聊天使用直接归属 ChatRun 的原生 PostgreSQL 检查点。"""
 
+import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
 from app.services.chat_tool_runtime import VERSION
-from app.services.durable_checkpoint_service import (
-    CheckpointIdentity, CheckpointLeaseLost, LeaseFencedPostgresSaver,
-)
+from app.services.chat_tool_state import chat_state_serializer
+from app.services.durable_checkpoint_service import checkpoint_connection
+
+
+class CheckpointLeaseLost(RuntimeError):
+    """图执行权已经过期、被取代或撤销。"""
 
 
 @dataclass(frozen=True)
-class ChatToolCheckpointIdentity(CheckpointIdentity):
-    chat_run_id: str = ""
+class ChatToolCheckpointIdentity:
+    run_id: str
+    user_id: str
+    project_id: str | None
+    owner: str
+    lease_version: int
 
     @property
     def thread_id(self):
-        return f"{VERSION}:u:{self.user_id}:p:{self.project_id or '-'}:r:{self.run_id}:s:{self.step_id}"
+        return f"chat-run:{self.run_id}"
+
+    @property
+    def config(self):
+        return {"configurable": {"thread_id": self.thread_id, "checkpoint_ns": ""}}
 
 
-class ChatToolPostgresSaver(LeaseFencedPostgresSaver):
+class ChatToolPostgresSaver(AsyncPostgresSaver):
+    def __init__(self, conn, identity):
+        super().__init__(conn, serde=chat_state_serializer())
+        self.identity = identity
+        self.fence_lock = asyncio.Lock()
+
+    def _scope(self, config):
+        values = config.get("configurable", {})
+        if values.get("thread_id") != self.identity.thread_id or values.get("checkpoint_ns", ""):
+            raise CheckpointLeaseLost("检查点身份不匹配")
+
+    async def aget_tuple(self, config):
+        self._scope(config)
+        return await super().aget_tuple(config)
+
+    async def aput(self, config, checkpoint, metadata, new_versions):
+        self._scope(config)
+        async with self.fence_lock, self.conn.transaction():
+            await self._verify_lease(self.conn)
+            return await super().aput(config, checkpoint, metadata, new_versions)
+
+    async def aput_writes(self, config, writes, task_id, task_path=""):
+        self._scope(config)
+        # 框架异常可能携带第三方端点或凭据，检查点只保存异常类型。
+        safe_writes = [(channel, {"error_type": type(value).__name__} if channel == "__error__" else value)
+                       for channel, value in writes]
+        async with self.fence_lock, self.conn.transaction():
+            await self._verify_lease(self.conn)
+            return await super().aput_writes(config, safe_writes, task_id, task_path)
+
     async def _verify_lease(self, conn):
         item = self.identity
         row = await (await conn.execute("""
@@ -26,18 +70,24 @@ class ChatToolPostgresSaver(LeaseFencedPostgresSaver):
             FROM public.chat_runs c
             JOIN public.messages m ON m.id=c.assistant_message_id
             JOIN public.conversations v ON v.id=c.conversation_id AND v.user_id=c.user_id
-            JOIN public.agent_runs r ON r.assistant_message_id=c.assistant_message_id
-            JOIN public.agent_steps s ON s.run_id=r.id
-            WHERE c.id=%s AND c.user_id=%s AND r.id=%s AND r.user_id=c.user_id
-              AND r.runtime_kind='chat_tool_workflow' AND s.id=%s
-              AND r.chat_run_id=c.id
-              AND r.project_id IS NOT DISTINCT FROM %s
-              AND v.project_id IS NOT DISTINCT FROM r.project_id
-              AND r.input_json::jsonb->>'chat_run_id'=c.id
-              AND r.input_json::jsonb->>'generation_id'=c.generation_id
+            WHERE c.id=%s AND c.user_id=%s AND c.tool_runtime_version=%s
+              AND c.project_id IS NOT DISTINCT FROM %s AND v.project_id IS NOT DISTINCT FROM c.project_id
+              AND (c.project_id IS NULL OR EXISTS (
+                  SELECT 1 FROM public.projects p WHERE p.id=c.project_id AND p.user_id=c.user_id))
             FOR UPDATE OF c
-        """, (item.chat_run_id, item.user_id, item.run_id, item.step_id, item.project_id))).fetchone()
+        """, (item.run_id, item.user_id, VERSION, item.project_id))).fetchone()
         if not row or not (row["status"] == "running" and row["live"] and row["in_budget"]
                 and row["same_generation"] and row["lease_owner"] == item.owner
                 and row["lease_version"] == item.lease_version):
-            raise CheckpointLeaseLost("Chat工具图租约、范围或generation已失效")
+            raise CheckpointLeaseLost("聊天检查点的租约、范围或生成版本已失效")
+
+
+@asynccontextmanager
+async def chat_checkpointer(url, identity):
+    async with checkpoint_connection(url) as conn:
+        saver = ChatToolPostgresSaver(conn, identity)
+        async with conn.transaction():
+            await saver._verify_lease(conn)
+            await conn.execute("""INSERT INTO aiws_graph.runtime_threads(thread_id, chat_run_id, runtime_key)
+                VALUES (%s, %s, 'chat-run') ON CONFLICT(chat_run_id) DO NOTHING""", (identity.thread_id, identity.run_id))
+        yield saver

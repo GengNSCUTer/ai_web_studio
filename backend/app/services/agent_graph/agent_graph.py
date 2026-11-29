@@ -14,7 +14,7 @@ from langgraph.types import Command, interrupt
 from langsmith import tracing_context
 
 from app.services.chat_agent_wait import ChatAgentWait
-from app.services.chat_tool_snapshot import CHANNEL_FIELDS, ChatToolCheckpointState
+from app.services.chat_tool_state import CHANNEL_FIELDS, ChatToolCheckpointState, chat_state_serializer
 from app.services.tools.loop_runtime import SyncToolRun
 from app.services.tools.schemas import ToolTraceEvent
 
@@ -35,7 +35,7 @@ class SyncToolGraphContext:
 async def _update(state, context, route):
     updates = {"route": route}
     if context.persistence is not None:
-        channels = await asyncio.to_thread(context.persistence.checkpoint_state, context.run)
+        channels = await asyncio.to_thread(context.persistence.checkpoint_state, context.run, route=route)
         updates.update({name: value for name, value in channels.items() if state.get(name) != value})
         if state.get("tool_state") is not None:
             updates["tool_state"] = None
@@ -195,7 +195,7 @@ async def _invoke(graph, config, context):
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ChatToolStateUnavailable(str(exc)) from exc
     run.events.append(ToolTraceEvent(type="tool_persistence", payload={
-        "agent_run_id": persistence.agent_id, "chat_run_id": persistence.claim.run_id,
+        "chat_run_id": persistence.claim.run_id,
         "recovered": persistence.claim.version > 1, "resume_node": node,
         "checkpoint_source": "langgraph" if packed is not None else "initial",
     }))
@@ -231,20 +231,22 @@ async def run_sync_tool_graph(run: SyncToolRun):
         if persistence is None:
             await build_sync_tool_graph().ainvoke({}, context=context, config={"recursion_limit": recursion})
         else:
-            from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, ChatToolPostgresSaver
-            from app.services.durable_checkpoint_service import durable_checkpointer
+            from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, CheckpointLeaseLost, chat_checkpointer
+            from app.services.chat_run_service import ChatLeaseLost
             from app.services.tools.db_boundary import release_read_transaction
 
             bind = run.service.db.get_bind()
             release_read_transaction(run.service.db)
-            identity = ChatToolCheckpointIdentity(run.service.executor.user_id, run.service.executor.project_id,
-                persistence.agent_id, persistence.coordinator_id, "", persistence.claim.owner,
-                persistence.claim.version, persistence.claim.run_id)
+            identity = ChatToolCheckpointIdentity(persistence.claim.run_id, run.service.executor.user_id,
+                run.service.executor.project_id, persistence.claim.owner, persistence.claim.version)
             config = {**identity.config, "recursion_limit": recursion}
             if bind.dialect.name == "postgresql":
-                async with durable_checkpointer(bind.url, identity, saver_type=ChatToolPostgresSaver) as saver:
-                    await _invoke(_build_sync_tool_graph(saver), config, context)
+                try:
+                    async with chat_checkpointer(bind.url, identity) as saver:
+                        await _invoke(_build_sync_tool_graph(saver), config, context)
+                except CheckpointLeaseLost as exc:
+                    raise ChatLeaseLost() from exc
             else:
-                saver = _test_savers.setdefault(bind, InMemorySaver())
+                saver = _test_savers.setdefault(bind, InMemorySaver(serde=chat_state_serializer()))
                 await _invoke(_build_sync_tool_graph(saver), config, context)
     return run.finish()

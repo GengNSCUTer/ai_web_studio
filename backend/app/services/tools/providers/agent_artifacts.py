@@ -6,9 +6,11 @@ import json
 import re
 from typing import Any
 
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models.agent_runtime import AgentArtifact, AgentRun
+from app.models.chat_run import ChatRun
 from app.services.artifact_rendering import render_text_artifact
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolExecutionFeedbackError
 from app.services.agent_artifact_store import AgentArtifactStore, POLICIES
@@ -50,8 +52,8 @@ class AgentArtifactToolProvider:
         except ValueError as exc:
             raise ToolExecutionFeedbackError(str(exc)) from exc
         step = lock_business_receipt(self.db, call.tool_key)
-        run = self.db.get(AgentRun, step.run_id) if step else None
-        if not run or not run.chat_run_id or (run.user_id, run.project_id) != (self.user_id, self.project_id):
+        run = self.db.get(ChatRun, step.chat_run_id) if step and step.chat_run_id else None
+        if not run or (run.user_id, run.project_id) != (self.user_id, self.project_id):
             raise ToolExecutionFeedbackError("文件生成仅可在当前可恢复聊天任务内执行。")
         payload = {"file_name": name, "format": file_format, "text": text,
                    "data_base64": base64.b64encode(data).decode("ascii")}
@@ -78,11 +80,13 @@ class AgentArtifactToolProvider:
         logical_type = str(call.arguments.get("artifact_type") or "").strip()
         statement = self._base_statement()
         if run_id:
-            statement = statement.where(AgentArtifact.run_id == run_id)
+            statement = statement.where(or_(AgentArtifact.run_id == run_id, AgentArtifact.chat_run_id == run_id,
+                AgentArtifact.chat_run_id == select(AgentRun.chat_run_id).where(AgentRun.id == run_id).scalar_subquery()))
         if logical_type:
             statement = statement.where(AgentArtifact.artifact_type.in_(
                 [key for key, policy in POLICIES.items() if policy.logical_type == logical_type]))
-        candidates = self.db.execute(statement.order_by(AgentArtifact.created_at.desc(), AgentArtifact.id.desc()).limit(60)).all()
+        candidates = [(artifact, chat or agent) for artifact, agent, chat in self.db.execute(
+            statement.order_by(AgentArtifact.created_at.desc(), AgentArtifact.id.desc()).limit(60))]
         store = AgentArtifactStore(self.db)
         ranked = [(self._query_score(query, artifact.preview), -index, artifact, run)
             for index, (artifact, run) in enumerate(candidates) if store.reusable(run, artifact, max_age_hours=max_age)]
@@ -127,7 +131,7 @@ class AgentArtifactToolProvider:
                 },
             )
         lines = [
-            f"- artifact_id={artifact.id}; run_id={artifact.run_id}; type={artifact.artifact_type}; "
+            f"- artifact_id={artifact.id}; run_id={artifact.chat_run_id or artifact.run_id}; type={artifact.artifact_type}; "
             f"kind={POLICIES[artifact.artifact_type].logical_type}; snapshot_at={artifact.created_at.isoformat()}; "
             f"chars={artifact.char_count}; preview={artifact.preview[:240]}"
             for artifact, _ in rows
@@ -144,7 +148,7 @@ class AgentArtifactToolProvider:
                             "artifacts": [
                                 {
                                     "artifact_id": artifact.id,
-                                    "run_id": artifact.run_id,
+                                    "run_id": artifact.chat_run_id or artifact.run_id,
                                     "step_id": artifact.step_id,
                                     "content_hash": artifact.content_hash,
                                     "char_count": artifact.char_count,
@@ -185,7 +189,8 @@ class AgentArtifactToolProvider:
         if not row:
             # Do not reveal whether another user/project owns this ID.
             raise ToolExecutionFeedbackError("当前工作区中未找到该 Artifact。")
-        artifact, run = row
+        artifact, agent, chat = row
+        run = chat or agent
         if not AgentArtifactStore(self.db).reusable(run, artifact,
                 max_age_hours=self._bounded_int(call.arguments.get("max_age_hours"), default=168, lower=1, upper=720)):
             raise ToolExecutionFeedbackError("该产物已过期、来源变化或当前范围不再允许使用；请重新取得证据。")
@@ -209,7 +214,7 @@ class AgentArtifactToolProvider:
                     display_text=content,
                     metadata={
                         "artifact_id": artifact.id,
-                        "run_id": artifact.run_id,
+                        "run_id": artifact.chat_run_id or artifact.run_id,
                         "step_id": artifact.step_id,
                         "content_hash": artifact.content_hash,
                         "access_scope": self.ACCESS_SCOPE,
@@ -220,7 +225,7 @@ class AgentArtifactToolProvider:
                         "historical_snapshot": True,
                         "raw": {
                             "artifact_id": artifact.id,
-                            "run_id": artifact.run_id,
+                            "run_id": artifact.chat_run_id or artifact.run_id,
                             "step_id": artifact.step_id,
                             "content_hash": artifact.content_hash,
                             "access_scope": self.ACCESS_SCOPE,

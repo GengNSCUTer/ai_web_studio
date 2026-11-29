@@ -1,0 +1,80 @@
+"""统一调度聊天与已有后台任务，各占独立并发槽位。"""
+
+import asyncio
+import logging
+
+from app.core.config import settings
+from app.services.chat_run_worker import ChatRunWorker
+from app.services.durable_tool_runtime import DurableToolWorker
+from app.services.durable_worker_registry import DurableWorkerRegistry
+
+logger = logging.getLogger(__name__)
+
+
+class AgentWorker:
+    def __init__(self, *, session_factory, owner=None, background_poll_seconds=1.0):
+        if owner and not owner.startswith("agent-worker:"):
+            owner = f"agent-worker:{owner}"
+        self.sessions = session_factory
+        self.chat = ChatRunWorker(session_factory=session_factory, owner=owner)
+        self.owner = self.chat.owner
+        self.background = DurableToolWorker(session_factory=session_factory, owner=self.owner)
+        self.background_poll_seconds = min(30.0, max(0.1, background_poll_seconds))
+        self.stopping = asyncio.Event()
+
+    def request_stop(self):
+        self.stopping.set()
+        self.chat.request_stop()
+        self.background.request_stop()
+
+    def _registry(self, method, **values):
+        with self.sessions() as db:
+            return getattr(DurableWorkerRegistry(db), method)(owner=self.owner, **values)
+
+    async def _dispatch(self, run_once, idle_seconds):
+        while not self.stopping.is_set():
+            try:
+                if await run_once():
+                    continue
+            except Exception as exc:
+                logger.warning("后台任务轮询出错，稍后重试，异常类型 %s", type(exc).__name__)
+            await self._pause(idle_seconds)
+
+    async def _pause(self, seconds):
+        try:
+            await asyncio.wait_for(self.stopping.wait(), timeout=seconds)
+        except TimeoutError:
+            pass
+
+    async def run_forever(self):
+        instance = await asyncio.to_thread(self._registry, "register")
+        loop = asyncio.get_running_loop()
+        maintenance = (
+            (2, self.chat._reconcile),
+            (60, self.chat._prune_events),
+            (self.background.RECONCILE_INTERVAL_SECONDS, self.background.reconcile),
+        )
+        due = [0.0] * len(maintenance)
+        slots = [asyncio.create_task(self._dispatch(self.chat.run_once, .5))
+                 for _ in range(settings.chat_worker_concurrency)]
+        slots.append(asyncio.create_task(self._dispatch(self.background.run_once, self.background_poll_seconds)))
+        try:
+            while not self.stopping.is_set():
+                active_step = self.background.current_step_id
+                registered = await asyncio.to_thread(self._registry, "heartbeat", instance_id=instance,
+                    status="running" if self.chat.active or active_step else "idle", step_id=active_step)
+                if not registered:
+                    raise RuntimeError("Agent Worker 已失去注册身份")
+                now = loop.time()
+                for index, (interval, operation) in enumerate(maintenance):
+                    if now >= due[index] and not self.stopping.is_set():
+                        due[index] = now + interval
+                        try:
+                            await asyncio.to_thread(operation)
+                        except Exception as exc:
+                            logger.warning("后台任务维护失败，稍后重试，异常类型 %s", type(exc).__name__)
+                await self._pause(1)
+        finally:
+            self.request_stop()
+            await asyncio.gather(*slots, return_exceptions=True)
+            await asyncio.to_thread(self._registry, "stop", instance_id=instance)

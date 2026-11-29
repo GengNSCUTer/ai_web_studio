@@ -78,7 +78,7 @@ def cleanup(project_id: str, conversation_id: str, run_id: str, worker_owner: st
 
 def main() -> None:
     token, project_id, conversation_id, run_id, user_id = prepare()
-    owner = f"stage49-worker-{uuid4().hex[:10]}"
+    owner = f"agent-worker:stage49-worker-{uuid4().hex[:10]}"
     worker: subprocess.Popen[bytes] | None = None
     try:
         with sync_playwright() as playwright:
@@ -98,9 +98,9 @@ def main() -> None:
 
             env = os.environ.copy()
             env["AGENT_WORKER_ID"] = owner
-            env["AGENT_WORKER_PYTHON"] = sys.executable
+            env["AIWS_DB_ROLE"] = "agent-worker"
             worker = subprocess.Popen(
-                ["bash", "scripts/run_agent_tool_worker.sh"], cwd=ROOT / "backend", env=env,
+                [sys.executable, "-m", "scripts.run_agent_worker"], cwd=ROOT / "backend", env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             )
             deadline = time.monotonic() + 30

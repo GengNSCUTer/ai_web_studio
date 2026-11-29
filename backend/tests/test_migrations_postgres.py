@@ -181,7 +181,7 @@ class MigrationPostgresTest(unittest.TestCase):
             self.assertEqual(MigrationContext.configure(c).get_current_revision(), "20261117_01")
             self.assertEqual(c.scalar(text("select count(*) from agent_checkpoints")), 4)
             c.execute(text("update chat_runs set status='succeeded' where id='chat'"))
-        upgrade_database(self.engine)
+        upgrade_database(self.engine,target="20261118_01")
         with self.engine.connect() as c:
             self.assertFalse(inspect(c).has_table("agent_checkpoints"))
             self.assertEqual(c.execute(text("select id,details_json from agent_run_audit_events order by id")).all(),
@@ -191,6 +191,64 @@ class MigrationPostgresTest(unittest.TestCase):
             self.assertEqual(c.scalar(text("select content from messages where id='answer'")), "保留答案")
             self.assertEqual(c.scalar(text("select planner_state_json from agent_runs where id='run1'")),
                              '{"runtime_engine":"kept"}')
+
+    def test_chat_thread_cutover_preserves_waiting_run_pending_writes_and_approval(self):
+        from app.models.agent_runtime import AgentRun
+
+        upgrade_database(self.engine, target="20261129_01")
+        with sessionmaker(self.engine)() as db:
+            db.execute(text("insert into users(id,email) values ('owner','direct-chat@example.test')"))
+            db.execute(text("insert into conversations(id,user_id,title,model_name,is_archived,is_pinned) "
+                            "values ('conv','owner','迁移','test',false,false)"))
+            db.execute(text("insert into messages(id,conversation_id,role,content,generation_id,status) values "
+                            "('question','conv','user','问题','q','done'), ('answer','conv','assistant','','g','streaming')"))
+            db.execute(text("insert into chat_runs(id,user_id,conversation_id,user_message_id,assistant_message_id,"
+                "generation_id,client_request_id,request_json,status,phase,content,reasoning_content,sources_json,context_json,"
+                "event_sequence,events_pruned_through,event_bytes,model_attempts,max_output_tokens,lease_version,"
+                "queued_expires_at,agent_wait_json,deadline_at) "
+                "values ('chat','owner','conv','question','answer','g','req','{}','waiting_tool','tools','','',"
+                "'[]','{}',0,0,0,0,100,1,now(),:wait,now() + interval '1 hour')"),
+                {"wait": '{"refs":[{"id":"approval"}]}'} )
+            db.add(AgentRun(id="mirror", user_id="owner", conversation_id="conv", assistant_message_id="answer",
+                runtime_kind="chat_tool_workflow", idempotency_key="chat-tools:chat", chat_run_id="chat",
+                input_json='{"runtime_engine":"langgraph_chat_tools_v2","generation_id":"g"}',
+                planner_state_json='{"planning_tokens":123}'))
+            db.flush()
+            for step, number, call, tool in (("coord", 0, "__tool_loop__", "runtime.chat_tool_loop"),
+                    ("invocation", 1, "1:tool", "agent.artifacts.render"),
+                    ("save", 2, "save-artifact:file", "agent.artifacts.save_to_workspace")):
+                db.execute(text("insert into agent_steps (id,run_id,sequence,call_id,tool_key,arguments_json,arguments_hash,"
+                    "status,attempts,depends_on_json,result_bindings_json,max_attempts,lease_version) "
+                    "values (:step,'mirror',:number,:call,:tool,'{}','hash','succeeded',1,'[]','[]',3,1)"),
+                    {"step": step, "number": number, "call": call, "tool": tool})
+            db.execute(text("insert into agent_approvals(id,run_id,step_id,user_id,action,arguments_hash,status,"
+                "decision_mode,expires_at) values ('approval','mirror','save','owner','agent.artifacts.save_to_workspace',"
+                "'hash','pending','user_confirmation',now() + interval '1 hour')"))
+            for item, step, kind in (("file", "invocation", "rendered_file"), ("partial", "coord", "chat_generation_partial")):
+                db.execute(text("insert into agent_artifacts(id,run_id,step_id,user_id,artifact_type,content_hash,preview,"
+                    "content_json,char_count,prompt_state) values(:id,'mirror',:step,'owner',:kind,'hash','','{}',2,'stored')"),
+                    {"id": item, "step": step, "kind": kind})
+            db.execute(text("insert into aiws_graph.runtime_threads(thread_id,run_id,step_id,runtime_key) "
+                            "values ('prior-thread','mirror','coord','langgraph_chat_tools_v2')"))
+            db.execute(text("insert into aiws_graph.checkpoints(thread_id,checkpoint_ns,checkpoint_id,checkpoint,metadata) "
+                            "values ('prior-thread','','head','{}','{}')"))
+            db.execute(text("insert into aiws_graph.checkpoint_blobs(thread_id,checkpoint_ns,channel,version,type,blob) "
+                            "values ('prior-thread','','plan_state','a','bytes',decode('6f6c64','hex'))"))
+            db.execute(text("insert into aiws_graph.checkpoint_writes(thread_id,checkpoint_ns,checkpoint_id,task_id,"
+                            "idx,channel,type,blob) values ('prior-thread','','head','pending',0,'route','bytes',decode('6f6c64','hex'))"))
+            db.commit()
+        upgrade_database(self.engine)
+        with self.engine.connect() as c:
+            self.assertEqual(tuple(c.execute(text("select status, agent_wait_json, tool_progress_json from chat_runs")).one()),
+                             ("waiting_tool", '{"refs":[{"id":"approval"}]}', '{"planning_tokens":123}'))
+            self.assertEqual(c.execute(text("select id,run_id,chat_run_id from agent_steps order by id")).all(),
+                             [("invocation", None, "chat"), ("save", "mirror", None)])
+            self.assertEqual(c.execute(text("select id,step_id,chat_run_id from agent_artifacts order by id")).all(),
+                             [("file", "invocation", "chat"), ("partial", None, "chat")])
+            self.assertEqual(c.scalar(text("select status from agent_approvals where id='approval'")), "pending")
+            for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+                self.assertEqual(c.scalar(text(f"select thread_id from aiws_graph.{table}")), "chat-run:chat")
+            self.assertEqual(c.scalar(text("select blob from aiws_graph.checkpoint_writes")), b"old")
 
     def test_summary_upgrade_keeps_old_summary_and_can_downgrade(self):
         upgrade_database(self.engine,target='20261111_02')

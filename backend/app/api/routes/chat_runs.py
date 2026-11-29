@@ -12,8 +12,10 @@ from sqlalchemy.orm import sessionmaker
 
 from app.api.deps import get_current_user, get_db
 from app.core.database import SessionLocal
+from app.models.agent_runtime import AgentStep
 from app.models.chat_run import ChatRun, ChatRunEvent
 from app.models.conversation import Conversation
+from app.models.project import Project
 from app.schemas.message import ChatStreamRequest, ChatRegenerateRequest, ChatEditLastUserRequest
 from app.services.chat_run_service import ChatRunService, TERMINAL
 from app.api.resource_limits import chat_subscription_capacity
@@ -55,6 +57,20 @@ def conversation_runs(conversation_id: str, db=Depends(get_db), user=Depends(get
 @router.get("/{run_id}")
 def get_chat_run(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     return ChatRunService.snapshot(ChatRunService(db).owned(run_id, user.id))
+
+
+@router.get("/{run_id}/tool-invocations")
+def get_chat_tool_invocations(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    run = ChatRunService(db).owned(run_id, user.id)
+    conversation = db.get(Conversation, run.conversation_id)
+    project = db.get(Project, run.project_id) if run.project_id else None
+    if (not conversation or conversation.project_id != run.project_id
+            or (run.project_id and (not project or project.user_id != user.id))):
+        raise HTTPException(404, "工具调用记录不存在")
+    rows = db.execute(select(AgentStep.id, AgentStep.tool_key, AgentStep.status, AgentStep.attempts)
+        .where(AgentStep.chat_run_id == run.id).order_by(AgentStep.sequence)).mappings().all()
+    return {"status": "succeeded" if run.tool_finished_at is not None else run.status,
+            "steps": [dict(row) for row in rows]}
 
 
 @router.post("/{run_id}/cancel")

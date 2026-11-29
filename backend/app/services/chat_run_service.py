@@ -116,7 +116,8 @@ class ChatRunService:
                 else:
                     service.message_service.reset_assistant_for_regeneration(assistant, commit=False)
             self.db.flush()
-            run = ChatRun(user_id=user.id, conversation_id=conversation.id, user_message_id=user_message.id,
+            run = ChatRun(user_id=user.id, conversation_id=conversation.id, project_id=conversation.project_id,
+                user_message_id=user_message.id,
                 assistant_message_id=assistant.id, generation_id=assistant.generation_id,
                 client_request_id=request_id, request_json=encoded, status="queued", phase="queued",
                 max_output_tokens=settings.chat_run_max_output_tokens,
@@ -217,11 +218,9 @@ class ChatRunService:
         run.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
         # 接管不能重置任务总时长，否则每次重启都可以无限续命。
         run.deadline_at = run.deadline_at or now + timedelta(seconds=settings.chat_run_total_seconds)
-        from app.services.chat_tool_runtime import ensure_tool_run
-        _, coordinator = ensure_tool_run(self.db, run, self.db.get(Conversation, run.conversation_id))
-        if coordinator.status != "succeeded":
-            coordinator.lease_owner, coordinator.lease_version = owner, run.lease_version
-            coordinator.lease_expires_at, coordinator.heartbeat_at = run.lease_expires_at, now
+        if run.lease_version == 1:
+            from app.services.chat_tool_runtime import VERSION
+            run.tool_runtime_version = VERSION
         self._event(run, {"type": "run_status", "status": "running", "run_id": run.id})
         claim = ChatClaim(run.id, owner, run.lease_version)
         self.db.commit()
@@ -236,11 +235,6 @@ class ChatRunService:
             self._terminal(run, "expired", "run_total_timeout")
             self.db.commit()
             return False
-        from app.models.agent_runtime import AgentRun, AgentStep
-        agent_id = self.db.scalar(select(AgentRun.id).where(AgentRun.chat_run_id == run.id))
-        coordinator = self.db.scalar(select(AgentStep).where(AgentStep.run_id == agent_id, AgentStep.sequence == 0))
-        if coordinator:
-            coordinator.lease_owner, coordinator.lease_expires_at = None, None
         events = wait.events
         waiting = {"round": wait.round_index, "refs": wait.refs, "events": events,
                    "parked_at": now.isoformat(), "resumes": wait_metadata(run).get("resumes", 0)}
@@ -283,12 +277,6 @@ class ChatRunService:
             return False
         run.heartbeat_at = utcnow()
         run.lease_expires_at = utcnow() + timedelta(seconds=LEASE_SECONDS)
-        from app.models.agent_runtime import AgentRun, AgentStep
-        # Chat工具Step服从父Run执行权，不再创建另一组独立心跳；投影当前有效租约便于诊断。
-        self.db.execute(update(AgentStep).where(AgentStep.run_id.in_(select(AgentRun.id).where(
-            AgentRun.chat_run_id == run.id)), AgentStep.status == "running",
-            AgentStep.lease_owner == claim.owner, AgentStep.lease_version == claim.version).values(
-                heartbeat_at=run.heartbeat_at, lease_expires_at=run.lease_expires_at))
         self.db.commit()
         return True
 
@@ -457,21 +445,14 @@ class ChatRunService:
         return len(runs) + resumed
 
     def _can_recover(self, run):
-        from app.models.agent_runtime import AgentRun
-        from app.services.chat_tool_runtime import ChatToolPersistence, VERSION
-        if run.lease_version - wait_metadata(run).get("resumes", 0) >= MAX_WORKER_ATTEMPTS or run.model_attempts >= MAX_GENERATION_ATTEMPTS or not run.deadline_at or aware(run.deadline_at) <= utcnow():
+        from app.services.chat_tool_runtime import VERSION
+        if (run.tool_runtime_version != VERSION
+                or run.lease_version - wait_metadata(run).get("resumes", 0) >= MAX_WORKER_ATTEMPTS
+                or run.model_attempts >= MAX_GENERATION_ATTEMPTS
+                or not run.deadline_at or aware(run.deadline_at) <= utcnow()):
             return False
         message = self.db.get(Message, run.assistant_message_id, populate_existing=True)
-        if not message or message.generation_id != run.generation_id:
-            return False
-        agent = self.db.scalar(select(AgentRun).where(AgentRun.idempotency_key == ChatToolPersistence.key(run.id)))
-        try:
-            state = json.loads(agent.input_json) if agent else {}
-        except (ValueError, TypeError):
-            return False
-        if not isinstance(state, dict):
-            return False
-        return (agent.chat_run_id == run.id if agent else False) and state.get("runtime_engine") == VERSION and state.get("generation_id") == run.generation_id
+        return bool(message and message.generation_id == run.generation_id)
 
     def _requeue(self, run, reason):
         run.status, run.phase, run.error_code = "queued", "recovering", None

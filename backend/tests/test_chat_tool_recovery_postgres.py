@@ -21,10 +21,11 @@ from app.models.conversation import Conversation
 from app.models.user import User
 from app.services.chat_run_service import ChatClaim, ChatLeaseLost
 from app.services.chat_tool_runtime import ChatToolPersistence
-from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, ChatToolPostgresSaver
+from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, ChatToolPostgresSaver, CheckpointLeaseLost, chat_checkpointer
 from app.services.agent_graph import agent_graph
-from app.services.chat_tool_snapshot import CHANNEL_FIELDS, CONTROL_FIELDS, FORMAT, dump_json
-from app.services.durable_checkpoint_service import durable_checkpointer, CheckpointLeaseLost
+from app.services.chat_tool_state import restore_channels
+from app.services.legacy_chat_checkpoint import FORMAT, dump_json
+from app.services.tools.runtime_codec import encode
 from app.services.runtime_lease import utcnow
 from app.services.tools.executor import ToolExecutor
 from backend.tests import test_chat_tool_recovery as unit
@@ -36,7 +37,7 @@ def crash_child(url, rid, claim, window):
     harness = unit.ChatToolRecoveryTest()
     harness.sessions = sessionmaker(engine, expire_on_commit=False, autoflush=False)
     persistence = ChatToolPersistence(harness.sessions, claim)
-    persistence.initialize()
+    persistence.verify()
     original_execute = ToolExecutor._execute
     original_record = persistence.record_outcomes
     original_writes = ChatToolPostgresSaver.aput_writes
@@ -64,16 +65,12 @@ def crash_child(url, rid, claim, window):
         if window in ("pending_plan", "legacy_pending_plan") and ("route", "execute") in writes:
             os._exit(81)
 
-    def legacy_state(run):
-        groups = original_state(run)
-        fields = {name: value for channel in CHANNEL_FIELDS for name, value in groups[channel].items()}
-        payload = {"$dict": {"loop": {"$dict": {name: value for name, value in fields.items()
-                                                  if name not in CONTROL_FIELDS}},
-                             **{name: fields[name] for name in CONTROL_FIELDS}}}
-        return {"tool_state": dump_json({"format": FORMAT, "payload": payload})}
+    def legacy_state(run, *, route="reserve"):
+        return {"tool_state": dump_json({"format": FORMAT, "payload": encode(restore_channels(original_state(run, route=route)))})}
+
 
     async def legacy_update(state, context, route):
-        return {"route": route, **await asyncio.to_thread(legacy_state, context.run)}
+        return {"route": route, **await asyncio.to_thread(legacy_state, context.run, route=route)}
 
     persistence.record_outcomes = record_outcomes
     calls = [harness.tool("A"), harness.tool("B", "workspace.files.list", depends=None if window == "parallel_pending_read" else ["A"])]
@@ -145,7 +142,7 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
             self.assertEqual(Counter(db.scalars(text("SELECT call_id FROM chat_test_calls"))), {"A": 1, "B": 1})
             native = db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoints"))
             self.assertGreater(native, 0)
-            self.assertIsNone(db.scalar(select(AgentRunAuditEvent.id).where(AgentRunAuditEvent.run_id == first.agent_id)))
+            self.assertIsNone(db.scalar(select(AgentRunAuditEvent.id)))
             for value in db.scalars(text("SELECT checkpoint FROM aiws_graph.checkpoints")):
                 self.assertNotIn("sources", value["channel_values"])
                 self.assertNotIn("arguments", value["channel_values"])
@@ -222,23 +219,44 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         result = await self.context(second, planner)
         self.assertEqual(planner.count, 0)
         self.assertIn("短事务", result.context_text)
-        identity = ChatToolCheckpointIdentity("u", "p", first.agent_id, first.coordinator_id,
-            "", second.claim.owner, second.claim.version, rid)
-        async with durable_checkpointer(self.engine.url, identity, saver_type=ChatToolPostgresSaver) as saver:
+        identity = ChatToolCheckpointIdentity(rid, "u", "p", second.claim.owner, second.claim.version)
+        async with chat_checkpointer(self.engine.url, identity) as saver:
             snapshot = await agent_graph._build_sync_tool_graph(saver).aget_state(identity.config)
-        self.assertEqual(snapshot.values["checkpoint_schema"], 1)
+        self.assertEqual(snapshot.values["checkpoint_schema"], 2)
         self.assertEqual(snapshot.values["route"], "done")
         self.assertIsNone(snapshot.values.get("tool_state"))
 
     async def test_stale_owner_native_checkpoint_write_denied(self):
         rid, claim, first = self.fixture()
         await self.context(first, unit.FixedPlanner([self.tool("A")]))
-        self.expire_and_claim(rid)
-        identity = ChatToolCheckpointIdentity("u", "p", first.agent_id, first.coordinator_id,
-            "", claim.owner, claim.version, rid)
-        async with durable_checkpointer(self.engine.url, identity, saver_type=ChatToolPostgresSaver) as saver:
+        identity = ChatToolCheckpointIdentity(rid, "u", "p", claim.owner, claim.version)
+        async with chat_checkpointer(self.engine.url, identity) as saver:
+            self.expire_and_claim(rid)
             with self.assertRaises(CheckpointLeaseLost):
                 await saver.aput_writes(identity.config, [("phase", "old")], "late")
+
+    async def test_checkpoint_rejects_other_thread_expired_owner_and_cancel(self):
+        rid, claim, _ = self.fixture()
+        identity = ChatToolCheckpointIdentity(rid, "u", "p", claim.owner, claim.version)
+        foreign = ChatToolCheckpointIdentity(rid, "v", "p", claim.owner, claim.version)
+        with self.assertRaises(CheckpointLeaseLost):
+            async with chat_checkpointer(self.engine.url, foreign):
+                self.fail("错误用户不应获得 Saver")
+        async with chat_checkpointer(self.engine.url, identity) as saver:
+            with self.assertRaises(CheckpointLeaseLost):
+                await saver.aget_tuple({"configurable": {"thread_id": "chat-run:other"}})
+            with self.sessions() as db:
+                chat = db.get(ChatRun, rid)
+                chat.lease_expires_at = utcnow() - timedelta(seconds=1)
+                db.commit()
+            with self.assertRaises(CheckpointLeaseLost):
+                await saver.aput_writes(identity.config, [("phase", "expired")], "expired")
+        second = self.expire_and_claim(rid).claim
+        identity = ChatToolCheckpointIdentity(rid, "u", "p", second.owner, second.version)
+        async with chat_checkpointer(self.engine.url, identity) as saver:
+            self.call("cancel", rid, "u")
+            with self.assertRaises(CheckpointLeaseLost):
+                await saver.aput_writes(identity.config, [("phase", "cancelled")], "cancelled")
 
     async def test_delete_conversation_cascades_agent_and_native_threads(self):
         rid, _, first = self.fixture()

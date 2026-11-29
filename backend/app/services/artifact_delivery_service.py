@@ -28,12 +28,12 @@ class ArtifactDeliveryError(ValueError):
 
 
 def private_artifact(db, user_id, artifact_id):
-    return db.scalar(select(AgentArtifact).join(AgentRun, AgentRun.id == AgentArtifact.run_id)
-        .join(Conversation, Conversation.id == AgentRun.conversation_id)
-        .outerjoin(Project, Project.id == AgentRun.project_id).where(AgentArtifact.id == artifact_id,
-            AgentArtifact.user_id == user_id, AgentRun.user_id == user_id, Conversation.user_id == user_id,
-            Conversation.project_id.is_not_distinct_from(AgentRun.project_id),
-            or_(AgentRun.project_id.is_(None), Project.user_id == user_id),
+    return db.scalar(select(AgentArtifact).join(ChatRun, ChatRun.id == AgentArtifact.chat_run_id)
+        .join(Conversation, Conversation.id == ChatRun.conversation_id)
+        .outerjoin(Project, Project.id == ChatRun.project_id).where(AgentArtifact.id == artifact_id,
+            AgentArtifact.user_id == user_id, ChatRun.user_id == user_id, Conversation.user_id == user_id,
+            Conversation.project_id.is_not_distinct_from(ChatRun.project_id),
+            or_(ChatRun.project_id.is_(None), Project.user_id == user_id),
             AgentArtifact.artifact_type == "rendered_file", AgentArtifact.prompt_state == "stored")
         .execution_options(populate_existing=True))
 
@@ -52,7 +52,8 @@ class ArtifactDeliveryService:
         run = self.db.scalar(select(AgentRun).where(AgentRun.id == run_id, AgentRun.user_id == user_id)
             .with_for_update().execution_options(populate_existing=True))
         chat = self.db.get(ChatRun, run.chat_run_id, populate_existing=True) if run and run.chat_run_id else None
-        if not run or not run.project_id or not chat or chat.user_id != user_id or chat.status != "succeeded":
+        if (not run or not run.project_id or not chat or chat.status != "succeeded"
+                or (chat.user_id, chat.project_id) != (user_id, run.project_id)):
             raise ArtifactDeliveryError("请选择工作区会话中已完成的文件产物。")
         return run
 
@@ -65,8 +66,21 @@ class ArtifactDeliveryService:
         artifact = private_artifact(self.db, user_id, artifact_id)
         if not artifact:
             raise ArtifactDeliveryError("产物不存在或无权访问。")
-        run = self._lock_run(artifact.run_id, user_id)
-        self._verify_workspace(run.project_id)
+        # 同一父行串行创建保存审批，避免并发点击重复建立业务动作。
+        chat = self.db.get(ChatRun, artifact.chat_run_id, with_for_update=True, populate_existing=True)
+        if not chat or chat.status != "succeeded" or chat.user_id != user_id or not chat.project_id:
+            raise ArtifactDeliveryError("请选择工作区会话中已完成的文件产物。")
+        self._verify_workspace(chat.project_id)
+        run = self.db.scalar(select(AgentRun).where(AgentRun.chat_run_id == chat.id).with_for_update())
+        if run is None:
+            run = AgentRun(user_id=chat.user_id, project_id=chat.project_id, chat_run_id=chat.id,
+                conversation_id=chat.conversation_id, assistant_message_id=chat.assistant_message_id,
+                runtime_kind="chat_artifact_approval", status="succeeded", finished_at=utcnow(),
+                idempotency_key=f"chat-artifact-approval:{chat.id}")
+            self.db.add(run)
+            self.db.flush()
+        elif (run.user_id, run.project_id) != (chat.user_id, chat.project_id):
+            raise ArtifactDeliveryError("当前会话的工作区范围已变化。")
         step = self.db.scalar(select(AgentStep).where(AgentStep.run_id == run.id,
             AgentStep.call_id == f"save-artifact:{artifact.id}"))
         if step is None:
@@ -126,7 +140,7 @@ class ArtifactDeliveryService:
             raise ArtifactDeliveryError("确认挑战已过期或不匹配。")
         self._verify_workspace(run.project_id)
         artifact = private_artifact(self.db, run.user_id, json.loads(step.arguments_json).get("artifact_id"))
-        if (not artifact or artifact.run_id != run.id or artifact.content_hash != step.arguments_hash
+        if (not artifact or artifact.chat_run_id != run.chat_run_id or artifact.content_hash != step.arguments_hash
                 or step.arguments_hash != approval.arguments_hash or step.call_id != f"save-artifact:{artifact.id}"):
             raise ArtifactDeliveryError("已确认的文件版本发生变化。")
         try:

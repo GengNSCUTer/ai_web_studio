@@ -502,6 +502,8 @@ export type ToolTraceEvent = {
   error?: string;
   reason?: string;
   run_id?: string;
+  chat_run_id?: string;
+  agent_run_id?: string;
   step_id?: string;
   patch_draft_id?: string;
   approval_id?: string;

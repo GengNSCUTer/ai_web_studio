@@ -43,7 +43,7 @@ def run(output):
     from playwright.sync_api import sync_playwright, expect
     from stage46a_real_e2e import prepare_fixture, cleanup
     from app.core.database import SessionLocal
-    from app.models.agent_runtime import AgentArtifact, AgentRun, AgentStep
+    from app.models.agent_runtime import AgentArtifact, AgentStep
     from app.models.chat_run import ChatRun, ChatRunEvent
     from app.models.message import Message
     from app.models.project import Project
@@ -102,7 +102,7 @@ def run(output):
         with SessionLocal() as db:
             active = db.scalar(text("SELECT count(*) FROM chat_runs WHERE status IN ('queued','running','cancel_requested')"))
         assert active == 0, "存在其他用户任务，不能进行Worker故障测试"
-        ctl("stop", "chat-worker")
+        ctl("stop", "agent-worker")
         cid, rid = new_run("仅阅读当前项目中的stage46a-readme.md。请先用文件搜索工具定位，再读取文件正文，"
             "逐字引用它的第一行，并基于正文说明文件用途和安全边界。不要联网，不修改任何文件。",
             web_search_enabled=True, tool_run_mode="guided_research")
@@ -112,13 +112,12 @@ def run(output):
         save()
         assert result.returncode == 83, "子进程未在真实工具结果提交后退出"
         with SessionLocal() as db:
-            agent = db.scalar(select(AgentRun).where(AgentRun.chat_run_id == rid))
-            first = db.scalar(select(AgentStep).where(AgentStep.run_id == agent.id, AgentStep.sequence > 0,
+            first = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == rid, AgentStep.sequence > 0,
                 AgentStep.status == "succeeded").order_by(AgentStep.sequence))
             assert first, "退出前没有已提交的工具步骤"
             first_id, first_key = first.id, first.tool_key
         # 不修改租约时间：等待真实45秒租约过期，由正式Worker自动发现和接管。
-        ctl("start", "chat-worker")
+        ctl("start", "agent-worker")
         with sync_playwright() as p:
             browser, page = browser_page(p, cid)
             try:
@@ -130,8 +129,7 @@ def run(output):
                 with SessionLocal() as db:
                     first = db.get(AgentStep, first_id)
                     assert first.attempts == 1, "已提交步骤被重新执行"
-                    agent = db.scalar(select(AgentRun).where(AgentRun.chat_run_id == rid))
-                    steps = list(db.scalars(select(AgentStep).where(AgentStep.run_id == agent.id, AgentStep.sequence > 0)))
+                    steps = list(db.scalars(select(AgentStep).where(AgentStep.chat_run_id == rid, AgentStep.sequence > 0)))
                     assert {"workspace.files.search", "workspace.files.read"}.issubset({s.tool_key for s in steps})
                     assert db.get(ChatRun, rid).lease_version == 2
                     assert db.get(Message, final["assistant_message_id"]).content == final["content"]
@@ -161,14 +159,13 @@ def run(output):
                 page.locator("section.chat-surface").screenshot(path=str(output.with_suffix(".before-worker-crash.png")))
                 with SessionLocal() as db:
                     assert db.scalar(text("SELECT count(*) FROM chat_runs WHERE status IN ('queued','running','cancel_requested')")) == 1
-                ctl("signal", "KILL", "chat-worker")
+                ctl("signal", "KILL", "agent-worker")
                 final = terminal(rid2)
                 report["generation_case_latest"] = {"status": final["status"], "error_code": final["error_code"], "answer": final["content"]}
                 save()
                 assert final["status"] == "succeeded" and final["model_attempts"] == 2
                 with SessionLocal() as db:
-                    agent = db.scalar(select(AgentRun).where(AgentRun.chat_run_id == rid2))
-                    old = db.scalar(select(AgentArtifact).where(AgentArtifact.run_id == agent.id,
+                    old = db.scalar(select(AgentArtifact).where(AgentArtifact.chat_run_id == rid2,
                         AgentArtifact.artifact_type == "chat_generation_partial"))
                     archived = codec.loads(old.content_json)
                     assert archived["content"].startswith(prefix)
@@ -207,7 +204,7 @@ def run(output):
         raise
     finally:
         # 故障验收退出后恢复唯一托管Worker；不留下第二个临时执行进程。
-        subprocess.run(["bash", str(ROOT / "deploy/run_services.sh"), "ctl", "start", "chat-worker"],
+        subprocess.run(["bash", str(ROOT / "deploy/run_services.sh"), "ctl", "start", "agent-worker"],
             cwd=ROOT, capture_output=True, timeout=45)
         client.close()
         cleanup(user_id=uid, project_id=pid)

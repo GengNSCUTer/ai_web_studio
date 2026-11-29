@@ -8,11 +8,11 @@
 
 2026-11-18升级`20261118_01`：停止新请求，待现有 Chat 排空后停止本项目所有写入进程；备份数据库、上传和索引目录，再显式执行升级并重启唯一托管实例。未排空时迁移拒绝执行。旧 Chat v1 图线程和业务恢复快照会被删除，其他任务的业务审计保留；不能用 Alembic downgrade 复原，应使用升级前的完整备份。见[238](../docs/238_LangGraph状态与业务持久化边界审查与整合第一步_2026-11-18.md)。
 
-2026-11-08后续恢复升级：完成仓库外备份，执行20261108_02和20261108_03再重启唯一Chat Worker。普通工具图复用Agent业务表和原生PG池，崩溃后最多三次领取、两次最终生成，原任务与工具时限不重置；写入结果不明不自动重发。说明与故障验收见[217](../docs/217_Chat与工具统一持久化恢复_2026-11-08.md)。
+2026-11-29 起，Supervisor 使用一个 `agent-worker` 执行聊天和存量后台任务。默认有四个聊天并发槽位和一个后台槽位。关闭浏览器后任务继续，主动取消仍使用原接口。`/health/workers` 保留两个检查字段，统一进程的心跳覆盖这两个字段。
 
-适用范围是 Linux 下的个人自部署工作台。PostgreSQL/pgvector 复用已有服务。Supervisor 管理 API、Next.js 和知识索引、记忆、摘要、Durable、Chat Worker。按需额外启动沙箱 Worker 或托管本地 Redis。
+从旧版升级时，先按[升级流程](#升级)暂停旧写入者，包括 `chat-worker` 和 `durable-worker`，以仓库外的正式部署备份为迁移前提。执行 `20261129_02` 后，使用 `bash deploy/run_services.sh ctl reread` 和 `ctl update` 加载 `agent-worker`，检查旧角色已移除。`deploy/data_backup.py` 默认识别新角色。迁移原子转移调用、产物和检查点线程，包括待执行写入，保留审批 ID。回退需停写并恢复部署前快照，旧应用无法写入新结构。见 [256 聊天执行归并与统一调度](../docs/256_聊天执行归并与统一调度_2026-11-29.md)。
 
-2026-11-08新增普通Chat独立进程：先执行20261108_01迁移，再用`bash deploy/run_services.sh ctl reread`和`ctl update`加入唯一`chat-worker`。Web只创建Run和订阅事件，关闭页面不停止生成；POST取消才撤回执行权。`/health/workers`分别检查Chat与Durable心跳，Web依赖就绪不表示生成Worker在线。默认用户2个未完成任务、全局16个运行任务、每Worker4并发、排队300秒/执行900秒、输出8192Token、20万字符与8MiB事件；详见环境样例和[216说明](../docs/216_Chat独立任务与统一取消_2026-11-08.md)。备份暂停写入者时必须包括Chat Worker，不启动同职责的旧Screen实例。
+PostgreSQL/pgvector 复用已有服务。Supervisor 同时管理 API、Next.js、知识索引、记忆和摘要 Worker。沙箱 Worker 与本机 Redis 按部署配置启用。
 
 ## 安装
 
@@ -83,16 +83,15 @@ Supervisor 通过 `AIWS_DB_ROLE` 选择每个进程的默认预算。表中的�
 | 角色 | SQLAlchemy 同步池常驻上限 + 溢出上限 | 图检查点池 | 常规路径合计上限 |
 | --- | ---: | ---: | ---: |
 | API | 5 + 3 | 0 | 8 |
-| Chat Worker | 5 + 3 | 4 | 12 |
-| Durable Worker | 3 + 1 | 0 | 4 |
+| Agent Worker | 7 + 4 | 4 | 15 |
 | Knowledge Worker | 3 + 1 | 0 | 4 |
 | Memory Worker | 2 + 1 | 0 | 3 |
 | Summary Worker | 2 + 1 | 0 | 3 |
 | Sandbox Worker（启用时） | 2 + 0 | 0 | 2 |
 
-单实例每角色一个进程时，正常业务默认上限合计为 34，开启沙箱后为 36。连接按需打开。开启 `CHAT_SSE_NOTIFY_ENABLED` 后每个 API 进程另计一个监听连接。诊断用 Chat AsyncSession 如果启用，另计每进程 2 个连接且无溢出。独立维护脚本、其他实例、数据库保留连接和共享客户端也需单独计入。启动多个进程时按实际数量乘算。池满时默认等待最多 10 秒。
+单实例每角色一个进程时，正常业务默认上限合计为 33，开启沙箱后为 35。连接按需打开。开启 `CHAT_SSE_NOTIFY_ENABLED` 后每个 API 进程另计一个监听连接。诊断用 Chat AsyncSession 如果启用，另计每进程 2 个连接且无溢出。独立维护脚本、其他实例、数据库保留连接和共享客户端也需单独计入。启动多个进程时按实际数量乘算。池满时默认等待最多 10 秒。
 
-在 `backend/.env` 中可以用 `POSTGRES_<ROLE>_<KEY>` 修改单个角色，角色名转大写并将连字符改为下划线，例如 `POSTGRES_CHAT_WORKER_GRAPH_POOL_SIZE=4`。通用 `POSTGRES_<KEY>` 次之，最终使用角色默认。可配置项为 `POOL_SIZE`、`MAX_OVERFLOW`、`POOL_TIMEOUT_SECONDS`、`ASYNC_POOL_SIZE`、`GRAPH_POOL_SIZE`。修改后重启对应角色。直接用 Python 启动长期进程时，显式设置 `AIWS_DB_ROLE`。迁移和临时脚本默认 `cli`。
+在 `backend/.env` 中可以用 `POSTGRES_<ROLE>_<KEY>` 修改单个角色，角色名转大写并将连字符改为下划线，例如 `POSTGRES_AGENT_WORKER_GRAPH_POOL_SIZE=4`。通用 `POSTGRES_<KEY>` 次之，最终使用角色默认。可配置项为 `POOL_SIZE`、`MAX_OVERFLOW`、`POOL_TIMEOUT_SECONDS`、`ASYNC_POOL_SIZE`、`GRAPH_POOL_SIZE`。修改后重启对应角色。直接用 Python 启动长期进程时，显式设置 `AIWS_DB_ROLE`。迁移和临时脚本默认 `cli`。
 
 可用以下查询观察活动连接和事务状态，再结合数据库 `max_connections` 和共享负载调参。
 
@@ -122,8 +121,8 @@ systemctl --user status aiws.service
 
 - `GET /health`、`GET /health/live`：仅判断 API 进程可以响应；返回 200 不代表数据库和队列可用。
 - `GET /health/ready`：并发执行 PostgreSQL `SELECT 1` 和 Redis `PING`，单项有网络/查询等待上限；全部正常返回 200，否则 503。结果不暴露内部地址、密码或异常正文。
-- `GET /health/workers`：独立检查 Durable Worker 心跳，至少一个 `idle/running` 实例在 90 秒内报活返回 200，缺失、全部停止/过期或数据库查询失败返回 503；即使没有待执行任务也检查。只返回状态与检查耗时，不公开 Worker 标识、任务或连接信息。异常强杀可能在旧心跳超过 90 秒后才被识别，不能承诺瞬时发现。
-- `deploy/check_services.py`：再加上 `/health/workers`、前端页面、Next.js `/api/health/ready` 到后端的真实转发链路，以及五个应用进程 RUNNING 状态；全部正常退出码 0，否则 1。可接外部定时监控，但当前未实现通知渠道。
+- `GET /health/workers`：检查聊天及后台任务调度器心跳，至少一个 `idle/running` 实例在 90 秒内报活返回 200，缺失、全部停止/过期或数据库查询失败返回 503；即使没有待执行任务也检查。只返回状态与检查耗时，不公开 Worker 标识、任务或连接信息。异常强杀可能在旧心跳超过 90 秒后才被识别，不能承诺瞬时发现。
+- `deploy/check_services.py`：再加上 `/health/workers`、前端页面、Next.js `/api/health/ready` 到后端的真实转发链路，以及六个应用进程 RUNNING 状态；全部正常退出码 0，否则 1。可接外部定时监控，但当前未实现通知渠道。
 - Web ready 与后台能力分开：Worker 故障不使仍可用的普通 Chat 被摘流。知识库/记忆 Worker 目前只覆盖受管进程状态；Durable 的陈旧 Worker、排队/租约告警继续查看运行面板。近期有心跳不证明工具凭据有效或端到端任务成功，探针不执行收费模型或外部工具请求。
 
 建议就绪检查间隔 15—30 秒，不在每个业务请求前额外调用，也不调用收费模型 API 作为健康探针。

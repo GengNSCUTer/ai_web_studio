@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from unittest.mock import patch
 from datetime import timedelta
 
 from sqlalchemy import create_engine, select
@@ -12,7 +13,7 @@ import app.models  # noqa: F401
 from app.core.database import Base
 from app.models.agent_runtime import AgentOutboxEvent, AgentRun, AgentStep, AgentWorkerHeartbeat
 from app.models.user import User
-from app.services.durable_tool_runtime import DurableToolWorker
+from app.services.agent_worker import AgentWorker
 from app.services.durable_worker_registry import DurableWorkerRegistry, _now
 
 
@@ -52,10 +53,10 @@ class DurableWorkerRegistryTest(unittest.TestCase):
             self.assertEqual(registry.summary(user_id=self.user_id)["online_workers"], 0)
 
     def test_graceful_stop_records_stopped_status(self) -> None:
-        worker = DurableToolWorker(session_factory=self.SessionLocal, owner="worker-graceful")
+        worker = AgentWorker(session_factory=self.SessionLocal, owner="worker-graceful", background_poll_seconds=.1)
 
         async def exercise() -> None:
-            task = asyncio.create_task(worker.run_forever(poll_interval_seconds=0.1))
+            task = asyncio.create_task(worker.run_forever())
             for _ in range(50):
                 with self.SessionLocal() as db:
                     if db.scalar(select(AgentWorkerHeartbeat).where(AgentWorkerHeartbeat.owner == worker.owner)):
@@ -71,6 +72,34 @@ class DurableWorkerRegistryTest(unittest.TestCase):
             row = db.get(AgentWorkerHeartbeat, worker.owner)
             self.assertEqual(row.status, "stopped")
             self.assertIsNotNone(row.stopped_at)
+
+    def test_background_slot_advances_when_chat_slots_are_occupied(self):
+        worker = AgentWorker(session_factory=self.SessionLocal, owner="independent-slots", background_poll_seconds=.1)
+
+        async def exercise() -> None:
+            chat_started, background_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+            async def chat_once():
+                chat_started.set()
+                await release.wait()
+                return True
+
+            async def background_once():
+                await chat_started.wait()
+                background_started.set()
+                return False
+
+            with patch.object(worker.chat, "run_once", chat_once), patch.object(worker.background, "run_once", background_once):
+                task = asyncio.create_task(worker.run_forever())
+                try:
+                    await asyncio.wait_for(background_started.wait(), timeout=3)
+                    self.assertFalse(task.done())
+                finally:
+                    worker.request_stop()
+                    release.set()
+                    await asyncio.wait_for(task, timeout=3)
+
+        asyncio.run(exercise())
 
     def test_overdue_queue_and_stale_worker_alerts_are_user_scoped(self) -> None:
         with self.SessionLocal() as db:

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class AgentRunResponse(BaseModel):
@@ -75,8 +75,8 @@ class AgentArtifactResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    run_id: str
-    step_id: str
+    run_id: str = Field(validation_alias=AliasChoices("owner_run_id", "run_id"))
+    step_id: str | None
     artifact_type: str
     content_hash: str
     preview: str

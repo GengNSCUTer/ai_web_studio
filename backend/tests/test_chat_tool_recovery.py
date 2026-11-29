@@ -17,7 +17,7 @@ from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceAgentPolicy, WorkspaceToolSetting
 from app.services.chat_run_service import ChatLeaseLost, ChatRunService
-from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, current_tool_persistence
+from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, VERSION, current_tool_persistence
 from app.services.external_context_service import ExternalContextService
 from app.services.runtime_lease import utcnow
 from app.services.tools.executor import ToolExecutor
@@ -53,7 +53,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         rid = self.create(conversation_id="c")
         claim = self.call("claim_next", "A")
         persistence = ChatToolPersistence(self.sessions, claim)
-        persistence.initialize()
+        persistence.verify()
         return rid, claim, persistence
 
     def tool(self, cid, key="workspace.files.read", *, depends=None):
@@ -80,7 +80,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         claim = self.call("claim_next", owner)
         self.assertIsNotNone(claim)
         persistence = ChatToolPersistence(self.sessions, claim)
-        persistence.initialize()
+        persistence.verify()
         return persistence
 
     async def test_completed_upstream_reused_and_inflight_read_retried_after_takeover(self):
@@ -141,7 +141,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(entered.wait(), 10)
             for _ in range(100):
                 with self.sessions() as db:
-                    saved = db.scalar(select(AgentArtifact.id).where(AgentArtifact.run_id == first.agent_id))
+                    saved = db.scalar(select(AgentArtifact.id).where(AgentArtifact.chat_run_id == first.claim.run_id))
                 if saved:
                     break
                 await asyncio.sleep(.02)
@@ -217,7 +217,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         with self.sessions() as db:
-            self.assertIsNone(db.scalar(select(AgentArtifact.id).where(AgentArtifact.run_id == first.agent_id)))
+            self.assertIsNone(db.scalar(select(AgentArtifact.id).where(AgentArtifact.chat_run_id == first.claim.run_id)))
 
     async def test_rendered_artifact_survives_lost_ack_and_download_is_private(self):
         from app.api.routes.artifacts import download_artifact
@@ -235,7 +235,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("已提交产物不能重复渲染")):
             result = await self.context(second, FixedPlanner([]), query=query)
         with self.sessions() as db:
-            artifacts = list(db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == first.agent_id,
+            artifacts = list(db.scalars(select(AgentArtifact).where(AgentArtifact.chat_run_id == first.claim.run_id,
                 AgentArtifact.artifact_type == "rendered_file")))
             self.assertEqual(len(artifacts), 1)
             ref = artifacts[0].id
@@ -262,7 +262,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.call("finish", claim, status="succeeded", content="文件已经生成。"))
         with TemporaryDirectory() as upload_dir, patch("app.services.artifact_delivery_service.settings",
                 SimpleNamespace(upload_dir=upload_dir)), self.sessions() as db:
-            artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.run_id == persistence.agent_id,
+            artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.chat_run_id == persistence.claim.run_id,
                 AgentArtifact.artifact_type == "rendered_file"))
             delivery = ArtifactDeliveryService(db)
             receipt = delivery.prepare("u", artifact.id)
@@ -294,8 +294,9 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         rid = self.create()
         claim = self.call("claim_next", "before-worker-init")
         with self.sessions() as db:
-            row = db.scalar(select(AgentRun).where(AgentRun.chat_run_id == rid))
-            self.assertIsNotNone(row)
+            self.assertEqual(db.get(ChatRun, rid).tool_runtime_version, VERSION)
+            self.assertIsNone(db.scalar(select(AgentRun.id).where(AgentRun.chat_run_id == rid)))
+            self.assertIsNone(db.scalar(select(AgentStep.id).where(AgentStep.chat_run_id == rid)))
         second = self.expire_and_claim(rid)
         self.assertEqual(second.claim.version, claim.version + 1)
 
@@ -394,11 +395,11 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         original = ToolExecutor._execute
         checkpoint_state = first.checkpoint_state
 
-        def save_expired_deadline(run):
+        def save_expired_deadline(run, *, route="reserve"):
             # 模拟Worker离线期间到期，执行中的单调时钟仍可推进到指定故障点。
             if getattr(run, "plan", None):
                 first.wall_deadline = utcnow() - timedelta(seconds=1)
-            return checkpoint_state(run)
+            return checkpoint_state(run, route=route)
 
         first.checkpoint_state = save_expired_deadline
         async def execute(executor, call):
@@ -469,7 +470,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(ToolExecutor, "_execute", preview):
             await self.context(persistence, FixedPlanner([self.tool("preview")]))
         with self.sessions() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == persistence.agent_id, AgentStep.sequence > 0))
+            step = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == persistence.claim.run_id, AgentStep.sequence > 0))
             self.assertEqual(step.status, "preview")
             self.assertEqual(db.get(ProjectFile, "f").parsed_text, "有效资料：项目采用短事务与明确审批。")
 

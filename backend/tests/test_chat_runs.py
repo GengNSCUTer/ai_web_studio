@@ -73,6 +73,23 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[chat_subscription_capacity] = lambda: None
         return TestClient(app)
 
+    def test_tool_invocation_details_use_chat_id_and_expose_no_parameters(self):
+        from app.models.agent_runtime import AgentStep
+
+        run = self.create()
+        self.call("claim_next", "A")
+        with self.sessions() as db:
+            db.add(AgentStep(id="tool-step", chat_run_id=run, sequence=1, call_id="1:read",
+                tool_key="workspace.files.read", status="succeeded", attempts=1,
+                arguments_json='{"content":"只保留在服务端"}', arguments_hash="hash"))
+            db.commit()
+        path = f"/api/chat/runs/{run}/tool-invocations"
+        with self.client() as client:
+            self.assertEqual(client.get(path).json(), {"status": "running", "steps": [
+                {"id": "tool-step", "tool_key": "workspace.files.read", "status": "succeeded", "attempts": 1}]})
+        with self.client(user="v") as client:
+            self.assertEqual(client.get(path).status_code, 404)
+
     def test_sse_is_only_format_and_all_legacy_stream_routes_are_removed(self):
         run = self.create()
         claim = self.call("claim_next", "A")

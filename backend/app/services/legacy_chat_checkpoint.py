@@ -1,48 +1,19 @@
-"""原生图状态引用已提交工具产物；保留无法重构的规划、预算和反馈。
-
-引用仅出现在内部类型编码的值节点。外部JSON的同名键仍由$dict包裹，
-不能被当成恢复引用。所有路径都局限在同用户同Run的已关联工具产物内。
-"""
+"""只读取改造前仍在执行的检查点，新节点直接写入原生状态。"""
 
 import hashlib
 import json
 from copy import deepcopy
-from typing import TypedDict
 
 from sqlalchemy import select
 
 from app.models.agent_runtime import AgentArtifact, AgentStep
+from app.services.chat_tool_state import restore_channels
 from app.services.tool_invocation_runtime import InvocationRuntimeError, ToolInvocationRuntime
 from app.services.tools import runtime_codec as codec
 
 
 FORMAT = "chat_tool_artifact_refs_v1"
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
-
-
-class ChatToolCheckpointState(TypedDict, total=False):
-    checkpoint_schema: int
-    checkpoint_policy: dict
-    budget_state: dict
-    plan_state: dict
-    progress_state: dict
-    evidence_state: dict
-
-
-CHANNEL_FIELDS = {
-    "checkpoint_policy": ("version", "policy", "skill"),
-    "budget_state": ("budget", "wall_deadline"),
-    "plan_state": ("plan", "tool_snapshots", "parameters_redacted", "used_call_ids", "blockers"),
-    "progress_state": ("round_index", "routed_query", "last_plan", "planning_elapsed_ms", "execution_elapsed_ms",
-                       "selected_tool", "error_message", "terminal_reason", "next_action",
-                       "workflow_aggregate_status", "workflow_aggregate"),
-    "evidence_state": ("observations", "events", "sources", "notices", "raw_sources_total",
-                       "duplicate_sources_total", "projection_reports", "workflow_result"),
-}
-CONTROL_FIELDS = frozenset((*CHANNEL_FIELDS["checkpoint_policy"], *CHANNEL_FIELDS["budget_state"],
-                            *CHANNEL_FIELDS["plan_state"], "workflow_result"))
-LOOP_FIELDS = tuple(name for channel in ("progress_state", "evidence_state")
-                    for name in CHANNEL_FIELDS[channel] if name not in CONTROL_FIELDS)
 
 
 def dump_json(value):
@@ -75,7 +46,7 @@ def replace_child(container, key, value):
         container[key] = value
 
 
-class ChatToolSnapshotCodec:
+class LegacyChatCheckpointReader:
     def __init__(self, db, run):
         self.db, self.run = db, run
         self.artifacts = {}
@@ -84,9 +55,9 @@ class ChatToolSnapshotCodec:
         if artifact_id in self.artifacts:
             return self.artifacts[artifact_id]
         row = self.db.execute(select(AgentArtifact, AgentStep).join(AgentStep, AgentStep.id == AgentArtifact.step_id)
-            .where(AgentArtifact.id == artifact_id, AgentArtifact.run_id == self.run.id,
+            .where(AgentArtifact.id == artifact_id, AgentArtifact.chat_run_id == self.run.id,
                 AgentArtifact.user_id == self.run.user_id, AgentArtifact.artifact_type == "chat_tool_result",
-                AgentStep.run_id == self.run.id, AgentStep.sequence > 0)).first()
+                AgentStep.chat_run_id == self.run.id, AgentStep.sequence > 0)).first()
         if not row:
             raise InvocationRuntimeError("checkpoint_artifact_missing", "检查点引用的工具产物不存在或无权读取。")
         artifact, step = row
@@ -97,45 +68,6 @@ class ChatToolSnapshotCodec:
         self.artifacts[artifact_id] = json.loads(artifact.content_json)
         return self.artifacts[artifact_id]
 
-    def pack(self, saved) -> ChatToolCheckpointState:
-        fields = saved | saved["loop"]
-        channels = {channel: {name: codec.encode(codec.sanitize(fields[name])) for name in names}
-                    for channel, names in CHANNEL_FIELDS.items()}
-        if "agent_state" in saved:
-            channels["progress_state"]["agent_state"] = codec.encode(codec.sanitize(saved["agent_state"]))
-        if len(dump_json(channels).encode()) > MAX_SNAPSHOT_BYTES:
-            raise InvocationRuntimeError("checkpoint_too_large", "重建后的工具恢复记录超过大小上限。")
-        index = {}
-        ids = list(self.db.scalars(select(AgentArtifact.id).where(AgentArtifact.run_id == self.run.id,
-            AgentArtifact.user_id == self.run.user_id, AgentArtifact.artifact_type == "chat_tool_result").limit(129)))
-        if len(ids) > 128:
-            raise InvocationRuntimeError("checkpoint_artifact_limit", "运行产物超过检查点有界读取上限。")
-
-        def register(value, artifact_id, path):
-            if len(path) > 64:
-                return
-            # 短标识/计数直接存，比引用更小；大段正文/结果才引用。
-            packed = dump_json(value)
-            if len(packed) >= 256:
-                digest = hashlib.sha256(packed.encode()).hexdigest()
-                index.setdefault(digest, {"id": artifact_id, "path": path, "hash": digest})
-            for key, child in children(value):
-                register(child, artifact_id, path + (list(key) if isinstance(key, tuple) else [key]))
-
-        for artifact_id in ids:
-            register(self._artifact(artifact_id), artifact_id, [])
-        def compact(value):
-            packed = dump_json(value)
-            reference = index.get(hashlib.sha256(packed.encode()).hexdigest()) if len(packed) >= 256 else None
-            if reference:
-                return {"$artifact_ref": reference}
-            for key, child in children(value):
-                replace_child(value, key, compact(child))
-            return value
-
-        return {"checkpoint_schema": 1, **{channel: {name: compact(value) for name, value in group.items()}
-                                          for channel, group in channels.items()}}
-
     def unpack(self, state):
         if isinstance(state, str):
             if len(state.encode()) > MAX_SNAPSHOT_BYTES:
@@ -145,21 +77,7 @@ class ChatToolSnapshotCodec:
                 raise InvocationRuntimeError("checkpoint_format_invalid", "旧图状态格式无法识别。")
             return self._decode_payloads({"legacy": envelope["payload"]})["legacy"]
 
-        payloads = {}
-        if type(state.get("checkpoint_schema")) is not int or state["checkpoint_schema"] != 1:
-            raise InvocationRuntimeError("checkpoint_format_invalid", "图状态版本无法识别。")
-        for channel, names in CHANNEL_FIELDS.items():
-            group = state.get(channel)
-            known = set(names)
-            if channel == "progress_state" and isinstance(group, dict) and "agent_state" in group:
-                known.add("agent_state")
-            if not isinstance(group, dict) or set(group) != known:
-                raise InvocationRuntimeError("checkpoint_format_invalid", "图状态缺少恢复字段。")
-            payloads.update(group)
-        fields = self._decode_payloads(payloads)
-        return {"loop": {name: fields[name] for name in LOOP_FIELDS},
-                **{name: fields[name] for name in CONTROL_FIELDS},
-                **({"agent_state": fields["agent_state"]} if "agent_state" in fields else {})}
+        return restore_channels(state, decode=self._decode_payloads)
 
     def _decode_payloads(self, payloads):
         if len(dump_json(payloads).encode()) > MAX_SNAPSHOT_BYTES:

@@ -230,18 +230,24 @@ function toolEventDetails(event: ToolTraceEvent, uiLanguage: UILanguage) {
   return rows;
 }
 
-function ChatToolRunDetails({ runId, english }: { runId: string; english: boolean }) {
-  const [result, setResult] = useState<{ status: string; steps: Array<{ tool_key: string; status: string; attempts: number }> } | null>(null);
+function ChatToolRunDetails({ runId, legacyRunId, english }: { runId?: string; legacyRunId?: string; english: boolean }) {
+  const [result, setResult] = useState<{ status: string; steps: Array<{ id: string; tool_key: string; status: string; attempts: number }> } | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   async function refresh() {
     setLoading(true);
     setError("");
     try {
-      const response = await fetch(`/api/backend/agent-runtime/runs/${encodeURIComponent(runId)}`, { cache: "no-store" });
+      const path = runId
+        ? `/api/backend/chat/runs/${encodeURIComponent(runId)}/tool-invocations`
+        : `/api/backend/agent-runtime/runs/${encodeURIComponent(legacyRunId ?? "")}`;
+      const response = await fetch(path, { cache: "no-store" });
       if (!response.ok) throw new Error(english ? "Cannot read tool run" : "暂时无法读取工具运行记录");
       const snapshot = await response.json();
-      setResult({ status: snapshot.run.status, steps: snapshot.steps.filter((step: { sequence: number }) => step.sequence > 0) });
+      setResult(runId ? snapshot : {
+        status: snapshot.run.status,
+        steps: snapshot.steps.filter((step: { sequence: number }) => step.sequence > 0),
+      });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "读取失败");
     } finally {
@@ -254,7 +260,7 @@ function ChatToolRunDetails({ runId, english }: { runId: string; english: boolea
     </button>
     {error ? <p role="alert">{error}</p> : null}
     {result ? <><p>{english ? "Tool run" : "工具运行"}：{result.status}</p>
-      <ul>{result.steps.map((step, index) => <li key={`${step.tool_key}-${index}`}>{step.tool_key} · {step.status} · {english ? "Attempts" : "实际尝试"} {step.attempts}</li>)}</ul>
+      <ul>{result.steps.map((step) => <li key={step.id}>{step.tool_key} · {step.status} · {english ? "Attempts" : "实际尝试"} {step.attempts}</li>)}</ul>
     </> : null}
   </div>;
 }
@@ -666,8 +672,10 @@ export function ToolTracePanel({
                 </a>
               ) : null}
             </div>
-            {event.type === "tool_persistence" && typeof event.agent_run_id === "string" ?
-              <ChatToolRunDetails runId={event.agent_run_id} english={uiLanguage !== "zh-CN"} /> : null}
+            {event.type === "tool_persistence" && (event.chat_run_id || event.agent_run_id) ? (
+              <ChatToolRunDetails key={event.chat_run_id ?? event.agent_run_id} runId={event.chat_run_id}
+                legacyRunId={event.agent_run_id} english={uiLanguage !== "zh-CN"} />
+            ) : null}
             {toolEventDetails(event, uiLanguage).length > 0 ? (
               <details className="mt-2 rounded-lg border border-[var(--hairline)] bg-[var(--soft-bg)] px-2 py-1">
                 <summary className="cursor-pointer select-none text-[10px] font-medium text-[var(--ink-strong)]">

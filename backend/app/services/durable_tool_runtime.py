@@ -1037,78 +1037,36 @@ class DurableToolWorker:
         if len(self.owner) > 128:
             raise ValueError("Worker ID 不能超过 128 个字符。")
         self.executor_factory = executor_factory
-        self._last_reconcile_at = 0.0
         self._stop_requested = asyncio.Event()
-        self._instance_id: str | None = None
+        self.current_step_id: str | None = None
 
     def request_stop(self) -> None:
         self._stop_requested.set()
 
+    def reconcile(self) -> None:
+        with self.session_factory() as db:
+            service = DurableToolRunService(db)
+            service.reconcile_orphaned_steps(limit=100)
+            service.reconcile_orphaned_steps(limit=100, runtime_kind="document_workflow")
+
+    def _claim(self):
+        with self.session_factory() as db:
+            return DurableToolRunService(db).claim_next(owner=self.owner,
+                runtime_kinds=("durable_tool_workflow", "document_workflow"))
+
     async def run_once(self) -> bool:
         if self._stop_requested.is_set():
             return False
-        with self.session_factory() as db:
-            claim = DurableToolRunService(db).claim_next(owner=self.owner, runtime_kinds=("durable_tool_workflow", "document_workflow"))
+        claim = await asyncio.to_thread(self._claim)
         if not claim:
             return False
-        if self._instance_id:
-            self._update_worker_status("running", claim.step_id)
-        with self.session_factory() as db:
-            try:
-                await self._execute_claim(db, claim)
-            finally:
-                if self._instance_id:
-                    self._update_worker_status("idle")
-        return True
-
-    def _update_worker_status(self, status: str, step_id: str | None = None) -> None:
-        if not self._instance_id:
-            return
-        with self.session_factory() as db:
-            if not DurableWorkerRegistry(db).heartbeat(
-                owner=self.owner, instance_id=self._instance_id, status=status, step_id=step_id,
-            ):
-                raise RuntimeError("Worker 实例已失去注册身份，停止领取任务。")
-
-    async def run_forever(self, *, poll_interval_seconds: float = 1.0) -> None:
-        """空队列时持续轮询，隔离瞬时故障并响应优雅停机。"""
-
-        delay = min(30.0, max(0.1, float(poll_interval_seconds)))
-        with self.session_factory() as db:
-            registry = DurableWorkerRegistry(db)
-            registry.check_database()
-            self._instance_id = registry.register(owner=self.owner)
+        self.current_step_id = claim.step_id
         try:
-            while not self._stop_requested.is_set():
-                try:
-                    loop_time = asyncio.get_running_loop().time()
-                    if loop_time - self._last_reconcile_at >= self.RECONCILE_INTERVAL_SECONDS:
-                        with self.session_factory() as reconcile_db:
-                            DurableToolRunService(reconcile_db).reconcile_orphaned_steps(limit=100)
-                            DurableToolRunService(reconcile_db).reconcile_orphaned_steps(limit=100, runtime_kind="document_workflow")
-                        self._last_reconcile_at = loop_time
-                    self._update_worker_status("idle")
-                    worked = await self.run_once()
-                except asyncio.CancelledError:
-                    raise
-                except RuntimeError as exc:
-                    if "失去注册身份" in str(exc):
-                        raise
-                    logger.exception("durable Tool worker loop failed")
-                    worked = False
-                except Exception:
-                    logger.exception("durable Tool worker loop failed")
-                    worked = False
-                if not worked:
-                    try:
-                        await asyncio.wait_for(self._stop_requested.wait(), timeout=delay)
-                    except asyncio.TimeoutError:
-                        pass
+            with self.session_factory() as db:
+                await self._execute_claim(db, claim)
         finally:
-            if self._instance_id:
-                with self.session_factory() as db:
-                    DurableWorkerRegistry(db).stop(owner=self.owner, instance_id=self._instance_id)
-                self._instance_id = None
+            self.current_step_id = None
+        return True
 
     async def _execute_claim(self, db: Session, claim: DurableStepClaim) -> None:
         event = db.get(AgentOutboxEvent, claim.outbox_event_id)
@@ -1297,8 +1255,6 @@ class DurableToolWorker:
                             claim=claim,
                             owner=self.owner,
                         )
-                    if self._instance_id:
-                        self._update_worker_status("running", claim.step_id)
                 except Exception:
                     logger.exception("durable Tool lease heartbeat failed")
                     return

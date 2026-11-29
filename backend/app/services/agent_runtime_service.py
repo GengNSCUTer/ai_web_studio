@@ -21,6 +21,7 @@ from app.models.agent_runtime import (
     FileRevision,
     PatchDraft,
 )
+from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.project_file import ProjectFile
@@ -661,7 +662,16 @@ class AgentRuntimeService:
         ).first()
         if not run:
             return None
-        steps = list(self.db.scalars(select(AgentStep).where(AgentStep.run_id == run.id).order_by(AgentStep.sequence)).all())
+        step_scope = AgentStep.run_id == run.id
+        artifact_scope = AgentArtifact.run_id == run.id
+        if run.chat_run_id:
+            chat = self.db.get(ChatRun, run.chat_run_id)
+            conversation = self.db.get(Conversation, chat.conversation_id) if chat else None
+            if (chat and conversation and (chat.user_id, chat.project_id) == (user_id, run.project_id)
+                    and (conversation.user_id, conversation.project_id) == (user_id, run.project_id)):
+                step_scope |= AgentStep.chat_run_id == chat.id
+                artifact_scope |= AgentArtifact.chat_run_id == chat.id
+        steps = list(self.db.scalars(select(AgentStep).where(step_scope).order_by(AgentStep.sequence, AgentStep.created_at)))
         audit_event = self.db.scalars(
             select(AgentRunAuditEvent)
             .where(AgentRunAuditEvent.run_id == run.id)
@@ -670,7 +680,7 @@ class AgentRuntimeService:
         ).first()
         approvals = list(self.db.scalars(select(AgentApproval).where(AgentApproval.run_id == run.id)).all())
         drafts = list(self.db.scalars(select(PatchDraft).where(PatchDraft.run_id == run.id)).all())
-        artifacts = list(self.db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == run.id)).all())
+        artifacts = list(self.db.scalars(select(AgentArtifact).where(artifact_scope)).all())
         return {"run": run, "steps": steps, "latest_audit_event": audit_event, "approvals": approvals, "drafts": drafts,
                 "artifacts": artifacts}
 

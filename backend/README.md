@@ -74,7 +74,7 @@ cd backend
 ```bash
 ./scripts/run_knowledge_worker.sh
 ./scripts/run_memory_candidate_worker.sh
-./scripts/run_agent_tool_worker.sh
+AIWS_DB_ROLE=agent-worker .venv/bin/python -m scripts.run_agent_worker
 ```
 
 ## 主要接口

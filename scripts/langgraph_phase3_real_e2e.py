@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 
 def ctl(action):
-    result = subprocess.run(["bash", str(ROOT / "deploy/run_services.sh"), "ctl", action, "durable-worker"],
+    result = subprocess.run(["bash", str(ROOT / "deploy/run_services.sh"), "ctl", action, "agent-worker"],
                             cwd=ROOT, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(f"Durable Worker {action}失败")

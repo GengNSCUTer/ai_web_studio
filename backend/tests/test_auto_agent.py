@@ -136,7 +136,7 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         next_claim = self.call("claim_next", "B")
         self.assertEqual(next_claim.run_id, rid)
         second = ChatToolPersistence(self.sessions, next_claim)
-        second.initialize()
+        second.verify()
 
         def decide(request):
             self.assertIn(job_id, json.dumps(request["execution"]["recent_feedback"]))
@@ -172,7 +172,7 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(edited.status, "applied")
         self.assertEqual(self.snapshot(rid)["status"], "queued")
         resumed = ChatToolPersistence(self.sessions, self.call("claim_next", "resume"))
-        resumed.initialize()
+        resumed.verify()
         result = await self.run_agent(resumed, ScriptedModel({"action": "finish"}), task)
         self.assertEqual(result.diagnostics["external_tool_task_completion"]["status"], "complete")
         self.assertEqual([source.source_type for source in result.sources], ["workspace_file_revision"])
@@ -205,7 +205,7 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(result.status, ("success", "confirmation_required"))
                     self.assertTrue(any(event.type == "tool_result_reused" for event in events))
         with self.sessions() as db:
-            steps = db.scalars(select(AgentStep).where(AgentStep.run_id == first.agent_id, AgentStep.sequence > 0)
+            steps = db.scalars(select(AgentStep).where(AgentStep.chat_run_id == first.claim.run_id, AgentStep.sequence > 0)
                                .order_by(AgentStep.sequence)).all()
             self.assertEqual([step.attempts for step in steps], [1, 0])
 

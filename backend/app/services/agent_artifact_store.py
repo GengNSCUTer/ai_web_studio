@@ -5,9 +5,10 @@ from datetime import timedelta
 import hashlib
 import json
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 
 from app.models.agent_runtime import AgentArtifact, AgentRun, AgentStep
+from app.models.chat_run import ChatRun
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.message import Message
@@ -45,11 +46,17 @@ class AgentArtifactStore:
         self.db = db
         self._catalogs = {}
 
+    def owner(self, artifact):
+        if artifact.chat_run_id:
+            return self.db.get(ChatRun, artifact.chat_run_id, populate_existing=True)
+        return self.db.get(AgentRun, artifact.run_id, populate_existing=True)
+
     @staticmethod
     def validate_scope(run, step, artifact=None):
-        if not run.id or not run.user_id or not step.id or step.run_id != run.id:
+        owner_field = "chat_run_id" if isinstance(run, ChatRun) else "run_id"
+        if not run.id or not run.user_id or not step.id or getattr(step, owner_field) != run.id:
             raise ArtifactStoreError("产物步骤与当前运行不一致。")
-        if artifact and (artifact.run_id != run.id or artifact.step_id != step.id or artifact.user_id != run.user_id):
+        if artifact and (getattr(artifact, owner_field) != run.id or artifact.step_id != step.id or artifact.user_id != run.user_id):
             raise ArtifactStoreError("产物不属于当前用户、运行和步骤。")
 
     @staticmethod
@@ -59,7 +66,11 @@ class AgentArtifactStore:
 
     def create(self, *, run, step, content_json, artifact_type, preview="", prompt_state="stored",
                max_chars=None, max_bytes=None):
-        self.validate_scope(run, step)
+        is_chat = isinstance(run, ChatRun)
+        if step is not None:
+            self.validate_scope(run, step)
+        elif not is_chat or not run.id or artifact_type != "chat_generation_partial":
+            raise ArtifactStoreError("产物缺少对应的调用。")
         if artifact_type not in POLICIES or not isinstance(content_json, str):
             raise ArtifactStoreError("产物类型或内容格式不受支持。")
         try:
@@ -71,7 +82,8 @@ class AgentArtifactStore:
         if ((max_chars is not None and len(content_json) > max_chars)
                 or (max_bytes is not None and len(content_json.encode()) > max_bytes)):
             raise ArtifactStoreError("产物超过持久化大小限制。")
-        artifact = AgentArtifact(run_id=run.id, step_id=step.id, user_id=run.user_id,
+        artifact = AgentArtifact(run_id=None if is_chat else run.id, chat_run_id=run.id if is_chat else None,
+            step_id=step.id if step is not None else None, user_id=run.user_id,
             artifact_type=artifact_type, content_hash=hashlib.sha256(content_json.encode()).hexdigest(),
             preview=preview, content_json=content_json, char_count=len(content_json), prompt_state=prompt_state)
         self.db.add(artifact)
@@ -79,21 +91,30 @@ class AgentArtifactStore:
         return artifact
 
     def visible_statement(self, *, user_id, project_id):
-        return (select(AgentArtifact, AgentRun).join(AgentRun, AgentRun.id == AgentArtifact.run_id)
-            .join(Project, Project.id == AgentRun.project_id)
+        return (select(AgentArtifact, AgentRun, ChatRun)
+            .outerjoin(AgentRun, AgentRun.id == AgentArtifact.run_id)
+            .outerjoin(ChatRun, ChatRun.id == AgentArtifact.chat_run_id)
+            .join(Project, Project.id == func.coalesce(ChatRun.project_id, AgentRun.project_id))
+            .outerjoin(Conversation, Conversation.id == ChatRun.conversation_id)
             .join(AgentStep, AgentStep.id == AgentArtifact.step_id)
-            .where(AgentArtifact.user_id == user_id, AgentRun.user_id == user_id,
-                Project.user_id == user_id, Project.id == project_id, AgentStep.run_id == AgentRun.id,
+            .where(AgentArtifact.user_id == user_id, Project.user_id == user_id, Project.id == project_id,
+                or_(and_(AgentRun.user_id == user_id, AgentStep.run_id == AgentRun.id),
+                    and_(ChatRun.user_id == user_id, AgentStep.chat_run_id == ChatRun.id,
+                         Conversation.user_id == user_id, Conversation.project_id == project_id)),
                 AgentStep.status == "succeeded", AgentArtifact.artifact_type.in_(VISIBLE_STORAGE_TYPES),
                 AgentArtifact.prompt_state.notin_(("revoked", "expired", "archived"))))
 
     def reusable(self, run, artifact, *, max_age_hours=168, _visited=None, _budget=None):
         """只判断当前是否可作为历史证据，不授予执行原工具或写入的权限。"""
         current = self.db.get(AgentArtifact, artifact.id, populate_existing=True)
-        current_run = self.db.get(AgentRun, run.id, populate_existing=True)
-        if not current or not current_run or current.run_id != current_run.id:
+        owner = self.owner(current) if current else None
+        if not owner or type(owner) is not type(run) or owner.id != run.id:
             return False
-        artifact, run = current, current_run
+        artifact, run = current, owner
+        if isinstance(run, ChatRun):
+            conversation = self.db.get(Conversation, run.conversation_id, populate_existing=True)
+            if not conversation or (conversation.user_id, conversation.project_id) != (run.user_id, run.project_id):
+                return False
         budget = _budget if _budget is not None else [64]
         budget[0] -= 1
         if budget[0] < 0:
@@ -117,7 +138,6 @@ class AgentArtifactStore:
             self.validate_scope(run, step, artifact)
             self.verify_content(artifact)
             payload = json.loads(artifact.content_json)
-            request = json.loads(run.input_json or "{}")
             if artifact.artifact_type == "tool_result":
                 from app.services.tools.catalog import ToolCatalog
                 from app.services.tools.credentials import ToolCredentialResolver
@@ -138,7 +158,8 @@ class AgentArtifactStore:
                 if definition.category in {"weather", "map_route", "map_distance"} and aware(artifact.created_at) < utcnow() - timedelta(minutes=15):
                     return False
             # 文档的每个阶段继承原授权资料，不只检查导出文件本身。
-            if run.runtime_kind == "document_workflow":
+            if isinstance(run, AgentRun) and run.runtime_kind == "document_workflow":
+                request = json.loads(run.input_json or "{}")
                 for file_id in request.get("file_ids", []):
                     if not self._file_allowed(run, file_id):
                         return False
@@ -185,7 +206,7 @@ class AgentArtifactStore:
                     if metadata.get("artifact_id"):
                         # 历史产物继续派生时，撤销/过期同样传播；限制深度并拒绝环。
                         upstream = self.db.get(AgentArtifact, str(metadata["artifact_id"]))
-                        upstream_run = self.db.get(AgentRun, upstream.run_id) if upstream else None
+                        upstream_run = self.owner(upstream) if upstream else None
                         if not upstream or not upstream_run or upstream.user_id != run.user_id or upstream_run.project_id != run.project_id:
                             return False
                         if not self.reusable(upstream_run, upstream, max_age_hours=max_age_hours, _visited=visited, _budget=budget):

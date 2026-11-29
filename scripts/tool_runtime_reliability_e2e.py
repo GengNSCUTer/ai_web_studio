@@ -55,7 +55,7 @@ def child(url, rid, claim, window, audit_path):
     counts = Counter()
     event.listen(engine, "before_cursor_execute", lambda *_: counts.update(sqlalchemy_statements=1))
     persistence = ChatToolPersistence(harness.sessions, claim)
-    persistence.initialize()
+    persistence.verify()
     original_execute, original_complete = ToolExecutor._execute, persistence._complete_call
     original_record = persistence.record_outcomes
 
@@ -157,16 +157,17 @@ def run(output, *, normal_repeats=0):
                     audit.unlink()
                     counts.update(prior["counts"])
                     with harness.sessions() as db:
-                        before_artifacts = len(list(db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == first.agent_id))))
+                        before_artifacts = len(list(db.scalars(select(AgentArtifact).where(AgentArtifact.chat_run_id == first.claim.run_id))))
                         expires = aware(db.get(ChatRun, rid).lease_expires_at)
                     wait_started = time.perf_counter()
                     while utcnow() <= expires:
                         time.sleep(.25)
                     wait_seconds = time.perf_counter() - wait_started
+                    assert harness.call("reconcile") == 1
                     next_claim = harness.call("claim_next", "recovery-worker")
                     assert next_claim and next_claim.run_id == rid
                     first = ChatToolPersistence(harness.sessions, next_claim)
-                    first.initialize()
+                    first.verify()
                     resumed_at = time.perf_counter()
                     if window == "unknown_write":
                         with harness.sessions() as db:
@@ -197,12 +198,12 @@ def run(output, *, normal_repeats=0):
                         recovery_ready_ms=None, recovery_latency_ms=None)
                 event.remove(harness.engine, "before_cursor_execute", listener)
                 with harness.sessions() as db:
-                    steps = list(db.scalars(select(AgentStep).where(AgentStep.run_id==first.agent_id,AgentStep.sequence>0)))
+                    steps = list(db.scalars(select(AgentStep).where(AgentStep.chat_run_id==first.claim.run_id,AgentStep.sequence>0)))
                     case.update(artifact_reuse_count=reused, reusable_artifacts_at_fault=before_artifacts,
                         tool_requests=counts["tool_requests"], sql_statements=counts["sqlalchemy_statements"],
                         step_attempts=sum(s.attempts for s in steps), native_checkpoint_rows=db.scalar(text(
-                            "SELECT count(*) FROM aiws_graph.checkpoints c JOIN aiws_graph.runtime_threads t USING(thread_id) WHERE t.run_id=:rid"),
-                            {"rid":first.agent_id}), lease_wait_seconds=round(wait_seconds,2),
+                            "SELECT count(*) FROM aiws_graph.checkpoints c JOIN aiws_graph.runtime_threads t USING(thread_id) WHERE t.chat_run_id=:rid"),
+                            {"rid":first.claim.run_id}), lease_wait_seconds=round(wait_seconds,2),
                         elapsed_ms=round((time.perf_counter()-started)*1000,2), model_requests=0, model_tokens=0)
                 case["passed"] = True
             except Exception as exc:

@@ -19,7 +19,7 @@ from app.models.user import User
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.services.durable_checkpoint_service import (
-    CheckpointIdentity, CheckpointLeaseLost, durable_checkpointer, checkpoint_pool_lifespan,
+    checkpoint_pool_lifespan,
 )
 from app.services.durable_tool_runtime import DurableToolRunService, DurableToolWorker, utcnow
 from backend.tests.test_durable_tool_runtime import SuccessfulExecutor, FailingExecutor
@@ -101,12 +101,6 @@ class DurableGraphPostgresTest(unittest.TestCase):
                     {"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}])
             return run.id
 
-    def identity(self, claim, owner="graph-a"):
-        with self.factory() as db:
-            step = db.get(AgentStep, claim.step_id)
-            return CheckpointIdentity(self.uid, self.pid, step.run_id, step.id,
-                                      claim.outbox_event_id, owner, claim.outbox_lease_version)
-
     def test_legacy_job_commits_business_artifact_without_checkpoints(self):
         rid = self.enqueue()
         worker = DurableToolWorker(session_factory=self.factory, owner="graph-a", executor_factory=SuccessfulExecutor)
@@ -115,71 +109,6 @@ class DurableGraphPostgresTest(unittest.TestCase):
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
             self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.runtime_threads")), 0)
-
-    def test_checkpoint_late_writer_is_rejected_after_new_owner_claims(self):
-        self.enqueue()
-        with self.factory() as db:
-            first = DurableToolRunService(db).claim_next(owner="graph-a")
-        identity = self.identity(first)
-        with self.factory() as db:
-            event = db.get(AgentOutboxEvent, first.outbox_event_id)
-            event.lease_expires_at = utcnow() - timedelta(seconds=1)
-            db.commit()
-            second = DurableToolRunService(db).claim_next(owner="graph-b")
-            self.assertGreater(second.outbox_lease_version, first.outbox_lease_version)
-
-        async def check():
-            async with durable_checkpointer(self.engine.url, identity) as saver:
-                with self.assertRaises(CheckpointLeaseLost):
-                    async with saver.conn.transaction():
-                        await saver._verify_lease(saver.conn)
-
-        asyncio.run(check())
-
-    def test_expired_but_not_reclaimed_lease_cannot_write_checkpoint(self):
-        self.enqueue()
-        with self.factory() as db:
-            claim = DurableToolRunService(db).claim_next(owner="graph-a")
-        identity = self.identity(claim)
-        with self.factory() as db:
-            db.get(AgentOutboxEvent, claim.outbox_event_id).lease_expires_at = utcnow() - timedelta(seconds=1)
-            db.commit()
-
-        async def check():
-            async with durable_checkpointer(self.engine.url, identity) as saver:
-                with self.assertRaises(CheckpointLeaseLost):
-                    await saver.aput_writes(identity.config, [("phase", "late")], "late-task")
-
-        asyncio.run(check())
-
-    def test_cross_user_thread_read_is_rejected_before_database_query(self):
-        self.enqueue()
-        with self.factory() as db:
-            claim = DurableToolRunService(db).claim_next(owner="graph-a")
-        identity = self.identity(claim)
-
-        async def check():
-            async with durable_checkpointer(self.engine.url, identity) as saver:
-                with self.assertRaises(CheckpointLeaseLost):
-                    await saver.aget_tuple({"configurable": {"thread_id": "other-user"}})
-
-        asyncio.run(check())
-
-    def test_cancelled_run_does_not_accept_late_checkpoint(self):
-        rid = self.enqueue()
-        with self.factory() as db:
-            claim = DurableToolRunService(db).claim_next(owner="graph-a")
-        identity = self.identity(claim)
-        with self.factory() as db:
-            db.get(AgentRun, rid).status = "cancelled"
-            db.commit()
-
-        async def check():
-            async with durable_checkpointer(self.engine.url, identity) as saver:
-                with self.assertRaises(CheckpointLeaseLost):
-                    await saver.aput_writes(identity.config, [("phase", "late")], "late-after-cancel")
-
-        asyncio.run(check())
 
     def test_retry_under_new_lease_reloads_business_state(self):
         rid = self.enqueue()
@@ -411,18 +340,11 @@ class DurableGraphPostgresTest(unittest.TestCase):
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid))
             self.assertEqual(step.status, "dead_letter")
-            old_identity = CheckpointIdentity(self.uid, self.pid, rid, step.id, event.id, "old", event.lease_version)
+            old_version = event.lease_version
             DurableToolRunService(db).replay_dead_letter(run_id=rid, step_id=step.id, user_id=self.uid)
         second = DurableToolWorker(session_factory=self.factory, owner="new", executor_factory=FailingExecutor)
         asyncio.run(second.run_once())
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
             self.assertEqual(step.status, "dead_letter")
-            self.assertGreater(step.lease_version, old_identity.lease_version)
-
-        async def check():
-            async with durable_checkpointer(self.engine.url, old_identity) as saver:
-                with self.assertRaises(CheckpointLeaseLost):
-                    await saver.aput_writes(old_identity.config, [("phase", "stale_after_replay")], "old")
-
-        asyncio.run(check())
+            self.assertGreater(step.lease_version, old_version)

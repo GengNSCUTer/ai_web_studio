@@ -33,7 +33,7 @@ bash deploy/run_services.sh
 
 在另一个终端用 `bash deploy/run_services.sh ctl status` 查看进程，或运行 `backend/.venv/bin/python deploy/check_services.py` 检查健康状态。前端默认地址是 `http://127.0.0.1:32008`，后端是 `http://127.0.0.1:32007`，接口文档位于 `/docs`。
 
-仅在开发调试时可以单独启动角色。API 用 `bash backend/scripts/run_dev.sh`，Chat 生成用 `AIWS_DB_ROLE=chat-worker PYTHONPATH=backend backend/.venv/bin/python -m scripts.run_chat_worker`，前端在 `frontend` 下运行 `npm run dev -- --hostname 127.0.0.1 --port 32008`。同一角色只启动一套。连接池容量见 [数据库连接预算](deploy/README.md#数据库连接预算)。
+仅在开发调试时可以单独启动角色。API 用 `bash backend/scripts/run_dev.sh`，聊天与后台任务用 `AIWS_DB_ROLE=agent-worker PYTHONPATH=backend backend/.venv/bin/python -m scripts.run_agent_worker`，前端在 `frontend` 下运行 `npm run dev -- --hostname 127.0.0.1 --port 32008`。同一角色只启动一套。连接池容量见 [数据库连接预算](deploy/README.md#数据库连接预算)。
 
 ## 验证
 

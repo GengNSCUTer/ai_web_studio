@@ -51,7 +51,7 @@ def check_chat_worker() -> bool:
     with _connect_postgres() as connection:
         row = connection.execute("""
             SELECT EXISTS (SELECT 1 FROM agent_worker_heartbeats
-            WHERE owner LIKE 'chat-worker:%%' AND status IN ('idle', 'running')
+            WHERE (owner LIKE 'agent-worker:%%' OR owner LIKE 'chat-worker:%%') AND status IN ('idle', 'running')
             AND heartbeat_at >= CURRENT_TIMESTAMP - (%s * INTERVAL '1 second'))
             """, (DurableWorkerRegistry.STALE_SECONDS,)).fetchone()
         return bool(row and row[0])

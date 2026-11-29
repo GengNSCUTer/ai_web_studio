@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from contextvars import ContextVar
 from typing import Any
 
+from app.models.chat_run import ChatRun
 from app.models.agent_runtime import AgentArtifact
 from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
 from app.services.runtime_lease import aware, utcnow
@@ -39,7 +40,8 @@ class InvocationIdentity:
 
     @classmethod
     def from_step(cls, run, step):
-        if not run.id or not run.user_id or not step.id or step.run_id != run.id:
+        owner_id = step.chat_run_id if isinstance(run, ChatRun) else step.run_id
+        if not run.id or not run.user_id or not step.id or owner_id != run.id:
             raise InvocationRuntimeError("invocation_scope_conflict", "调用步骤不属于当前运行。")
         return cls(run.user_id, run.project_id, run.id, step.id, step.call_id,
                    step.tool_key, step.arguments_hash)
@@ -147,7 +149,6 @@ class ToolInvocationRuntime:
     @staticmethod
     def reuse_allowed(db, executor, resolver, definition, call):
         """复用同样受当前动作范围、项目配置、凭据与文件ACL约束。"""
-        from app.models.agent_runtime import AgentRun
         from app.models.project_file import ProjectFile
         from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
         if not definition.enabled_by_default or not executor.action_guard.check(definition, call.arguments).allowed:
@@ -168,7 +169,7 @@ class ToolInvocationRuntime:
                 return False
         if call.arguments.get("artifact_id"):
             item = db.get(AgentArtifact, str(call.arguments["artifact_id"]), populate_existing=True)
-            run = db.get(AgentRun, item.run_id) if item else None
+            run = AgentArtifactStore(db).owner(item) if item else None
             if not item or not run or item.user_id != executor.user_id or run.user_id != executor.user_id or run.project_id != executor.project_id:
                 return False
         return True

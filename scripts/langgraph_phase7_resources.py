@@ -17,7 +17,7 @@ from sqlalchemy import text  # noqa: E402
 
 def sample():
     rows = {}
-    for name in ("backend", "durable-worker", "knowledge-worker", "memory-worker"):
+    for name in ("backend", "agent-worker", "knowledge-worker", "memory-worker"):
         raw = subprocess.check_output(["bash", "deploy/run_services.sh", "ctl", "pid", name], cwd=ROOT, text=True)
         pid = int(raw.strip())
         proc = Path("/proc") / str(pid)
