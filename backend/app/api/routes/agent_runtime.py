@@ -242,7 +242,7 @@ def reconcile_durable_tool_runs(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, int]:
-    return {"restored_steps": DurableToolRunService(db).reconcile_orphaned_steps(user_id=current_user.id)}
+    return {"restored_runs": DurableToolRunService(db).reconcile_orphaned_runs(user_id=current_user.id)}
 
 
 @router.get("/metrics")

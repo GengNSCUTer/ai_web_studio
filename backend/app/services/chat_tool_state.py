@@ -40,8 +40,10 @@ class AgentGraphState(TypedDict, total=False):
     duplicate_sources_total: int
     projection_reports: list[dict]
     completed: bool
-    fixed_key: str
-    fixed_reply: dict
+    background_steps: dict
+    background_batch: list[str]
+    background_replies: list | None
+    background_wake_at: float
     plan_only: bool
 
 

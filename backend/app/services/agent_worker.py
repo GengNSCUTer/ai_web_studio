@@ -5,7 +5,7 @@ import logging
 
 from app.core.config import settings
 from app.services.chat_run_worker import ChatRunWorker
-from app.services.durable_tool_runtime import DurableToolWorker
+from app.services.durable_tool_runtime import BackgroundAgentWorker
 from app.services.durable_worker_registry import DurableWorkerRegistry
 
 logger = logging.getLogger(__name__)
@@ -18,7 +18,7 @@ class AgentWorker:
         self.sessions = session_factory
         self.chat = ChatRunWorker(session_factory=session_factory, owner=owner)
         self.owner = self.chat.owner
-        self.background = DurableToolWorker(session_factory=session_factory, owner=self.owner)
+        self.background = BackgroundAgentWorker(session_factory=session_factory, owner=self.owner)
         self.background_poll_seconds = min(30.0, max(0.1, background_poll_seconds))
         self.stopping = asyncio.Event()
 
@@ -60,9 +60,9 @@ class AgentWorker:
         slots.append(asyncio.create_task(self._dispatch(self.background.run_once, self.background_poll_seconds)))
         try:
             while not self.stopping.is_set():
-                active_step = self.background.current_step_id
+                active_run = self.background.current_run_id
                 registered = await asyncio.to_thread(self._registry, "heartbeat", instance_id=instance,
-                    status="running" if self.chat.active or active_step else "idle", step_id=active_step)
+                    status="running" if self.chat.active or active_run else "idle", run_id=active_run)
                 if not registered:
                     raise RuntimeError("Agent Worker 已失去注册身份")
                 now = loop.time()

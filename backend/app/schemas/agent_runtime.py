@@ -89,7 +89,7 @@ class AgentOutboxEventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    step_id: str
+    step_id: str | None
     event_type: str
     status: str
     attempt_count: int

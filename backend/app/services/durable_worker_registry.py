@@ -40,7 +40,7 @@ class DurableWorkerRegistry:
             if row:
                 row.instance_id = instance_id
                 row.status = "idle"
-                row.current_step_id = None
+                row.current_run_id = None
                 row.started_at = now
                 row.heartbeat_at = now
                 row.stopped_at = None
@@ -55,13 +55,13 @@ class DurableWorkerRegistry:
             raise RuntimeError("同名 Durable Worker 已被其他进程注册。") from exc
         return instance_id
 
-    def heartbeat(self, *, owner: str, instance_id: str, status: str, step_id: str | None = None) -> bool:
+    def heartbeat(self, *, owner: str, instance_id: str, status: str, run_id: str | None = None) -> bool:
         row = self.db.get(AgentWorkerHeartbeat, owner, with_for_update=True)
         if not row or row.instance_id != instance_id or row.status == "stopped":
             self.db.rollback()
             return False
         row.status = status
-        row.current_step_id = step_id
+        row.current_run_id = run_id
         row.heartbeat_at = _now()
         self.db.commit()
         return True
@@ -70,7 +70,7 @@ class DurableWorkerRegistry:
         row = self.db.get(AgentWorkerHeartbeat, owner, with_for_update=True)
         if row and row.instance_id == instance_id:
             row.status = "stopped"
-            row.current_step_id = None
+            row.current_run_id = None
             row.stopped_at = _now()
             row.heartbeat_at = row.stopped_at
             self.db.commit()
@@ -91,9 +91,9 @@ class DurableWorkerRegistry:
             .where(
                 AgentRun.user_id == user_id,
                 AgentRun.runtime_kind == "durable_tool_workflow",
+                AgentOutboxEvent.step_id.is_(None),
                 AgentOutboxEvent.status == "pending",
-                AgentOutboxEvent.available_at <= now,
-                AgentOutboxEvent.created_at < queued_cutoff,
+                AgentOutboxEvent.available_at < queued_cutoff,
             )
         ) or 0)
         pending = int(self.db.scalar(
@@ -102,6 +102,7 @@ class DurableWorkerRegistry:
             .where(
                 AgentRun.user_id == user_id,
                 AgentRun.runtime_kind == "durable_tool_workflow",
+                AgentOutboxEvent.step_id.is_(None),
                 AgentOutboxEvent.status == "pending",
                 AgentOutboxEvent.available_at <= now,
             )

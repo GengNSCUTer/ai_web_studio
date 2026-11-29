@@ -134,7 +134,7 @@ class InvocationJournalTest(unittest.TestCase):
             step.attempts = step.max_attempts
             step_id = step.id
             db.commit()
-        worker = durable.DurableToolWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
+        worker = durable.BackgroundAgentWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             step = db.get(AgentStep, step_id)
@@ -171,7 +171,7 @@ class InvocationJournalTest(unittest.TestCase):
             self.assertEqual((decision.action, decision.code), ("block", "side_effect_unknown"))
 
     def reopen_committed(self, db, run, step):
-        event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.step_id == step.id))
+        event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run.id))
         # 模拟结果已经提交、调度事件/终态未一致收口的对账窗口，不发送新外部请求。
         event.status, event.available_at, event.lease_owner, event.lease_expires_at = "pending", utcnow(), None, None
         run.status, step.status = "queued", "pending"
@@ -181,7 +181,7 @@ class InvocationJournalTest(unittest.TestCase):
         with self.SessionLocal() as db:
             run, step = self.fixture(db)
             run_id, step_id = run.id, step.id
-        worker = durable.DurableToolWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
+        worker = durable.BackgroundAgentWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
         asyncio.run(worker.run_once())
         with self.SessionLocal() as db:
             self.reopen_committed(db, db.get(AgentRun, run_id), db.get(AgentStep, step_id))
@@ -194,7 +194,7 @@ class InvocationJournalTest(unittest.TestCase):
         with self.SessionLocal() as db:
             run, step = self.fixture(db)
             run_id, step_id = run.id, step.id
-        worker = durable.DurableToolWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
+        worker = durable.BackgroundAgentWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
         asyncio.run(worker.run_once())
         with self.SessionLocal() as db:
             self.reopen_committed(db, db.get(AgentRun, run_id), db.get(AgentStep, step_id))

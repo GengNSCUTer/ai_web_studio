@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-"""有界、低风险只读工具DAG的持久化业务控制面。
-
-Run、Step和Outbox仍原子提交，Worker领取并续租；新任务的步骤内编排由LangGraph
-接管，历史任务复用同一组业务步骤。图位置不替代正式产物/状态，文件写入不进入此队列。
-"""
+"""后台只读 Agent 的运行投递、调用回执和任务中心业务控制面。"""
 
 import asyncio
 import hashlib
@@ -15,7 +11,7 @@ import socket
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
-from typing import Any, Callable
+from typing import Any
 
 from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -45,12 +41,11 @@ from app.services.tools.schemas import (
     tool_execution_snapshot,
 )
 from app.services.tools.validation import ToolSchemaValidationError, ToolSchemaValidator
-from app.services.tools.workflow import ToolExecutionFailed
 from app.services.skill_catalog import SkillCatalog, SkillCatalogError, SkillExecutionContext
 from app.services.durable_worker_registry import DurableWorkerRegistry
 from app.services.tool_invocation_runtime import InvocationOutcome, InvocationRuntimeError, ToolInvocationRuntime
-from app.services.chat_tool_checkpoint import CheckpointLeaseLost, FixedToolCheckpointIdentity
-from app.services.chat_tool_runtime import ChatToolStateUnavailable
+from app.services.chat_tool_checkpoint import CheckpointLeaseLost, BackgroundCheckpointIdentity
+from app.services.runtime_lease import aware, owns_live_lease, watch_lease
 
 
 logger = logging.getLogger(__name__)
@@ -66,15 +61,16 @@ class DurableToolRuntimeError(RuntimeError):
         super().__init__(message)
 
 
-class FixedToolInternalError(RuntimeError):
-    """固定工具的内部执行失败，诊断只保留异常类型。"""
+ENGINE = "langgraph_background_run_v1"
+TERMINAL_STEPS = {"succeeded", "skipped", "cancelled", "failed", "dead_letter"}
 
 
 @dataclass(frozen=True)
-class DurableStepClaim:
-    outbox_event_id: str
-    outbox_lease_version: int
-    step_id: str
+class BackgroundRunClaim:
+    run_id: str
+    outbox_id: str
+    version: int
+    owner: str
 
 
 class DurableToolRunService:
@@ -300,7 +296,7 @@ class DurableToolRunService:
             planner_state_json=self._json(
                 {
                     "mode": "read_only_durable",
-                    "runtime_engine": "langgraph_tool_v1",
+                    "runtime_engine": ENGINE,
                     "call_ids": [item["call_id"] for item in normalized_calls],
                     "request_hash": request_hash,
                     "handoff_plan_fingerprint": handoff_plan_fingerprint,
@@ -346,16 +342,7 @@ class DurableToolRunService:
                 available_at=utcnow(),
             )
             self.db.add(step)
-            self.db.flush()
-            self.db.add(
-                AgentOutboxEvent(
-                    event_key=f"agent-step:{run.id}:{step.id}:requested",
-                    run_id=run.id,
-                    step_id=step.id,
-                    payload_json=self._json({"run_id": run.id, "step_id": step.id, "sequence": sequence}),
-                    available_at=utcnow(),
-                )
-            )
+        self.db.add(self._new_delivery(run.id, utcnow()))
         run.state_version = 1
         self._record_audit(run, step=None, observations=[{"type": "run_enqueued", "steps": len(normalized_calls)}])
         try:
@@ -421,17 +408,11 @@ class DurableToolRunService:
     ) -> None:
         """回放或执行前检查工具和 Skill 是否仍是原审核版本。"""
         state = DurableToolRunService._safe_json(run.planner_state_json)
-        snapshots = state.get("tool_snapshots") if isinstance(state, dict) else None
-        if isinstance(snapshots, dict) and snapshots:
-            stored = snapshots.get(step.tool_key)
-            if not isinstance(stored, dict) or not stored.get("fingerprint"):
-                raise DurableToolRuntimeError("tool_snapshot_missing", "Durable Step 缺少工具执行快照，已拒绝继续。")
-            try:
-                ToolInvocationRuntime.verify_snapshot(definition, stored)
-            except InvocationRuntimeError as exc:
-                raise DurableToolRuntimeError(exc.code, "工具定义或安全合同已变化，不能直接回放。") from exc
-        # 旧 Run 没有快照时保留兼容读取和既有低风险检查；新的 Run 都会带快照，
-        # 审计服务会明确标记 legacy_snapshot，避免把旧数据伪装成完整审计。
+        snapshots = state.get("tool_snapshots") or {}
+        try:
+            ToolInvocationRuntime.verify_snapshot(definition, snapshots.get(step.tool_key) if isinstance(snapshots, dict) else None)
+        except InvocationRuntimeError as exc:
+            raise DurableToolRuntimeError(exc.code, "工具执行快照缺失或安全约束已变化。") from exc
         skill = state.get("skill") if isinstance(state, dict) else None
         if not isinstance(skill, dict) or not skill.get("skill_key"):
             return
@@ -451,116 +432,62 @@ class DurableToolRunService:
         if current_skill.version != expected_version or current_skill.manifest_digest != expected_digest:
             raise DurableToolRuntimeError("skill_snapshot_mismatch", "Skill 版本或审核摘要已变化，不能直接回放。")
 
-    def claim_next(self, *, owner: str, lease_seconds: int | None = None) -> DurableStepClaim | None:
+    @staticmethod
+    def _new_delivery(run_id, when, *, version=0):
+        return AgentOutboxEvent(run_id=run_id, event_key=f"agent-run:{run_id}",
+            event_type="agent_run.requested", status="pending", available_at=when, lease_version=version)
+
+    def _delivery(self, run_id, *, lock=False):
+        stmt = select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run_id, AgentOutboxEvent.step_id.is_(None))
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        return self.db.scalar(stmt)
+
+    def claim_next(self, *, owner: str, lease_seconds: int | None = None) -> BackgroundRunClaim | None:
         now = utcnow()
-        ttl = max(15, int(lease_seconds or self.LEASE_SECONDS))
-        event = self.db.scalars(
-            select(AgentOutboxEvent)
-            .join(AgentStep, AgentStep.id == AgentOutboxEvent.step_id)
-            .join(AgentRun, AgentRun.id == AgentOutboxEvent.run_id)
-            .where(
-                AgentRun.runtime_kind == "durable_tool_workflow",
-                AgentRun.status.in_(["queued", "running"]),
-                # 迟到的重复事件不能把已完成Step改回running；同Step另一个事件
-                # 也不能在当前租约有效时抢占，领取判断须同时看业务Step和投递事件。
-                or_(AgentStep.status == "pending", and_(AgentStep.status == "running", or_(
-                    AgentStep.lease_expires_at.is_(None), AgentStep.lease_expires_at < now,
-                    and_(AgentOutboxEvent.status == "running",
-                         AgentOutboxEvent.lease_version == AgentStep.lease_version,
-                         AgentOutboxEvent.lease_owner == AgentStep.lease_owner,
-                         or_(AgentOutboxEvent.lease_expires_at.is_(None), AgentOutboxEvent.lease_expires_at < now))))),
-                or_(
-                    AgentOutboxEvent.status == "pending",
-                    and_(
-                        AgentOutboxEvent.status == "running",
-                        or_(
-                            AgentOutboxEvent.lease_expires_at.is_(None),
-                            AgentOutboxEvent.lease_expires_at < now,
-                        ),
-                    ),
-                ),
-                or_(AgentOutboxEvent.available_at.is_(None), AgentOutboxEvent.available_at <= now),
-            )
-            .order_by(AgentOutboxEvent.created_at.asc(), AgentStep.sequence.asc())
-            .execution_options(populate_existing=True)
-            .with_for_update(skip_locked=True)
-            .limit(1)
-        ).first()
+        event = self.db.scalar(select(AgentOutboxEvent).join(AgentRun, AgentRun.id == AgentOutboxEvent.run_id)
+            .where(AgentOutboxEvent.step_id.is_(None), AgentRun.runtime_kind == "durable_tool_workflow",
+                AgentRun.status.in_(("queued", "running")),
+                or_(AgentOutboxEvent.status == "pending", and_(AgentOutboxEvent.status == "running",
+                    AgentOutboxEvent.lease_expires_at <= now)),
+                AgentOutboxEvent.available_at <= now)
+            .order_by(AgentOutboxEvent.available_at, AgentOutboxEvent.created_at, AgentOutboxEvent.id)
+            .with_for_update(of=AgentOutboxEvent, skip_locked=True).limit(1))
         if not event:
             return None
-        step = self.db.get(AgentStep, event.step_id)
-        run = self.db.get(AgentRun, event.run_id)
-        if not step or not run:
-            event.status = "dead_letter"
-            event.error_code = "runtime_state_missing"
-            event.dead_lettered_at = now
-            self.db.commit()
+        run = self.db.get(AgentRun, event.run_id, with_for_update=True, populate_existing=True)
+        if run is None or run.status not in {"queued", "running"}:
+            self.db.rollback()
             return None
-        # 新Outbox事件（受控重放/对账补发）的局部计数不能让Step租约倒退，
-        # 否则旧事件与新事件都可能出现version=1，旧图在终态后重新通过校验。
-        self.db.refresh(step)
-        self.db.refresh(run)
-        historical_version = self.db.scalar(select(func.max(AgentOutboxEvent.lease_version)).where(
-            AgentOutboxEvent.step_id == step.id)) or 0
-        event.status = "running"
-        event.lease_owner = owner
-        event.lease_version = max(int(event.lease_version or 0), int(step.lease_version or 0),
-                                  int(historical_version)) + 1
-        event.lease_expires_at = now + timedelta(seconds=ttl)
+        event.status, event.lease_owner = "running", owner
+        event.lease_version += 1
+        event.attempt_count += 1
         event.heartbeat_at = now
-        event.attempt_count = int(event.attempt_count or 0) + 1
-        step.status = "running"
-        step.lease_owner = owner
-        step.lease_version = event.lease_version
-        step.lease_expires_at = event.lease_expires_at
-        step.heartbeat_at = now
-        step.started_at = step.started_at or now
+        event.lease_expires_at = now + timedelta(seconds=max(15, int(lease_seconds or self.LEASE_SECONDS)))
         run.status = "running"
-        run.current_step = max(int(run.current_step or 0), int(step.sequence))
+        claim = BackgroundRunClaim(run.id, event.id, event.lease_version, owner)
         self.db.commit()
-        return DurableStepClaim(event.id, event.lease_version, step.id)
+        return claim
 
-    def renew_claim(
-        self,
-        *,
-        claim: DurableStepClaim,
-        owner: str,
-        lease_seconds: int | None = None,
-    ) -> bool:
-        """Extend an active lease without changing the durable state version."""
+    def locked_claim(self, claim):
+        event = self.db.get(AgentOutboxEvent, claim.outbox_id, with_for_update=True, populate_existing=True)
+        if not event or event.run_id != claim.run_id or event.step_id is not None or event.status != "running":
+            raise CheckpointLeaseLost()
+        run = self.db.get(AgentRun, claim.run_id, with_for_update=True, populate_existing=True)
+        if (not run or run.status != "running" or run.runtime_kind != "durable_tool_workflow"
+                or not owns_live_lease(event, owner=claim.owner, version=claim.version, now=utcnow())):
+            raise CheckpointLeaseLost()
+        return run, event
 
+    def renew_claim(self, *, claim: BackgroundRunClaim, lease_seconds: int | None = None) -> bool:
+        try:
+            _, event = self.locked_claim(claim)
+        except CheckpointLeaseLost:
+            self.db.rollback()
+            return False
         now = utcnow()
-        ttl = max(15, int(lease_seconds or self.LEASE_SECONDS))
-        event = self.db.scalars(
-            select(AgentOutboxEvent)
-            .where(AgentOutboxEvent.id == claim.outbox_event_id)
-            .with_for_update()
-            .limit(1)
-        ).first()
-        if (
-            not event
-            or event.status != "running"
-            or event.lease_owner != owner
-            or event.lease_version != claim.outbox_lease_version
-        ):
-            self.db.rollback()
-            return False
-        step = self.db.scalars(
-            select(AgentStep).where(AgentStep.id == claim.step_id).with_for_update().limit(1)
-        ).first()
-        if (
-            not step
-            or step.status != "running"
-            or step.lease_owner != owner
-            or step.lease_version != claim.outbox_lease_version
-        ):
-            self.db.rollback()
-            return False
-        expires_at = now + timedelta(seconds=ttl)
         event.heartbeat_at = now
-        event.lease_expires_at = expires_at
-        step.heartbeat_at = now
-        step.lease_expires_at = expires_at
+        event.lease_expires_at = now + timedelta(seconds=max(15, int(lease_seconds or self.LEASE_SECONDS)))
         self.db.commit()
         return True
 
@@ -588,6 +515,7 @@ class DurableToolRunService:
 
     def replay_dead_letter(self, *, run_id: str, step_id: str, user_id: str) -> AgentRun:
         """用户显式重放只读死信步骤；永久失败不能静默回到队列。"""
+        delivery = self._delivery(run_id, lock=True)
         run = self.db.scalars(
             select(AgentRun)
             .where(
@@ -603,6 +531,8 @@ class DurableToolRunService:
         ).first()
         if not run or not step:
             raise DurableToolRuntimeError("run_or_step_not_found", "Tool Run 或 Step 不存在。")
+        if run.status not in {"dead_letter", "failed"}:
+            raise DurableToolRuntimeError("run_not_terminal", "任务仍有步骤在运行，请等待整个 Run 收口再重放。")
         if step.status != "dead_letter":
             raise DurableToolRuntimeError("step_not_dead_letter", "只有 dead-letter Step 可以受控重放。")
         state = self._safe_json(run.planner_state_json)
@@ -659,52 +589,23 @@ class DurableToolRunService:
 
         next_version = int(run.state_version or 0) + 1
         now = utcnow()
-        observations: list[dict[str, Any]] = []
-        for replay_step in replay_steps:
-            event = AgentOutboxEvent(
-                event_key=f"agent-step:{run.id}:{replay_step.id}:replay:{next_version}",
-                run_id=run.id,
-                step_id=replay_step.id,
-                event_type=(
-                    "agent_step.replay_requested"
-                    if replay_step.id == step.id
-                    else "agent_step.dependency_replay_requested"
-                ),
-                payload_json=self._json(
-                    {
-                        "run_id": run.id,
-                        "step_id": replay_step.id,
-                        "replay": True,
-                        "dependency_replay": replay_step.id != step.id,
-                    }
-                ),
-                status="pending",
-                available_at=now,
-            )
-            replay_step.status = "pending"
-            replay_step.attempts = 0
-            replay_step.error_code = None
-            replay_step.error_message = None
-            replay_step.dead_lettered_at = None
-            replay_step.finished_at = None
-            replay_step.available_at = now
-            replay_step.lease_owner = None
-            replay_step.lease_expires_at = None
-            replay_step.heartbeat_at = None
-            replay_step.result_json = None
-            self.db.add(event)
+        if delivery is None:
+            delivery = self._new_delivery(run.id, now, version=max(item.lease_version for item in all_steps))
+            self.db.add(delivery)
             self.db.flush()
-            observations.append(
-                {
-                    "type": (
-                        "step_replay_requested"
-                        if replay_step.id == step.id
-                        else "dependent_step_replay_requested"
-                    ),
-                    "step_id": replay_step.id,
-                    "event_id": event.id,
-                }
-            )
+        delivery.status, delivery.available_at = "pending", now
+        delivery.lease_owner = delivery.lease_expires_at = None
+        delivery.error_code = delivery.error_message = delivery.dead_lettered_at = None
+        state["runtime_engine"] = ENGINE
+        run.planner_state_json = self._json(state)
+        observations = []
+        for replay_step in replay_steps:
+            replay_step.status, replay_step.attempts, replay_step.available_at = "pending", 0, now
+            replay_step.error_code = replay_step.error_message = None
+            replay_step.dead_lettered_at = replay_step.finished_at = None
+            replay_step.result_json = None
+            observations.append({"type": "step_replay_requested" if replay_step.id == step.id
+                else "dependent_step_replay_requested", "step_id": replay_step.id, "event_id": delivery.id})
         run.status = "queued"
         run.finished_at = None
         run.state_version = next_version
@@ -728,72 +629,24 @@ class DurableToolRunService:
         self.db.refresh(run)
         return run
 
-    def reconcile_orphaned_steps(self, *, user_id: str | None = None, limit: int = 100) -> int:
-        """Recreate a delivery intent when non-terminal durable state lost its event.
-
-        It closes the database-side crash/manual-removal window. Existing pending
-        or leased events always win, so repeated reconciliation is idempotent.
-        """
-        now = utcnow()
-        query = (
-            select(AgentStep)
-            .join(AgentRun, AgentRun.id == AgentStep.run_id)
-            .where(
-                AgentRun.runtime_kind == "durable_tool_workflow",
-                AgentStep.status.in_(["pending", "running"]),
-            )
-            .order_by(AgentStep.created_at.asc())
-            .with_for_update(skip_locked=True)
-            .limit(max(1, min(int(limit), 500)))
-        )
-        if user_id:
-            query = query.where(AgentRun.user_id == user_id)
+    def reconcile_orphaned_runs(self, *, user_id: str | None = None, limit: int = 100) -> int:
+        """只修复缺失的 Run 唤醒记录，已有过期租约由正常领取接管。"""
+        pending = select(AgentRun).where(AgentRun.runtime_kind == "durable_tool_workflow",
+            AgentRun.status.in_(("queued", "running")), ~select(AgentOutboxEvent.id).where(
+                AgentOutboxEvent.run_id == AgentRun.id, AgentOutboxEvent.step_id.is_(None)).exists())
+        if user_id is not None:
+            pending = pending.where(AgentRun.user_id == user_id)
         restored = 0
-        for step in self.db.scalars(query).all():
-            run = self.db.get(AgentRun, step.run_id)
-            if not run:
+        for run in self.db.scalars(pending.order_by(AgentRun.created_at).limit(limit).with_for_update(skip_locked=True)):
+            if self._delivery(run.id) is not None:
                 continue
-            events = list(
-                self.db.scalars(
-                    select(AgentOutboxEvent)
-                    .where(AgentOutboxEvent.step_id == step.id)
-                    .order_by(AgentOutboxEvent.created_at.desc())
-                ).all()
-            )
-            # A running outbox event remains the single delivery intent even
-            # after its lease expires: claim_next() can fence and reclaim it.
-            # Creating a second event here would make two events eligible and
-            # duplicate an otherwise recoverable read-only execution.
-            active = any(event.status in {"pending", "running"} for event in events)
-            if active:
-                continue
-            if step.status == "running" and step.lease_expires_at and step.lease_expires_at >= now:
-                continue
-            next_version = int(run.state_version or 0) + 1
-            event = AgentOutboxEvent(
-                event_key=f"agent-step:{run.id}:{step.id}:reconcile:{next_version}",
-                run_id=run.id,
-                step_id=step.id,
-                event_type="agent_step.reconciled",
-                payload_json=self._json({"run_id": run.id, "step_id": step.id, "reason": "missing_delivery_intent"}),
-                status="pending",
-                available_at=now,
-            )
-            step.status = "pending"
-            step.lease_owner = None
-            step.lease_expires_at = None
-            step.heartbeat_at = now
+            version = self.db.scalar(select(func.max(AgentStep.lease_version)).where(AgentStep.run_id == run.id)) or 0
+            self.db.add(self._new_delivery(run.id, utcnow(), version=version + 1))
             run.status = "queued"
-            run.finished_at = None
-            run.state_version = next_version
-            self.db.add(event)
-            self.db.flush()
-            self._record_audit(run, step=step, observations=[{"type": "step_reconciled", "event_id": event.id}])
+            run.state_version += 1
+            self._record_audit(run, step=None, observations=[{"type": "run_delivery_reconciled"}])
             restored += 1
-        if restored:
-            self.db.commit()
-        else:
-            self.db.rollback()
+        self.db.commit()
         return restored
 
     def metrics(self, *, user_id: str) -> dict[str, Any]:
@@ -1025,293 +878,281 @@ class DurableToolRunService:
         )
 
 
-class DurableToolWorker:
-    """A small worker that can be run repeatedly or under a process supervisor."""
+class BackgroundAgentWorker:
+    """领取 Run 后将编排交给统一图，短事务只提交业务事实。"""
 
     HEARTBEAT_SECONDS = 30
     RECONCILE_INTERVAL_SECONDS = 30
     MAX_ARTIFACT_CHARS = 200_000
 
-    def __init__(
-        self,
-        *,
-        session_factory: Callable[[], Session],
-        owner: str | None = None,
-        executor_factory: Callable[..., ToolExecutor] = ToolExecutor,
-    ) -> None:
-        self.session_factory = session_factory
+    def __init__(self, *, session_factory, owner=None, executor_factory=ToolExecutor):
+        self.sessions = session_factory
         self.owner = owner or f"agent-worker:{socket.gethostname()}:{os.getpid()}:{uuid4().hex[:8]}"
-        if len(self.owner) > 128:
-            raise ValueError("Worker ID 不能超过 128 个字符。")
         self.executor_factory = executor_factory
-        self._stop_requested = asyncio.Event()
-        self.current_step_id: str | None = None
+        self.current_run_id = None
+        self.stopping = False
+        self.active = None
 
-    def request_stop(self) -> None:
-        self._stop_requested.set()
+    def request_stop(self):
+        self.stopping = True
+        if self.active:
+            self.active.cancel()
 
-    def reconcile(self) -> None:
-        with self.session_factory() as db:
-            service = DurableToolRunService(db)
-            service.reconcile_orphaned_steps(limit=100)
+    def reconcile(self):
+        with self.sessions() as db:
+            DurableToolRunService(db).reconcile_orphaned_runs()
 
     def _claim(self):
-        with self.session_factory() as db:
+        with self.sessions() as db:
             return DurableToolRunService(db).claim_next(owner=self.owner)
 
     async def run_once(self) -> bool:
-        if self._stop_requested.is_set():
+        if self.stopping:
             return False
         claim = await asyncio.to_thread(self._claim)
         if not claim:
             return False
-        self.current_step_id = claim.step_id
-        try:
-            with self.session_factory() as db:
-                await self._execute_claim(db, claim)
-        finally:
-            self.current_step_id = None
-        return True
-
-    async def _execute_claim(self, db: Session, claim: DurableStepClaim) -> None:
-        prepared = await asyncio.to_thread(self._prepare_tool_execution, db, claim)
-        if prepared is not None:
-            executor, call, run, step, event = prepared
-            try:
-                result, events = await self._execute_with_heartbeat(executor, call, claim)
-            except CheckpointLeaseLost:
-                return
-            except InvocationRuntimeError as exc:
-                if exc.code == "attempts_exhausted":
-                    await asyncio.to_thread(self._retry_or_dlq, db, run, step, event, claim, str(exc))
-                else:
-                    await asyncio.to_thread(self._finish_terminal, db, run, step, event, claim, status="failed",
-                        error_code=exc.code, error_message=str(exc))
-                return
-            except ChatToolStateUnavailable:
-                await asyncio.to_thread(self._finish_terminal, db, run, step, event, claim, status="failed",
-                    error_code="tool_state_unavailable", error_message="固定工具的恢复数据或当前权限不可用。")
-                return
-            except FixedToolInternalError as exc:
-                logger.warning("后台工具执行中止，异常类型 %s", str(exc))
-                await asyncio.to_thread(self._finish_terminal, db, run, step, event, claim, status="failed",
-                    error_code="tool_internal_error", error_message="工具执行遇到内部错误。")
-                return
-            await asyncio.to_thread(self._complete_tool_execution, db, claim, run, step, event, call, result, events)
-
-    def _prepare_tool_execution(self, db: Session, claim: DurableStepClaim):
-        """短事务校验依赖、版本与权限，返回网络调用所需的请求级对象。"""
-        event = db.get(AgentOutboxEvent, claim.outbox_event_id)
-        step = db.get(AgentStep, claim.step_id)
-        if not event or not step:
-            return None
-        run = db.get(AgentRun, step.run_id)
-        if not run or event.lease_owner != self.owner or event.lease_version != claim.outbox_lease_version:
-            return None
-        if self._json_object(run.planner_state_json).get("runtime_engine") != "langgraph_tool_v1":
-            self._finish_terminal(db, run, step, event, claim, status="failed",
-                error_code="unsupported_runtime_version", error_message="任务运行时版本不受当前 Worker 支持，请重新发起任务。")
-            return None
-        dependency_status = self._dependency_status(db, run.id, step)
-        if dependency_status == "waiting":
-            self._requeue(
-                db,
-                run,
-                step,
-                event,
-                claim,
-                delay_seconds=2,
-                error_code="dependencies_pending",
-                error_message="等待依赖 Step 完成。",
-                record_audit=False,
-            )
-            return
-        if dependency_status == "blocked":
-            self._finish_terminal(
-                db, run, step, event, claim, status="skipped", error_code="dependency_failed", error_message="依赖 Step 未成功，当前 Step 不执行。"
-            )
-            return
-        try:
-            call = self._build_call(db, run, step)
-        except DurableToolRuntimeError as exc:
-            self._finish_terminal(db, run, step, event, claim, status="skipped", error_code=exc.code, error_message=str(exc))
-            return
-
-        if not self._lock_claim(db, run, step, event, claim):
-            return
-        executor = self.executor_factory(
-            db=db,
-            user_id=run.user_id,
-            project_id=run.project_id,
-            conversation_id=run.conversation_id,
-            assistant_message_id=run.assistant_message_id,
-            catalog=ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id),
-        )
-        checker = executor if isinstance(executor, ToolExecutor) else ToolExecutor(db=db, user_id=run.user_id,
-            project_id=run.project_id, catalog=ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id))
-        if isinstance(checker, ToolExecutor):
-            # 同会话已绑定的用户原消息优先；没有源会话的API计划是用户显式提交的固定能力范围。
-            saved = json.loads(run.input_json)
-            frozen_scope = saved.get("action_scope")
-            if not isinstance(frozen_scope, dict):
-                # 旧任务缺少冻结原任务时不恢复其网络授权，需由用户重新发起。
-                frozen_scope = {"original_task": "旧任务缺少动作范围，禁止对外调用", "confirmed_tool_keys": []}
-            scope = ActionScope(str(frozen_scope.get("original_task") or ""), frozenset(frozen_scope.get("confirmed_tool_keys") or []))
-            checker.action_guard = ToolActionGuard(scope)
-            for artifact in db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == run.id, AgentArtifact.user_id == run.user_id)):
-                checker.action_guard.remember_sources(json.loads(artifact.content_json).get("sources", []))
-        saved_state = self._json_object(step.result_json)
-        artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.step_id == step.id,
-            AgentArtifact.run_id == run.id, AgentArtifact.user_id == run.user_id).limit(1))
-        definition = checker.catalog.get_or_none(call.tool_key)
-        try:
-            if artifact and saved_state.get("artifact_id") != artifact.id:
-                raise InvocationRuntimeError("artifact_state_conflict", "业务产物与步骤状态不一致，需先对账。")
-            decision = ToolInvocationRuntime.reconcile(run, step, definition, artifact=artifact,
-                artifact_expected=bool(saved_state.get("artifact_id")))
-            if decision.action == "reuse":
-                if not ToolInvocationRuntime.reuse_allowed(db, checker, checker.credential_resolver, definition, call):
-                    raise InvocationRuntimeError("artifact_permission_changed", "当前权限或资源范围不再允许复用结果。")
-                self._finish_success(db, run, step, event, claim,
-                    json.loads(artifact.content_json), existing_artifact=artifact)
-                return
-            if decision.action == "block" and decision.code != "attempts_exhausted":
-                self._finish_terminal(db, run, step, event, claim, status="failed",
-                    error_code=decision.code, error_message=decision.reason)
-                return
-        except InvocationRuntimeError as exc:
-            self._finish_terminal(db, run, step, event, claim, status="failed", error_code=exc.code, error_message=str(exc))
-            return
-        db.commit()
-        return executor, call, run, step, event
-
-    def _complete_tool_execution(self, db, claim, run, step, event, call, result, events):
-        """在本事务提交产物、重排或失败。"""
-        if result.status == "success":
-            if not InvocationOutcome.from_result(result).dependency_ready:
-                quality_status, _ = quality_status_for_result(result)
-                if quality_status not in {"invalid", "uncertain"}:
-                    quality_status = "invalid"
-                quality_error = (quality_error_for_result(result) or "工具未返回可用结果。")[:500]
-                self._finish_terminal(
-                    db,
-                    run,
-                    step,
-                    event,
-                    claim,
-                    status="failed",
-                    error_code=f"tool_result_quality_{quality_status}",
-                    error_message=quality_error,
-                )
-                return
-            payload = ToolInvocationRuntime.result_payload(call, result, events)
-            self._finish_success(db, run, step, event, claim, payload)
-            return
-        if result.status in {"skipped", "confirmation_required"}:
-            self._finish_terminal(
-                db,
-                run,
-                step,
-                event,
-                claim,
-                status="skipped",
-                error_code="tool_not_executable",
-                error_message=(result.error_message or "工具不满足可执行条件。")[:500],
-            )
-            return
-        error_message = (result.error_message or "工具调用失败，请稍后重试。")[:500]
-        if not result.retryable:
-            self._finish_terminal(
-                db,
-                run,
-                step,
-                event,
-                claim,
-                status="failed",
-                error_code="permanent_tool_error",
-                error_message=error_message,
-            )
-            return
-        self._retry_or_dlq(db, run, step, event, claim, error_message)
-
-    async def _execute_with_heartbeat(
-        self,
-        executor: ToolExecutor,
-        call: PlannedToolCall,
-        claim: DurableStepClaim,
-    ):
-        from app.services.agent_graph.agent_graph import run_fixed_tool
-
-        with self.session_factory() as db:
-            event = db.get(AgentOutboxEvent, claim.outbox_event_id)
-            if event is None:
-                raise CheckpointLeaseLost()
-            bind = db.get_bind()
-            identity = FixedToolCheckpointIdentity(event.run_id, claim.step_id, event.id,
-                self.owner, claim.outbox_lease_version)
-        checkpoint = (bind.url, identity) if bind.dialect.name == "postgresql" else None
-
-        async def execute(current_call):
-            await asyncio.to_thread(self._start_tool_attempt, claim, identity.run_id)
-            try:
-                return await executor.execute(current_call)
-            except (ToolExecutionFailed, CheckpointLeaseLost, ChatToolStateUnavailable, SQLAlchemyError):
-                raise
-            except Exception as exc:
-                raise FixedToolInternalError(type(exc).__name__) from None
-
-        def check_reuse():
-            with self.session_factory() as db:
-                run = db.get(AgentRun, identity.run_id)
-                if run is None:
-                    raise CheckpointLeaseLost()
-                catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
-                definition = catalog.get_or_none(call.tool_key)
-                checker = ToolExecutor(db=db, user_id=run.user_id, project_id=run.project_id, catalog=catalog)
-                if isinstance(executor, ToolExecutor):
-                    checker.action_guard = executor.action_guard
-                if not definition or not ToolInvocationRuntime.reuse_allowed(db, checker,
-                        checker.credential_resolver, definition, call):
-                    raise ChatToolStateUnavailable("当前权限不允许复用固定工具结果")
-
+        self.current_run_id = claim.run_id
         stop = asyncio.Event()
-        heartbeat = asyncio.create_task(self._heartbeat_loop(claim, stop))
+        self.active = asyncio.create_task(self.execute_run(claim))
+        heartbeat = asyncio.create_task(watch_lease(stop, interval=self.HEARTBEAT_SECONDS,
+            renew=lambda: self._renew(claim), lost=self.active.cancel))
         try:
-            return await run_fixed_tool(executor, call, execute=execute, checkpoint=checkpoint,
-                check_reuse=check_reuse)
+            await self.active
+        except asyncio.CancelledError:
+            await asyncio.to_thread(self._release, claim, utcnow())
+            if not self.stopping and asyncio.current_task().cancelling():
+                raise
+        except CheckpointLeaseLost:
+            pass
         finally:
             stop.set()
             await heartbeat
+            self.active = self.current_run_id = None
+        return True
 
-    def _start_tool_attempt(self, claim, run_id):
-        """真正进入 Task 才扣减次数，原生结果回放不会进入这里。"""
-        with self.session_factory() as db:
-            run = db.get(AgentRun, run_id)
-            step = db.get(AgentStep, claim.step_id)
-            event = db.get(AgentOutboxEvent, claim.outbox_event_id)
-            if not run or not step or not event or not self._lock_claim(db, run, step, event, claim):
+    def _renew(self, claim):
+        with self.sessions() as db:
+            return DurableToolRunService(db).renew_claim(claim=claim)
+
+    @staticmethod
+    def _step_state(step):
+        return {"id": step.id, "status": step.status, "attempt": step.attempts,
+                "available_at": aware(step.available_at).timestamp() if step.available_at else 0,
+                "depends_on": json.loads(step.depends_on_json or "[]")}
+
+    def _load(self, claim):
+        with self.sessions() as db:
+            run, _ = DurableToolRunService(db).locked_claim(claim)
+            steps = db.scalars(select(AgentStep).where(AgentStep.run_id == run.id).order_by(AgentStep.sequence)).all()
+            return db.get_bind(), DurableToolRunService._safe_json(run.planner_state_json).get("runtime_engine"), {
+                step.call_id: self._step_state(step) for step in steps}
+
+    async def execute_run(self, claim):
+        from app.services.agent_graph.agent_graph import run_background_graph
+
+        bind, engine, steps = await asyncio.to_thread(self._load, claim)
+        if engine != ENGINE:
+            for step in steps.values():
+                await asyncio.to_thread(self.skip, claim, step["id"], "unsupported_runtime_version")
+            await asyncio.to_thread(self._release, claim, None)
+            return
+        identity = BackgroundCheckpointIdentity(claim.run_id, claim.outbox_id, claim.owner, claim.version)
+        wake_at = await run_background_graph(bind, identity, self, claim, steps)
+        await asyncio.to_thread(self._release, claim,
+            datetime.fromtimestamp(wake_at, timezone.utc) if wake_at is not None else None)
+
+    def _prepare(self, claim, step_id):
+        with self.sessions() as db:
+            service = DurableToolRunService(db)
+            run, event = service.locked_claim(claim)
+            step = db.get(AgentStep, step_id)
+            if not step or step.run_id != run.id:
                 raise CheckpointLeaseLost()
-            ToolInvocationRuntime.start_attempt(run, step, owner=self.owner,
-                lease_version=claim.outbox_lease_version, lease_expires_at=event.lease_expires_at)
-            db.commit()
-
-    async def _heartbeat_loop(self, claim: DurableStepClaim, stop: asyncio.Event) -> None:
-        while True:
+            if step.status in TERMINAL_STEPS or (step.available_at and aware(step.available_at) > utcnow()):
+                return {"step": self._step_state(step)}
             try:
-                await asyncio.wait_for(stop.wait(), timeout=self.HEARTBEAT_SECONDS)
-                return
-            except asyncio.TimeoutError:
+                call = self._build_call(db, run, step)
+                prepared = self._execution_scope(db, run)
+                artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.step_id == step.id))
+                expected = service._safe_json(step.result_json).get("artifact_id")
+                if artifact is not None or expected:
+                    if artifact is None or artifact.id != expected:
+                        raise InvocationRuntimeError("artifact_state_conflict", "业务产物与步骤状态不一致。")
+                    ToolInvocationRuntime.validate_artifact(run, step, artifact)
+                    ToolInvocationRuntime.verify_artifact_content(artifact)
+                    self._verify_result(db, run, prepared, call, json.loads(artifact.content_json))
+                    self._set_outcome(db, run, step, "succeeded", None, None)
+                    return {"step": self._step_state(step)}
+                ToolInvocationRuntime.start_attempt(run, step, owner=claim.owner,
+                    lease_version=claim.version, lease_expires_at=event.lease_expires_at)
+            except DurableToolRuntimeError as exc:
+                self._set_outcome(db, run, step, "skipped", exc.code, str(exc))
+                return {"step": self._step_state(step)}
+            except InvocationRuntimeError as exc:
+                self._set_outcome(db, run, step, "dead_letter" if exc.code == "attempts_exhausted" else "failed",
+                    "max_attempts_exhausted" if exc.code == "attempts_exhausted" else exc.code, str(exc))
+                return {"step": self._step_state(step)}
+            except ValueError:
+                self._set_outcome(db, run, step, "failed", "artifact_scope_changed", "工具证据的范围或版本已改变。")
+                return {"step": self._step_state(step)}
+            run.current_step = max(run.current_step, step.sequence)
+            db.commit()
+            return {**prepared, "call": call, "attempt": step.attempts}
+
+    @staticmethod
+    def _execution_scope(db, run):
+        values = {key: getattr(run, key) for key in ("user_id", "project_id", "conversation_id", "assistant_message_id")}
+        DurableToolRunService(db)._validate_scope(**values)
+        scope = DurableToolRunService._safe_json(run.input_json).get("action_scope") or {}
+        sources = []
+        for artifact in db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == run.id, AgentArtifact.user_id == run.user_id)):
+            sources.extend(json.loads(artifact.content_json).get("sources", []))
+        return {**values, "scope": scope, "sources": sources}
+
+    @staticmethod
+    def _executor(db, prepared, factory):
+        values = {key: prepared[key] for key in ("user_id", "project_id", "conversation_id", "assistant_message_id")}
+        catalog = ToolCatalog(db=db, user_id=values["user_id"], project_id=values["project_id"])
+        executor = factory(db=db, catalog=catalog, **values)
+        if isinstance(executor, ToolExecutor):
+            scope = prepared["scope"]
+            executor.action_guard = ToolActionGuard(ActionScope(str(scope.get("original_task") or ""),
+                frozenset(scope.get("confirmed_tool_keys") or ())))
+            executor.action_guard.remember_sources(prepared["sources"])
+        return executor
+
+    @classmethod
+    def _verify_result(cls, db, run, prepared, call, payload):
+        from app.services.chat_tool_runtime import ChatToolPersistence
+        from app.services.tools.schemas import ExternalSource
+
+        checker = cls._executor(db, prepared, ToolExecutor)
+        if not ToolInvocationRuntime.reuse_allowed(db, checker, checker.credential_resolver,
+                checker.catalog.get(call.tool_key), call):
+            raise InvocationRuntimeError("artifact_permission_changed", "当前权限或资源范围不再允许使用结果。")
+        sources = [ExternalSource(item["source_type"], item["provider"], item["title"], item["display_text"],
+            metadata=item.get("metadata") or {}) for item in payload["sources"]]
+        ChatToolPersistence._validate_sources(db, run, sources, check_revision=True)
+        return sources
+
+    async def invoke(self, claim, step_id):
+        prepared = await asyncio.to_thread(self._prepare, claim, step_id)
+        if "step" in prepared:
+            return prepared
+        call = prepared["call"]
+        try:
+            with self.sessions() as db:
+                result, events = await self._executor(db, prepared, self.executor_factory).execute(call)
+        except SQLAlchemyError:
+            raise
+        except Exception as exc:
+            logger.warning("后台工具执行中止，异常类型 %s", type(exc).__name__)
+            return {"attempt": prepared["attempt"], "status": "failed", "code": "tool_internal_error",
+                    "message": "工具执行遇到内部错误。"}
+        return {"attempt": prepared["attempt"], **self._result_outcome(call, result, events)}
+
+    def _result_outcome(self, call, result, events):
+        if result.status == "success":
+            if not InvocationOutcome.from_result(result).dependency_ready:
+                quality, _ = quality_status_for_result(result)
+                quality = quality if quality in {"invalid", "uncertain"} else "invalid"
+                return {"status": "failed", "code": f"tool_result_quality_{quality}",
+                        "message": redact_sensitive_text(quality_error_for_result(result) or "工具未返回可用结果。")}
+            payload = redact_sensitive_arguments(ToolInvocationRuntime.result_payload(call, result, events))
+            for source in payload["sources"]:
+                for field in ("title", "display_text", "url"):
+                    if source.get(field):
+                        source[field] = redact_sensitive_text(source[field])
+            try:
+                content = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError):
+                return {"status": "failed", "code": "artifact_serialization_failed", "message": "工具结果无法安全持久化。"}
+            if len(content) > self.MAX_ARTIFACT_CHARS:
+                return {"status": "failed", "code": "artifact_too_large", "message": "工具结果超过持久化大小上限。"}
+            return {"status": "succeeded", "content": content}
+        if result.status in {"skipped", "confirmation_required"}:
+            return {"status": "skipped", "code": "tool_not_executable", "message": redact_sensitive_text(result.error_message)}
+        return {"status": "retry" if result.retryable else "failed", "code": "permanent_tool_error",
+                "message": redact_sensitive_text(result.error_message or "工具调用失败，请稍后重试。")}
+
+    def commit(self, claim, step_id, reply):
+        with self.sessions() as db:
+            run, _ = DurableToolRunService(db).locked_claim(claim)
+            step = db.get(AgentStep, step_id)
+            if not step or step.run_id != run.id:
+                raise CheckpointLeaseLost()
+            # 同一 Task 已提交后回放时，以业务回执为准，不再消耗尝试或覆盖产物。
+            if "step" in reply or step.status != "running" or step.attempts != reply["attempt"]:
+                return self._step_state(step)
+            status, code, message = reply["status"], reply.get("code"), reply.get("message")
+            if status == "succeeded":
                 try:
-                    with self.session_factory() as heartbeat_db:
-                        renewed = DurableToolRunService(heartbeat_db).renew_claim(
-                            claim=claim,
-                            owner=self.owner,
-                        )
-                except Exception:
-                    logger.exception("durable Tool lease heartbeat failed")
-                    return
-                if not renewed:
-                    return
+                    call = self._build_call(db, run, step)
+                    payload = json.loads(reply["content"])
+                    sources = self._verify_result(db, run, self._execution_scope(db, run), call, payload)
+                    preview = "\n".join(str(item.get("display_text") or "") for item in payload["sources"])[:1500]
+                    artifact = ToolInvocationRuntime.create_artifact(db, run=run, step=step,
+                        content_json=reply["content"], preview=preview, max_chars=self.MAX_ARTIFACT_CHARS)
+                    step.result_json = DurableToolRunService._json({"artifact_id": artifact.id, "sources_count": len(sources)})
+                except (DurableToolRuntimeError, InvocationRuntimeError) as exc:
+                    status, code, message = "failed", exc.code, str(exc)
+                except ValueError:
+                    status, code, message = "failed", "artifact_scope_changed", "工具证据的范围或版本已改变。"
+            elif status == "retry":
+                if step.attempts >= step.max_attempts:
+                    status, code = "dead_letter", "max_attempts_exhausted"
+                else:
+                    status, code = "pending", "retryable_tool_error"
+                    step.available_at = utcnow() + timedelta(seconds=min(60, 2 ** (step.attempts - 1)))
+            self._set_outcome(db, run, step, status, code, message)
+            return self._step_state(step)
+
+    def skip(self, claim, step_id, code="dependency_failed"):
+        with self.sessions() as db:
+            run, _ = DurableToolRunService(db).locked_claim(claim)
+            step = db.get(AgentStep, step_id)
+            if not step or step.run_id != run.id:
+                raise CheckpointLeaseLost()
+            if step.status not in TERMINAL_STEPS:
+                self._set_outcome(db, run, step, "skipped", code,
+                    "依赖步骤未成功。" if code == "dependency_failed" else "后台工具任务的执行版本或依赖无效。")
+            return self._step_state(step)
+
+    def _set_outcome(self, db, run, step, status, code, message):
+        step.status, step.error_code, step.error_message = status, code, message[:500] if message else None
+        if status in TERMINAL_STEPS:
+            step.finished_at = utcnow()
+        if status == "dead_letter":
+            step.dead_lettered_at = step.finished_at
+        run.state_version += 1
+        DurableToolRunService(db)._record_audit(run, step=step,
+            observations=[{"type": "step_requeued" if status == "pending" else f"step_{status}", "error_code": code}])
+        db.commit()
+
+    def _release(self, claim, wake_at):
+        with self.sessions() as db:
+            try:
+                run, event = DurableToolRunService(db).locked_claim(claim)
+            except CheckpointLeaseLost:
+                return
+            if wake_at is not None:
+                event.status, event.available_at, run.status = "pending", wake_at, "queued"
+            else:
+                statuses = list(db.scalars(select(AgentStep.status).where(AgentStep.run_id == run.id)))
+                if any(value not in TERMINAL_STEPS for value in statuses):
+                    raise RuntimeError("后台图尚有未结束步骤")
+                run.status = "dead_letter" if "dead_letter" in statuses else (
+                    "succeeded" if statuses and set(statuses) == {"succeeded"} else "failed")
+                event.status, run.finished_at = run.status, utcnow()
+                if run.status == "dead_letter":
+                    event.dead_lettered_at = run.finished_at
+                self._project_terminal_message(db, run)
+                if db.get_bind().dialect.name == "postgresql":
+                    db.execute(text("DELETE FROM aiws_graph.runtime_threads WHERE thread_id=:id"),
+                        {"id": f"background-run:{run.id}"})
+            event.lease_owner = event.lease_expires_at = None
+            db.commit()
 
     def _build_call(self, db: Session, run: AgentRun, step: AgentStep) -> PlannedToolCall:
         catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
@@ -1357,7 +1198,7 @@ class DurableToolWorker:
             reason="durable_tool_workflow",
             arguments=arguments,
             depends_on=json.loads(step.depends_on_json or "[]"),
-            can_parallel=False,
+            can_parallel=True,
             result_bindings=[ToolResultBinding(**binding) for binding in bindings],
         )
 
@@ -1383,6 +1224,8 @@ class DurableToolWorker:
                     raise DurableToolRuntimeError("required_binding_missing", f"未找到 {binding.target_argument} 所需的上游结果。")
                 continue
             try:
+                ToolInvocationRuntime.validate_artifact(run, source_step, artifact)
+                ToolInvocationRuntime.verify_artifact_content(artifact)
                 value = resolver.resolve_bound_value(json.loads(artifact.content_json), binding.source_path)
             except (json.JSONDecodeError, ToolResultBindingError) as exc:
                 if binding.required:
@@ -1395,267 +1238,6 @@ class DurableToolWorker:
         return resolved
 
     @staticmethod
-    def _dependency_status(db: Session, run_id: str, step: AgentStep) -> str:
-        dependencies = json.loads(step.depends_on_json or "[]")
-        if not dependencies:
-            return "ready"
-        upstream = list(db.scalars(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id.in_(dependencies))).all())
-        by_call = {item.call_id: item.status for item in upstream}
-        if len(by_call) != len(dependencies) or any(status in {"pending", "running", "waiting_approval"} for status in by_call.values()):
-            return "waiting"
-        if any(status != "succeeded" for status in by_call.values()):
-            return "blocked"
-        return "ready"
-
-    def _finish_success(self, db: Session, run: AgentRun, step: AgentStep, event: AgentOutboxEvent, claim: DurableStepClaim, payload: dict[str, Any], *, existing_artifact: AgentArtifact | None = None) -> None:
-        safe_payload = redact_sensitive_arguments(payload)
-        for source in safe_payload.get("sources") or []:
-            if not isinstance(source, dict):
-                continue
-            source["title"] = redact_sensitive_text(source.get("title"))
-            source["display_text"] = redact_sensitive_text(source.get("display_text"))
-            if source.get("url"):
-                source["url"] = redact_sensitive_text(source["url"])
-        try:
-            content_json = json.dumps(
-                safe_payload,
-                ensure_ascii=False,
-                sort_keys=True,
-                allow_nan=False,
-            )
-        except (TypeError, ValueError):
-            self._finish_terminal(
-                db,
-                run,
-                step,
-                event,
-                claim,
-                status="failed",
-                error_code="artifact_serialization_failed",
-                error_message="工具结果无法安全持久化。",
-            )
-            return
-        if len(content_json) > self.MAX_ARTIFACT_CHARS:
-            self._finish_terminal(
-                db,
-                run,
-                step,
-                event,
-                claim,
-                status="failed",
-                error_code="artifact_too_large",
-                error_message="工具结果超过持久化大小上限。",
-            )
-            return
-        if not self._lock_claim(db, run, step, event, claim):
-            return
-        preview = self._preview(safe_payload)
-        if existing_artifact is None:
-            artifact = ToolInvocationRuntime.create_artifact(db, run=run, step=step,
-                content_json=content_json, preview=preview, max_chars=self.MAX_ARTIFACT_CHARS)
-        else:
-            artifact = existing_artifact
-            try:
-                ToolInvocationRuntime.validate_artifact(run, step, artifact)
-            except InvocationRuntimeError as exc:
-                db.rollback()
-                raise DurableToolRuntimeError(exc.code, "产物范围不匹配") from exc
-        step.status = "succeeded"
-        step.result_json = json.dumps({"artifact_id": artifact.id, "sources_count": len(safe_payload["sources"])}, ensure_ascii=False)
-        step.finished_at = utcnow()
-        step.lease_owner = None
-        step.lease_expires_at = None
-        event.status = "succeeded"
-        event.lease_owner = None
-        event.lease_expires_at = None
-        run.state_version += 1
-        # 全局会话关闭了 autoflush，终态查询前必须先刷新 Step 状态。
-        db.flush()
-        self._update_run_terminal_state(db, run)
-        DurableToolRunService(db)._record_audit(run, step=step, observations=[{"type": "step_succeeded", "artifact_id": artifact.id}])
-        self._clear_checkpoint(db, step, event)
-        db.commit()
-
-    def _finish_terminal(self, db: Session, run: AgentRun, step: AgentStep, event: AgentOutboxEvent, claim: DurableStepClaim, *, status: str, error_code: str, error_message: str) -> None:
-        if not self._lock_claim(db, run, step, event, claim):
-            return
-        step.status = status
-        step.error_code = error_code
-        step.error_message = error_message
-        step.finished_at = utcnow()
-        step.lease_owner = None
-        step.lease_expires_at = None
-        event.status = "succeeded" if status == "skipped" else status
-        event.error_code = error_code
-        event.error_message = error_message
-        event.lease_owner = None
-        event.lease_expires_at = None
-        run.state_version += 1
-        db.flush()
-        self._update_run_terminal_state(db, run)
-        DurableToolRunService(db)._record_audit(run, step=step, observations=[{"type": f"step_{status}", "error_code": error_code}])
-        self._clear_checkpoint(db, step, event)
-        db.commit()
-
-    def _retry_or_dlq(self, db: Session, run: AgentRun, step: AgentStep, event: AgentOutboxEvent, claim: DurableStepClaim, message: str) -> None:
-        if not self._lock_claim(db, run, step, event, claim):
-            return
-        now = utcnow()
-        if step.attempts >= step.max_attempts:
-            step.status = "dead_letter"
-            step.error_code = "max_attempts_exhausted"
-            step.error_message = message
-            step.finished_at = now
-            step.dead_lettered_at = now
-            step.lease_owner = None
-            step.lease_expires_at = None
-            event.status = "dead_letter"
-            event.error_code = "max_attempts_exhausted"
-            event.error_message = message
-            event.dead_lettered_at = now
-            event.lease_owner = None
-            event.lease_expires_at = None
-            run.state_version += 1
-            db.flush()
-            self._update_run_terminal_state(db, run)
-            DurableToolRunService(db)._record_audit(run, step=step, observations=[{"type": "step_dead_letter", "error": message}])
-            self._clear_checkpoint(db, step, event)
-            db.commit()
-            return
-        delay = min(60, 2 ** max(0, step.attempts - 1))
-        self._requeue(db, run, step, event, claim, delay_seconds=delay, error_code="retryable_tool_error", error_message=message)
-
-    def _requeue(
-        self,
-        db: Session,
-        run: AgentRun,
-        step: AgentStep,
-        event: AgentOutboxEvent,
-        claim: DurableStepClaim,
-        *,
-        delay_seconds: int,
-        error_code: str,
-        error_message: str,
-        record_audit: bool = True,
-    ) -> None:
-        if not self._lock_claim(db, run, step, event, claim):
-            return
-        available_at = utcnow() + timedelta(seconds=delay_seconds)
-        step.status = "pending"
-        step.available_at = available_at
-        step.error_code = error_code
-        step.error_message = error_message
-        step.lease_owner = None
-        step.lease_expires_at = None
-        event.status = "pending"
-        event.available_at = available_at
-        event.error_code = error_code
-        event.error_message = error_message
-        event.lease_owner = None
-        event.lease_expires_at = None
-        db.flush()
-        self._update_run_terminal_state(db, run)
-        if record_audit:
-            run.state_version += 1
-            DurableToolRunService(db)._record_audit(run, step=step, observations=[{"type": "step_requeued", "delay_seconds": delay_seconds, "error_code": error_code}])
-        self._clear_checkpoint(db, step, event)
-        db.commit()
-
-    @staticmethod
-    def _clear_checkpoint(db, step, event):
-        # 业务事务成功前保留原生结果；完成或显式重排后同步删除，避免结果保存两份。
-        if db.get_bind().dialect.name == "postgresql":
-            db.execute(text("DELETE FROM aiws_graph.runtime_threads WHERE step_id=:step AND runtime_key=:key"),
-                {"step": step.id, "key": f"fixed-tool:{event.id}"})
-
-    def _lock_claim(
-        self,
-        db: Session,
-        run: AgentRun,
-        step: AgentStep,
-        event: AgentOutboxEvent,
-        claim: DurableStepClaim,
-    ) -> bool:
-        """以数据库当前值拒绝已接管、已过期或已取消任务的旧执行者写入。"""
-
-        from app.services.runtime_lease import owns_live_lease
-
-        run_id = run.id
-        locked_event = db.scalars(
-            select(AgentOutboxEvent)
-            .where(AgentOutboxEvent.id == claim.outbox_event_id)
-            .execution_options(populate_existing=True)
-            .with_for_update()
-            .limit(1)
-        ).first()
-        if (
-            not locked_event
-            or locked_event.status != "running"
-            or not owns_live_lease(locked_event, owner=self.owner, version=claim.outbox_lease_version)
-        ):
-            db.rollback()
-            return False
-        locked_run = db.scalars(
-            select(AgentRun)
-            .where(AgentRun.id == run_id)
-            .execution_options(populate_existing=True)
-            .with_for_update()
-            .limit(1)
-        ).first()
-        if not locked_run or locked_run.status not in {"queued", "running"}:
-            db.rollback()
-            return False
-        db.refresh(step)
-        if (
-            step.status != "running"
-            or step.lease_owner != self.owner
-            or step.lease_version != claim.outbox_lease_version
-        ):
-            db.rollback()
-            return False
-        # 锁定查询可能仍返回identity map里的实例，显式刷新原调用对象以排除旧缓存。
-        if locked_event is not event:
-            db.refresh(event)
-        if locked_run is not run:
-            db.refresh(run)
-        return True
-
-    @staticmethod
-    def _aware(value: datetime) -> datetime:
-        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-
-    @staticmethod
-    def _preview(payload: dict[str, Any]) -> str:
-        sources = payload.get("sources") or []
-        lines = [str(item.get("title") or "Tool result") + ": " + str(item.get("display_text") or "") for item in sources if isinstance(item, dict)]
-        return "\n".join(lines)[:4000] or "Tool returned no displayable sources."
-
-    @staticmethod
-    def _update_run_terminal_state(db: Session, run: AgentRun) -> None:
-        # 多个独立分支可能几乎同时完成；先锁定 Run 行，再判断全部 Step 是否终态，
-        # 确保结果消息投影不会出现两个 Worker 同时通过幂等检查的窗口。
-        locked_run = db.scalars(
-            select(AgentRun).where(AgentRun.id == run.id).with_for_update().limit(1)
-        ).first()
-        if not locked_run:
-            return
-        run = locked_run
-        statuses = list(db.scalars(select(AgentStep.status).where(AgentStep.run_id == run.id)).all())
-        terminal_statuses = {"succeeded", "skipped", "cancelled", "failed", "dead_letter"}
-        if statuses and all(status in terminal_statuses for status in statuses):
-            if any(status == "dead_letter" for status in statuses):
-                run.status = "dead_letter"
-            elif all(status == "succeeded" for status in statuses):
-                run.status = "succeeded"
-            else:
-                run.status = "failed"
-            run.finished_at = utcnow()
-            DurableToolWorker._project_terminal_message(db, run)
-        else:
-            run.status = "running" if any(status in {"running", "waiting_approval"} for status in statuses) else "queued"
-            run.finished_at = None
-
-    @staticmethod
     def _project_terminal_message(db: Session, run: AgentRun) -> None:
         """把 Durable Run 终态可靠投影回原会话，并用 Run 状态保证幂等。
 
@@ -1664,7 +1246,7 @@ class DurableToolWorker:
         """
         if not run.conversation_id:
             return
-        planner_state = DurableToolWorker._json_object(run.planner_state_json)
+        planner_state = DurableToolRunService._safe_json(run.planner_state_json)
         previous_message_id = planner_state.get("durable_result_message_id")
         conversation = db.scalars(
             select(Conversation).where(
@@ -1730,11 +1312,3 @@ class DurableToolWorker:
         planner_state["durable_result_message_id"] = message.id
         planner_state["durable_result_projected_at"] = utcnow().isoformat()
         run.planner_state_json = DurableToolRunService._json(planner_state)
-
-    @staticmethod
-    def _json_object(value: str | None) -> dict[str, Any]:
-        try:
-            parsed = json.loads(value or "{}")
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}

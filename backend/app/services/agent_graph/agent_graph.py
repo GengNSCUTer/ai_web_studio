@@ -44,9 +44,8 @@ class AgentGraphContext:
     deadline_evidence: list = field(default_factory=list)
     original_plan: object = None
     workflow: ToolWorkflowService | None = None
-    fixed_executor: object = None
-    fixed_call: PlannedToolCall | None = None
-    fixed_execute: object = None
+    background_worker: object = None
+    background_claim: object = None
     deadline: float | None = None
 
     @property
@@ -140,7 +139,7 @@ async def _plan(state, runtime: Runtime[AgentGraphContext]):
 async def _execute_tool_call(call: PlannedToolCall, key: list[int | str], deadline=None):
     """每次主调用和备用调用各有自己的原生 Task 返回值。"""
     context = get_runtime(AgentGraphContext).context
-    executor = context.fixed_executor or context.workflow.executor
+    executor = context.workflow.executor
     call = deepcopy(call)
     remaining = None if deadline is None else deadline - time.perf_counter()
     if remaining is not None and remaining <= 0:
@@ -153,13 +152,8 @@ async def _execute_tool_call(call: PlannedToolCall, key: list[int | str], deadli
                     scoped = executor.for_task(db)
                     reply = await context.persistence.checkpoint_reply(scoped.execute, call, expected=executor, round_index=key[0])
             else:
-                execute = context.fixed_execute or executor.execute
-                response, events = await execute(call)
+                response, events = await executor.execute(call)
                 reply = {"response": response, "events": events}
-                if context.fixed_call is not None:
-                    from app.services.tools.runtime_codec import sanitize
-
-                    reply = sanitize(reply)
         return {"key": key, **({"timed_out": True} if budget.expired() else reply)}
     except TimeoutError:
         if budget.expired():
@@ -264,54 +258,74 @@ def _waiting(state):
     return ChatAgentWait(state["round_index"], state["wait_refs"], tool_rounds.wait_events(state))
 
 
-async def _execute_fixed(state, runtime: Runtime[AgentGraphContext]):
-    call = runtime.context.fixed_call
-    reply = await _execute_tool_call(call, [0, call.call_id, state["fixed_key"]])
-    return {"fixed_reply": reply}
+@task
+async def _background_call(step_id):
+    context = get_runtime(AgentGraphContext).context
+    return {"step_id": step_id, **await context.background_worker.invoke(context.background_claim, step_id)}
 
 
-async def run_fixed_tool(executor, call, *, execute, checkpoint=None, check_reuse=None):
-    """同一投递的租约接管恢复原生 Task；显式重试由队列分配新的检查点。"""
-    key = ToolWorkflowService.call_fingerprint_for(call)
-    context = AgentGraphContext(fixed_executor=executor, fixed_call=call, fixed_execute=execute)
-    with tracing_context(enabled=False):
-        if checkpoint is None:
-            state = await build_agent_graph().ainvoke({"fixed_key": key}, context=context)
-        else:
-            from app.services.chat_tool_checkpoint import fixed_checkpointer
-            from app.services.chat_tool_runtime import ChatToolStateUnavailable
+async def _background_wave(state, runtime: Runtime[AgentGraphContext]):
+    from app.services.durable_tool_runtime import TERMINAL_STEPS
 
-            url, identity = checkpoint
-            async with fixed_checkpointer(url, identity) as saver:
-                graph = _build_agent_graph(saver)
-                previous = await graph.aget_state(identity.config)
-                graph_input = {"fixed_key": key}
-                if previous.values.get("fixed_key") is not None:
-                    if previous.values["fixed_key"] != key:
-                        raise ChatToolStateUnavailable("固定工具检查点与当前调用不匹配")
-                    if check_reuse:
-                        await asyncio.to_thread(check_reuse)
-                    graph_input = None
-                if previous.values.get("fixed_reply") is not None:
-                    state = previous.values
-                else:
-                    state = await graph.ainvoke(graph_input, context=context, config=identity.config, durability="sync")
-    reply = state["fixed_reply"]
-    if reply["key"] != [0, call.call_id, key]:
-        from app.services.chat_tool_runtime import ChatToolStateUnavailable
+    context = runtime.context
+    steps = dict(state["background_steps"])
+    pending = {key: step for key, step in steps.items() if step["status"] not in TERMINAL_STEPS}
+    if not pending:
+        return Command(goto=END, update={"completed": True})
+    now = time.time()
+    ready, blocked, future = [], [], []
+    for key, step in pending.items():
+        dependencies = [steps.get(dep, {}).get("status") for dep in step["depends_on"]]
+        if any(status is None or (status in TERMINAL_STEPS and status != "succeeded") for status in dependencies):
+            blocked.append(key)
+        elif all(status == "succeeded" for status in dependencies):
+            if step["available_at"] <= now:
+                ready.append(key)
+            else:
+                future.append(step["available_at"])
+    if blocked or (not ready and not future):
+        for key in blocked or pending:
+            steps[key] = await asyncio.to_thread(context.background_worker.skip,
+                context.background_claim, steps[key]["id"], "dependency_failed" if blocked else "invalid_dependency_graph")
+        return Command(goto="background_wave", update={"background_steps": steps})
+    if not ready:
+        return Command(goto="background_wait", update={"background_wake_at": min(future)})
+    return Command(goto="background_execute", update={"background_batch": ready[:4]})
 
-        raise ChatToolStateUnavailable("固定工具结果与当前调用不匹配")
-    if reply.get("executor_failed"):
-        return ToolCallResult(call, "error", [], 0, error_message="工具调用失败，请稍后重试。"), []
-    return reply["response"], reply["events"]
+
+async def _background_execute(state):
+    # 先持久化本批成员，接管时保持 Task 的顺序与身份。
+    batch = [(key, _background_call(state["background_steps"][key]["id"]))
+             for key in state["background_batch"]]
+    replies = [(key, await result) for key, result in batch]
+    return Command(goto="background_commit", update={"background_replies": replies})
+
+
+async def _background_commit(state, runtime: Runtime[AgentGraphContext]):
+    context = runtime.context
+    steps = dict(state["background_steps"])
+    for key, reply in state["background_replies"]:
+        if reply["step_id"] != steps[key]["id"]:
+            raise RuntimeError("后台工具调用回执与步骤不匹配")
+        steps[key] = await asyncio.to_thread(context.background_worker.commit,
+            context.background_claim, steps[key]["id"], reply)
+    return Command(goto="background_wave", update={"background_steps": steps, "background_batch": [], "background_replies": None})
+
+
+def _background_wait(state):
+    interrupt({"wake_at": state["background_wake_at"]})
+    return Command(goto="background_wave")
 
 
 def _build_agent_graph(checkpointer=None):
     graph = StateGraph(AgentGraphState, context_schema=AgentGraphContext)
-    graph.add_conditional_edges(START, lambda state: "fixed" if "fixed_key" in state else
-        "wave" if state.get("plan_only") else "reserve", {"fixed": "fixed", "wave": "wave", "reserve": "reserve"})
-    graph.add_node("fixed", _execute_fixed)
-    graph.add_edge("fixed", END)
+    graph.add_conditional_edges(START, lambda state: "background_wave" if "background_steps" in state else
+        "wave" if state.get("plan_only") else "reserve", ("background_wave", "wave", "reserve"))
+    graph.add_node("background_wave", _background_wave,
+        destinations=("background_wave", "background_wait", "background_execute", END))
+    graph.add_node("background_execute", _background_execute, destinations=("background_commit",))
+    graph.add_node("background_commit", _background_commit, destinations=("background_wave",))
+    graph.add_node("background_wait", _background_wait, destinations=("background_wave",))
     for name, node, targets in (
         ("reserve", _reserve, ("plan", "finalize")),
         ("plan", _plan, ("execute", "reserve", "finalize")),
@@ -346,6 +360,41 @@ async def run_tool_plan(workflow, *, plan, query, max_tool_calls=None, max_paral
 
 # SQLite 只用于单进程验证，生产使用租约保护的 PostgreSQL Saver。
 _test_savers = WeakKeyDictionary()
+
+
+async def run_background_graph(bind, identity, worker, claim, steps):
+    from app.services.chat_tool_checkpoint import background_checkpointer
+
+    context = AgentGraphContext(background_worker=worker, background_claim=claim)
+    config = {**identity.config, "recursion_limit": 8 * len(steps) + 20}
+
+    async def invoke(saver):
+        graph = _build_agent_graph(saver)
+        previous = await graph.aget_state(config)
+        if previous.values.get("completed"):
+            return None
+        graph_input = None if "background_steps" in previous.values else {"background_steps": steps}
+        if previous.interrupts:
+            wake_at = previous.interrupts[0].value["wake_at"]
+            if wake_at > time.time():
+                return wake_at
+            graph_input = Command(resume={item.id: True for item in previous.interrupts})
+        result = await _ainvoke(graph, graph_input, context, config, durability="sync")
+        if result.get("__interrupt__"):
+            return result["__interrupt__"][0].value["wake_at"]
+        if not result.get("completed"):
+            raise RuntimeError("后台 Agent 图尚未结束")
+        return None
+
+    with tracing_context(enabled=False):
+        if bind.dialect.name == "postgresql":
+            async with background_checkpointer(bind.url, identity) as saver:
+                return await invoke(saver)
+        saver = _test_savers.setdefault(bind, InMemorySaver(serde=chat_state_serializer()))
+        wake_at = await invoke(saver)
+        if wake_at is None:
+            await saver.adelete_thread(identity.thread_id)
+        return wake_at
 
 
 async def _ainvoke(graph, initial, context, config, *, durability=None):

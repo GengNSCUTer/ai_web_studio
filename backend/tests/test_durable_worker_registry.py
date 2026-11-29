@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401
 from app.core.database import Base
-from app.models.agent_runtime import AgentOutboxEvent, AgentRun, AgentStep, AgentWorkerHeartbeat
+from app.models.agent_runtime import AgentOutboxEvent, AgentRun, AgentWorkerHeartbeat
 from app.models.user import User
 from app.services.agent_worker import AgentWorker
 from app.services.durable_worker_registry import DurableWorkerRegistry, _now
@@ -113,14 +113,8 @@ class DurableWorkerRegistryTest(unittest.TestCase):
                 )
                 db.add(run)
                 db.flush()
-                step = AgentStep(
-                    run_id=run.id, sequence=1, call_id="list", tool_key="workspace.files.list",
-                    arguments_json="{}", arguments_hash="test", status="pending",
-                )
-                db.add(step)
-                db.flush()
                 db.add(AgentOutboxEvent(
-                    event_key=f"worker-health-{suffix}", run_id=run.id, step_id=step.id,
+                    event_key=f"worker-health-{suffix}", run_id=run.id,
                     status="pending", available_at=_now() - timedelta(minutes=20),
                     created_at=_now() - timedelta(minutes=20),
                 ))

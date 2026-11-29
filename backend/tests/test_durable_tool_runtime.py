@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import unittest
 from datetime import timedelta
 from unittest.mock import AsyncMock, Mock, patch
@@ -20,9 +21,10 @@ from app.models.user import User
 from app.services.durable_tool_runtime import (
     DurableToolRunService,
     DurableToolRuntimeError,
-    DurableToolWorker,
+    BackgroundAgentWorker,
     utcnow,
 )
+from app.services.chat_tool_checkpoint import CheckpointLeaseLost
 from app.services.durable_audit_service import DurableAuditError, DurableAuditService
 from app.api.routes.agent_runtime import list_durable_tool_runs
 from app.services.skill_catalog import SkillCatalog
@@ -232,7 +234,7 @@ class HugeArtifactExecutor(SuccessfulExecutor):
                         source_type="test",
                         provider="test",
                         title="huge result",
-                        display_text="x" * (DurableToolWorker.MAX_ARTIFACT_CHARS + 1),
+                        display_text="x" * (BackgroundAgentWorker.MAX_ARTIFACT_CHARS + 1),
                     )
                 ],
             ),
@@ -353,7 +355,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             [{"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}],
             with_conversation=True,
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-projection-success",
             executor_factory=SuccessfulExecutor,
@@ -378,7 +380,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             conversation.context_summary = "已摘要且内容未变的后台结果"
             conversation.context_summary_boundary_message_id = messages[-1].id
             db.commit()
-            DurableToolWorker._project_terminal_message(db, run)
+            BackgroundAgentWorker._project_terminal_message(db, run)
             db.commit()
             self.assertEqual(conversation.context_summary, "已摘要且内容未变的后台结果")
             self.assertEqual(
@@ -421,7 +423,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             run.input_json = json.dumps(payload)
             db.commit()
         adapter = AsyncMock()
-        worker = DurableToolWorker(session_factory=self.SessionLocal, owner="legacy-scope-test",
+        worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="legacy-scope-test",
             executor_factory=lambda **kwargs: ToolExecutor(**kwargs, adapter_runner=adapter))
         self.assertTrue(asyncio.run(worker.run_once()))
         adapter.run.assert_not_called()
@@ -434,7 +436,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             [{"call_id": "search", "tool_key": "workspace.files.search", "arguments": {"query": "test"}}],
             attempts=1,
         )
-        worker = DurableToolWorker(session_factory=self.SessionLocal, owner="worker-snapshot-drift", executor_factory=FailingExecutor)
+        worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="worker-snapshot-drift", executor_factory=FailingExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
@@ -451,7 +453,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         run_id = self._enqueue(
             [{"call_id": "search", "tool_key": "workspace.files.search", "arguments": {"query": "secret query"}}]
         )
-        worker = DurableToolWorker(session_factory=self.SessionLocal, owner="worker-audit", executor_factory=SuccessfulExecutor)
+        worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="worker-audit", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             from app.api.routes.agent_runtime import get_agent_run
@@ -491,7 +493,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             attempts=1,
             with_conversation=True,
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-projection-failure",
             executor_factory=PermanentFailureExecutor,
@@ -516,8 +518,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         run_id = self._enqueue(calls)
         self.assertEqual(self._enqueue(calls), run_id)
 
-        worker = DurableToolWorker(session_factory=self.SessionLocal, owner="worker-a", executor_factory=SuccessfulExecutor)
-        self.assertTrue(asyncio.run(worker.run_once()))
+        worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="worker-a", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         self.assertFalse(asyncio.run(worker.run_once()))
 
@@ -549,7 +550,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
 
     def test_single_step_success_closes_run_terminal_state(self) -> None:
         run_id = self._enqueue([{"call_id": "only", "tool_key": "workspace.files.list", "arguments": {}}])
-        worker = DurableToolWorker(session_factory=self.SessionLocal, owner="worker-single", executor_factory=SuccessfulExecutor)
+        worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="worker-single", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
@@ -558,7 +559,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
 
     def test_worker_persists_empty_answer_quality_semantics_for_audit(self) -> None:
         run_id = self._enqueue([{"call_id": "empty-list", "tool_key": "workspace.files.list", "arguments": {}}])
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-empty-answer",
             executor_factory=EmptyAnswerExecutor,
@@ -592,12 +593,15 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 "required": ["query", "limit", "tenant_id"],
                 "additionalProperties": False,
             },
+            adapter_type="workspace_file",
             adapter={
+                "auth_type": "none",
                 "default_arguments": {"limit": 5},
                 "fixed_arguments": {"tenant_id": "trusted-tenant"},
             },
         )
         catalog = Mock()
+        catalog.get.return_value = definition
         catalog.get_or_none.return_value = definition
         ArgumentCapturingExecutor.calls = []
 
@@ -620,7 +624,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 self.assertEqual(json.loads(step.arguments_json), {"limit": 5, "query": "hello"})
                 run_id = run.id
 
-            worker = DurableToolWorker(
+            worker = BackgroundAgentWorker(
                 session_factory=self.SessionLocal,
                 owner="worker-fixed-default",
                 executor_factory=ArgumentCapturingExecutor,
@@ -637,7 +641,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
 
     def test_oversized_artifact_fails_closed_without_persisting_content(self) -> None:
         run_id = self._enqueue([{"call_id": "huge", "tool_key": "workspace.files.list", "arguments": {}}])
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-huge",
             executor_factory=HugeArtifactExecutor,
@@ -655,7 +659,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
 
     def test_artifact_persistence_redacts_untrusted_source_payload(self) -> None:
         run_id = self._enqueue([{"call_id": "secret", "tool_key": "workspace.files.list", "arguments": {}}])
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-secret",
             executor_factory=SensitiveArtifactExecutor,
@@ -675,7 +679,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
 
     def test_artifact_persistence_rejects_non_finite_json_values(self) -> None:
         run_id = self._enqueue([{"call_id": "non-finite", "tool_key": "workspace.files.list", "arguments": {}}])
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-non-finite",
             executor_factory=NonFiniteArtifactExecutor,
@@ -701,7 +705,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 },
             ]
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-quality-gate",
             executor_factory=InvalidQualityExecutor,
@@ -714,7 +718,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             self.assertEqual(first.error_code, "tool_result_quality_invalid")
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
 
-        self.assertTrue(asyncio.run(worker.run_once()))
+        self.assertFalse(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             second = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id == "second"))
             self.assertEqual(second.status, "skipped")
@@ -734,7 +738,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 }
             ]
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-approval-draft",
             executor_factory=ApprovalDraftExecutor,
@@ -810,12 +814,11 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 },
             ]
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-binding",
             executor_factory=BindingExecutor,
         )
-        self.assertTrue(asyncio.run(worker.run_once()))
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             self.assertEqual(db.get(AgentRun, run_id).status, "succeeded")
@@ -894,122 +897,77 @@ class DurableToolRuntimeTest(unittest.TestCase):
         )
         with self.SessionLocal() as db:
             first_claim = DurableToolRunService(db).claim_next(owner="worker-old", lease_seconds=15)
-            event = db.get(AgentOutboxEvent, first_claim.outbox_event_id)
+            event = db.get(AgentOutboxEvent, first_claim.outbox_id)
             event.lease_expires_at = utcnow() - timedelta(seconds=1)
             db.commit()
 
         with self.SessionLocal() as db:
             new_claim = DurableToolRunService(db).claim_next(owner="worker-new", lease_seconds=15)
-        self.assertGreater(new_claim.outbox_lease_version, first_claim.outbox_lease_version)
+        self.assertGreater(new_claim.version, first_claim.version)
 
-        old_worker = DurableToolWorker(
+        old_worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-old",
             executor_factory=SuccessfulExecutor,
         )
+        with self.assertRaises(CheckpointLeaseLost):
+            asyncio.run(old_worker.execute_run(first_claim))
         with self.SessionLocal() as db:
-            asyncio.run(old_worker._execute_claim(db, first_claim))
-
-        with self.SessionLocal() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
-            self.assertEqual(step.status, "running")
-            self.assertEqual(step.lease_owner, "worker-new")
+            self.assertEqual(db.get(AgentOutboxEvent, new_claim.outbox_id).lease_owner, "worker-new")
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
 
     def test_active_worker_can_renew_its_lease(self) -> None:
         self._enqueue([{"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}])
         with self.SessionLocal() as db:
-            claim = DurableToolRunService(db).claim_next(owner="worker-heartbeat", lease_seconds=15)
-            event = db.get(AgentOutboxEvent, claim.outbox_event_id)
+            service = DurableToolRunService(db)
+            claim = service.claim_next(owner="worker-heartbeat", lease_seconds=15)
+            event = db.get(AgentOutboxEvent, claim.outbox_id)
             original_expiry = event.lease_expires_at
-            self.assertTrue(
-                DurableToolRunService(db).renew_claim(
-                    claim=claim,
-                    owner="worker-heartbeat",
-                    lease_seconds=60,
-                )
-            )
+            self.assertTrue(service.renew_claim(claim=claim, lease_seconds=60))
             db.refresh(event)
-            step = db.get(AgentStep, claim.step_id)
             self.assertGreater(event.lease_expires_at, original_expiry)
-            self.assertEqual(step.lease_expires_at, event.lease_expires_at)
-            self.assertIsNotNone(step.heartbeat_at)
+            self.assertIsNotNone(event.heartbeat_at)
 
-    def test_dependency_poll_does_not_create_checkpoint_churn_or_hide_running_work(self) -> None:
-        run_id = self._enqueue(
-            [
-                {"call_id": "source", "tool_key": "workspace.files.list", "arguments": {}},
-                {
-                    "call_id": "dependent",
-                    "tool_key": "workspace.files.list",
-                    "arguments": {},
-                    "depends_on": ["source"],
-                },
-            ]
-        )
+    def test_dependent_steps_share_one_run_delivery(self) -> None:
+        run_id = self._enqueue([
+            {"call_id": "source", "tool_key": "workspace.files.list", "arguments": {}},
+            {"call_id": "dependent", "tool_key": "workspace.files.list", "arguments": {}, "depends_on": ["source"]},
+        ])
         with self.SessionLocal() as db:
-            source_claim = DurableToolRunService(db).claim_next(owner="worker-source")
-            dependent_claim = DurableToolRunService(db).claim_next(owner="worker-dependent")
-            self.assertNotEqual(source_claim.step_id, dependent_claim.step_id)
-        worker = DurableToolWorker(
-            session_factory=self.SessionLocal,
-            owner="worker-dependent",
-            executor_factory=SuccessfulExecutor,
-        )
+            service = DurableToolRunService(db)
+            owner = service.claim_next(owner="worker-source")
+            self.assertIsNone(service.claim_next(owner="worker-other"))
+            self.assertEqual(owner.run_id, run_id)
+            event = db.get(AgentOutboxEvent, owner.outbox_id)
+            self.assertIsNone(event.step_id)
+            self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=run_id).count(), 1)
+        worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner=owner.owner,
+                                       executor_factory=SuccessfulExecutor)
+        asyncio.run(worker.execute_run(owner))
         with self.SessionLocal() as db:
-            asyncio.run(worker._execute_claim(db, dependent_claim))
-        with self.SessionLocal() as db:
-            run = db.get(AgentRun, run_id)
-            dependent = db.get(AgentStep, dependent_claim.step_id)
-            self.assertEqual(run.status, "running")
-            self.assertEqual(run.state_version, 1)
-            self.assertEqual(dependent.status, "pending")
-            self.assertEqual(
-                db.query(AgentRunAuditEvent).filter_by(run_id=run_id).count(),
-                1,
-            )
+            self.assertEqual(db.get(AgentRun, run_id).status, "succeeded")
+            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 2)
 
     def test_stale_in_memory_claim_is_fenced_before_writing_artifact(self) -> None:
-        run_id = self._enqueue(
-            [{"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}]
-        )
-        old_db = self.SessionLocal()
-        try:
-            claim = DurableToolRunService(old_db).claim_next(owner="worker-old", lease_seconds=15)
-            stale_event = old_db.get(AgentOutboxEvent, claim.outbox_event_id)
-            stale_step = old_db.get(AgentStep, claim.step_id)
-            stale_run = old_db.get(AgentRun, run_id)
-
-            with self.SessionLocal() as db:
-                current_event = db.get(AgentOutboxEvent, claim.outbox_event_id)
-                current_event.lease_expires_at = utcnow() - timedelta(seconds=1)
-                db.commit()
-            with self.SessionLocal() as db:
-                reclaimed = DurableToolRunService(db).claim_next(
-                    owner="worker-new",
-                    lease_seconds=15,
-                )
-                self.assertGreater(reclaimed.outbox_lease_version, claim.outbox_lease_version)
-
-            DurableToolWorker(
-                session_factory=self.SessionLocal,
-                owner="worker-old",
-                executor_factory=SuccessfulExecutor,
-            )._finish_success(
-                old_db,
-                stale_run,
-                stale_step,
-                stale_event,
-                claim,
-                {"call_id": "list", "tool_key": "workspace.files.list", "sources": [], "events": [], "elapsed_ms": 1},
-            )
-        finally:
-            old_db.close()
-
+        run_id = self._enqueue([{"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}])
+        worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="old", executor_factory=SuccessfulExecutor)
+        claim = worker._claim()
         with self.SessionLocal() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
-            self.assertEqual(step.status, "running")
-            self.assertEqual(step.lease_owner, "worker-new")
+            step_id = db.scalar(select(AgentStep.id).where(AgentStep.run_id == run_id))
+        reply = asyncio.run(worker.invoke(claim, step_id))
+        with self.SessionLocal() as stale_db:
+            stale_event = stale_db.get(AgentOutboxEvent, claim.outbox_id)
+            self.assertEqual(stale_event.lease_owner, "old")
+            with self.SessionLocal() as db:
+                db.get(AgentOutboxEvent, claim.outbox_id).lease_expires_at = utcnow() - timedelta(seconds=1)
+                db.commit()
+                reclaimed = DurableToolRunService(db).claim_next(owner="new")
+            self.assertGreater(reclaimed.version, claim.version)
+            with self.assertRaises(CheckpointLeaseLost):
+                DurableToolRunService(stale_db).locked_claim(claim)
+        with self.assertRaises(CheckpointLeaseLost):
+            worker.commit(claim, step_id, reply)
+        with self.SessionLocal() as db:
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
 
     def test_failed_read_only_tool_retries_then_reaches_dlq(self) -> None:
@@ -1017,17 +975,15 @@ class DurableToolRuntimeTest(unittest.TestCase):
             [{"call_id": "search", "tool_key": "workspace.files.search", "arguments": {"query": "test"}}],
             attempts=2,
         )
-        worker = DurableToolWorker(session_factory=self.SessionLocal, owner="worker-b", executor_factory=FailingExecutor)
+        worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="worker-b", executor_factory=FailingExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run_id))
             self.assertEqual(step.status, "pending")
             self.assertEqual(step.attempts, 1)
-            # Do not wait in the unit test; make the scheduled retry claimable.
-            step.available_at = utcnow() - timedelta(seconds=1)
-            event.available_at = utcnow() - timedelta(seconds=1)
-            db.commit()
+            self.assertEqual(event.status, "pending")
+        time.sleep(1.05)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
@@ -1043,7 +999,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             [{"call_id": "read", "tool_key": "workspace.files.read", "arguments": {"file_id": "missing"}}],
             attempts=3,
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-permanent",
             executor_factory=PermanentFailureExecutor,
@@ -1074,13 +1030,11 @@ class DurableToolRuntimeTest(unittest.TestCase):
             ],
             attempts=1,
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-branches",
             executor_factory=SelectiveExecutor,
         )
-        self.assertTrue(asyncio.run(worker.run_once()))
-        self.assertTrue(asyncio.run(worker.run_once()))
         self.assertTrue(asyncio.run(worker.run_once()))
         self.assertFalse(asyncio.run(worker.run_once()))
 
@@ -1097,12 +1051,12 @@ class DurableToolRuntimeTest(unittest.TestCase):
             self.assertEqual(run.status, "dead_letter")
             self.assertIsNotNone(run.finished_at)
 
-    def test_dead_letter_replay_is_owner_scoped_and_persists_new_event_id(self) -> None:
+    def test_dead_letter_replay_preserves_single_run_delivery(self) -> None:
         run_id = self._enqueue(
             [{"call_id": "search", "tool_key": "workspace.files.search", "arguments": {"query": "test"}}],
             attempts=1,
         )
-        failing_worker = DurableToolWorker(
+        failing_worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-dlq",
             executor_factory=FailingExecutor,
@@ -1124,9 +1078,9 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 .order_by(AgentRunAuditEvent.state_version.desc())
             )
             self.assertNotIn('"event_id":null', checkpoint.details_json)
-            self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=run_id).count(), 2)
+            self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=run_id).count(), 1)
 
-        successful_worker = DurableToolWorker(
+        successful_worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-replay",
             executor_factory=SuccessfulExecutor,
@@ -1141,7 +1095,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             attempts=1,
             with_conversation=True,
         )
-        failed_worker = DurableToolWorker(
+        failed_worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal, owner="worker-projected-failure", executor_factory=FailingExecutor,
         )
         self.assertTrue(asyncio.run(failed_worker.run_once()))
@@ -1163,7 +1117,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             db.commit()
             with self.assertRaises(DurableToolRuntimeError):
                 DurableToolRunService(db).replay_dead_letter(run_id=run_id, step_id=step.id, user_id=self.user_id)
-        succeeded_worker = DurableToolWorker(
+        succeeded_worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal, owner="worker-projected-replay", executor_factory=SuccessfulExecutor,
         )
         self.assertTrue(asyncio.run(succeeded_worker.run_once()))
@@ -1215,12 +1169,11 @@ class DurableToolRuntimeTest(unittest.TestCase):
             ],
             attempts=1,
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-replay-dag",
             executor_factory=ReplayableExecutor,
         )
-        self.assertTrue(asyncio.run(worker.run_once()))
         self.assertTrue(asyncio.run(worker.run_once()))
 
         with self.SessionLocal() as db:
@@ -1235,7 +1188,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 user_id=self.user_id,
             )
             self.assertEqual(replayed.status, "queued")
-            self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=run_id).count(), 4)
+            self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=run_id).count(), 1)
             self.assertEqual(source.status, "pending")
             self.assertEqual(dependent.status, "pending")
             checkpoint = db.scalar(
@@ -1249,7 +1202,6 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 {"step_replay_requested", "dependent_step_replay_requested"},
             )
 
-        self.assertTrue(asyncio.run(worker.run_once()))
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
@@ -1329,13 +1281,11 @@ class DurableToolRuntimeTest(unittest.TestCase):
             ],
             attempts=1,
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-replay-independent-failure",
             executor_factory=ReplayWithIndependentFailureExecutor,
         )
-        self.assertTrue(asyncio.run(worker.run_once()))
-        self.assertTrue(asyncio.run(worker.run_once()))
         self.assertTrue(asyncio.run(worker.run_once()))
 
         with self.SessionLocal() as db:
@@ -1369,17 +1319,17 @@ class DurableToolRuntimeTest(unittest.TestCase):
             db.delete(event)
             db.commit()
             service = DurableToolRunService(db)
-            self.assertEqual(service.reconcile_orphaned_steps(user_id=self.user_id), 1)
-            self.assertEqual(service.reconcile_orphaned_steps(user_id=self.user_id), 0)
+            self.assertEqual(service.reconcile_orphaned_runs(user_id=self.user_id), 1)
+            self.assertEqual(service.reconcile_orphaned_runs(user_id=self.user_id), 0)
             self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=run_id).count(), 1)
 
         second_run_id = self._enqueue([{"call_id": "again", "tool_key": "workspace.files.list", "arguments": {}}])
         with self.SessionLocal() as db:
             claim = DurableToolRunService(db).claim_next(owner="worker-expired", lease_seconds=15)
-            event = db.get(AgentOutboxEvent, claim.outbox_event_id)
+            event = db.get(AgentOutboxEvent, claim.outbox_id)
             event.lease_expires_at = utcnow() - timedelta(seconds=1)
             db.commit()
-            self.assertEqual(DurableToolRunService(db).reconcile_orphaned_steps(user_id=self.user_id), 0)
+            self.assertEqual(DurableToolRunService(db).reconcile_orphaned_runs(user_id=self.user_id), 0)
             self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=second_run_id).count(), 1)
 
     def test_worker_rechecks_persisted_skill_allowlist(self) -> None:
@@ -1406,7 +1356,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             db.commit()
             run_id = run.id
 
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-skill-scope",
             executor_factory=SuccessfulExecutor,
@@ -1422,7 +1372,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         run_id = self._enqueue(
             [{"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}]
         )
-        worker = DurableToolWorker(
+        worker = BackgroundAgentWorker(
             session_factory=self.SessionLocal,
             owner="worker-artifact",
             executor_factory=SuccessfulExecutor,

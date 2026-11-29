@@ -33,20 +33,15 @@ class ChatToolCheckpointIdentity:
 
 
 @dataclass(frozen=True)
-class FixedToolCheckpointIdentity:
+class BackgroundCheckpointIdentity:
     run_id: str
-    step_id: str
     outbox_id: str
     owner: str
     lease_version: int
 
     @property
-    def runtime_key(self):
-        return f"fixed-tool:{self.outbox_id}"
-
-    @property
     def thread_id(self):
-        return f"{self.runtime_key}:{self.step_id}"
+        return f"background-run:{self.run_id}"
 
     @property
     def config(self):
@@ -124,26 +119,25 @@ class ChatToolPostgresSaver(LeasedPostgresSaver):
             raise CheckpointLeaseLost("聊天检查点的租约、范围或生成版本已失效")
 
 
-class FixedToolPostgresSaver(LeasedPostgresSaver):
+class BackgroundPostgresSaver(LeasedPostgresSaver):
     async def _verify_lease(self, conn):
         item = self.identity
         event = await (await conn.execute("""
-            SELECT lease_expires_at > clock_timestamp() AS live
-            FROM public.agent_outbox_events
-            WHERE id=%s AND run_id=%s AND step_id=%s AND status='running'
-              AND lease_owner=%s AND lease_version=%s
-            FOR UPDATE
-        """, (item.outbox_id, item.run_id, item.step_id, item.owner, item.lease_version))).fetchone()
-        if not event or not event["live"]:
-            raise CheckpointLeaseLost("后台工具投递租约已失效")
+            SELECT e.lease_expires_at FROM public.agent_outbox_events e
+            WHERE e.id=%s AND e.run_id=%s AND e.step_id IS NULL AND e.status='running'
+              AND e.lease_owner=%s AND e.lease_version=%s
+            FOR UPDATE OF e
+        """, (item.outbox_id, item.run_id, item.owner, item.lease_version))).fetchone()
+        if not event or not event["lease_expires_at"]:
+            raise CheckpointLeaseLost("后台 Run 的投递租约已失效")
         current = await (await conn.execute("""
-            SELECT s.id FROM public.agent_runs r JOIN public.agent_steps s ON s.run_id=r.id
-            WHERE r.id=%s AND r.status IN ('queued','running') AND r.runtime_kind='durable_tool_workflow'
-              AND s.id=%s AND s.status='running' AND s.lease_owner=%s AND s.lease_version=%s
+            SELECT r.id FROM public.agent_runs r
+            WHERE r.id=%s AND r.status='running' AND r.runtime_kind='durable_tool_workflow'
+              AND %s > clock_timestamp()
             FOR UPDATE OF r
-        """, (item.run_id, item.step_id, item.owner, item.lease_version))).fetchone()
+        """, (item.run_id, event["lease_expires_at"]))).fetchone()
         if not current:
-            raise CheckpointLeaseLost("后台工具任务已被接管或收口")
+            raise CheckpointLeaseLost("后台 Run 已被接管或收口")
 
 
 @asynccontextmanager
@@ -161,14 +155,14 @@ async def chat_checkpointer(url, identity):
 
 
 @asynccontextmanager
-async def fixed_checkpointer(url, identity):
+async def background_checkpointer(url, identity):
     async with checkpoint_connection(url) as conn:
-        saver = FixedToolPostgresSaver(conn, identity)
+        saver = BackgroundPostgresSaver(conn, identity)
         async with conn.transaction():
             await saver._verify_lease(conn)
-            await conn.execute("""INSERT INTO aiws_graph.runtime_threads(thread_id, run_id, step_id, runtime_key)
-                VALUES (%s, %s, %s, %s) ON CONFLICT(thread_id) DO NOTHING""",
-                (identity.thread_id, identity.run_id, identity.step_id, identity.runtime_key))
+            await conn.execute("""INSERT INTO aiws_graph.runtime_threads(thread_id, run_id, runtime_key)
+                VALUES (%s, %s, 'background-run') ON CONFLICT(thread_id) DO NOTHING""",
+                (identity.thread_id, identity.run_id))
         try:
             yield saver
         finally:

@@ -256,7 +256,7 @@ class ChatToolPersistence:
             for step in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
                     AgentStep.sequence > 0, AgentStep.status == "running")):
                 step.status, step.error_code = "blocked", "recovery_outcome_unknown"
-                step.finished_at, step.lease_owner, step.lease_expires_at = utcnow(), None, None
+                step.finished_at = utcnow()
             db.commit()
 
     def _validate_plan(self, db, executor, plan, snapshots):
@@ -657,7 +657,7 @@ class ChatToolPersistence:
         step.status = InvocationOutcome.from_result(response).step_status
         state.update(artifact_id=artifact.id, quality_status=response.quality_status, result_status=response.status)
         step.result_json = json.dumps(state)
-        step.finished_at, step.lease_owner, step.lease_expires_at = utcnow(), None, None
+        step.finished_at = utcnow()
         return artifact.id
 
 def archive_partial_generation(db, chat):
@@ -676,4 +676,4 @@ def close_tool_run(db, chat, status):
     for step in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
             AgentStep.status.in_(("planned", "running", "pending")))):
         step.status = "cancelled" if status == "cancelled" else "failed"
-        step.lease_owner, step.lease_expires_at, step.finished_at = None, None, utcnow()
+        step.finished_at = utcnow()

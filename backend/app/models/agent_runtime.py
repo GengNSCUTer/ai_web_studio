@@ -2,7 +2,7 @@ from datetime import datetime
 import json
 from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Index, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -65,10 +65,7 @@ class AgentStep(Base):
     result_bindings_json: Mapped[str] = mapped_column(Text, default="[]")
     available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     max_attempts: Mapped[int] = mapped_column(Integer, default=3)
-    lease_owner: Mapped[str | None] = mapped_column(String(128), nullable=True)
     lease_version: Mapped[int] = mapped_column(Integer, default=0)
-    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     dead_lettered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -191,20 +188,17 @@ class AgentArtifact(Base):
 
 
 class AgentOutboxEvent(Base):
-    """PostgreSQL-backed delivery intent for an Agent Step.
-
-    A later Redis/Kafka publisher can consume this table at-least-once. The first
-    durable slice intentionally has the worker claim it directly, so creation of a
-    Run, Step and delivery intent still commits atomically.
-    """
+    """后台 Run 的可靠投递和唯一执行租约。旧步骤投递保留作历史审计。"""
 
     __tablename__ = "agent_outbox_events"
+    __table_args__ = (Index("uq_agent_outbox_run_delivery", "run_id", unique=True,
+                            postgresql_where=text("step_id IS NULL"), sqlite_where=text("step_id IS NULL")),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     event_key: Mapped[str] = mapped_column(String(192), unique=True, index=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
-    step_id: Mapped[str] = mapped_column(ForeignKey("agent_steps.id", ondelete="CASCADE"), index=True)
-    event_type: Mapped[str] = mapped_column(String(64), default="agent_step.requested")
+    step_id: Mapped[str | None] = mapped_column(ForeignKey("agent_steps.id", ondelete="CASCADE"), index=True)
+    event_type: Mapped[str] = mapped_column(String(64), default="agent_run.requested")
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -228,7 +222,7 @@ class AgentWorkerHeartbeat(Base):
     owner: Mapped[str] = mapped_column(String(128), primary_key=True)
     instance_id: Mapped[str] = mapped_column(String(36), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="idle")
-    current_step_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    current_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

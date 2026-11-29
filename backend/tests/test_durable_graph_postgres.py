@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 import multiprocessing
 import unittest
 from datetime import timedelta
@@ -21,7 +22,7 @@ from app.models.message import Message
 from app.services.durable_checkpoint_service import (
     checkpoint_pool_lifespan,
 )
-from app.services.durable_tool_runtime import DurableToolRunService, DurableToolWorker, utcnow
+from app.services.durable_tool_runtime import DurableToolRunService, BackgroundAgentWorker, utcnow
 from backend.tests.test_durable_tool_runtime import SuccessfulExecutor, FailingExecutor
 
 
@@ -36,30 +37,29 @@ def crash_worker(url, window):
                 conn.execute(text("INSERT INTO graph_test_requests(call_id) VALUES (:call)"), {"call": call.call_id})
             return await super().execute(call)
 
-    worker = DurableToolWorker(session_factory=factory, owner="crash-worker", executor_factory=AuditExecutor)
-    original_execute = worker._execute_with_heartbeat
+    worker = BackgroundAgentWorker(session_factory=factory, owner="crash-worker", executor_factory=AuditExecutor)
+    original_invoke = worker.invoke
+    original_commit = worker.commit
 
-    async def execute(executor, call, claim):
+    async def invoke(*args):
         if window == "before_execute":
             os._exit(81)
-        result = await original_execute(executor, call, claim)
+        return await original_invoke(*args)
+
+    def commit(*args):
         if window == "after_execute":
+            os._exit(81)
+        result = original_commit(*args)
+        if window == "after_commit":
             os._exit(81)
         return result
 
-    original_finish = worker._finish_success
-
-    def finish(*args, **kwargs):
-        original_finish(*args, **kwargs)
-        if window == "after_commit":
-            os._exit(81)
-
-    worker._execute_with_heartbeat = execute
-    worker._finish_success = finish
+    worker.invoke = invoke
+    worker.commit = commit
     if window == "before_message":
         def stop_before_projection(db, run):
             os._exit(81)
-        DurableToolWorker._project_terminal_message = staticmethod(stop_before_projection)
+        BackgroundAgentWorker._project_terminal_message = staticmethod(stop_before_projection)
     asyncio.run(worker.run_once())
 
 
@@ -103,7 +103,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
 
     def test_completed_job_keeps_business_artifact_and_removes_checkpoint(self):
         rid = self.enqueue()
-        worker = DurableToolWorker(session_factory=self.factory, owner="graph-a", executor_factory=SuccessfulExecutor)
+        worker = BackgroundAgentWorker(session_factory=self.factory, owner="graph-a", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
@@ -112,15 +112,16 @@ class DurableGraphPostgresTest(unittest.TestCase):
 
     def test_retry_under_new_lease_reloads_business_state(self):
         rid = self.enqueue()
-        worker = DurableToolWorker(session_factory=self.factory, owner="graph-a", executor_factory=FailingExecutor)
+        worker = BackgroundAgentWorker(session_factory=self.factory, owner="graph-a", executor_factory=FailingExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
             self.assertEqual(step.status, "pending")
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid))
-            event.available_at = step.available_at = utcnow() - timedelta(seconds=1)
-            db.commit()
-        worker = DurableToolWorker(session_factory=self.factory, owner="graph-b", executor_factory=SuccessfulExecutor)
+            self.assertEqual(event.status, "pending")
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.runtime_threads WHERE runtime_key='background-run' AND step_id IS NULL")), 1)
+        time.sleep(1.05)
+        worker = BackgroundAgentWorker(session_factory=self.factory, owner="graph-b", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
@@ -136,7 +137,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
             state.pop("runtime_engine")
             run.planner_state_json = json.dumps(state)
             db.commit()
-        worker = DurableToolWorker(session_factory=self.factory, owner="graph-old", executor_factory=SuccessfulExecutor)
+        worker = BackgroundAgentWorker(session_factory=self.factory, owner="graph-old", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "failed")
@@ -147,23 +148,23 @@ class DurableGraphPostgresTest(unittest.TestCase):
         """重排提交后执行者立即退出，新租约仍能按业务记录领取。"""
         from unittest.mock import patch
         rid = self.enqueue()
-        first = DurableToolWorker(session_factory=self.factory, owner="retry-old", executor_factory=FailingExecutor)
-        original = first._complete_tool_execution
+        first = BackgroundAgentWorker(session_factory=self.factory, owner="retry-old", executor_factory=FailingExecutor)
+        original = first._release
 
         def stop(*args):
             original(*args)
             raise RuntimeError("模拟重排提交后退出")
 
-        with patch.object(first, "_complete_tool_execution", new=stop):
+        with patch.object(first, "_release", new=stop):
             with self.assertRaisesRegex(RuntimeError, "模拟"):
                 asyncio.run(first.run_once())
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid))
             self.assertEqual(step.status, "pending")
-            event.available_at = step.available_at = utcnow() - timedelta(seconds=1)
-            db.commit()
-        second = DurableToolWorker(session_factory=self.factory, owner="retry-new", executor_factory=SuccessfulExecutor)
+            self.assertEqual(event.status, "pending")
+        time.sleep(1.05)
+        second = BackgroundAgentWorker(session_factory=self.factory, owner="retry-new", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(second.run_once()))
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
@@ -181,7 +182,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
             run.planner_state_json = json.dumps(state)
             db.commit()
         factory = Mock()
-        worker = DurableToolWorker(session_factory=self.factory, executor_factory=factory)
+        worker = BackgroundAgentWorker(session_factory=self.factory, executor_factory=factory)
         asyncio.run(worker.run_once())
         factory.assert_not_called()
         with self.factory() as db:
@@ -227,8 +228,6 @@ class DurableGraphPostgresTest(unittest.TestCase):
             for event in db.scalars(select(AgentOutboxEvent).where(
                 AgentOutboxEvent.run_id == rid, AgentOutboxEvent.status == "running")):
                 event.lease_expires_at = utcnow() - timedelta(seconds=1)
-            for step in db.scalars(select(AgentStep).where(AgentStep.run_id == rid, AgentStep.status == "running")):
-                step.lease_expires_at = utcnow() - timedelta(seconds=1)
             db.commit()
         engine = self.engine
 
@@ -238,9 +237,8 @@ class DurableGraphPostgresTest(unittest.TestCase):
                     conn.execute(text("INSERT INTO graph_test_requests(call_id) VALUES (:call)"), {"call": call.call_id})
                 return await super().execute(call)
 
-        worker = DurableToolWorker(session_factory=self.factory, owner="recovery-worker", executor_factory=AuditExecutor)
-        for _ in calls:
-            asyncio.run(worker.run_once())
+        worker = BackgroundAgentWorker(session_factory=self.factory, owner="recovery-worker", executor_factory=AuditExecutor)
+        self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), len(calls))
@@ -264,7 +262,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
 
     def test_deleting_run_cascades_native_checkpoint_data(self):
         rid = self.enqueue()
-        worker = DurableToolWorker(session_factory=self.factory, executor_factory=SuccessfulExecutor)
+        worker = BackgroundAgentWorker(session_factory=self.factory, executor_factory=SuccessfulExecutor)
         asyncio.run(worker.run_once())
         with self.factory() as db:
             db.delete(db.get(AgentRun, rid))
@@ -272,7 +270,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
             for table in ("runtime_threads", "checkpoints", "checkpoint_blobs", "checkpoint_writes"):
                 self.assertEqual(db.execute(text(f"SELECT count(*) FROM aiws_graph.{table}")).scalar(), 0)
 
-    def test_two_live_workers_execute_independent_steps_and_project_one_message(self):
+    def test_one_run_lease_executes_independent_steps_in_parallel(self):
         rid = self.enqueue([
             {"call_id": name, "tool_key": "workspace.files.list", "arguments": {}} for name in ("A", "B")
         ])
@@ -287,20 +285,20 @@ class DurableGraphPostgresTest(unittest.TestCase):
                     await release.wait()
                     return await super().execute(call)
 
-            async def poll(worker):
-                # 另一领取事务可能暂时锁住同一 Run，实际 Worker 会继续轮询。
-                while not await worker.run_once():
-                    await asyncio.sleep(0.02)
-
-            workers = [DurableToolWorker(session_factory=self.factory, owner=f"parallel-{i}",
-                        executor_factory=BlockingExecutor) for i in range(2)]
-            tasks = [asyncio.create_task(poll(worker)) for worker in workers]
+            worker = BackgroundAgentWorker(session_factory=self.factory, owner="first", executor_factory=BlockingExecutor)
+            other = BackgroundAgentWorker(session_factory=self.factory, owner="second", executor_factory=BlockingExecutor)
+            running = asyncio.create_task(worker.run_once())
             try:
-                calls = {await asyncio.wait_for(entered.get(), timeout=5) for _ in workers}
+                calls = {await asyncio.wait_for(entered.get(), timeout=5) for _ in range(2)}
                 self.assertEqual(calls, {"A", "B"})
+                self.assertFalse(await other.run_once())
+                with self.factory() as db:
+                    events = db.scalars(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid)).all()
+                    self.assertEqual(len(events), 1)
+                    self.assertEqual(events[0].lease_owner, "first")
             finally:
                 release.set()
-                await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
+                await asyncio.wait_for(running, timeout=5)
 
         asyncio.run(execute())
         with self.factory() as db:
@@ -320,7 +318,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
                     await release.wait()
                     return await super().execute(call)
 
-            first = DurableToolWorker(session_factory=self.factory, owner="first", executor_factory=HoldingExecutor)
+            first = BackgroundAgentWorker(session_factory=self.factory, owner="first", executor_factory=HoldingExecutor)
             running = asyncio.create_task(first.run_once())
             await entered.wait()
             with self.factory() as db:
@@ -332,25 +330,24 @@ class DurableGraphPostgresTest(unittest.TestCase):
             await running
             with self.factory() as db:
                 self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 0)
-                step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
-                self.assertEqual(step.lease_owner, "second")
-                self.assertEqual(step.lease_version, takeover.outbox_lease_version)
-            second = DurableToolWorker(session_factory=self.factory, owner="second", executor_factory=SuccessfulExecutor)
-            with self.factory() as db:
-                await second._execute_claim(db, takeover)
+                event = db.get(AgentOutboxEvent, takeover.outbox_id)
+                self.assertEqual(event.lease_owner, "second")
+                self.assertEqual(event.lease_version, takeover.version)
+            second = BackgroundAgentWorker(session_factory=self.factory, owner="second", executor_factory=SuccessfulExecutor)
+            await second.execute_run(takeover)
 
         asyncio.run(execute())
         with self.factory() as db:
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
 
-    def test_replay_new_event_never_reuses_old_lease_version(self):
+    def test_replay_same_event_advances_old_lease_version(self):
         rid = self.enqueue()
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
             step.max_attempts = 1
             db.commit()
-        first = DurableToolWorker(session_factory=self.factory, owner="old", executor_factory=FailingExecutor)
+        first = BackgroundAgentWorker(session_factory=self.factory, owner="old", executor_factory=FailingExecutor)
         asyncio.run(first.run_once())
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
@@ -358,7 +355,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
             self.assertEqual(step.status, "dead_letter")
             old_version = event.lease_version
             DurableToolRunService(db).replay_dead_letter(run_id=rid, step_id=step.id, user_id=self.uid)
-        second = DurableToolWorker(session_factory=self.factory, owner="new", executor_factory=FailingExecutor)
+        second = BackgroundAgentWorker(session_factory=self.factory, owner="new", executor_factory=FailingExecutor)
         asyncio.run(second.run_once())
         with self.factory() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))

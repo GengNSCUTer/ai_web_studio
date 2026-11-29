@@ -90,17 +90,15 @@ class PostgresAgentRuntimeIntegrationTest(unittest.TestCase):
             self.assertIsNotNone(second_claim)
             assert first_claim is not None
             assert second_claim is not None
-            self.assertGreater(second_claim.outbox_lease_version, first_claim.outbox_lease_version)
+            self.assertGreater(second_claim.version, first_claim.version)
             self.assertFalse(
                 DurableToolRunService(second_db).renew_claim(
                     claim=first_claim,
-                    owner="worker-a",
                 )
             )
             self.assertTrue(
                 DurableToolRunService(second_db).renew_claim(
                     claim=second_claim,
-                    owner="worker-b",
                 )
             )
 

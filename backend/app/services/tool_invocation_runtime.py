@@ -133,8 +133,7 @@ class ToolInvocationRuntime:
         if int(step.attempts or 0) > 0 and not InvocationRecoveryPolicy.for_tool(definition).allows_unknown_result_retry:
             return InvocationRecoveryDecision("block", "side_effect_unknown", "该步骤的副作用结果未确认，已停止自动重放，请核实审批或产物。")
         if (active_owner is not None and step.status == "running" and step.attempts
-                and step.lease_version == active_version
-                and (isinstance(run, ChatRun) or step.lease_owner == active_owner)):
+                and step.lease_version == active_version):
             return InvocationRecoveryDecision("block", "invocation_inflight", "同一执行权下已有相同调用正在执行，不能并发重复发送。")
         if int(step.attempts or 0) >= int(step.max_attempts or 0):
             return InvocationRecoveryDecision("block", "attempts_exhausted", "该步骤已达到恢复尝试上限。")
@@ -189,8 +188,6 @@ class ToolInvocationRuntime:
         step.attempts = int(step.attempts or 0) + 1
         step.status, step.lease_version = "running", lease_version
         step.started_at = step.started_at or now
-        if not isinstance(run, ChatRun):
-            step.lease_owner, step.lease_expires_at, step.heartbeat_at = owner, lease_expires_at, now
         return identity
 
     @classmethod

@@ -283,6 +283,27 @@ class MigrationPostgresTest(unittest.TestCase):
         upgrade_database(self.engine)
         require_current_schema(self.engine)
 
+    def test_background_cutover_requires_pending_runs_to_be_drained(self):
+        from app.models.agent_runtime import AgentRun
+
+        upgrade_database(self.engine, target="20261129_04")
+        with sessionmaker(self.engine).begin() as db:
+            db.execute(text("insert into users(id,email) values ('run-owner','run-migration@example.test')"))
+            db.add(AgentRun(id="old-bg", user_id="run-owner", runtime_kind="durable_tool_workflow",
+                status="running", idempotency_key="old-bg"))
+        with self.assertRaisesRegex(RuntimeError, "排空后台工具任务"):
+            upgrade_database(self.engine)
+        with self.engine.begin() as db:
+            self.assertEqual(MigrationContext.configure(db).get_current_revision(), "20261129_04")
+            db.execute(text("update agent_runs set status='succeeded' where id='old-bg'"))
+        upgrade_database(self.engine)
+        require_current_schema(self.engine)
+        with self.engine.connect() as db:
+            self.assertEqual(db.scalar(text("select status from agent_runs where id='old-bg'")), "succeeded")
+            removed = db.scalar(text("select count(*) from information_schema.columns where table_name='agent_steps' "
+                "and column_name in ('lease_owner', 'lease_expires_at', 'heartbeat_at')"))
+            self.assertEqual(removed, 0)
+
     def test_summary_upgrade_keeps_old_summary_and_can_downgrade(self):
         upgrade_database(self.engine,target='20261111_02')
         with self.engine.begin() as c:
