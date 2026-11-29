@@ -105,6 +105,10 @@ ORDER BY application_name, state;
 
 ## 主机重启后的恢复
 
+2026-11-29，本机通过用户级 `aiws-postgres.service` 托管原 PostgreSQL 18 数据目录，仍监听 `127.0.0.1:35433`。`aiws.service` 依赖该数据库单元，再由 Supervisor 启动 API、前端、Worker 和复用原 AOF 目录的 Redis。两个单元已启用，用户 linger 已启用。单元文件在 `/home/ligengnan/.config/systemd/user/`，避免系统在 `/disk2` 尚未就绪时无法读取服务定义。`sandbox-worker` 仍按原部署以 Bubblewrap 模式手动启动。
+
+日常用 `systemctl --user status aiws-postgres.service aiws.service` 查看两个单元，用 `bash deploy/run_services.sh ctl status` 查看各角色。服务恢复后运行 `deploy/check_services.py` 检查 API、前端转发和后台心跳。
+
 Screen 本身不负责主机重启恢复。正式运行可将 `aiws.service.example` 复制为 `~/.config/systemd/user/aiws.service`，修改其中仓库路径和 Node.js 所在 PATH，再执行：
 
 ```bash
