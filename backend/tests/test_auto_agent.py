@@ -16,7 +16,7 @@ from app.models.tool_config import WorkspaceAgentPolicy
 from app.services.agent_runtime_service import AgentRuntimeService
 from app.services.chat_agent_wait import ChatAgentWait, wake_chat_agent
 from app.services.chat_run_service import ChatLeaseLost
-from app.services.chat_tool_runtime import ChatToolPersistence, current_tool_persistence
+from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, current_tool_persistence
 from app.services.external_context_service import ExternalContextService
 from app.services.runtime_lease import utcnow
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
@@ -183,11 +183,9 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             db.add(WorkspaceAgentPolicy(project_id="p", permission_mode="full_workspace"))
             db.commit()
-        first.round_index = 1
         for original, store in ((True, first), (False, None)):
             if store is None:
                 store = self.expire_and_claim(rid)
-                store.round_index = 2
             with self.sessions() as db:
                 chat = db.get(ChatRun, rid)
                 executor = ToolExecutor(db=db, user_id="u", project_id="p", conversation_id="c",
@@ -196,8 +194,9 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
                 call = PlannedToolCall("before" if original else "different", tool, "workspace", "workspace_file",
                                        tool, 1, "测试回执", arguments=args)
                 if original:
-                    with patch.object(store, "_complete_call", side_effect=RuntimeError("回执提交后中断")), self.assertRaises(ChatLeaseLost):
-                        await store.execute(executor, call, executor._execute)
+                    with patch.object(store, "_complete_call", side_effect=RuntimeError("回执提交后中断")), self.assertRaises(ChatToolStateUnavailable):
+                        await store.checkpoint_reply(lambda current: store.execute(executor, current, executor._execute),
+                            call, expected=executor, round_index=1)
                 else:
                     async def unexpected(_):
                         self.fail("同一副作用不应重新执行")
@@ -245,10 +244,11 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
 
         task = "根据工作区材料核对关键约束，保留最后一行的要求。"
         history = [{"role": "user", "content": "旧讨论。" * 400} for _ in range(6)]
-        run = SimpleNamespace(query=task, skill_context=None, recent_messages=history,
-            agent_state={"requirement_report": []}, service=SimpleNamespace(planner=LLMToolPlanner()))
+        context = SimpleNamespace(query=task, skill_context=None, recent_messages=history,
+            service=SimpleNamespace(planner=LLMToolPlanner()))
+        state = {"agent_state": {"requirement_report": []}}
         observation = {"index": [{"ref": 9}], "observations": [{"ref": 9, "excerpt": "实际读出的关键约束"}], "recent_feedback": []}
-        messages, tokens, compacted = _messages(run, [], observation, TokenizerEstimator(model_name="test"), 450, "")
+        messages, tokens, compacted = _messages(state, context, [], observation, TokenizerEstimator(model_name="test"), 450, "")
         payload = json.loads(messages[-1]["content"])
         self.assertTrue(compacted)
         self.assertLessEqual(tokens, 450)

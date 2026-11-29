@@ -1,53 +1,51 @@
-"""工具循环的原生检查点通道及明确的可恢复字段。"""
+"""统一 Agent 图的直接状态通道以及序列化白名单。"""
 
 from typing import TypedDict
 
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from app.services.tools.runtime_codec import TYPES
+from app.services.tools.run_policy import ToolRunBudget
+from app.services.tools.schemas import ExternalSource, ToolPlan, ToolTraceEvent
+from app.services.tools.workflow import ToolRunCallLedger, ToolWorkflowAggregate
 
 
-class ChatToolCheckpointState(TypedDict, total=False):
+class AgentGraphState(TypedDict, total=False):
     checkpoint_schema: int
-    checkpoint_policy: dict
-    budget_state: dict
-    plan_state: dict
-    progress_state: dict
-    evidence_state: dict
-
-
-CHANNEL_FIELDS = {
-    "checkpoint_policy": ("version", "policy", "skill"),
-    "budget_state": ("budget", "wall_deadline"),
-    "plan_state": ("plan", "tool_snapshots", "parameters_redacted", "used_call_ids", "blockers"),
-    "progress_state": ("round_index", "routed_query", "last_plan", "planning_elapsed_ms", "execution_elapsed_ms",
-                       "selected_tool", "error_message", "terminal_reason", "next_action",
-                       "workflow_aggregate", "wait_refs"),
-    "evidence_state": ("observations", "events", "sources", "notices", "raw_sources_total",
-                       "duplicate_sources_total", "projection_reports"),
-}
-CONTROL_FIELDS = frozenset((*CHANNEL_FIELDS["checkpoint_policy"], *CHANNEL_FIELDS["budget_state"],
-                            *CHANNEL_FIELDS["plan_state"]))
-LOOP_FIELDS = tuple(name for channel in ("progress_state", "evidence_state")
-                    for name in CHANNEL_FIELDS[channel] if name not in CONTROL_FIELDS)
+    policy: dict
+    skill: dict | None
+    budget: ToolRunBudget
+    call_ledger: ToolRunCallLedger
+    plan: ToolPlan | None
+    tool_snapshots: dict
+    parameters_redacted: bool
+    used_call_ids: list[str]
+    wave: dict | None
+    round_index: int
+    routed_query: str
+    planning_elapsed_ms: int
+    execution_elapsed_ms: int
+    selected_tool: str
+    error_message: str
+    terminal_reason: str
+    next_action: str
+    workflow_aggregate: ToolWorkflowAggregate
+    wait_refs: list[dict]
+    agent_state: dict
+    observations: list[dict]
+    events: list[ToolTraceEvent | dict]
+    sources: list[ExternalSource | dict]
+    notices: list[str]
+    raw_sources_total: int
+    duplicate_sources_total: int
+    projection_reports: list[dict]
+    completed: bool
+    fixed_key: str
+    fixed_reply: dict
+    plan_only: bool
 
 
 def chat_state_serializer():
     return JsonPlusSerializer(allowed_msgpack_modules=[
         (cls.__module__, cls.__name__) for cls in TYPES.values()
     ])
-
-
-def restore_channels(values):
-    fields = {}
-    for channel, names in CHANNEL_FIELDS.items():
-        group = values.get(channel)
-        expected = set(names)
-        if channel == "progress_state" and isinstance(group, dict) and "agent_state" in group:
-            expected.add("agent_state")
-        if not isinstance(group, dict) or set(group) != expected:
-            raise ValueError("图状态缺少恢复字段")
-        fields.update(group)
-    return {"loop": {name: fields[name] for name in LOOP_FIELDS},
-            **{name: fields[name] for name in CONTROL_FIELDS},
-            **({"agent_state": fields["agent_state"]} if "agent_state" in fields else {})}

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 
+from app.services.agent_graph.agent_graph import run_tool_plan
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.schemas import (
     ExternalSource,
@@ -14,6 +15,7 @@ from app.services.tools.schemas import (
     ToolTraceEvent,
 )
 from app.services.tools.workflow import (
+    ToolExecutionFailed,
     ToolRunCallLedger,
     ToolWorkflowAggregate,
     ToolWorkflowService,
@@ -94,7 +96,7 @@ class RaisingExecutor(FakeWorkflowExecutor):
     async def execute(self, call: PlannedToolCall):
         self.calls.append(call)
         if call.call_id == "broken":
-            raise RuntimeError("internal endpoint and secret must not escape")
+            raise ToolExecutionFailed("internal endpoint and secret must not escape")
         return await super().execute(call)
 
 
@@ -102,7 +104,7 @@ class RaisingFallbackExecutor(FakeWorkflowExecutor):
     async def execute(self, call: PlannedToolCall):
         self.calls.append(call)
         if call.tool_key == "web.tavily.search":
-            raise RuntimeError("fallback internal secret")
+            raise ToolExecutionFailed("fallback internal secret")
         return (
             ToolCallResult(
                 call=call,
@@ -406,7 +408,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="广州到深圳")
+            result = await run_tool_plan(workflow, plan=plan, query="广州到深圳")
 
             self.assertEqual([call.call_id for call in executor.calls], ["geo", "route"])
             self.assertEqual(executor.calls[1].arguments["destination"], "114.0579,22.5431")
@@ -457,7 +459,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="广州到深圳")
+            result = await run_tool_plan(workflow, plan=plan, query="广州到深圳")
 
             self.assertEqual([call.call_id for call in executor.calls], ["geo"])
             failed = [
@@ -510,7 +512,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="广州到深圳")
+            result = await run_tool_plan(workflow, plan=plan, query="广州到深圳")
 
             self.assertEqual([call.call_id for call in executor.calls], ["geo"])
             outcomes = {outcome.call_id: outcome for outcome in result.step_outcomes}
@@ -572,8 +574,8 @@ class ToolWorkflowTest(unittest.TestCase):
                 calls=[PlannedToolCall(call_id="second", **common)],
             )
 
-            first_result = await workflow.run(plan=first_plan, query="深圳天气", call_ledger=ledger)
-            second_result = await workflow.run(plan=second_plan, query="深圳天气", call_ledger=ledger)
+            first_result = await run_tool_plan(workflow, plan=first_plan, query="深圳天气", call_ledger=ledger)
+            second_result = await run_tool_plan(workflow, plan=second_plan, query="深圳天气", call_ledger=ledger)
 
             self.assertEqual([call.call_id for call in executor.calls], ["first"])
             self.assertEqual(first_result.step_outcomes[0].execution_status, "failed")
@@ -614,8 +616,8 @@ class ToolWorkflowTest(unittest.TestCase):
                     ],
                 )
 
-            await workflow.run(plan=build_plan(plan_id="first", call_id="first", city="深圳"), query="天气", call_ledger=ledger)
-            second_result = await workflow.run(
+            await run_tool_plan(workflow, plan=build_plan(plan_id="first", call_id="first", city="深圳"), query="天气", call_ledger=ledger)
+            second_result = await run_tool_plan(workflow,
                 plan=build_plan(plan_id="second", call_id="second", city="广州"),
                 query="天气",
                 call_ledger=ledger,
@@ -652,7 +654,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            await workflow.run(plan=plan, query="test")
+            await run_tool_plan(workflow, plan=plan, query="test")
 
             self.assertEqual([call.call_id for call in executor.calls], ["dynamic"])
 
@@ -701,7 +703,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳到汕头路上天气怎么样")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳到汕头路上天气怎么样")
 
             self.assertEqual(len(executor.calls), 2)
             self.assertEqual(len(result.sources), 2)
@@ -765,7 +767,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳到汕头路上有哪些服务区")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳到汕头路上有哪些服务区")
 
             self.assertEqual([call.call_id for call in executor.calls], ["route", "service_areas"])
             batches = [event for event in result.events if event.type == "tool_workflow_batch"]
@@ -805,7 +807,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual([call.call_id for call in executor.calls], ["weather-1"])
             skipped = [event for event in result.events if event.type == "tool_workflow_step_skipped"]
@@ -846,7 +848,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="天气")
+            result = await run_tool_plan(workflow, plan=plan, query="天气")
 
             self.assertEqual([call.arguments["city"] for call in executor.calls], ["深圳"])
             skipped = [event for event in result.events if event.type == "tool_workflow_step_skipped"]
@@ -881,7 +883,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="天气")
+            result = await run_tool_plan(workflow, plan=plan, query="天气")
 
             self.assertEqual(len(result.sources), 1)
             errors = [event for event in result.events if event.type == "tool_call_error"]
@@ -942,7 +944,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            await workflow.run(plan=plan, query="深圳天气")
+            await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual(len(executor.calls), 2)
             self.assertEqual([call.tool_key for call in executor.calls].count("web.tavily.search"), 1)
@@ -973,7 +975,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            await workflow.run(plan=plan, query="深圳天气")
+            await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual(len(executor.calls), 1)
 
@@ -1003,7 +1005,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             errors = [event for event in result.events if event.type == "tool_call_error"]
             self.assertEqual(len(errors), 1)
@@ -1039,7 +1041,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual([call.call_id for call in executor.calls], ["first"])
             decision = [event for event in result.events if event.type == "tool_result_quality_decision"]
@@ -1083,7 +1085,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气和公园")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气和公园")
 
             self.assertEqual(len(result.sources), 1)
             self.assertNotIn("downstream", [call.call_id for call in executor.calls])
@@ -1130,7 +1132,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual(executor.calls, [])
             skipped = [event for event in result.events if event.type == "tool_workflow_step_skipped"]
@@ -1173,7 +1175,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual([call.call_id for call in executor.calls], ["first"])
             skipped = [event for event in result.events if event.type == "tool_workflow_step_skipped"]
@@ -1232,7 +1234,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual([call.call_id for call in executor.calls], ["first"])
             blocked = [event for event in result.events if event.type == "quality_gate_blocked"]
@@ -1293,7 +1295,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual([call.call_id for call in executor.calls], ["first"])
             blocked = [event for event in result.events if event.type == "quality_gate_blocked"]
@@ -1339,7 +1341,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="深圳天气")
+            result = await run_tool_plan(workflow, plan=plan, query="深圳天气")
 
             self.assertEqual([call.call_id for call in executor.calls], ["first"])
             self.assertEqual(result.sources, [])
@@ -1373,7 +1375,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="test")
+            result = await run_tool_plan(workflow, plan=plan, query="test")
 
             self.assertEqual(result.sources, [])
             suppressed = [event for event in result.events if event.type == "tool_evidence_suppressed"]
@@ -1405,7 +1407,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="edit")
+            result = await run_tool_plan(workflow, plan=plan, query="edit")
 
             self.assertEqual(len(result.sources), 1)
             self.assertEqual(result.sources[0].title, "pending diff")
@@ -1465,7 +1467,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="预览并修改文件")
+            result = await run_tool_plan(workflow, plan=plan, query="预览并修改文件")
 
             self.assertEqual([call.call_id for call in executor.calls], ["preview"])
             self.assertEqual(len(result.sources), 1)
@@ -1551,7 +1553,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="搜索一个不存在的文件")
+            result = await run_tool_plan(workflow, plan=plan, query="搜索一个不存在的文件")
 
             self.assertEqual([call.call_id for call in executor.calls], ["search"])
             outcomes = {outcome.call_id: outcome for outcome in result.step_outcomes}
@@ -1625,7 +1627,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(plan=plan, query="lookup")
+            result = await run_tool_plan(workflow, plan=plan, query="lookup")
 
             self.assertEqual(executor.calls[0].call_id, "primary")
             self.assertEqual(executor.calls[1].tool_key, "test.fallback")
@@ -1761,7 +1763,7 @@ class ToolWorkflowTest(unittest.TestCase):
                 ],
             )
 
-            result = await workflow.run(
+            result = await run_tool_plan(workflow,
                 plan=plan,
                 query="probe",
                 max_tool_calls=2,

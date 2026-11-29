@@ -5,6 +5,7 @@ import unittest
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.credentials import ToolCredential, ToolCredentialResolver
 from app.services.tools.adapters import ToolAdapterRunner
+from app.services.tools.mcp_client import McpTransportError
 from app.services.tools.executor import ToolExecutor as RealToolExecutor
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
@@ -136,7 +137,7 @@ class UntrustedCoordinateAdapterRunner:
 
 class FailingAdapterRunner:
     async def run(self, *, definition, call, api_key):
-        raise RuntimeError("https://mcp.internal/call?api_key=secret-value")
+        raise McpTransportError("https://mcp.internal/call?api_key=secret-value")
 
 
 class FeedbackAdapterRunner:

@@ -5,11 +5,9 @@ from copy import deepcopy
 import unittest
 from unittest.mock import patch
 
-from app.services.agent_graph.agent_graph import build_sync_tool_graph
+from app.services.agent_graph.agent_graph import build_agent_graph
 from app.services.external_context_service import ExternalContextService
-from app.services.tools.catalog import ToolCatalog
 from app.services.tools.run_policy import resolve_tool_run_policy
-from app.services.tools.workflow import ToolWorkflowService
 from backend.tests.test_tool_deadline import DeadlineExecutor, DeadlinePlanner, make_call, make_plan, short_remaining_budget
 
 
@@ -31,21 +29,23 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
         executor = executor or DeadlineExecutor(slow=set())
         planner = planner or DeadlinePlanner(make_plan([make_call("one")]))
         return ExternalContextService(planner=planner,
-            workflow=ToolWorkflowService(executor=executor, registry=ToolCatalog()),
+            executor=executor,
             run_policy=policy), executor, planner
 
     async def run_service(self, service, query="汇总测试查询"):
         return await service.build_context(query=query, enabled=True, max_chars=4000)
 
     def test_graph_has_distinct_nodes_and_conditional_loop(self):
-        graph = build_sync_tool_graph().get_graph()
+        graph = build_agent_graph().get_graph()
         self.assertTrue({"plan", "execute", "finalize"}.issubset(graph.nodes))
         edges = {(edge.source, edge.target) for edge in graph.edges}
-        self.assertIn(("execute", "reserve"), edges)
+        self.assertIn(("execute", "wave"), edges)
+        self.assertIn(("wave", "wave"), edges)
+        self.assertIn(("wave", "reserve"), edges)
         self.assertIn(("reserve", "plan"), edges)
         self.assertIn(("plan", "finalize"), edges)
-        self.assertIn(("execute", "wait"), edges)
-        self.assertIsNone(build_sync_tool_graph().checkpointer)
+        self.assertIn(("wave", "wait"), edges)
+        self.assertIsNone(build_agent_graph().checkpointer)
 
     async def test_no_tool_skips_execution_and_finishes_once(self):
         service, executor, planner = self.service(planner=DeadlinePlanner(make_plan([])))
@@ -151,6 +151,21 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
             await self.run_service(service)
         self.assertEqual(planner.calls, 1)
         self.assertFalse(executor.started)
+
+    async def test_internal_tool_failure_stops_before_dependent_and_replan(self):
+        class BrokenExecutor:
+            async def execute(self, call):
+                self.started.append(call.call_id)
+                raise RuntimeError("工具内部错误")
+
+        executor = BrokenExecutor()
+        executor.started = []
+        plan = make_plan([make_call("first"), make_call("child", depends_on=["first"])], continue_planning=True)
+        service, _, planner = self.service(executor=executor, planner=DeadlinePlanner(plan))
+        with self.assertRaisesRegex(RuntimeError, "工具内部错误"):
+            await self.run_service(service)
+        self.assertEqual(executor.started, ["first"])
+        self.assertEqual(planner.calls, 1)
 
     async def test_separate_requests_do_not_share_budget_or_sources(self):
         left, _, _ = self.service(planner=DeadlinePlanner(make_plan([make_call("left")])) )

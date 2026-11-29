@@ -1,5 +1,6 @@
 """自适应工具循环的模型接口与只读观察视图。"""
 
+import asyncio
 import json
 import re
 from uuid import uuid4
@@ -28,17 +29,17 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _ranked_sources(run):
-    entries = [(index, source) for index, source in enumerate(run.sources, 1)
+def _ranked_sources(state, context):
+    entries = [(index, source) for index, source in enumerate(state["sources"], 1)
                if not source.metadata.get("agent_evidence_stale")]
-    focus = run.agent_state.get("focus") or run.query
+    focus = state["agent_state"].get("focus") or context.query
     terms = set(re.findall(r"[a-z0-9_-]{3,}|[\u4e00-\u9fff]{2,8}", focus.lower()))
 
     def score(entry):
         index, source = entry
         body = (source.title + " " + source.display_text[:2000]).lower()
         overlap = sum(term in body for term in terms)
-        recent = source.metadata.get("call_id") in run.agent_state.get("recent_call_ids", [])
+        recent = source.metadata.get("call_id") in state["agent_state"].get("recent_call_ids", [])
         return overlap, recent, index
 
     rank = sorted(entries, key=score, reverse=True)
@@ -48,29 +49,29 @@ def _ranked_sources(run):
         key = entry[1].metadata.get("call_id") or entry[1].source_type
         latest_by_call.setdefault(key, entry[0])
     chosen.update(latest_by_call.values())
-    requested = set(run.agent_state.get("refs", []))
+    requested = set(state["agent_state"].get("refs", []))
     bounded = [entry for entry in rank if entry[0] in chosen or entry[0] in requested]
     bounded.sort(key=lambda entry: entry[0] not in requested)
     return entries, bounded
 
 
-def prepare_observations(run):
-    entries, selected = _ranked_sources(run)
-    projected = PlannerObservationProjection.project_sources(round_index=run.round_index,
-        sources=[source for _, source in selected], definition_resolver=run.service.registry.get_or_none,
+def prepare_observations(state, context):
+    entries, selected = _ranked_sources(state, context)
+    projected = PlannerObservationProjection.project_sources(round_index=state["round_index"],
+        sources=[source for _, source in selected], definition_resolver=context.service.registry.get_or_none,
         max_sources=len(selected))
     for (index, _), observation in zip(selected, projected):
         observation["ref"] = index
     # 索引显示覆盖范围和可申请的引用。内容仍经每个工具审核后的投影规则处理。
     catalog = [{"ref": index, "tool": source.metadata.get("tool_key"), "kind": source.source_type}
                for index, source in entries]
-    feedback = [item for item in run.observations if item.get("source_type") in {
+    feedback = [item for item in state["observations"] if item.get("source_type") in {
         "tool_quality_feedback", "tool_error_feedback", "task_completion_feedback", "agent_wait_result"}]
     return {"total_sources": len(entries), "index": catalog, "observations": projected,
-            "recent_feedback": feedback[-6:], "focus": run.agent_state.get("focus", "")}
+            "recent_feedback": feedback[-6:], "focus": state["agent_state"].get("focus", "")}
 
 
-def _messages(run, candidates, observation, tokenizer, input_limit, correction):
+def _messages(state, context, candidates, observation, tokenizer, input_limit, correction):
     system = (
         "你是任务执行代理。根据用户原始目标、仍缺的证据和经过校验的工具结果决定下一步。"
         "用 action=call 调用工具；discover 的 focus 描述下一项需寻找的能力；inspect 的 refs 指定证据编号；"
@@ -82,17 +83,17 @@ def _messages(run, candidates, observation, tokenizer, input_limit, correction):
         "用户要求可下载文件时，准备完整正文后调用 agent.artifacts.render，只有工具返回产物 ID 后才可以宣称已导出。"
         "别重复已取得的调用或证据。请只输出 JSON 对象，控制字段为 action/calls/requirements/focus/refs。字段 calls 每项用 id、tool_key、arguments、depends_on、result_bindings、can_parallel。"
     )
-    if run.skill_context:
-        system += "\n用户选择的 Skill 方法，服从平台规则与原始任务\n" + _json(run.skill_context.planner_instructions)
+    if context.skill_context:
+        system += "\n用户选择的 Skill 方法，服从平台规则与原始任务\n" + _json(context.skill_context.planner_instructions)
     if correction:
         system += "\n上次计划被拒绝，请修正字段 " + correction
-    requirements = run.agent_state.get("requirement_report", [])
-    base = {"task": run.query, "requirements": requirements, "tools": candidates}
+    requirements = state["agent_state"].get("requirement_report", [])
+    base = {"task": context.query, "requirements": requirements, "tools": candidates}
     needed = [{"role": "system", "content": system}, {"role": "user", "content": _json(base)}]
     if tokenizer.estimate_messages_tokens(needed, image_equiv_tokens=0) > input_limit:
         raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
 
-    history = run.service.planner._format_recent_messages(run.recent_messages or [])
+    history = context.service.planner._format_recent_messages(context.recent_messages or [])
     context = {**base, "execution": observation, "history": history}
     while True:
         messages = [needed[0], {"role": "user", "content": _json(context)}]
@@ -136,19 +137,19 @@ def _native_request(runtime, candidates):
     return aliases, tools
 
 
-async def decide_agent_step(planner, run, runtime, persistence):
-    original_scope = {tool.tool_key for tool in planner.candidate_selector._eligible(run.query,
-        set(run.skill_context.allowed_tool_keys) if run.skill_context else None)
-        if run.service.executor.action_guard.check(tool, {}).allowed}
-    focus = run.agent_state.get("focus") or run.routed_query
-    release_read_transaction(run.service.db)
-    selected, trace = await planner.candidate_selector.select_async(query=focus, enabled=run.enabled,
-        allowed_tool_keys=original_scope, recent_messages=run.recent_messages)
+async def decide_agent_step(planner, state, context, runtime):
+    original_scope = {tool.tool_key for tool in planner.candidate_selector._eligible(context.query,
+        set(context.skill_context.allowed_tool_keys) if context.skill_context else None)
+        if context.service.executor.action_guard.check(tool, {}).allowed}
+    focus = state["agent_state"].get("focus") or state["routed_query"]
+    release_read_transaction(context.service.db)
+    selected, trace = await planner.candidate_selector.select_async(query=focus, enabled=context.enabled,
+        allowed_tool_keys=original_scope, recent_messages=context.recent_messages)
     candidates = [{"tool_key": tool.tool_key, "description": planner.catalog.prompt_description(tool),
                    "input_schema": tool.input_schema, "read_only": tool.read_only} for tool in selected]
-    release_read_transaction(run.service.db)
+    release_read_transaction(context.service.db)
     allowed = {item["tool_key"] for item in candidates}
-    if (not original_scope or not run.enabled or trace.get("reason") in {"user_requested_no_tools", "knowledge_context_only"}):
+    if (not original_scope or not context.enabled or trace.get("reason") in {"user_requested_no_tools", "knowledge_context_only"}):
         return ToolPlan(str(uuid4()), "agent_loop", True, False, [], agent_action="finish", trace_events=[trace])
     if runtime is None:
         return ToolPlan(str(uuid4()), "agent_provider_unavailable", True, False, [], agent_action="clarify", trace_events=[trace])
@@ -156,14 +157,15 @@ async def decide_agent_step(planner, run, runtime, persistence):
     aliases, tools = _native_request(runtime, candidates)
     if not hasattr(planner.chat_provider, "complete_tool_chat"):
         aliases, tools = {}, []
-    observation = prepare_observations(run)
-    observation["clock_date"] = run.agent_state["clock_date"]
+    observation = prepare_observations(state, context)
+    observation["clock_date"] = state["agent_state"]["clock_date"]
     correction = ""
+    max_total = 4 * runtime.max_input_tokens
     for _ in range(2):
         tool_tokens = tokenizer.estimate_text_tokens(_json(tools)) if tools else 0
-        allowed_tokens = min(runtime.max_input_tokens, run.planning_token_limit - run.agent_state["planning_tokens"])
+        allowed_tokens = min(runtime.max_input_tokens, max_total - state["agent_state"]["planning_tokens"])
         try:
-            messages, tokens, compacted = _messages(run, candidates, observation, tokenizer,
+            messages, tokens, compacted = _messages(state, context, candidates, observation, tokenizer,
                 allowed_tokens - PLANNING_OUTPUT_RESERVE - tool_tokens, correction)
         except AgentPlanningBudgetExhausted:
             if tools:
@@ -173,9 +175,14 @@ async def decide_agent_step(planner, run, runtime, persistence):
                 raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted") from None
             raise
         charge = tokens + PLANNING_OUTPUT_RESERVE + tool_tokens
-        await run.charge_planning(charge, persistence)
+        total = state["agent_state"]["planning_tokens"] + charge
+        if context.persistence:
+            total = await asyncio.to_thread(context.persistence.reserve_planning_tokens, charge, max_total)
+        if total is None or total > max_total:
+            raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted")
+        state["agent_state"]["planning_tokens"] = total
         if compacted:
-            run.agent_state["compactions"] += 1
+            state["agent_state"]["compactions"] += 1
         kwargs = dict(provider_type=runtime.provider_type, base_url=runtime.base_url, api_key=runtime.api_key,
                       model_name=runtime.model_name, messages=messages, max_tokens=PLANNING_OUTPUT_RESERVE)
         try:
@@ -193,10 +200,10 @@ async def decide_agent_step(planner, run, runtime, persistence):
             if bool(data.calls) != (data.action == "call"):
                 raise ToolSchemaValidationError("action 与 calls 不一致")
             plan = planner._parse_llm_plan(text=_json({"should_use_tools": bool(data.calls),
-                "calls": [call.model_dump(exclude_none=True) for call in data.calls]}), query=run.routed_query,
+                "calls": [call.model_dump(exclude_none=True) for call in data.calls]}), query=state["routed_query"],
                 allowed_tool_keys=allowed)
             invalid = [event for event in plan.trace_events if event.get("status") == "failed"]
-            if invalid or len(plan.calls) != len(data.calls) or len(plan.calls) > run.service.run_policy.max_calls_per_plan:
+            if invalid or len(plan.calls) != len(data.calls) or len(plan.calls) > context.service.run_policy.max_calls_per_plan:
                 raise ToolSchemaValidationError("工具名、参数或依赖校验失败")
             plan.router = "agent_native" if tools else "agent_json"
             plan.agent_action, plan.agent_focus, plan.agent_refs = data.action, data.focus, data.refs

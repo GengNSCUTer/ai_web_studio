@@ -9,6 +9,10 @@ from app.core.config import settings
 from app.services.tools.schemas import ExternalSource
 
 
+class AmapResponseError(RuntimeError):
+    """高德响应缺失或拒绝，调用方可使用稳定的业务说明。"""
+
+
 class AmapToolProvider:
     def __init__(self, api_key: str | None = None) -> None:
         self.api_key = api_key
@@ -101,7 +105,7 @@ class AmapToolProvider:
                     break
 
         if not lives:
-            raise RuntimeError(f"高德天气查询无结果：{requested_location}（已尝试：{'、'.join(tried_cities)}）")
+            raise AmapResponseError(f"高德天气查询无结果：{requested_location}（已尝试：{'、'.join(tried_cities)}）")
 
         return self._format_weather_sources(
             lives,
@@ -125,7 +129,7 @@ class AmapToolProvider:
 
         if str(data.get("status")) != "1":
             info = data.get("info") or data.get("infocode") or "未知错误"
-            raise RuntimeError(f"高德天气查询失败：{info}")
+            raise AmapResponseError(f"高德天气查询失败：{info}")
         return data
 
     async def _resolve_weather_city_candidates(self, location: str) -> list[str]:
@@ -467,7 +471,7 @@ class AmapToolProvider:
 
         if str(data.get("status")) != "1":
             info = data.get("info") or data.get("infocode") or "未知错误"
-            raise RuntimeError(f"高德地图查询失败：{info}")
+            raise AmapResponseError(f"高德地图查询失败：{info}")
         return data
 
     def _format_amap_simple_route(

@@ -10,7 +10,6 @@ from app.services.tools.observation_projection import PlannerObservationProjecti
 from app.services.tools.planner import DeterministicToolPlanner
 from app.services.tools.run_policy import ToolRunPolicy, resolve_tool_run_policy
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolCallResult, ToolPlan, ToolTraceEvent
-from app.services.tools.workflow import ToolWorkflowFeedback, ToolWorkflowResult, ToolWorkflowService
 
 
 class FakeExecutor:
@@ -103,65 +102,28 @@ class AlwaysContinuePlanner:
         )
 
 
-class FakeLoopWorkflow:
-    async def run(self, *, plan, query, call_ledger=None):
-        return ToolWorkflowResult(
-            sources=[
-                ExternalSource(
-                    source_type="map_route",
-                    provider="amap",
-                    title="深圳到汕头路线",
-                    display_text="预计耗时 3 小时 44 分钟。",
-                )
-            ],
-            selected_tool="map_route",
-            elapsed_ms=5,
-            events=[ToolTraceEvent(type="tool_workflow_end", payload={"sources_count": 1})],
-        )
+class FakeLoopExecutor:
+    async def execute(self, call):
+        source = ExternalSource(source_type="map_route", provider="amap", title="深圳到汕头路线",
+            display_text="预计耗时 3 小时 44 分钟。")
+        return ToolCallResult(call, "success", [source], 5, quality_status="valid"), []
 
 
-class FakeErrorFeedbackWorkflow:
-    async def run(self, *, plan, query, call_ledger=None):
-        return ToolWorkflowResult(
-            sources=[],
-            selected_tool="workspace_file",
-            error_message="old_string 出现 2 次，请提供更多上下文。",
-            elapsed_ms=2,
-            events=[ToolTraceEvent(type="tool_workflow_end", payload={"sources_count": 0})],
-        )
+class FakeErrorFeedbackExecutor:
+    async def execute(self, call):
+        return ToolCallResult(call, "error", [], 2, error_message="old_string 出现 2 次，请提供更多上下文。"), []
 
 
-class FakeQualityFeedbackWorkflow:
-    async def run(self, *, plan, query, call_ledger=None):
-        return ToolWorkflowResult(
-            sources=[],
-            selected_tool="map_route",
-            elapsed_ms=2,
-            feedback=[
-                ToolWorkflowFeedback(
-                    call_id="route",
-                    tool_key="amap.maps.direction.driving",
-                    display_name="高德驾车路线",
-                    outcome="failed",
-                    quality_status="invalid",
-                    next_action="replan",
-                    reasons=("required_path_missing:/sources",),
-                )
-            ],
-            events=[ToolTraceEvent(type="tool_workflow_end", payload={"sources_count": 0})],
-        )
+class FakeQualityFeedbackExecutor:
+    async def execute(self, call):
+        return ToolCallResult(call, "success", [], 2, quality_status="invalid",
+            quality_reasons=["required_path_missing:/sources"]), []
 
 
-class SlowWorkflow:
-    """模拟工具阶段超出当前模式墙钟预算。"""
-
-    async def run(self, *, plan, query, call_ledger=None):
+class SlowExecutor:
+    async def execute(self, call):
         await asyncio.sleep(1.2)
-        return ToolWorkflowResult(
-            sources=[],
-            selected_tool="web",
-            elapsed_ms=1200,
-        )
+        return ToolCallResult(call, "success", [], 1200), []
 
 
 class QualityReplanPlanner:
@@ -291,7 +253,7 @@ class ToolRouterTest(unittest.TestCase):
                 optional_tool_keys=(),
                 requires_tool_execution=True,
             )
-            service = ExternalContextService(workflow=FakeLoopWorkflow())
+            service = ExternalContextService(executor=FakeLoopExecutor())
             result = await service.build_context(
                 query="审阅当前工作区文档",
                 enabled=True,
@@ -400,7 +362,7 @@ class ToolRouterTest(unittest.TestCase):
     def test_external_context_can_replan_with_observations(self) -> None:
         async def run_test() -> None:
             planner = FakeLoopPlanner()
-            service = ExternalContextService(planner=planner, workflow=FakeLoopWorkflow())
+            service = ExternalContextService(planner=planner, executor=FakeLoopExecutor())
 
             result = await service.build_context(
                 query="深圳到汕头路上有哪些服务区",
@@ -729,10 +691,9 @@ class ToolRouterTest(unittest.TestCase):
                     ],
                 )
 
-        class RepeatingSourceWorkflow:
-            async def run(self, *, plan, query, call_ledger=None):
-                return ToolWorkflowResult(
-                    sources=[
+        class RepeatingSourceExecutor:
+            async def execute(self, call):
+                sources = [
                         ExternalSource(
                             source_type="web",
                             provider="tavily",
@@ -744,16 +705,14 @@ class ToolRouterTest(unittest.TestCase):
                                 "raw": {"content": "同一篇网页内容，重复调用时不应重复进入观察列表。" * 4},
                             },
                         )
-                    ],
-                    selected_tool="web.tavily.search",
-                    elapsed_ms=1,
-                )
+                    ]
+                return ToolCallResult(call, "success", sources, 1, quality_status="valid"), []
 
         async def run_test() -> None:
             planner = RepeatingSourcePlanner()
             result = await ExternalContextService(
                 planner=planner,
-                workflow=RepeatingSourceWorkflow(),
+                executor=RepeatingSourceExecutor(),
             ).build_context(
                 query="检查重复来源",
                 enabled=True,
@@ -774,10 +733,9 @@ class ToolRouterTest(unittest.TestCase):
     def test_external_context_replans_with_bounded_tavily_excerpt(self) -> None:
         """多步研究的第二轮只能收到受限摘录，不会收到原始网页文本。"""
 
-        class TavilyResearchWorkflow:
-            async def run(self, *, plan, query, call_ledger=None):
-                return ToolWorkflowResult(
-                    sources=[
+        class TavilyResearchExecutor:
+            async def execute(self, call):
+                sources = [
                         ExternalSource(
                             source_type="web",
                             provider="tavily",
@@ -791,16 +749,14 @@ class ToolRouterTest(unittest.TestCase):
                                 },
                             },
                         )
-                    ],
-                    selected_tool="web_search",
-                    elapsed_ms=2,
-                )
+                    ]
+                return ToolCallResult(call, "success", sources, 2, quality_status="valid"), []
 
         async def run_test() -> None:
             planner = FakeLoopPlanner()
             result = await ExternalContextService(
                 planner=planner,
-                workflow=TavilyResearchWorkflow(),
+                executor=TavilyResearchExecutor(),
             ).build_context(
                 query="深圳今天出行需要注意什么",
                 enabled=True,
@@ -855,7 +811,7 @@ class ToolRouterTest(unittest.TestCase):
     def test_external_context_can_replan_from_sanitized_tool_error(self) -> None:
         async def run_test() -> None:
             planner = FakeLoopPlanner()
-            service = ExternalContextService(planner=planner, workflow=FakeErrorFeedbackWorkflow())
+            service = ExternalContextService(planner=planner, executor=FakeErrorFeedbackExecutor())
 
             result = await service.build_context(
                 query="修改项目文件",
@@ -865,8 +821,8 @@ class ToolRouterTest(unittest.TestCase):
             )
 
             self.assertEqual(planner.calls, 2)
-            self.assertEqual(planner.observations_seen[1][0]["source_type"], "tool_error_feedback")
-            self.assertIn("出现 2 次", planner.observations_seen[1][0]["display_text"])
+            feedback = next(item for item in planner.observations_seen[1] if item["source_type"] == "tool_error_feedback")
+            self.assertIn("出现 2 次", feedback["display_text"])
             self.assertTrue(result.diagnostics["external_context_error"])
 
         import asyncio
@@ -876,7 +832,7 @@ class ToolRouterTest(unittest.TestCase):
     def test_quality_feedback_forces_bounded_replan_with_safe_structured_observation(self) -> None:
         async def run_test() -> None:
             planner = QualityReplanPlanner()
-            service = ExternalContextService(planner=planner, workflow=FakeQualityFeedbackWorkflow())
+            service = ExternalContextService(planner=planner, executor=FakeQualityFeedbackExecutor())
 
             result = await service.build_context(
                 query="深圳到汕头开车多久",
@@ -904,8 +860,7 @@ class ToolRouterTest(unittest.TestCase):
         async def run_test() -> None:
             planner = RepeatedInvalidPlanner()
             executor = InvalidResultExecutor()
-            workflow = ToolWorkflowService(executor=executor, registry=ToolCatalog())
-            service = ExternalContextService(planner=planner, workflow=workflow)
+            service = ExternalContextService(planner=planner, executor=executor)
 
             result = await service.build_context(
                 query="深圳天气",
@@ -959,7 +914,7 @@ class ToolRouterTest(unittest.TestCase):
 
     def test_fifth_round_continuation_is_observable_but_not_executed(self) -> None:
         async def run_test() -> None:
-            service = ExternalContextService(planner=AlwaysContinuePlanner(), workflow=FakeLoopWorkflow())
+            service = ExternalContextService(planner=AlwaysContinuePlanner(), executor=FakeLoopExecutor())
             result = await service.build_context(
                 query="深圳到汕头的路线和服务区",
                 enabled=True,
@@ -983,7 +938,7 @@ class ToolRouterTest(unittest.TestCase):
             planner = AlwaysContinuePlanner()
             service = ExternalContextService(
                 planner=planner,
-                workflow=FakeLoopWorkflow(),
+                executor=FakeLoopExecutor(),
                 run_policy=resolve_tool_run_policy("guided_research"),
             )
 
@@ -1020,7 +975,7 @@ class ToolRouterTest(unittest.TestCase):
             )
             service = ExternalContextService(
                 planner=AlwaysContinuePlanner(),
-                workflow=SlowWorkflow(),
+                executor=SlowExecutor(),
                 run_policy=policy,
             )
 
@@ -1040,14 +995,13 @@ class ToolRouterTest(unittest.TestCase):
 
 class ScopeDenialStopsLoopTest(unittest.IsolatedAsyncioTestCase):
     async def test_permanent_scope_denial_stops_even_when_planner_requests_more(self):
-        from unittest.mock import AsyncMock
-        from app.services.tools.workflow import ToolWorkflowAggregate
+        class DeniedExecutor:
+            async def execute(self, call):
+                return ToolCallResult(call, "skipped", [], 0, retryable=False), [
+                    ToolTraceEvent("tool_action_intent_check", {"status": "denied"})]
+
         planner = AlwaysContinuePlanner()
-        workflow = AsyncMock()
-        workflow.run.return_value = ToolWorkflowResult(
-            aggregate=ToolWorkflowAggregate(status='blocked', blocked_steps=1),
-            events=[ToolTraceEvent(type='tool_action_intent_check', payload={'status': 'denied'})])
-        result = await ExternalContextService(planner=planner, workflow=workflow).build_context(
+        result = await ExternalContextService(planner=planner, executor=DeniedExecutor()).build_context(
             query='只查已有资料', enabled=True, max_chars=2000)
         self.assertEqual(planner.calls, 1)
         self.assertEqual(result.diagnostics['external_agent_terminal_reason'], 'action_scope_denied')

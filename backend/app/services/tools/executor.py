@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import re
+from copy import deepcopy
 
 from sqlalchemy.orm import Session
 
@@ -25,6 +26,7 @@ from app.services.tools.providers.sandbox_python import SandboxPythonProvider
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.file_edit_intent import approval_requested
 from app.services.tools.db_boundary import release_read_transaction
+from app.services.tools.mcp_client import McpResponseError, McpTransportError
 
 
 class ToolExecutor:
@@ -69,6 +71,14 @@ class ToolExecutor:
         if persistence is not None:
             return await persistence.execute(self, call, self._execute)
         return await self._execute(call)
+
+    def for_task(self, db: Session) -> ToolExecutor:
+        """为并行调用建立独立事务和动作检查快照。"""
+        executor = ToolExecutor(db=db, user_id=self.user_id, project_id=self.project_id,
+            conversation_id=self.conversation_id, assistant_message_id=self.assistant_message_id,
+            catalog=ToolCatalog(self.catalog.manifest_path, db=db, user_id=self.user_id, project_id=self.project_id))
+        executor.action_guard = deepcopy(self.action_guard)
+        return executor
 
     async def _execute(self, call: PlannedToolCall) -> tuple[ToolCallResult, list[ToolTraceEvent]]:
         from app.services.chat_run_guard import check_chat_execution
@@ -584,9 +594,10 @@ class ToolExecutor:
             )
             return result, events
 
-        except Exception:
+        except McpResponseError as exc:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-            # Adapter/MCP 的底层异常可能带 endpoint、query 参数或远端响应正文，不能进入 Trace。
+            # 远端异常正文可以包含 URL 或凭据。
+            retryable = isinstance(exc, McpTransportError) and definition.read_only and definition.risk_level == "low"
             safe_error = f"{call.display_name}调用失败，请稍后重试。"
             result = ToolCallResult(
                 call=call,
@@ -594,7 +605,7 @@ class ToolExecutor:
                 sources=[],
                 elapsed_ms=elapsed_ms,
                 error_message=safe_error,
-                retryable=True,
+                retryable=retryable,
             )
             events.append(
                 ToolTraceEvent(

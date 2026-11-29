@@ -5,10 +5,10 @@ from typing import Any
 
 import httpx
 
-from app.services.tools.mcp_client import McpHttpClient
+from app.services.tools.mcp_client import McpHttpClient, McpResponseError
 from app.services.tools.mcp_security import McpEndpointPolicyError, enforce_mcp_endpoint_target_policy, validate_mcp_endpoint_url
 from app.services.tools.public_research import validate_public_lookup_arguments
-from app.services.tools.providers.amap import AmapToolProvider
+from app.services.tools.providers.amap import AmapResponseError, AmapToolProvider
 from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.tools.result_mappers import extract_mcp_payload, map_mcp_result
@@ -63,6 +63,8 @@ class ToolAdapterRunner:
         except httpx.HTTPError:
             # HTTP 异常可能包含 query 中的 Key，不能把原异常带入轨迹。
             raise ToolExecutionFeedbackError("高德实况接口网络失败。") from None
+        except AmapResponseError:
+            raise ToolExecutionFeedbackError("高德实况接口未返回可用天气。") from None
         for source in sources:
             source.metadata["weather_data_type"] = "live"
             source.metadata["raw"] = dict(source.metadata)
@@ -87,11 +89,14 @@ class ToolAdapterRunner:
         if definition.credential_optional and api_key:
             auth_type = str(definition.adapter["optional_auth_type"])
 
-        validate_mcp_endpoint_url(endpoint_template, auth_type=auth_type)
-        endpoint = endpoint_template.replace("{api_key}", api_key or "")
-        if definition.source_type == "mcp_server":
-            # 内置 manifest endpoint 由项目维护；用户动态添加的 Server 必须在每次调用前做 SSRF 检查。
-            await enforce_mcp_endpoint_target_policy(endpoint)
+        try:
+            validate_mcp_endpoint_url(endpoint_template, auth_type=auth_type)
+            endpoint = endpoint_template.replace("{api_key}", api_key or "")
+            if definition.source_type == "mcp_server":
+                # 动态 MCP 地址每次调用都要重新核验。
+                await enforce_mcp_endpoint_target_policy(endpoint)
+        except McpEndpointPolicyError:
+            raise ToolExecutionFeedbackError("MCP 服务地址未通过当前安全策略。") from None
         arguments = self._build_adapter_arguments(definition=definition, call=call)
         if definition.adapter.get("live_weather_rest") is True:
             # mode 是平台的路由选项，远端 maps_weather 仅接收 city。
@@ -189,7 +194,7 @@ class ToolAdapterRunner:
         geo = await self._mcp_amap_geo(client=client, address=value)
         location = self._extract_amap_location(geo)
         if not location:
-            raise RuntimeError(f"高德 MCP 地理编码未返回有效坐标：{value}")
+            raise McpResponseError("高德 MCP 地理编码未返回有效坐标。")
         return location
 
     @staticmethod

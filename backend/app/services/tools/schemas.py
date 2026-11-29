@@ -298,6 +298,7 @@ class ToolPlan:
 class ToolTraceEvent:
     type: str
     payload: dict[str, Any]
+    _checkpoint_ref: tuple[str, int] | None = field(default=None, repr=False, compare=False)
 
     def to_public_dict(self) -> dict[str, Any]:
         # 所有 Trace 都是外部上下文的一部分，不能依赖每个调用方都记得手动脱敏。

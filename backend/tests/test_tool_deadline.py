@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from app.services.external_context_service import ExternalContextService
+from app.services.agent_graph.agent_graph import run_tool_plan
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.run_policy import ToolRunBudget
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolCallResult, ToolPlan
@@ -118,7 +119,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_keeps_fast_evidence_and_counts_slow_attempt(self) -> None:
         executor = DeadlineExecutor(slow={"slow"})
-        result = await self.workflow(executor).run(
+        result = await run_tool_plan(self.workflow(executor),
             plan=make_plan([make_call("fast"), make_call("slow")]),
             query="并发查询",
             deadline=time.perf_counter() + 0.05,
@@ -136,7 +137,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_does_not_expose_completed_but_invalid_evidence(self) -> None:
         executor = DeadlineExecutor(slow={"slow"}, invalid={"bad"})
-        result = await self.workflow(executor).run(
+        result = await run_tool_plan(self.workflow(executor),
             plan=make_plan([make_call("bad"), make_call("slow")]),
             query="质量不足",
             deadline=time.perf_counter() + 0.05,
@@ -157,7 +158,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
                     return await super().execute(call)
 
         executor = LateExecutor(slow={"late"})
-        result = await self.workflow(executor).run(
+        result = await run_tool_plan(self.workflow(executor),
             plan=make_plan([make_call("late")]), query="晚到结果",
             deadline=time.perf_counter() + 0.05,
         )
@@ -167,7 +168,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_blocks_dependent_without_counting_it_as_attempted(self) -> None:
         executor = DeadlineExecutor(slow={"upstream"})
-        result = await self.workflow(executor).run(
+        result = await run_tool_plan(self.workflow(executor),
             plan=make_plan([
                 make_call("fast"), make_call("upstream"), make_call("child", depends_on=["upstream"]),
             ]),
@@ -185,7 +186,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_expired_deadline_never_starts_a_tool(self) -> None:
         executor = DeadlineExecutor(slow=set())
-        result = await self.workflow(executor).run(
+        result = await run_tool_plan(self.workflow(executor),
             plan=make_plan([make_call("unused")]),
             query="已截止",
             deadline=time.perf_counter() - 1,
@@ -196,7 +197,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_outer_cancellation_propagates_and_cleans_child_tasks(self) -> None:
         executor = DeadlineExecutor(slow={"slow-a", "slow-b"})
-        task = asyncio.create_task(self.workflow(executor).run(
+        task = asyncio.create_task(run_tool_plan(self.workflow(executor),
             plan=make_plan([make_call("slow-a"), make_call("slow-b")]), query="主动取消",
         ))
         await executor.slow_started.wait()
@@ -210,12 +211,12 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
         executor = DeadlineExecutor(slow={"slow"})
         workflow = self.workflow(executor)
         ledger = ToolRunCallLedger()
-        first = await workflow.run(
+        first = await run_tool_plan(workflow,
             plan=make_plan([make_call("slow")]), query="第一次",
             call_ledger=ledger, deadline=time.perf_counter() + 0.05,
         )
         executor.slow.clear()
-        second = await workflow.run(
+        second = await run_tool_plan(workflow,
             plan=make_plan([make_call("slow")]), query="不能隐式重发", call_ledger=ledger,
         )
         self.assertEqual(first.step_outcomes[0].execution_status, "timed_out")
@@ -225,7 +226,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
     async def test_external_timeout_keeps_sources_and_tells_final_model_about_partial_work(self) -> None:
         executor = DeadlineExecutor(slow={"slow"})
         planner = DeadlinePlanner(make_plan([make_call("fast"), make_call("slow")], continue_planning=True))
-        service = ExternalContextService(planner=planner, workflow=self.workflow(executor))
+        service = ExternalContextService(planner=planner, executor=executor)
         with patch("app.services.external_context_service.ToolRunBudget", side_effect=short_remaining_budget):
             result = await service.build_context(query="汇总两路查询", enabled=True, max_chars=2000)
         self.assertEqual(result.diagnostics["external_tool_next_action"], "finalize_partial")
@@ -241,7 +242,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
     async def test_first_planner_timeout_has_diagnostics_without_a_fabricated_plan(self) -> None:
         executor = DeadlineExecutor(slow=set())
         planner = DeadlinePlanner(make_plan([]), wait_on_call=1)
-        service = ExternalContextService(planner=planner, workflow=self.workflow(executor))
+        service = ExternalContextService(planner=planner, executor=executor)
         started = time.perf_counter()
         with patch("app.services.external_context_service.ToolRunBudget", side_effect=short_remaining_budget):
             result = await service.build_context(query="规划超时", enabled=True, max_chars=2000)
@@ -262,7 +263,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
     async def test_second_planner_timeout_preserves_previous_round_evidence(self) -> None:
         executor = DeadlineExecutor(slow=set())
         planner = DeadlinePlanner(make_plan([make_call("fast")], continue_planning=True), wait_on_call=2)
-        service = ExternalContextService(planner=planner, workflow=self.workflow(executor))
+        service = ExternalContextService(planner=planner, executor=executor)
         with patch("app.services.external_context_service.ToolRunBudget", side_effect=short_remaining_budget):
             result = await service.build_context(query="继续查询", enabled=True, max_chars=2000)
         self.assertEqual(planner.calls, 2)
@@ -288,7 +289,7 @@ class ToolDeadlineTest(unittest.IsolatedAsyncioTestCase):
             {"type": "tool_fallback", "reason": "规划模型超时。"},
         ]
         executor = DeadlineExecutor(slow=set())
-        result = await ExternalContextService(planner=DeadlinePlanner(plan), workflow=self.workflow(executor)).build_context(
+        result = await ExternalContextService(planner=DeadlinePlanner(plan), executor=executor).build_context(
             query="它的第81行原文是什么？别联网", enabled=True, max_chars=2000,
         )
         self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "tool_planning_unavailable")

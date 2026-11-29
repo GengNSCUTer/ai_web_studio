@@ -1,8 +1,9 @@
 """普通Chat工具恢复：真实文件工具、独立Session和故障窗口，不访问外部模型。"""
 
 import asyncio
-from collections import Counter
 from copy import deepcopy
+import time
+from collections import Counter
 from datetime import timedelta
 import json
 import unittest
@@ -128,8 +129,10 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_parallel_fast_branch_is_saved_before_slow_branch_finishes(self):
         rid, _, first = self.fixture()
         entered = asyncio.Event()
+        sessions = {}
         original = ToolExecutor._execute
         async def execute(executor, call):
+            sessions[call.call_id] = executor.db
             if call.call_id == "slow":
                 entered.set()
                 await asyncio.Event().wait()
@@ -145,6 +148,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(.02)
             self.assertIsNotNone(saved)
+            self.assertIsNot(sessions["fast"], sessions["slow"])
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
@@ -252,7 +256,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             1, "导出回答", arguments={"file_name": "项目报告", "format": "markdown", "text": "# 结论\n\n已核实正文。"})
         query = "将分析结果导出为 Markdown 文件，不联网。"
         with patch.object(first, "_complete_call", side_effect=RuntimeError("模拟产物提交后进程退出")):
-            with self.assertRaises(asyncio.CancelledError):
+            with self.assertRaises(ChatToolStateUnavailable):
                 await self.context(first, FixedPlanner([call]), query=query)
         second = self.expire_and_claim(rid)
         with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("已提交产物不能重复渲染")):
@@ -418,15 +422,6 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         entered = asyncio.Event()
         counts = Counter()
         original = ToolExecutor._execute
-        checkpoint_state = first.checkpoint_state
-
-        def save_expired_deadline(run):
-            # 模拟Worker离线期间到期，执行中的单调时钟仍可推进到指定故障点。
-            if getattr(run, "plan", None):
-                first.wall_deadline = utcnow() - timedelta(seconds=1)
-            return checkpoint_state(run)
-
-        first.checkpoint_state = save_expired_deadline
         async def execute(executor, call):
             counts[call.call_id] += 1
             if call.call_id == "B":
@@ -441,7 +436,9 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
             second = self.expire_and_claim(rid)
-            result = await self.context(second, FixedPlanner([]))
+            expired = time.time() + 120
+            with patch("app.services.tools.run_policy.time.time", return_value=expired):
+                result = await self.context(second, FixedPlanner([]))
         self.assertEqual(counts, {"A": 1, "B": 1})
         self.assertIn("短事务", result.context_text)
         self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "tool_wall_clock_budget_exhausted")

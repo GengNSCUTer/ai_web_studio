@@ -255,6 +255,14 @@ class MigrationPostgresTest(unittest.TestCase):
         with self.engine.begin() as db:
             self.assertEqual(MigrationContext.configure(db).get_current_revision(), "20261129_02")
             db.execute(text("update chat_runs set status='succeeded' where id='chat'"))
+        upgrade_database(self.engine, target="20261129_03")
+        with self.engine.begin() as db:
+            db.execute(text("update chat_runs set status='waiting_tool', tool_runtime_version='langgraph_chat_tools_v3' where id='chat'"))
+        with self.assertRaisesRegex(RuntimeError, "旧格式聊天运行"):
+            upgrade_database(self.engine)
+        with self.engine.begin() as db:
+            self.assertEqual(MigrationContext.configure(db).get_current_revision(), "20261129_03")
+            db.execute(text("update chat_runs set status='succeeded' where id='chat'"))
         upgrade_database(self.engine)
         with self.engine.connect() as db:
             self.assertEqual(db.scalar(text("select blob from aiws_graph.checkpoint_writes")), b"old")

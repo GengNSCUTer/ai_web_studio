@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from hashlib import sha256
 import json
 import time
@@ -204,8 +203,7 @@ def decide_workflow_action(
 ) -> ToolWorkflowAction:
     """把工具聚合状态映射为同步 Chat 的下一步动作。
 
-    ``has_sources`` 只用于兼容自定义 Workflow；正式 Workflow 的 source 都已经
-    经过质量门。任何需要继续的动作都必须同时满足五轮预算，否则明确停止。
+    证据由质量门筛选，续轮仍受模式预算约束。
     """
 
     if aggregate.waiting_approval_steps:
@@ -282,8 +280,7 @@ def decide_workflow_action(
             notice="未获得可用于回答的外部工具结果，请检查输入或稍后重试。",
         )
 
-    # ``empty`` 既可能是没有规划工具，也可能来自兼容性 Workflow。只有确实
-    # 有证据或错误观察且 Planner 请求续轮时才继续，避免空转消耗五轮预算。
+    # 有证据或错误观察且 Planner 请求续轮时继续，避免空耗预算。
     if planner_need_more_rounds and (has_sources or has_error or quality_replan_required):
         return ToolWorkflowAction(action="replan", reason="planner_requested_followup")
     return ToolWorkflowAction(action="stop", reason="no_evidence_or_error")
@@ -553,6 +550,47 @@ class ToolRunCallLedger:
         }
 
 
+def _record_state(wave, call: PlannedToolCall, state: str) -> None:
+    """同一工具步骤的非终态事件只登记一次。"""
+
+    states = wave["emitted_states"].setdefault(call.call_id, [])
+    if state in states:
+        return
+    states.append(state)
+    wave["result"].events.append(
+        ToolTraceEvent(
+            type="tool_workflow_step_state",
+            payload={
+                "workflow": "tool_workflow_v2",
+                "call_id": call.call_id,
+                "tool_key": call.tool_key,
+                "state": state,
+                "depends_on": list(call.depends_on),
+            },
+        )
+    )
+
+
+def _record_outcome(wave, call_ledger, outcome: ToolStepOutcome, *, index_for_dependencies: bool = True) -> None:
+    result = wave["result"]
+    result.step_outcomes.append(outcome)
+    if index_for_dependencies:
+        wave["terminal_by_call_id"].setdefault(outcome.call_id, outcome)
+    call_ledger.record(outcome)
+    feedback = ToolWorkflowFeedback.from_outcome(outcome)
+    if feedback:
+        result.feedback.append(feedback)
+    result.events.append(
+        ToolTraceEvent(
+            type="tool_workflow_step_outcome",
+            payload={
+                "workflow": "tool_workflow_v2",
+                **outcome.to_trace_payload(),
+            },
+        )
+    )
+
+
 class ToolWorkflowService:
     """执行一份 ToolPlan 内有上限的调用图。
 
@@ -576,26 +614,10 @@ class ToolWorkflowService:
         if max_tool_calls is not None:
             self.max_tool_calls = max_tool_calls
 
-    async def run(
-        self,
-        *,
-        plan: ToolPlan,
-        query: str,
-        call_ledger: ToolRunCallLedger | None = None,
-        max_tool_calls: int | None = None,
-        max_parallel_calls: int | None = None,
-        deadline: float | None = None,
-        dispatch=None,
-    ) -> ToolWorkflowResult:
-        """执行有限计划，按共用截止时间收口，并保留已完成的有效结果。
-
-        ``call_ledger`` 仅在本次同步 Chat 内共享；独立调用可不传截止时间。
-        用户取消继续向上抛出，不能被转换成一次正常的部分回答。
-        """
-
-        started = time.perf_counter()
+    def start_round(self, *, plan, query, call_ledger, max_tool_calls=None, max_parallel_calls=None):
+        """准备本轮待调用与预算，后续波次由图节点推进。"""
+        started = time.time()
         result = ToolWorkflowResult(selected_tool=plan.calls[0].category if plan.calls else "none")
-        call_ledger = call_ledger or ToolRunCallLedger()
         effective_max_tool_calls = self._effective_max_tool_calls(max_tool_calls)
         effective_max_parallel_calls = self._effective_max_parallel_calls(
             max_parallel_calls=max_parallel_calls,
@@ -608,48 +630,11 @@ class ToolWorkflowService:
             query=query,
             max_tool_calls=effective_max_tool_calls,
         )
-        terminal_by_call_id: dict[str, ToolStepOutcome] = {}
-        sources_by_call_id: dict[str, list[ExternalSource]] = {}
-        emitted_states: set[tuple[str, str]] = set()
-
-        def record_state(call: PlannedToolCall, state: str) -> None:
-            """Trace non-terminal lifecycle states exactly once per Step."""
-
-            state_key = (call.call_id, state)
-            if state_key in emitted_states:
-                return
-            emitted_states.add(state_key)
-            result.events.append(
-                ToolTraceEvent(
-                    type="tool_workflow_step_state",
-                    payload={
-                        "workflow": "tool_workflow_v2",
-                        "call_id": call.call_id,
-                        "tool_key": call.tool_key,
-                        "state": state,
-                        "depends_on": list(call.depends_on),
-                    },
-                )
-            )
-
-        def record_outcome(outcome: ToolStepOutcome, *, index_for_dependencies: bool = True) -> None:
-            result.step_outcomes.append(outcome)
-            if index_for_dependencies:
-                terminal_by_call_id.setdefault(outcome.call_id, outcome)
-            call_ledger.record(outcome)
-            feedback = ToolWorkflowFeedback.from_outcome(outcome)
-            if feedback:
-                result.feedback.append(feedback)
-            result.events.append(
-                ToolTraceEvent(
-                    type="tool_workflow_step_outcome",
-                    payload={
-                        "workflow": "tool_workflow_v2",
-                        **outcome.to_trace_payload(),
-                    },
-                )
-            )
-
+        pending = {}
+        wave = {"started": started, "result": result, "pending": pending,
+                "fallback_call_ids": sorted(fallback_call_ids), "limit": effective_max_parallel_calls,
+                "terminal_by_call_id": {}, "sources_by_call_id": {}, "emitted_states": {},
+                "seen_fingerprints": [], "step": 0}
         result.events.append(
             ToolTraceEvent(
                 type="tool_workflow_start",
@@ -674,7 +659,7 @@ class ToolWorkflowService:
                 next_action="replan",
                 reasons=("tool_call_budget_exceeded",),
             )
-            record_outcome(outcome)
+            _record_outcome(wave, call_ledger, outcome)
             result.events.append(
                 ToolTraceEvent(
                     type="tool_workflow_step_skipped",
@@ -687,8 +672,6 @@ class ToolWorkflowService:
                 )
             )
 
-        seen_call_keys: set[tuple[str, str]] = set()
-        pending: dict[str, PlannedToolCall] = {}
         for call in calls:
             if call.call_id in pending:
                 outcome = self._blocked_outcome(
@@ -697,7 +680,7 @@ class ToolWorkflowService:
                     next_action="replan",
                     reasons=("duplicate_call_id",),
                 )
-                record_outcome(outcome, index_for_dependencies=False)
+                _record_outcome(wave, call_ledger, outcome, index_for_dependencies=False)
                 result.events.append(
                     ToolTraceEvent(
                         type="tool_workflow_step_skipped",
@@ -711,288 +694,297 @@ class ToolWorkflowService:
                 )
                 continue
             pending[call.call_id] = call
-            record_state(call, "pending")
+            _record_state(wave, call, "pending")
 
-        step = 0
-        while pending:
-            if deadline is not None and time.perf_counter() >= deadline:
-                result.deadline_exhausted = True
-                for call in list(pending.values()):
-                    failed_dependencies = [
-                        dependency
-                        for dependency in call.depends_on
-                        if dependency in terminal_by_call_id
-                        and not terminal_by_call_id[dependency].unlocks_strict_dependents
-                    ]
-                    reason = (
-                        "dependency_not_succeeded"
-                        if failed_dependencies
-                        else "tool_wall_clock_budget_exhausted"
-                    )
-                    record_outcome(
-                        self._blocked_outcome(
-                            call=call,
-                            error_category=reason,
-                            next_action="stop",
-                            reasons=(reason,),
-                        )
-                    )
-                    result.events.append(
-                        ToolTraceEvent(
-                            type="tool_workflow_step_skipped",
-                            payload={
-                                "workflow": "tool_workflow_v2",
-                                "call_id": call.call_id,
-                                "tool_key": call.tool_key,
-                                "reason": reason,
-                                "failed_dependencies": failed_dependencies,
-                            },
-                        )
-                    )
-                pending.clear()
-                break
-            ready = [
-                call
-                for call in pending.values()
-                if all(dependency in terminal_by_call_id for dependency in call.depends_on)
-            ]
-            if not ready:
-                for call in list(pending.values()):
-                    outcome = self._blocked_outcome(
-                        call=call,
-                        error_category="unresolved_or_cyclic_dependencies",
-                        next_action="stop",
-                        reasons=("unresolved_or_cyclic_dependencies",),
-                    )
-                    record_outcome(outcome)
-                    result.events.append(
-                        ToolTraceEvent(
-                            type="tool_workflow_step_skipped",
-                            payload={
-                                "workflow": "tool_workflow_v2",
-                                "call_id": call.call_id,
-                                "tool_key": call.tool_key,
-                                "depends_on": call.depends_on,
-                                "reason": "unresolved_or_cyclic_dependencies",
-                            },
-                        )
-                    )
-                    pending.pop(call.call_id, None)
-                break
+        return wave
 
-            for call in ready:
-                record_state(call, "ready")
-
-            # 有备用路径的调用独占一波，保证 Task 的发起顺序在接管前后相同。
-            non_parallel = [call for call in ready if not self._can_parallel(call) or call.call_id in fallback_call_ids]
-            if non_parallel:
-                ready = [non_parallel[0]]
-            else:
-                ready = ready[:effective_max_parallel_calls]
-
-            executable: list[PlannedToolCall] = []
-            for call in ready:
-                dependency_outcomes = [terminal_by_call_id[dependency] for dependency in call.depends_on]
+    async def run_wave(self, wave, *, plan, query, call_ledger, deadline, dispatch):
+        """执行一次就绪波次。依赖状态随 Graph 通道提交。"""
+        result = wave["result"]
+        pending = wave["pending"]
+        terminal_by_call_id = wave["terminal_by_call_id"]
+        sources_by_call_id = wave["sources_by_call_id"]
+        fallback_call_ids = wave["fallback_call_ids"]
+        effective_max_parallel_calls = wave["limit"]
+        if deadline is not None and time.perf_counter() >= deadline:
+            result.deadline_exhausted = True
+            for call in list(pending.values()):
                 failed_dependencies = [
-                    outcome for outcome in dependency_outcomes if not outcome.unlocks_strict_dependents
+                    dependency
+                    for dependency in call.depends_on
+                    if dependency in terminal_by_call_id
+                    and not terminal_by_call_id[dependency].unlocks_strict_dependents
                 ]
-                if failed_dependencies:
-                    dependency_quality = {
-                        outcome.call_id: outcome.quality_status for outcome in failed_dependencies
-                    }
-                    quality_blocked = any(
-                        outcome.quality_status in {"invalid", "uncertain"}
-                        for outcome in failed_dependencies
-                    )
-                    next_action = (
-                        "replan"
-                        if any(outcome.next_action in {"replan", "fallback"} for outcome in failed_dependencies)
-                        else "block"
-                    )
-                    error_category = (
-                        "dependency_quality_not_usable" if quality_blocked else "dependency_not_succeeded"
-                    )
-                    outcome = self._blocked_outcome(
-                        call=call,
-                        error_category=error_category,
-                        next_action=next_action,
-                        reasons=(error_category,),
-                        depends_on=tuple(item.call_id for item in failed_dependencies),
-                    )
-                    record_outcome(outcome)
-                    result.events.append(
-                        ToolTraceEvent(
-                            type="quality_gate_blocked" if quality_blocked else "tool_workflow_step_skipped",
-                            payload={
-                                "workflow": "tool_workflow_v2",
-                                "call_id": call.call_id,
-                                "tool_key": call.tool_key,
-                                "depends_on": call.depends_on,
-                                "failed_dependencies": [item.call_id for item in failed_dependencies],
-                                "dependency_quality": dependency_quality,
-                                "dependency_quality_reasons": {
-                                    item.call_id: list(item.quality_reasons) for item in failed_dependencies
-                                },
-                                "next_action": next_action,
-                                "reason": error_category,
-                            },
-                        )
-                    )
-                    pending.pop(call.call_id, None)
-                    continue
-
-                if call.result_bindings:
-                    definition = self.registry.get_or_none(call.tool_key)
-                    try:
-                        if not definition:
-                            raise ToolResultBindingError("结果绑定需要可验证的工具定义。")
-                        call, binding_events = self.binding_resolver.resolve(
-                            call=call,
-                            sources_by_call_id=sources_by_call_id,
-                            definition=definition,
-                        )
-                        result.events.extend(binding_events)
-                    except ToolResultBindingError:
-                        outcome = self._blocked_outcome(
-                            call=call,
-                            error_category="result_binding_invalid",
-                            next_action="replan",
-                            reasons=("result_binding_invalid",),
-                        )
-                        record_outcome(outcome)
-                        result.events.append(
-                            ToolTraceEvent(
-                                type="tool_result_binding",
-                                payload={
-                                    "call_id": call.call_id,
-                                    "tool_key": call.tool_key,
-                                    "status": "failed",
-                                    "reason": "结果绑定缺失、越界或不符合 Input Schema。",
-                                },
-                            )
-                        )
-                        pending.pop(call.call_id, None)
-                        continue
-
-                call_key = (call.tool_key, self._stable_arguments(call))
-                fingerprint = self.call_fingerprint_for(call)
-                prior_outcome = call_ledger.blocking_outcome_for(fingerprint=fingerprint)
-                if prior_outcome:
-                    next_action = "clarify" if prior_outcome.execution_status == "waiting_approval" else "replan"
-                    outcome = self._blocked_outcome(
-                        call=call,
-                        error_category="duplicate_across_run",
-                        next_action=next_action,
-                        reasons=("duplicate_across_run",),
-                    )
-                    record_outcome(outcome)
-                    result.events.append(
-                        ToolTraceEvent(
-                            type="tool_workflow_step_skipped",
-                            payload={
-                                "workflow": "tool_workflow_v2",
-                                "call_id": call.call_id,
-                                "tool_key": call.tool_key,
-                                "reason": "duplicate_across_run",
-                                "prior_execution_status": prior_outcome.execution_status,
-                                "prior_quality_status": prior_outcome.quality_status,
-                            },
-                        )
-                    )
-                    pending.pop(call.call_id, None)
-                    continue
-                if call_key in seen_call_keys:
-                    outcome = self._blocked_outcome(
-                        call=call,
-                        error_category="duplicate_within_plan",
-                        next_action="replan",
-                        reasons=("duplicate_tool_call",),
-                    )
-                    record_outcome(outcome)
-                    result.events.append(
-                        ToolTraceEvent(
-                            type="tool_workflow_step_skipped",
-                            payload={
-                                "workflow": "tool_workflow_v2",
-                                "call_id": call.call_id,
-                                "tool_key": call.tool_key,
-                                "reason": "duplicate_tool_call",
-                            },
-                        )
-                    )
-                    pending.pop(call.call_id, None)
-                    continue
-                seen_call_keys.add(call_key)
-                executable.append(call)
-
-            if not executable:
-                continue
-            if deadline is not None and time.perf_counter() >= deadline:
-                # 参数绑定等同步校验也消耗预算，截止后不能再启动实际调用。
-                continue
-            step += 1
-            for call in executable:
-                record_state(call, "running")
-            result.events.append(
-                ToolTraceEvent(
-                    type="tool_workflow_batch",
-                    payload={
-                        "workflow": "tool_workflow_v2",
-                        "step": step,
-                        "mode": "parallel" if len(executable) > 1 else "single",
-                        "max_parallel_calls": effective_max_parallel_calls,
-                        "call_ids": [call.call_id for call in executable],
-                        "tool_keys": [call.tool_key for call in executable],
-                    },
+                reason = (
+                    "dependency_not_succeeded"
+                    if failed_dependencies
+                    else "tool_wall_clock_budget_exhausted"
                 )
-            )
-            step_results, batch_timed_out = await self._execute_batch(
-                calls=executable,
-                query=query,
-                plan=plan,
-                fallback_call_ids=fallback_call_ids,
-                deadline=deadline,
-                dispatch=dispatch,
-            )
-            result.deadline_exhausted = result.deadline_exhausted or batch_timed_out
-            for step_result in step_results:
-                result.events.extend(step_result.events)
-                if step_result.sources and not step_result.expose_sources_to_prompt:
-                    suppression_type = (
-                        "quality_evidence_suppressed"
-                        if step_result.quality_status in {"invalid", "uncertain"}
-                        else "tool_evidence_suppressed"
+                _record_outcome(wave, call_ledger,
+                    self._blocked_outcome(
+                        call=call,
+                        error_category=reason,
+                        next_action="stop",
+                        reasons=(reason,),
                     )
+                )
+                result.events.append(
+                    ToolTraceEvent(
+                        type="tool_workflow_step_skipped",
+                        payload={
+                            "workflow": "tool_workflow_v2",
+                            "call_id": call.call_id,
+                            "tool_key": call.tool_key,
+                            "reason": reason,
+                            "failed_dependencies": failed_dependencies,
+                        },
+                    )
+                )
+            pending.clear()
+            return
+        ready = [
+            call
+            for call in pending.values()
+            if all(dependency in terminal_by_call_id for dependency in call.depends_on)
+        ]
+        if not ready:
+            for call in list(pending.values()):
+                outcome = self._blocked_outcome(
+                    call=call,
+                    error_category="unresolved_or_cyclic_dependencies",
+                    next_action="stop",
+                    reasons=("unresolved_or_cyclic_dependencies",),
+                )
+                _record_outcome(wave, call_ledger, outcome)
+                result.events.append(
+                    ToolTraceEvent(
+                        type="tool_workflow_step_skipped",
+                        payload={
+                            "workflow": "tool_workflow_v2",
+                            "call_id": call.call_id,
+                            "tool_key": call.tool_key,
+                            "depends_on": call.depends_on,
+                            "reason": "unresolved_or_cyclic_dependencies",
+                        },
+                    )
+                )
+                pending.pop(call.call_id, None)
+            return
+
+        for call in ready:
+            _record_state(wave, call, "ready")
+
+        # 有备用路径的调用独占一波，保证 Task 的发起顺序在接管前后相同。
+        non_parallel = [call for call in ready if not self._can_parallel(call) or call.call_id in fallback_call_ids]
+        if non_parallel:
+            ready = [non_parallel[0]]
+        else:
+            ready = ready[:effective_max_parallel_calls]
+
+        executable: list[PlannedToolCall] = []
+        for call in ready:
+            dependency_outcomes = [terminal_by_call_id[dependency] for dependency in call.depends_on]
+            failed_dependencies = [
+                outcome for outcome in dependency_outcomes if not outcome.unlocks_strict_dependents
+            ]
+            if failed_dependencies:
+                dependency_quality = {
+                    outcome.call_id: outcome.quality_status for outcome in failed_dependencies
+                }
+                quality_blocked = any(
+                    outcome.quality_status in {"invalid", "uncertain"}
+                    for outcome in failed_dependencies
+                )
+                next_action = (
+                    "replan"
+                    if any(outcome.next_action in {"replan", "fallback"} for outcome in failed_dependencies)
+                    else "block"
+                )
+                error_category = (
+                    "dependency_quality_not_usable" if quality_blocked else "dependency_not_succeeded"
+                )
+                outcome = self._blocked_outcome(
+                    call=call,
+                    error_category=error_category,
+                    next_action=next_action,
+                    reasons=(error_category,),
+                    depends_on=tuple(item.call_id for item in failed_dependencies),
+                )
+                _record_outcome(wave, call_ledger, outcome)
+                result.events.append(
+                    ToolTraceEvent(
+                        type="quality_gate_blocked" if quality_blocked else "tool_workflow_step_skipped",
+                        payload={
+                            "workflow": "tool_workflow_v2",
+                            "call_id": call.call_id,
+                            "tool_key": call.tool_key,
+                            "depends_on": call.depends_on,
+                            "failed_dependencies": [item.call_id for item in failed_dependencies],
+                            "dependency_quality": dependency_quality,
+                            "dependency_quality_reasons": {
+                                item.call_id: list(item.quality_reasons) for item in failed_dependencies
+                            },
+                            "next_action": next_action,
+                            "reason": error_category,
+                        },
+                    )
+                )
+                pending.pop(call.call_id, None)
+                continue
+
+            if call.result_bindings:
+                definition = self.registry.get_or_none(call.tool_key)
+                try:
+                    if not definition:
+                        raise ToolResultBindingError("结果绑定需要可验证的工具定义。")
+                    call, binding_events = self.binding_resolver.resolve(
+                        call=call,
+                        sources_by_call_id=sources_by_call_id,
+                        definition=definition,
+                    )
+                    result.events.extend(binding_events)
+                except ToolResultBindingError:
+                    outcome = self._blocked_outcome(
+                        call=call,
+                        error_category="result_binding_invalid",
+                        next_action="replan",
+                        reasons=("result_binding_invalid",),
+                    )
+                    _record_outcome(wave, call_ledger, outcome)
                     result.events.append(
                         ToolTraceEvent(
-                            type=suppression_type,
+                            type="tool_result_binding",
                             payload={
-                                "workflow": "tool_workflow_v2",
-                                "call_id": step_result.call.call_id,
-                                "tool_key": step_result.call.tool_key,
-                                "status": step_result.quality_status,
-                                "reasons": list(step_result.quality_reasons),
-                                "sources_count": len(step_result.sources),
-                                "exposed_to_prompt": False,
-                                "reason": (
-                                    "quality_gate"
-                                    if suppression_type == "quality_evidence_suppressed"
-                                    else "non_success_result"
-                                ),
+                                "call_id": call.call_id,
+                                "tool_key": call.tool_key,
+                                "status": "failed",
+                                "reason": "结果绑定缺失、越界或不符合 Input Schema。",
                             },
                         )
                     )
-                elif step_result.expose_sources_to_prompt:
-                    result.sources.extend(step_result.sources)
-                result.notices.extend(step_result.notices)
-                result.selected_tool = step_result.call.category
-                result.error_message = step_result.error_message or result.error_message
-                sources_by_call_id[step_result.call.call_id] = list(step_result.sources)
-                record_outcome(self._outcome_from_step_result(step_result))
-                pending.pop(step_result.call.call_id, None)
+                    pending.pop(call.call_id, None)
+                    continue
 
+            fingerprint = self.call_fingerprint_for(call)
+            prior_outcome = call_ledger.blocking_outcome_for(fingerprint=fingerprint)
+            if prior_outcome:
+                next_action = "clarify" if prior_outcome.execution_status == "waiting_approval" else "replan"
+                outcome = self._blocked_outcome(
+                    call=call,
+                    error_category="duplicate_across_run",
+                    next_action=next_action,
+                    reasons=("duplicate_across_run",),
+                )
+                _record_outcome(wave, call_ledger, outcome)
+                result.events.append(
+                    ToolTraceEvent(
+                        type="tool_workflow_step_skipped",
+                        payload={
+                            "workflow": "tool_workflow_v2",
+                            "call_id": call.call_id,
+                            "tool_key": call.tool_key,
+                            "reason": "duplicate_across_run",
+                            "prior_execution_status": prior_outcome.execution_status,
+                            "prior_quality_status": prior_outcome.quality_status,
+                        },
+                    )
+                )
+                pending.pop(call.call_id, None)
+                continue
+            if fingerprint in wave["seen_fingerprints"]:
+                outcome = self._blocked_outcome(
+                    call=call,
+                    error_category="duplicate_within_plan",
+                    next_action="replan",
+                    reasons=("duplicate_tool_call",),
+                )
+                _record_outcome(wave, call_ledger, outcome)
+                result.events.append(
+                    ToolTraceEvent(
+                        type="tool_workflow_step_skipped",
+                        payload={
+                            "workflow": "tool_workflow_v2",
+                            "call_id": call.call_id,
+                            "tool_key": call.tool_key,
+                            "reason": "duplicate_tool_call",
+                        },
+                    )
+                )
+                pending.pop(call.call_id, None)
+                continue
+            wave["seen_fingerprints"].append(fingerprint)
+            executable.append(call)
+
+        if not executable:
+            return
+        if deadline is not None and time.perf_counter() >= deadline:
+            # 参数绑定等同步校验也消耗预算，截止后不能再启动实际调用。
+            return
+        wave["step"] += 1
+        for call in executable:
+            _record_state(wave, call, "running")
+        result.events.append(
+            ToolTraceEvent(
+                type="tool_workflow_batch",
+                payload={
+                    "workflow": "tool_workflow_v2",
+                    "step": wave["step"],
+                    "mode": "parallel" if len(executable) > 1 else "single",
+                    "max_parallel_calls": effective_max_parallel_calls,
+                    "call_ids": [call.call_id for call in executable],
+                    "tool_keys": [call.tool_key for call in executable],
+                },
+            )
+        )
+        step_results, batch_timed_out = await self._execute_batch(
+            calls=executable,
+            query=query,
+            plan=plan,
+            fallback_call_ids=fallback_call_ids,
+            dispatch=dispatch,
+        )
+        result.deadline_exhausted = result.deadline_exhausted or batch_timed_out
+        for step_result in step_results:
+            result.events.extend(step_result.events)
+            if step_result.sources and not step_result.expose_sources_to_prompt:
+                suppression_type = (
+                    "quality_evidence_suppressed"
+                    if step_result.quality_status in {"invalid", "uncertain"}
+                    else "tool_evidence_suppressed"
+                )
+                result.events.append(
+                    ToolTraceEvent(
+                        type=suppression_type,
+                        payload={
+                            "workflow": "tool_workflow_v2",
+                            "call_id": step_result.call.call_id,
+                            "tool_key": step_result.call.tool_key,
+                            "status": step_result.quality_status,
+                            "reasons": list(step_result.quality_reasons),
+                            "sources_count": len(step_result.sources),
+                            "exposed_to_prompt": False,
+                            "reason": (
+                                "quality_gate"
+                                if suppression_type == "quality_evidence_suppressed"
+                                else "non_success_result"
+                            ),
+                        },
+                    )
+                )
+            elif step_result.expose_sources_to_prompt:
+                result.sources.extend(step_result.sources)
+            result.notices.extend(step_result.notices)
+            result.selected_tool = step_result.call.category
+            result.error_message = step_result.error_message or result.error_message
+            sources_by_call_id[step_result.call.call_id] = list(step_result.sources)
+            _record_outcome(wave, call_ledger, self._outcome_from_step_result(step_result))
+            pending.pop(step_result.call.call_id, None)
+
+    @staticmethod
+    def finish_round(wave, plan):
+        result = wave["result"]
         result.aggregate = ToolWorkflowAggregate.from_outcomes(result.step_outcomes)
-        result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+        result.elapsed_ms = int((time.time() - wave["started"]) * 1000)
         result.events.append(
             ToolTraceEvent(
                 type="tool_workflow_end",
@@ -1018,12 +1010,11 @@ class ToolWorkflowService:
         query: str,
         plan: ToolPlan,
         fallback_call_ids: set[str],
-        deadline: float | None,
-        dispatch=None,
+        dispatch,
     ) -> tuple[list[ToolStepResult], bool]:
         """汇总同一依赖波次，保留计划次序和截止前已完成的结果。"""
 
-        pending = {call.call_id: dispatch(call) for call in calls} if dispatch is not None else {}
+        pending = {call.call_id: dispatch(call) for call in calls}
 
         async def receive(call):
             resolve = pending.pop(call.call_id, None) or dispatch(call)
@@ -1033,17 +1024,9 @@ class ToolWorkflowService:
             started = time.perf_counter()
             fingerprint = self.call_fingerprint_for(call)
             try:
-                if dispatch is not None:
-                    return await self._execute_call(call=call, query=query, plan=plan,
-                        allow_fallback=call.call_id in fallback_call_ids, call_fingerprint=fingerprint, invoke=receive)
-                budget = asyncio.timeout(None if deadline is None else max(0.0, deadline - time.perf_counter()))
-                async with budget:
-                    result = await self._execute_call(call=call, query=query, plan=plan,
-                        allow_fallback=call.call_id in fallback_call_ids, call_fingerprint=fingerprint,
-                        invoke=self.executor.execute)
-                if not budget.expired():
-                    return result
-            except TimeoutError:
+                return await self._execute_call(call=call, query=query, plan=plan,
+                    allow_fallback=call.call_id in fallback_call_ids, call_fingerprint=fingerprint, invoke=receive)
+            except ToolCallDeadlineExceeded:
                 pass
             reason = "tool_wall_clock_budget_exhausted"
             elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
@@ -1054,11 +1037,8 @@ class ToolWorkflowService:
                 events=[ToolTraceEvent(type="tool_call_timeout", payload={"call_id": call.call_id,
                     "tool_key": call.tool_key, "status": "timed_out", "elapsed_ms": elapsed_ms, "reason": reason})])
 
-        if dispatch is not None:
-            # 已由 LangGraph 启动这一波的所有 Task；按计划顺序消费结果。
-            values = [await evaluate(call) for call in calls]
-        else:
-            values = await asyncio.gather(*(evaluate(call) for call in calls))
+        # 已由 LangGraph 启动这一波的所有 Task；按计划顺序消费结果。
+        values = [await evaluate(call) for call in calls]
         return values, any(item.execution_status == "timed_out" for item in values)
 
     def _can_parallel(self, call):
@@ -1135,9 +1115,6 @@ class ToolWorkflowService:
         call_fingerprint: str,
         invoke,
     ) -> ToolStepResult:
-        from app.services.chat_run_service import ChatLeaseLost
-        from app.services.chat_tool_runtime import ChatToolStateUnavailable
-
         events = [
             ToolTraceEvent(
                 type="tool_workflow_step",
@@ -1154,11 +1131,8 @@ class ToolWorkflowService:
         ]
         try:
             call_result, call_events = await invoke(call)
-        except (ChatLeaseLost, ChatToolStateUnavailable, ToolCallDeadlineExceeded):
-            raise
-        except Exception:
-            # 凭证解析、Catalog 或策略检查也可能在 Executor 的 Adapter try 之外抛错。
-            # 单个工具故障不能击穿整个并行批次，且 Trace 不记录可能含 URL/凭证的原始异常。
+        except ToolExecutionFailed:
+            # 可预期的调用失败使用脱敏说明；内部异常继续向上抛出。
             safe_error = f"{call.display_name}调用失败，请稍后重试。"
             events.append(
                 ToolTraceEvent(
@@ -1353,9 +1327,7 @@ class ToolWorkflowService:
         )
         try:
             fallback_result, fallback_events = await invoke(fallback_call)
-        except (ChatLeaseLost, ChatToolStateUnavailable, ToolCallDeadlineExceeded):
-            raise
-        except Exception:
+        except ToolExecutionFailed:
             safe_error = f"{fallback_call.display_name}调用失败，请稍后重试。"
             events.extend(
                 [

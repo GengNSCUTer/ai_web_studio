@@ -101,7 +101,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
                     {"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}])
             return run.id
 
-    def test_legacy_job_commits_business_artifact_without_checkpoints(self):
+    def test_completed_job_keeps_business_artifact_and_removes_checkpoint(self):
         rid = self.enqueue()
         worker = DurableToolWorker(session_factory=self.factory, owner="graph-a", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
@@ -221,6 +221,8 @@ class DurableGraphPostgresTest(unittest.TestCase):
                 process.kill()
                 process.join(5)
         with self.factory() as db:
+            if window in {"after_execute", "before_message"}:
+                self.assertGreater(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoints")), 0)
             # 真正的独立进程已结束，测试加速租约到期，不等待生产90秒。
             for event in db.scalars(select(AgentOutboxEvent).where(
                 AgentOutboxEvent.run_id == rid, AgentOutboxEvent.status == "running")):
@@ -244,15 +246,14 @@ class DurableGraphPostgresTest(unittest.TestCase):
             self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), len(calls))
             self.assertEqual(db.query(Message).filter_by(conversation_id=self.cid, role="assistant").count(), 1)
             request_count = db.execute(text("SELECT count(*) FROM graph_test_requests WHERE call_id='A'")).scalar()
-            expected = 2 if window in {"after_execute", "before_message"} else 1
-            self.assertEqual(request_count, expected)
-            # 完成Step的Artifact恰好一份；外部响应未提交时，只读请求可按至少一次重做。
+            self.assertEqual(request_count, 1)
+            # 业务提交后只保存一份产物，图检查点被同事务清理。
             self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.runtime_threads")).scalar(), 0)
 
     def test_process_crash_before_external_execution_resumes(self):
         self.crash_and_recover("before_execute")
 
-    def test_process_crash_after_external_read_before_commit_retries_read_only(self):
+    def test_process_crash_after_native_checkpoint_before_artifact_commit_replays_result(self):
         self.crash_and_recover("after_execute")
 
     def test_process_crash_after_artifact_commit_does_not_repeat_completed_read(self):

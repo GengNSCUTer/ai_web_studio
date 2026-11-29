@@ -8,10 +8,8 @@ from app.services.tools.completion_verifier import verify_completion, verify_fin
 from app.services.tools.schemas import ExternalSource
 from app.services.evidence_context import build_evidence_section, final_evidence_sources
 from app.services.external_context_service import ExternalContextService
-from app.services.tools.catalog import ToolCatalog
 from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.tools.schemas import PlannedToolCall, ToolCallResult
-from app.services.tools.workflow import ToolWorkflowService
 from backend.tests.test_sync_tool_graph import SequencePlanner
 from backend.tests.test_tool_deadline import make_plan
 
@@ -108,7 +106,7 @@ class TargetLoopTest(unittest.IsolatedAsyncioTestCase):
                 category='workspace_file', display_name='读取资料', confidence=1, reason='核验原文', arguments={'file_id': name})
         planner = SequencePlanner([make_plan([call(name) for name in batch]) for batch in files])
         service = ExternalContextService(planner=planner,
-            workflow=ToolWorkflowService(executor=reader, registry=ToolCatalog()), run_policy=policy)
+            executor=reader, run_policy=policy)
         result = await service.build_context(query='读取A.md和B.md两份原文，比较差异。', enabled=True, max_chars=4000)
         return result, reader, planner
 

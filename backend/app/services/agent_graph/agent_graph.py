@@ -1,9 +1,10 @@
-"""工具循环使用原生图检查点；业务事务独立提交工具结果。"""
+"""统一 Agent 图负责交互式工具循环、依赖波次和固定后台调用。"""
 
 import asyncio
-from dataclasses import dataclass
-import time
+from copy import deepcopy
+from dataclasses import dataclass, field
 from functools import lru_cache, partial
+import time
 from weakref import WeakKeyDictionary
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -14,110 +15,163 @@ from langgraph.runtime import Runtime, get_runtime
 from langgraph.types import Command, interrupt
 from langsmith import tracing_context
 
+from app.services.agent_graph import tool_rounds
 from app.services.chat_agent_wait import ChatAgentWait
-from app.services.chat_tool_state import ChatToolCheckpointState, chat_state_serializer
-from app.services.tools.loop_runtime import SyncToolRun
-from app.services.tools.schemas import PlannedToolCall, ToolCallResult, ToolTraceEvent
-from app.services.tools.workflow import ToolCallDeadlineExceeded, ToolExecutionFailed, ToolWorkflowService
-
-
-class SyncToolGraphState(ChatToolCheckpointState, total=False):
-    completed: bool
-    fixed_call: PlannedToolCall
-    fixed_reply: dict
+from app.services.chat_tool_state import AgentGraphState, chat_state_serializer
+from app.services.tools import runtime_codec as codec
+from app.services.tools.action_guard import ActionScope, ToolActionGuard
+from app.services.tools.db_boundary import release_read_transaction
+from app.services.tools.schemas import (PlannedToolCall, ToolCallResult, ToolTraceEvent,
+    redact_sensitive_arguments, tool_execution_snapshot)
+from app.services.tools.task_spec import build_task_spec
+from app.services.tools.workflow import ToolCallDeadlineExceeded, ToolExecutionFailed, ToolRunCallLedger, ToolWorkflowService
 
 
 @dataclass
-class SyncToolGraphContext:
-    run: SyncToolRun | None = None
+class AgentGraphContext:
+    service: object = None
+    query: str = ""
+    enabled: bool = True
+    max_chars: int = 0
+    recent_messages: list = field(default_factory=list)
+    planner_runtime: object = None
+    skill_context: object = None
+    task_spec: object = None
+    rewrite: object = None
     persistence: object = None
-    fixed_executor: object = None
-    restored: bool = False
     wait_resolution: tuple | None = None
+    accounted_planning_tokens: int = 0
+    deadline_evidence: list = field(default_factory=list)
+    original_plan: object = None
+    workflow: ToolWorkflowService | None = None
+    fixed_executor: object = None
+    fixed_call: PlannedToolCall | None = None
+    fixed_execute: object = None
+    deadline: float | None = None
+
+    @property
+    def adaptive(self):
+        return self.service.run_policy.mode == "auto"
 
 
-async def _restore(state, context, node):
-    if context.restored or context.persistence is None:
-        return
-    from app.services.chat_tool_runtime import ChatToolStateUnavailable
-
-    persistence = context.persistence
-    try:
-        await asyncio.to_thread(persistence.restore, context.run, snapshot=state, next_node=node)
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise ChatToolStateUnavailable(str(exc)) from exc
-    context.restored = True
-    context.run.events.append(ToolTraceEvent(type="tool_persistence", payload={
-        "chat_run_id": persistence.claim.run_id,
-        "recovered": persistence.claim.version > 1, "resume_node": node,
-        "checkpoint_source": "langgraph" if state is not None else "initial",
-    }))
-
-
-async def _update(state, context):
+async def _read_state(state, context):
+    # 节点只修改自身输出，避免原地污染上一版 State 或中断位置。
+    values = deepcopy(state)
     if context.persistence is None:
-        return {}
-    channels = await asyncio.to_thread(context.persistence.checkpoint_state, context.run)
-    return {name: value for name, value in channels.items() if state.get(name) != value}
+        return values
+    values["agent_state"]["planning_tokens"] = max(values["agent_state"]["planning_tokens"],
+        context.accounted_planning_tokens)
+    values["sources"] = await asyncio.to_thread(context.persistence.hydrate_evidence, values["sources"])
+    values["events"] = await asyncio.to_thread(context.persistence.hydrate_events, values["events"])
+    if context.deadline_evidence:
+        context.service._merge_sources(values["sources"], deepcopy(context.deadline_evidence))
+    if values.get("parameters_redacted") and context.original_plan is not None:
+        values["plan"] = deepcopy(context.original_plan)
+    wave = values.get("wave")
+    if wave:
+        if context.original_plan is not None and values.get("parameters_redacted"):
+            pending = wave["pending"]
+            for call in values["plan"].calls:
+                if call.call_id in pending:
+                    pending[call.call_id] = call
+        source_groups = wave["sources_by_call_id"]
+        for call_id, sources in source_groups.items():
+            source_groups[call_id] = await asyncio.to_thread(context.persistence.hydrate_evidence, sources)
+            context.workflow.executor.action_guard.remember_sources(source_groups[call_id])
+        wave["result"].sources = await asyncio.to_thread(context.persistence.hydrate_evidence, wave["result"].sources)
+        wave["result"].events = await asyncio.to_thread(context.persistence.hydrate_events, wave["result"].events)
+    return values
 
 
-def _record(run: SyncToolRun, node: str):
-    run.events.append(ToolTraceEvent(type="tool_graph_node", payload={
-        "graph": "sync_tool_v1", "node": node, "round": run.round_index,
-        "tool_calls_used": run.budget.tool_calls_used,
-    }))
+def _changes(previous, values, context):
+    if context.persistence is not None:
+        values["sources"] = context.persistence.encode_evidence(values["sources"])
+        values["events"] = context.persistence.encode_events(values["events"])
+        wave = values.get("wave")
+        if wave:
+            wave["result"].sources = context.persistence.encode_evidence(wave["result"].sources)
+            wave["result"].events = context.persistence.encode_events(wave["result"].events)
+            wave["sources_by_call_id"] = {key: context.persistence.encode_evidence(sources)
+                for key, sources in wave["sources_by_call_id"].items()}
+    changes = {key: value for key, value in values.items() if key not in previous or previous[key] != value}
+    if context.persistence is None:
+        return changes
+    # 调用 ID 是结构索引，脱敏内容时保留用户不可见的索引键。
+    if wave := changes.get("wave"):
+        by_call_id = {key: wave.pop(key) for key in ("pending", "terminal_by_call_id", "sources_by_call_id", "emitted_states")}
+        safe = codec.sanitize(changes)
+        safe["wave"].update({key: {call_id: codec.sanitize(value) for call_id, value in entries.items()}
+            for key, entries in by_call_id.items()})
+        return safe
+    return codec.sanitize(changes)
 
 
-async def _reserve(state, runtime: Runtime[SyncToolGraphContext]):
+def _record(state, node):
+    state["events"].append(ToolTraceEvent("tool_graph_node", {
+        "graph": "agent_graph", "node": node, "round": state["round_index"],
+        "tool_calls_used": state["budget"].tool_calls_used}))
+
+
+async def _reserve(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
-    await _restore(state, context, "reserve")
-    target = "plan" if context.run.reserve_round() else "finalize"
-    return Command(goto=target, update=await _update(state, context))
+    values = await _read_state(state, context)
+    target = "plan" if tool_rounds.reserve_round(values, context) else "finalize"
+    return Command(goto=target, update=_changes(state, values, context))
 
 
-async def _plan(state, runtime: Runtime[SyncToolGraphContext]):
+async def _plan(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
-    await _restore(state, context, "plan")
-    ready = await context.run.plan_round()
-    _record(context.run, "plan")
-    if context.persistence is not None and context.run.adaptive and hasattr(context.run, "plan"):
-        await asyncio.to_thread(context.persistence.record_agent_progress, context.run, "decided")
-    route = "execute" if ready else "reserve" if context.run.adaptive and context.run.next_action == "replan" else "finalize"
-    return Command(goto=route, update=await _update(state, context))
+    values = await _read_state(state, context)
+    ready = await tool_rounds.plan_round(values, context)
+    _record(values, "plan")
+    plan = values["plan"]
+    if context.persistence is not None and plan is not None:
+        values["tool_snapshots"] = {call.tool_key: tool_execution_snapshot(definition) for call in plan.calls
+            if (definition := context.service.registry.get_or_none(call.tool_key)) is not None}
+        values["parameters_redacted"] = any(redact_sensitive_arguments(call.arguments) != call.arguments for call in plan.calls)
+        context.original_plan = deepcopy(plan) if values["parameters_redacted"] else None
+        if context.adaptive:
+            await asyncio.to_thread(context.persistence.record_agent_progress, values, "decided")
+    route = "execute" if ready else "reserve" if context.adaptive and values["next_action"] == "replan" else "finalize"
+    return Command(goto=route, update=_changes(state, values, context))
 
 
 @task
-async def _execute_tool_call(call: PlannedToolCall, key: list[int | str]):
+async def _execute_tool_call(call: PlannedToolCall, key: list[int | str], deadline=None):
     """每次主调用和备用调用各有自己的原生 Task 返回值。"""
-    from app.services.chat_run_service import ChatLeaseLost
-    from app.services.chat_tool_runtime import ChatToolStateUnavailable
-
-    context = get_runtime(SyncToolGraphContext).context
-    execute = (context.fixed_executor or context.run.service.workflow.executor).execute
-    remaining = None if context.run is None else context.run.budget.deadline - time.perf_counter()
+    context = get_runtime(AgentGraphContext).context
+    executor = context.fixed_executor or context.workflow.executor
+    call = deepcopy(call)
+    remaining = None if deadline is None else deadline - time.perf_counter()
     if remaining is not None and remaining <= 0:
         return {"key": key, "timed_out": True}
     budget = asyncio.timeout(remaining)
     try:
         async with budget:
             if context.persistence is not None:
-                reply = await context.persistence.checkpoint_reply(execute, call)
+                with context.persistence.sessions() as db:
+                    scoped = executor.for_task(db)
+                    reply = await context.persistence.checkpoint_reply(scoped.execute, call, expected=executor, round_index=key[0])
             else:
+                execute = context.fixed_execute or executor.execute
                 response, events = await execute(call)
                 reply = {"response": response, "events": events}
+                if context.fixed_call is not None:
+                    from app.services.tools.runtime_codec import sanitize
+
+                    reply = sanitize(reply)
         return {"key": key, **({"timed_out": True} if budget.expired() else reply)}
-    except (ChatLeaseLost, ChatToolStateUnavailable):
-        raise
     except TimeoutError:
-        return {"key": key, **({"timed_out": True} if budget.expired() else {"executor_failed": True})}
-    except Exception:
-        # 第三方异常正文可能包含凭据。把明确失败标记作为 Task 结果供质量规则处理。
+        if budget.expired():
+            return {"key": key, "timed_out": True}
+        raise
+    except ToolExecutionFailed:
         return {"key": key, "executor_failed": True}
 
 
-def _dispatch_tool(context, call):
-    key = [context.run.round_index, call.call_id, ToolWorkflowService.call_fingerprint_for(call)]
-    task_result = _execute_tool_call(call, key)
+def _dispatch_tool(context, round_index, deadline, call):
+    key = [round_index, call.call_id, ToolWorkflowService.call_fingerprint_for(call)]
+    task_result = _execute_tool_call(call, key, deadline)
     return partial(_resolve_tool, context, call, key, task_result)
 
 
@@ -131,157 +185,248 @@ async def _resolve_tool(context, call, key, task_result):
         raise ToolCallDeadlineExceeded()
     if reply.get("executor_failed"):
         raise ToolExecutionFailed()
+    executor = context.workflow.executor
     if context.persistence is None:
-        return reply["response"], reply["events"]
-    executor = context.run.service.workflow.executor
-    result, events = await asyncio.to_thread(context.persistence.read_checkpoint_reply, executor, call, reply)
-    executor.action_guard.remember_sources(result.sources)
+        result, events = reply["response"], reply["events"]
+    else:
+        result, events = await asyncio.to_thread(context.persistence.read_checkpoint_reply, executor, call, reply, key[0])
+    if hasattr(executor, "action_guard"):
+        executor.action_guard.remember_sources(result.sources)
     return result, events
 
 
-async def _execute(state, runtime: Runtime[SyncToolGraphContext]):
+async def _execute(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
-    await _restore(state, context, "execute")
-    run = context.run
-    ready = await run.execute_round(dispatch=partial(_dispatch_tool, context))
-    _record(run, "execute")
-    if not ready:
-        return Command(goto="finalize", update=await _update(state, context))
+    values = await _read_state(state, context)
+    policy = context.service.run_policy
+    limit = policy.max_calls_per_plan if context.persistence else values["budget"].remaining_tool_calls
+    values["wave"] = context.workflow.start_round(plan=values["plan"], query=values["routed_query"],
+        call_ledger=values["call_ledger"], max_tool_calls=min(policy.max_calls_per_plan, limit),
+        max_parallel_calls=policy.max_parallel_calls)
+    return Command(goto="wave", update=_changes(state, values, context))
+
+
+async def _wave(state, runtime: Runtime[AgentGraphContext]):
+    context = runtime.context
+    values = await _read_state(state, context)
+    plan_only = values.get("plan_only", False)
+    deadline = context.deadline if plan_only else values["budget"].deadline
+    wave = values["wave"]
+    if wave["pending"]:
+        dispatch = partial(_dispatch_tool, context, values["round_index"], deadline)
+        await context.workflow.run_wave(wave, plan=values["plan"], query=values["routed_query"],
+            call_ledger=values["call_ledger"], deadline=deadline, dispatch=dispatch)
+    if wave["pending"]:
+        return Command(goto="wave", update=_changes(state, values, context))
+    result = context.workflow.finish_round(wave, values["plan"])
+    if plan_only:
+        return Command(goto=END, update=_changes(state, values, context))
+    values["wave"] = None
+    return await _observe(state, values, context, result)
+
+
+async def _observe(state, values, context, result):
+    values["execution_elapsed_ms"] += max(0, result.elapsed_ms)
+    _record(values, "execute")
     if context.persistence is not None:
-        # 已发出请求占用业务额度，接管或原生结果回放不增加次数。
-        run.budget.tool_calls_used = await asyncio.to_thread(context.persistence.attempts_used)
-    again = run.observe_round()
-    _record(run, "observe")
-    if context.persistence is not None and run.adaptive:
-        await asyncio.to_thread(context.persistence.record_agent_progress, run, "observed")
-    target = "wait" if run.next_action == "wait" else "reserve" if again else "finalize"
-    return Command(goto=target, update=await _update(state, context))
+        values["budget"].tool_calls_used = await asyncio.to_thread(context.persistence.attempts_used)
+    again = tool_rounds.observe_round(values, context, result)
+    _record(values, "observe")
+    if context.persistence is not None and context.adaptive:
+        await asyncio.to_thread(context.persistence.record_agent_progress, values, "observed")
+    target = "wait" if values["next_action"] == "wait" else "reserve" if again else "finalize"
+    return Command(goto=target, update=_changes(state, values, context))
 
 
-async def _wait(state, runtime: Runtime[SyncToolGraphContext]):
+async def _wait(state, runtime: Runtime[AgentGraphContext]):
+    # Worker只在真实审批或沙箱状态就绪后提交 Command(resume=...)。
+    values = await _read_state(state, runtime.context)
+    interrupt({"round": values["round_index"], "refs": values["wait_refs"]})
     context = runtime.context
-    await _restore(state, context, "wait")
-    run, persistence = context.run, context.persistence
-    # LangGraph 恢复同一中断点；业务确认仍由租约、作用域和当前审批事实决定。
-    interrupt({"round": run.round_index, "refs": run.wait_refs})
-    resolved = context.wait_resolution
-    if resolved is None:
-        raise ChatAgentWait(run.round_index, run.wait_refs, run.wait_events())
-    again = run.accept_tool_resolution(persistence, resolved)
-    _record(context.run, "wait")
-    return Command(goto="reserve" if again else "finalize", update=await _update(state, context))
+    if context.wait_resolution is None:
+        raise _waiting(values)
+    again = tool_rounds.accept_tool_resolution(values, context, context.wait_resolution)
+    _record(values, "wait")
+    return Command(goto="reserve" if again else "finalize", update=_changes(state, values, context))
 
 
-async def _finalize(state, runtime: Runtime[SyncToolGraphContext]):
+async def _finalize(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
-    await _restore(state, context, "finalize")
+    values = await _read_state(state, context)
     if context.persistence is not None:
         await asyncio.to_thread(context.persistence.finish)
-    _record(context.run, "finalize")
-    return {**await _update(state, context), "completed": True}
+    _record(values, "finalize")
+    values["completed"] = True
+    return _changes(state, values, context)
 
 
-async def _execute_fixed(state, runtime: Runtime[SyncToolGraphContext]):
-    call = state["fixed_call"]
-    reply = await _execute_tool_call(call, [0, call.call_id, ToolWorkflowService.call_fingerprint_for(call)])
+def _waiting(state):
+    return ChatAgentWait(state["round_index"], state["wait_refs"], tool_rounds.wait_events(state))
+
+
+async def _execute_fixed(state, runtime: Runtime[AgentGraphContext]):
+    call = runtime.context.fixed_call
+    reply = await _execute_tool_call(call, [0, call.call_id, state["fixed_key"]])
     return {"fixed_reply": reply}
 
 
-def _build_sync_tool_graph(checkpointer=None):
-    graph = StateGraph(SyncToolGraphState, context_schema=SyncToolGraphContext)
-    graph.add_conditional_edges(START, lambda state: "fixed" if "fixed_call" in state else "reserve",
-                                {"fixed": "fixed", "reserve": "reserve"})
-    graph.add_node("fixed", _execute_fixed)
-    graph.add_edge("fixed", END)
-    for name, node, targets in (
-        ("reserve", _reserve, ("plan", "finalize")),
-        ("plan", _plan, ("execute", "reserve", "finalize")),
-        ("execute", _execute, ("wait", "reserve", "finalize")),
-        ("wait", _wait, ("reserve", "finalize")),
-    ):
-        graph.add_node(name, node, destinations=targets)
-    graph.add_node("finalize", _finalize)
-    graph.add_edge("finalize", END)
-    return graph.compile(checkpointer=checkpointer, name="aiws_chat_tool")
-
-
-@lru_cache(maxsize=1)
-def build_sync_tool_graph():
-    return _build_sync_tool_graph()
-
-
-async def run_fixed_tool(executor, call):
-    """固定后台步骤复用同一张图及 Task，队列和已提交结果仍由业务事务持有。"""
+async def run_fixed_tool(executor, call, *, execute, checkpoint=None, check_reuse=None):
+    """同一投递的租约接管恢复原生 Task；显式重试由队列分配新的检查点。"""
+    key = ToolWorkflowService.call_fingerprint_for(call)
+    context = AgentGraphContext(fixed_executor=executor, fixed_call=call, fixed_execute=execute)
     with tracing_context(enabled=False):
-        state = await build_sync_tool_graph().ainvoke({"fixed_call": call}, context=SyncToolGraphContext(fixed_executor=executor))
+        if checkpoint is None:
+            state = await build_agent_graph().ainvoke({"fixed_key": key}, context=context)
+        else:
+            from app.services.chat_tool_checkpoint import fixed_checkpointer
+            from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
+            url, identity = checkpoint
+            async with fixed_checkpointer(url, identity) as saver:
+                graph = _build_agent_graph(saver)
+                previous = await graph.aget_state(identity.config)
+                graph_input = {"fixed_key": key}
+                if previous.values.get("fixed_key") is not None:
+                    if previous.values["fixed_key"] != key:
+                        raise ChatToolStateUnavailable("固定工具检查点与当前调用不匹配")
+                    if check_reuse:
+                        await asyncio.to_thread(check_reuse)
+                    graph_input = None
+                if previous.values.get("fixed_reply") is not None:
+                    state = previous.values
+                else:
+                    state = await graph.ainvoke(graph_input, context=context, config=identity.config, durability="sync")
     reply = state["fixed_reply"]
+    if reply["key"] != [0, call.call_id, key]:
+        from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
+        raise ChatToolStateUnavailable("固定工具结果与当前调用不匹配")
     if reply.get("executor_failed"):
         return ToolCallResult(call, "error", [], 0, error_message="工具调用失败，请稍后重试。"), []
     return reply["response"], reply["events"]
 
 
-# SQLite仅供单进程测试；生产由带租约保护的PostgreSQL Saver跨进程恢复。
+def _build_agent_graph(checkpointer=None):
+    graph = StateGraph(AgentGraphState, context_schema=AgentGraphContext)
+    graph.add_conditional_edges(START, lambda state: "fixed" if "fixed_key" in state else
+        "wave" if state.get("plan_only") else "reserve", {"fixed": "fixed", "wave": "wave", "reserve": "reserve"})
+    graph.add_node("fixed", _execute_fixed)
+    graph.add_edge("fixed", END)
+    for name, node, targets in (
+        ("reserve", _reserve, ("plan", "finalize")),
+        ("plan", _plan, ("execute", "reserve", "finalize")),
+        ("execute", _execute, ("wave",)),
+        ("wave", _wave, ("wave", "wait", "reserve", "finalize", END)),
+        ("wait", _wait, ("reserve", "finalize")),
+    ):
+        graph.add_node(name, node, destinations=targets)
+    graph.add_node("finalize", _finalize)
+    graph.add_edge("finalize", END)
+    return graph.compile(checkpointer=checkpointer, name="aiws_agent")
+
+
+@lru_cache(maxsize=1)
+def build_agent_graph():
+    return _build_agent_graph()
+
+
+async def run_tool_plan(workflow, *, plan, query, max_tool_calls=None, max_parallel_calls=None,
+                        call_ledger=None, deadline=None):
+    ledger = call_ledger if call_ledger is not None else ToolRunCallLedger()
+    wave = workflow.start_round(plan=plan, query=query, call_ledger=ledger,
+        max_tool_calls=max_tool_calls, max_parallel_calls=max_parallel_calls)
+    context = AgentGraphContext(workflow=workflow, deadline=deadline)
+    with tracing_context(enabled=False):
+        state = await build_agent_graph().ainvoke({"plan_only": True, "wave": wave, "round_index": 0,
+            "call_ledger": ledger, "routed_query": query, "plan": plan}, context=context,
+            config={"recursion_limit": max(20, len(plan.calls) + 5)})
+    ledger._blockers_by_fingerprint.update(state["call_ledger"]._blockers_by_fingerprint)
+    return state["wave"]["result"]
+
+
+# SQLite 只用于单进程验证，生产使用租约保护的 PostgreSQL Saver。
 _test_savers = WeakKeyDictionary()
 
 
-async def _invoke(graph, config, context):
-    run, persistence = context.run, context.persistence
-    previous = await graph.aget_state(config)
-    graph_input = None
-    if previous.metadata is None:
-        await _restore(None, context, "reserve")
-        graph_input = await _update({}, context)
-    elif previous.values.get("completed"):
-        await _restore(previous.values, context, "done")
-        return
-    elif previous.interrupts:
-        await _restore(previous.values, context, "wait")
-        refs = run.wait_refs
-        context.wait_resolution = await asyncio.to_thread(persistence.wait_result, run.round_index, refs)
-        if context.wait_resolution is None:
-            raise ChatAgentWait(run.round_index, refs, run.wait_events())
-        graph_input = Command(resume={item.id: "business_result_ready" for item in previous.interrupts})
-    # 正常接管由 LangGraph 选中节点并应用 Pending Writes，再交给该节点还原运行数据。
+async def _ainvoke(graph, initial, context, config, *, durability=None):
     try:
-        result = await graph.ainvoke(graph_input, context=context, config=config, durability="sync")
+        return await graph.ainvoke(initial, context=context, config=config, durability=durability)
     except NodeCancelledError as exc:
         if isinstance(exc.__cause__, asyncio.CancelledError):
             raise exc.__cause__ from None
         raise
+
+
+async def _invoke_chat(graph, config, context, initial):
+    from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
+    persistence = context.persistence
+    previous = await graph.aget_state(config)
+    values = previous.values if previous.values.get("checkpoint_schema") is not None else None
+    node = previous.next[0] if previous.next else "done" if values else "reserve"
+    try:
+        context.accounted_planning_tokens, context.deadline_evidence = await asyncio.to_thread(
+            persistence.validate_state, values, context, next_node=node)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ChatToolStateUnavailable(str(exc)) from exc
+    graph_input = None
+    if values is None:
+        graph_input = _changes({}, initial, context)
+    elif values.get("completed"):
+        return values
+    elif previous.interrupts:
+        context.wait_resolution = await asyncio.to_thread(persistence.wait_result, values["round_index"], values["wait_refs"])
+        if context.wait_resolution is None:
+            raise _waiting(await _read_state(values, context))
+        graph_input = Command(resume={item.id: "business_result_ready" for item in previous.interrupts})
+    result = await _ainvoke(graph, graph_input, context, config, durability="sync")
     if result.get("__interrupt__"):
-        raise ChatAgentWait(run.round_index, run.wait_refs, run.wait_events())
+        raise _waiting(await _read_state(result, context))
     if not result.get("completed"):
-        from app.services.chat_tool_runtime import ChatToolStateUnavailable
-
         raise ChatToolStateUnavailable("原生工具图未到达结束节点")
+    return result
 
 
-async def run_sync_tool_graph(run: SyncToolRun):
-    from app.services.chat_tool_runtime import current_tool_persistence
+async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages, planner_runtime, skill_context,
+                          budget, allow_external):
+    from app.services.chat_tool_runtime import CHECKPOINT_SCHEMA, current_tool_persistence
 
     persistence = current_tool_persistence.get()
-    context = SyncToolGraphContext(run, persistence)
-    recursion = run.service.run_policy.max_planning_rounds * 5 + 10
+    context = AgentGraphContext(service=service, query=query, enabled=enabled, max_chars=max_chars,
+        recent_messages=recent_messages, planner_runtime=planner_runtime, skill_context=skill_context,
+        task_spec=build_task_spec(query=query, skill_context=skill_context), persistence=persistence,
+        rewrite=service.query_rewriter.rewrite(query=query, recent_messages=recent_messages), workflow=service.workflow)
+    selected = (frozenset(skill_context.allowed_tool_keys) if skill_context and
+        (context.adaptive or skill_context.source_kind.startswith("market_")) else frozenset())
+    service.executor.action_guard = ToolActionGuard(ActionScope(query, selected, allow_external, context.adaptive))
+    if persistence is not None:
+        budget.wall_deadline = time.time() + budget.deadline - time.perf_counter()
+    initial = tool_rounds.initial_state(context, budget)
+    recursion = service.run_policy.max_planning_rounds * (service.run_policy.max_calls_per_plan + 5) + 10
+    config = {"recursion_limit": recursion}
     with tracing_context(enabled=False):
         if persistence is None:
-            await build_sync_tool_graph().ainvoke({}, context=context, config={"recursion_limit": recursion})
+            result = await _ainvoke(build_agent_graph(), initial, context, config)
         else:
             from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, CheckpointLeaseLost, chat_checkpointer
             from app.services.chat_run_service import ChatLeaseLost
-            from app.services.tools.db_boundary import release_read_transaction
 
-            bind = run.service.db.get_bind()
-            release_read_transaction(run.service.db)
-            identity = ChatToolCheckpointIdentity(persistence.claim.run_id, run.service.executor.user_id,
-                run.service.executor.project_id, persistence.claim.owner, persistence.claim.version)
-            config = {**identity.config, "recursion_limit": recursion}
-            if bind.dialect.name == "postgresql":
-                try:
+            bind = service.db.get_bind()
+            release_read_transaction(service.db)
+            identity = ChatToolCheckpointIdentity(persistence.claim.run_id, service.executor.user_id,
+                service.executor.project_id, persistence.claim.owner, persistence.claim.version)
+            config.update(identity.config)
+            initial.update(checkpoint_schema=CHECKPOINT_SCHEMA, policy=service.run_policy.to_public_dict(),
+                skill=skill_context.to_public_dict() if skill_context else None)
+            try:
+                if bind.dialect.name == "postgresql":
                     async with chat_checkpointer(bind.url, identity) as saver:
-                        await _invoke(_build_sync_tool_graph(saver), config, context)
-                except CheckpointLeaseLost as exc:
-                    raise ChatLeaseLost() from exc
-            else:
-                saver = _test_savers.setdefault(bind, InMemorySaver(serde=chat_state_serializer()))
-                await _invoke(_build_sync_tool_graph(saver), config, context)
-    return run.finish()
+                        result = await _invoke_chat(_build_agent_graph(saver), config, context, initial)
+                else:
+                    saver = _test_savers.setdefault(bind, InMemorySaver(serde=chat_state_serializer()))
+                    result = await _invoke_chat(_build_agent_graph(saver), config, context, initial)
+            except CheckpointLeaseLost as exc:
+                raise ChatLeaseLost() from exc
+            result["events"].append(ToolTraceEvent("tool_persistence", {"chat_run_id": persistence.claim.run_id,
+                "recovered": persistence.claim.version > 1, "checkpoint_source": "langgraph"}))
+    return tool_rounds.finish(await _read_state(result, context), context)

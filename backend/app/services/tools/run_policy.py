@@ -146,10 +146,10 @@ def resolve_tool_run_policy(mode: str | None = None) -> ToolRunPolicy:
 
 @dataclass
 class ToolRunBudget:
-    """一次交互式工具循环的内存预算账本。
+    """一次工具图运行的预算通道。
 
-    Chat Worker由持久化层保存/恢复计数和绝对截止时间；本对象不承担数据库写入。
-    独立内部调用仍可仅在内存使用，预算截断产生的blocked不重复扣减额度。
+    持久图保存绝对截止时间，进程接管仍沿用同一时限。
+    业务账本独立登记实际调用，预算截断产生的 blocked 步骤不扣减额度。
     """
 
     policy: ToolRunPolicy
@@ -157,6 +157,7 @@ class ToolRunBudget:
     planning_rounds_used: int = 0
     tool_calls_used: int = 0
     replans_used: int = 0
+    wall_deadline: float | None = None
 
     @property
     def remaining_tool_calls(self) -> int:
@@ -168,13 +169,24 @@ class ToolRunBudget:
 
     @property
     def elapsed_ms(self) -> int:
+        if self.wall_deadline is not None:
+            return max(0, int((self.policy.max_wall_clock_seconds - (self.wall_deadline - time.time())) * 1000))
         return max(0, int((time.perf_counter() - self.started_at) * 1000))
 
     @property
     def deadline(self) -> float:
         """规划和工具执行共用的单调时钟截止时间，不在续轮时重新计时。"""
 
+        if self.wall_deadline is not None:
+            return time.perf_counter() + (self.wall_deadline - time.time())
         return self.started_at + self.policy.max_wall_clock_seconds
+
+    def extend(self, seconds: float) -> None:
+        """只补回审批期间明确暂停的时长。"""
+        if self.wall_deadline is not None:
+            self.wall_deadline += seconds
+        else:
+            self.started_at += seconds
 
     @property
     def remaining_wall_clock_ms(self) -> int:

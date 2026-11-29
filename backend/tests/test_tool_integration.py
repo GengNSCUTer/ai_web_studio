@@ -20,7 +20,6 @@ from app.services.tools.schemas import (
     ToolPlan,
     ToolTraceEvent,
 )
-from app.services.tools.workflow import ToolWorkflowService
 
 
 class FixedPlanner:
@@ -369,12 +368,10 @@ class ToolIntegrationTest(unittest.TestCase):
     def test_external_context_keeps_independent_success_when_one_branch_is_invalid(self) -> None:
         catalog = ToolCatalog()
         executor = MultiToolExecutor(scenario="partial")
-        workflow = ToolWorkflowService(executor=executor, registry=catalog)
         result = asyncio.run(
             ExternalContextService(
                 registry=catalog,
                 executor=executor,
-                workflow=workflow,
                 planner=MultiToolPlanner(scenario="partial"),
             ).build_context(query="验证独立分支", enabled=True, max_chars=2000)
         )
@@ -388,12 +385,10 @@ class ToolIntegrationTest(unittest.TestCase):
     def test_external_context_blocks_strict_dependent_tool_after_invalid_upstream(self) -> None:
         catalog = ToolCatalog()
         executor = MultiToolExecutor(scenario="dependency_invalid")
-        workflow = ToolWorkflowService(executor=executor, registry=catalog)
         result = asyncio.run(
             ExternalContextService(
                 registry=catalog,
                 executor=executor,
-                workflow=workflow,
                 planner=MultiToolPlanner(scenario="dependency_invalid"),
             ).build_context(query="验证严格依赖", enabled=True, max_chars=2000)
         )
@@ -408,12 +403,10 @@ class ToolIntegrationTest(unittest.TestCase):
 
         catalog = ToolCatalog()
         executor = MultiToolExecutor(scenario="all_success")
-        workflow = ToolWorkflowService(executor=executor, registry=catalog)
         result = asyncio.run(
             ExternalContextService(
                 registry=catalog,
                 executor=executor,
-                workflow=workflow,
                 planner=MultiToolPlanner(scenario="all_success"),
             ).build_context(query="验证并发全成功", enabled=True, max_chars=2000)
         )
@@ -429,12 +422,10 @@ class ToolIntegrationTest(unittest.TestCase):
 
         catalog = ToolCatalog()
         executor = MultiToolExecutor(scenario="all_failed")
-        workflow = ToolWorkflowService(executor=executor, registry=catalog)
         result = asyncio.run(
             ExternalContextService(
                 registry=catalog,
                 executor=executor,
-                workflow=workflow,
                 planner=MultiToolPlanner(scenario="all_failed"),
             ).build_context(query="验证全路失败", enabled=True, max_chars=2000)
         )
@@ -457,12 +448,10 @@ class ToolIntegrationTest(unittest.TestCase):
 
         catalog = ToolCatalog()
         executor = MultiToolExecutor(scenario="waiting_approval")
-        workflow = ToolWorkflowService(executor=executor, registry=catalog)
         result = asyncio.run(
             ExternalContextService(
                 registry=catalog,
                 executor=executor,
-                workflow=workflow,
                 planner=MultiToolPlanner(scenario="waiting_approval"),
             ).build_context(query="验证等待确认", enabled=True, max_chars=2000)
         )

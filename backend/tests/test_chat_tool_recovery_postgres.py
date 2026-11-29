@@ -135,9 +135,10 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
                 self.assertNotIn("arguments", value["channel_values"])
         identity = ChatToolCheckpointIdentity(rid, "u", "p", second.claim.owner, second.claim.version)
         async with chat_checkpointer(self.engine.url, identity) as saver:
-            state = await agent_graph._build_sync_tool_graph(saver).aget_state(identity.config)
-        self.assertNotIn("workflow_result", state.values["evidence_state"])
-        self.assertTrue(all("ref" in item for item in state.values["evidence_state"]["sources"]))
+            state = await agent_graph._build_agent_graph(saver).aget_state(identity.config)
+        self.assertNotIn("workflow_result", state.values)
+        self.assertTrue(all("ref" in item for item in state.values["sources"]))
+        self.assertTrue(any(isinstance(event, dict) and "event_ref" in event for event in state.values["events"]))
 
 
     async def test_parallel_pending_writes_preserve_finished_read_across_process_exit(self):
@@ -198,8 +199,8 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         with self.sessions() as db:
             self.assertEqual(db.scalar(text("SELECT count(*) FROM chat_test_calls")), 0)
             channels = set(db.scalars(text("SELECT DISTINCT channel FROM aiws_graph.checkpoint_writes")))
-            self.assertIn("plan_state", channels)
-            self.assertIn("budget_state", channels)
+            self.assertIn("plan", channels)
+            self.assertIn("budget", channels)
             self.assertNotIn("tool_state", channels)
         planner = unit.FixedPlanner([])
         result = await self.context(self.expire_and_claim(rid), planner)

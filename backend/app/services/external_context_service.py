@@ -44,7 +44,6 @@ class ExternalContextService:
         query_rewriter: QueryRewriteService | None = None,
         planner: LLMToolPlanner | None = None,
         planner_runtime: PlannerRuntime | None = None,
-        workflow: ToolWorkflowService | None = None,
         run_policy: ToolRunPolicy | None = None,
     ) -> None:
         self.db = db
@@ -68,7 +67,7 @@ class ExternalContextService:
         )
         self.assembler = assembler or ExternalContextAssembler()
         self.query_rewriter = query_rewriter or QueryRewriteService()
-        self.workflow = workflow or ToolWorkflowService(executor=self.executor, registry=self.registry)
+        self.workflow = ToolWorkflowService(executor=self.executor, registry=self.registry)
         self.run_policy = run_policy or resolve_tool_run_policy()
 
     @staticmethod
@@ -151,17 +150,15 @@ class ExternalContextService:
                 tool_events=[],
             )
 
-        from app.services.tools.loop_runtime import SyncToolRun
-        from app.services.agent_graph.agent_graph import run_sync_tool_graph
+        from app.services.agent_graph.agent_graph import run_agent_graph
 
         # 后续commit会使ORM对象过期；规划只需要角色/正文，先复制为请求级值。
         history = [{"role": message.get("role"), "content": message.get("content")} if isinstance(message, dict)
                    else {"role": getattr(message, "role", None), "content": getattr(message, "content", None)}
                    for message in recent_messages or []]
-        run = SyncToolRun(self, query=query, enabled=enabled, max_chars=max_chars,
+        result = await run_agent_graph(self, query=query, enabled=enabled, max_chars=max_chars,
             recent_messages=history, planner_runtime=planner_runtime, skill_context=skill_context,
             budget=ToolRunBudget(policy=self.run_policy), allow_external=allow_external)
-        result = await run_sync_tool_graph(run)
         result.diagnostics["external_orchestrator"] = "langgraph"
         return result
 
