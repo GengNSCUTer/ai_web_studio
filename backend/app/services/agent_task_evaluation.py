@@ -60,13 +60,29 @@ def check_chat_evidence(answer, sources, expected, file_ids, gold_chunk_ids=()):
     return checks
 
 
+def _body_without_sources(lines):
+    """排除来源小节，在下一处同级或上级标题恢复正文。"""
+    source_level = None
+    body = []
+    for line, level in lines:
+        if source_level is not None and (level is None or level > source_level):
+            continue
+        if level is not None and line.lstrip("# ").strip() == "来源":
+            source_level = level
+            continue
+        source_level = None
+        body.append(line)
+    return "\n".join(body).rstrip()
+
+
 def inspect_download(data, file_format):
     """检查真实下载格式和正文，来源附录不参与业务事实得分。"""
     if not data or len(data) > 1_000_000:
         raise ValueError('导出文件为空或超过产品限额')
     if file_format == 'markdown':
         text = data.decode('utf-8', errors='strict')
-        body = text.rsplit('\n## 来源\n', 1)[0]
+        lines = [(line, len(match[1]) if (match := re.match(r'^([#]{1,6})[ \t]+', line)) else None)
+                 for line in text.splitlines()]
     elif file_format == 'docx':
         with zipfile.ZipFile(io.BytesIO(data)) as package:
             if sum(info.file_size for info in package.infolist()) > 10_000_000:
@@ -75,12 +91,19 @@ def inspect_download(data, file_format):
                 raise ValueError('不是有效Word文件')
             root = ElementTree.fromstring(package.read('word/document.xml'))
         ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
-        paragraphs = [''.join(node.text or '' for node in paragraph.findall('.//w:t', ns))
-                      for paragraph in root.findall('.//w:p', ns)]
-        text = '\n'.join(paragraphs)
-        body = text.rsplit('\n来源\n', 1)[0]
+        lines = []
+        for paragraph in root.findall('.//w:p', ns):
+            line = ''.join(node.text or '' for node in paragraph.findall('.//w:t', ns))
+            style = paragraph.find('w:pPr/w:pStyle', ns)
+            kind = style.get(f'{{{ns["w"]}}}val', '') if style is not None else ''
+            heading = re.fullmatch(r'Heading([1-9])', kind)
+            # 早期导出或手工编辑可能把来源标题保存为无样式段落。
+            level = int(heading[1]) if heading else 2 if line.strip() == '来源' else None
+            lines.append((line, level))
+        text = '\n'.join(line for line, _ in lines)
     else:
         raise ValueError('不支持的产物格式')
+    body = _body_without_sources(lines)
     if not body.strip():
         raise ValueError('产物正文为空')
     return {'text': text, 'body': body, 'bytes': len(data), 'format_valid': True}

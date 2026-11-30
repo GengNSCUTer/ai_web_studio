@@ -97,6 +97,26 @@ class AgentTaskEvaluationTest(unittest.TestCase):
         self.assertNotIn('60', artifact['body'])
         self.assertIn('60', artifact['text'])
 
+    def test_markdown_keeps_business_sections_after_sources(self):
+        data = '# 概述\n## 来源\n### 文件一\n只在来源中出现 60\n## 三条独立反馈\ne1、e2、e3'.encode()
+        artifact = inspect_download(data, 'markdown')
+        self.assertIn('e1、e2、e3', artifact['body'])
+        self.assertNotIn('60', artifact['body'])
+
+    def test_word_keeps_business_sections_after_sources(self):
+        from docx import Document
+        document = Document()
+        document.add_heading('概述', level=1)
+        document.add_heading('来源', level=2)
+        document.add_paragraph('只在来源中出现 60')
+        document.add_heading('三条独立反馈', level=2)
+        document.add_paragraph('e1、e2、e3')
+        data = io.BytesIO()
+        document.save(data)
+        artifact = inspect_download(data.getvalue(), 'docx')
+        self.assertIn('e1、e2、e3', artifact['body'])
+        self.assertNotIn('60', artifact['body'])
+
     def test_word_format_and_sources_are_inspected(self):
         from docx import Document
         document = Document()

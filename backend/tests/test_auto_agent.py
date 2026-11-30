@@ -33,12 +33,15 @@ class ScriptedModel:
     def __init__(self, *responses):
         self.responses = iter(responses)
         self.requests = []
+        self.calls = []
 
     async def complete_chat(self, **kwargs):
         payload = json.loads(kwargs["messages"][-1]["content"])
         self.requests.append(payload)
+        self.calls.append(kwargs)
         response = next(self.responses)
-        return json.dumps(response(payload) if callable(response) else response, ensure_ascii=False)
+        response = response(payload) if callable(response) else response
+        return response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)
 
 
 def plan_call(tool, args=None, call_id="call-1"):
@@ -103,6 +106,30 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verified[0]["status"], "verified")
         with self.sessions() as db:
             self.assertEqual(db.scalar(select(func.count()).select_from(AgentApproval)), 0)
+
+    async def test_render_after_plan_retry_preserves_strict_schema_and_output_budget(self):
+        _, _, persistence = self.fixture()
+        task = "请阅读工作区 notes.txt，生成可下载 Word 文件成果.docx，不联网。"
+        malformed = plan_call("workspace.files.read", {"file_id": "f"})
+        malformed["calls"][0]["result_bindings"] = {}
+        malformed["requirements"] = [{"kind": "artifact", "anchor": "生成可下载 Word 文件",
+                                      "target": "成果.docx", "private-value-in-key": "private-value"}]
+        bad_render = plan_call("agent.artifacts.render", {"file_name": "成果.docx", "format": "docx"}, "render")
+        good_render = plan_call("agent.artifacts.render", {"file_name": "成果.docx", "format": "docx",
+                                                          "text": "# 成果\n已引用 notes.txt 中的短事务。"}, "render")
+        model = ScriptedModel(malformed, plan_call("workspace.files.read", {"file_id": "f"}),
+                              bad_render, good_render, '{"action":"finish', {"action": "finish"})
+        result = await self.run_agent(persistence, model, task)
+        self.assertEqual(len(model.calls), 6)
+        correction = model.calls[1]["messages"][0]["content"]
+        self.assertIn("calls.0.result_bindings:list_type", correction)
+        self.assertIn("requirements.0.<extra>:extra_forbidden", correction)
+        self.assertNotIn("private-value", correction)
+        self.assertIn("缺少必填参数：text", model.calls[3]["messages"][0]["content"])
+        self.assertGreater(model.calls[3]["max_tokens"], 1400)
+        self.assertIn("不是完整 JSON", model.calls[5]["messages"][0]["content"])
+        self.assertEqual(persistence.attempts_used(), 2)
+        self.assertTrue(any(s.source_type == "agent_artifact_file" for s in result.sources))
 
     async def test_invalid_boolean_is_corrected_before_execution(self):
         _, _, persistence = self.fixture()
@@ -248,10 +275,13 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
             service=SimpleNamespace(planner=LLMToolPlanner()))
         state = {"agent_state": {"requirement_report": []}}
         observation = {"index": [{"ref": 9}], "observations": [{"ref": 9, "excerpt": "实际读出的关键约束"}], "recent_feedback": []}
-        messages, tokens, compacted = _messages(state, context, [], observation, TokenizerEstimator(model_name="test"), 450, "")
+        tokenizer = TokenizerEstimator(model_name="test")
+        without_history = SimpleNamespace(query=task, skill_context=None, recent_messages=[], service=context.service)
+        _, minimum, _ = _messages(state, without_history, [], observation, tokenizer, 4096, "")
+        messages, tokens, compacted = _messages(state, context, [], observation, tokenizer, minimum, "")
         payload = json.loads(messages[-1]["content"])
         self.assertTrue(compacted)
-        self.assertLessEqual(tokens, 450)
+        self.assertLessEqual(tokens, minimum)
         self.assertEqual(payload["task"], task)
         self.assertEqual(payload["execution"]["observations"][0]["ref"], 9)
         self.assertNotIn("history", payload)

@@ -64,5 +64,8 @@ class AgentDecisionInput(BaseModel):
 
 def safe_validation_error(error):
     """只回传字段位置和错误类型，避免模型原始参数进入观察或日志。"""
-    return [f"{'.'.join(str(part)[:64] for part in item['loc'])}:{item['type']}"
-            for item in error.errors(include_input=False, include_context=False, include_url=False)[:5]]
+    fields = []
+    for item in error.errors(include_input=False, include_context=False, include_url=False)[:5]:
+        location = item["loc"][:-1] + ("<extra>",) if item["type"] == "extra_forbidden" else item["loc"]
+        fields.append(f"{'.'.join(str(part)[:64] for part in location)}:{item['type']}")
+    return fields
