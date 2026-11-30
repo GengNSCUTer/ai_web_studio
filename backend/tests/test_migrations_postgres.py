@@ -283,6 +283,27 @@ class MigrationPostgresTest(unittest.TestCase):
         upgrade_database(self.engine)
         require_current_schema(self.engine)
 
+    def test_protected_argument_cutover_requires_active_chat_to_drain(self):
+        upgrade_database(self.engine, target="20261129_06")
+        with self.engine.begin() as db:
+            db.execute(text("insert into users(id,email) values ('u','args-migration@example.test')"))
+            db.execute(text("insert into conversations(id,user_id,title,model_name,is_archived,is_pinned) "
+                            "values ('c','u','迁移','test',false,false)"))
+            db.execute(text("insert into messages(id,conversation_id,role,content,generation_id,status,sequence) values "
+                            "('q','c','user','测试','q','done',1),('a','c','assistant','','g','streaming',2)"))
+            db.execute(text("insert into chat_runs (id,user_id,conversation_id,user_message_id,assistant_message_id,"
+                "generation_id,client_request_id,request_json,status,phase,content,reasoning_content,sources_json,context_json,"
+                "event_sequence,events_pruned_through,event_bytes,model_attempts,max_output_tokens,lease_version,queued_expires_at) "
+                "values ('chat','u','c','q','a','g','request','{}','waiting_tool','prepare','','',"
+                "'[]','{}',0,0,0,0,100,1,now() + interval '1 minute')"))
+        with self.assertRaisesRegex(RuntimeError, "排空已领取的聊天运行"):
+            upgrade_database(self.engine)
+        with self.engine.begin() as db:
+            self.assertEqual(MigrationContext.configure(db).get_current_revision(), "20261129_06")
+            db.execute(text("update chat_runs set status='succeeded' where id='chat'"))
+        upgrade_database(self.engine)
+        require_current_schema(self.engine)
+
     def test_background_cutover_requires_pending_runs_to_be_drained(self):
         from app.models.agent_runtime import AgentRun
 

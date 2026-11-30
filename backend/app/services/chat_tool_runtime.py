@@ -4,8 +4,10 @@ import asyncio
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime
+import hmac
 import json
 import time
+from uuid import uuid4
 
 from sqlalchemy import func, select
 
@@ -19,9 +21,9 @@ from app.services.runtime_lease import aware, utcnow
 from app.services.tools import runtime_codec as codec
 from app.services.tools.business_receipt import current_business_invocation, restore_business_receipt
 from app.services.tools.quality import is_usable_tool_result
-from app.services.tools.schemas import tool_execution_snapshot, ExternalSource, ToolTraceEvent, redact_sensitive_arguments
+from app.services.tools.schemas import tool_execution_snapshot, ExternalSource, ToolTraceEvent, PlannedToolCall, redact_sensitive_arguments
 from app.services.tool_invocation_runtime import (
-    InvocationOutcome, InvocationRuntimeError, ToolInvocationRuntime, current_invocation_runtime,
+    InvocationOutcome, InvocationReceipt, InvocationRuntimeError, ToolInvocationRuntime, current_invocation_runtime,
 )
 
 
@@ -30,8 +32,8 @@ _task_artifact = ContextVar("chat_tool_task_artifact", default=None)
 _expected_catalog = ContextVar("chat_tool_expected_catalog", default=None)
 _task_round = ContextVar("chat_tool_round", default=0)
 MAX_INVOCATIONS = 128
-VERSION = "langgraph_chat_tools_v5"
-CHECKPOINT_SCHEMA = 5
+VERSION = "langgraph_chat_tools_v6"
+CHECKPOINT_SCHEMA = 6
 
 
 class ChatToolStateUnavailable(ValueError):
@@ -42,7 +44,6 @@ class ChatToolPersistence:
     def __init__(self, sessions, claim):
         self.sessions, self.claim = sessions, claim
         self.policy = self.skill = None
-        self._artifacts = {}
         # 同一Run的短写入排队；网络调用仍并行。SQLite测试也不依赖无效的FOR UPDATE。
         self.write_lock = asyncio.Lock()
 
@@ -87,52 +88,25 @@ class ChatToolPersistence:
             if state["policy"] != self.policy or state["skill"] != self.skill:
                 raise ChatToolStateUnavailable("工具策略、Skill 或预算已变化，不能继续旧计划")
             executing = next_node in {"execute", "wave"}
-            sources = self._restore_evidence(db, chat, state["sources"], self._artifacts)
-            if context.adaptive or next_node == "wait":
-                self._mark_stale_sources(db, chat, sources)
-            else:
-                self._validate_sources(db, chat, [source for source in sources
-                    if not source.metadata.get("agent_evidence_stale")])
+            verify = self._evidence_verifier(db, chat, executor)
+            sources = self._hydrate_evidence(state["sources"], verify, allow_stale=context.adaptive or next_node == "wait")
             executor.action_guard.remember_sources(sources)
             self._validate_plan(db, executor, state.get("plan"), state.get("tool_snapshots", {}))
             recover_evidence = []
-            overdue = time.perf_counter() >= state["budget"].deadline
-            # 先前轮次已完成也必须按当前权限复核，不能只检查最后一轮。
-            from app.services.tools.catalog import ToolCatalog
-            from app.services.tools.credentials import ToolCredentialResolver
-            from app.services.tools.schemas import PlannedToolCall
-            catalog = ToolCatalog(db=db, user_id=executor.user_id, project_id=executor.project_id)
-            resolver = ToolCredentialResolver(db)
-            for step in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id, AgentStep.sequence > 0)):
-                state = json.loads(step.result_json or "{}")
-                if step.attempts == 0 and not state.get("artifact_id"):
-                    continue
-                definition = catalog.get_or_none(step.tool_key)
-                call = PlannedToolCall(step.call_id, step.tool_key, "", "", step.tool_key, 1, "",
-                    arguments=json.loads(step.arguments_json))
-                if not definition or state.get("tool_snapshot") != tool_execution_snapshot(definition) or not self._reuse_allowed(
-                        db, executor, resolver, definition, call):
-                    raise ValueError("已有工具结果的当前权限、版本或文件范围已变化")
-                artifact_id = state.get("artifact_id")
-                artifact = db.get(AgentArtifact, artifact_id) if artifact_id else None
-                if artifact_id and artifact is None:
-                    raise ValueError("已提交工具产物缺失，不能继续旧任务")
-                if artifact:
-                    if artifact.id not in self._artifacts:
-                        self._verify_result_artifact(chat, step, artifact)
-                if artifact and executing and overdue:
-                    response, _ = self._artifacts.get(artifact.id) or codec.loads(artifact.content_json)
-                    sources = [replace(source, metadata=dict(source.metadata), _checkpoint_ref=(artifact.id, index))
-                        for index, source in enumerate(response.sources)]
-                    if context.adaptive:
-                        self._mark_stale_sources(db, chat, sources)
-                    else:
-                        self._validate_sources(db, chat, sources)
-                    sources = [source for source in sources if not source.metadata.get("agent_evidence_stale")]
+            if executing and time.perf_counter() >= state["budget"].deadline:
+                for step in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id, AgentStep.sequence > 0)):
+                    artifact_id = json.loads(step.result_json or "{}").get("artifact_id")
+                    if not artifact_id:
+                        continue
+                    try:
+                        response, _ = verify(artifact_id)
+                    except InvocationRuntimeError as exc:
+                        if context.adaptive and exc.code in {"artifact_scope_changed", "approval_state_changed"}:
+                            continue
+                        raise
                     if is_usable_tool_result(response):
-                        # 工具截止时间可能在Worker离线时耗尽；已提交有效证据仍可用于部分回答。
-                        recover_evidence.extend(sources)
-                        executor.action_guard.remember_sources(sources)
+                        self._link_evidence(artifact_id, response.sources)
+                        recover_evidence.extend(response.sources)
             return planning_tokens, recover_evidence
 
     @staticmethod
@@ -144,15 +118,6 @@ class ChatToolPersistence:
         with self.sessions() as db:
             chat = self._lock(db)
             return self._attempts(db, chat.id)
-
-    @classmethod
-    def _mark_stale_sources(cls, db, chat, sources):
-        for source in sources:
-            try:
-                cls._validate_sources(db, chat, [source], check_revision=True)
-            except ValueError:
-                source.metadata["agent_evidence_stale"] = True
-                source.used_in_prompt = False
 
     def wait_result(self, round_index, refs):
         with self.sessions() as db:
@@ -208,45 +173,68 @@ class ChatToolPersistence:
             db.commit()
             return total
 
+    @staticmethod
+    def _argument_hash(secrets, arguments):
+        canonical = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        # 使用带密钥的指纹，检查点中的引用不能用来离线猜测低熵参数。
+        return hmac.digest(secrets.secret.encode(), b"chat-tool-arguments\0" + canonical.encode(), "sha256").hex()
+
     def protect_plan_arguments(self, plan, round_index):
         from app.services.secret_service import SecretService
 
-        protected = {}
-        for index, call in enumerate(plan.calls):
-            safe = redact_sensitive_arguments(call.arguments)
-            if safe != call.arguments:
-                protected[str(index)] = {key: value for key, value in call.arguments.items() if safe.get(key) != value}
-                call.arguments, call._argument_ref = safe, index
-        if not protected:
+        pending = [(call, safe) for call in plan.calls
+                   if (safe := redact_sensitive_arguments(call.arguments)) != call.arguments]
+        if not pending:
             return
+        secrets = SecretService()
         with self.sessions() as db:
             chat = self._lock(db)
             progress = json.loads(chat.tool_progress_json or "{}")
-            envelope = json.dumps({"run_id": chat.id, "round": round_index, "arguments": protected},
-                                  ensure_ascii=False, allow_nan=False)
-            progress.setdefault("protected_arguments", {})[str(round_index)] = SecretService().encrypt(envelope)
+            protected = progress.setdefault("protected_arguments", {})
+            references = []
+            for call, safe in pending:
+                reference = uuid4().hex
+                if reference in protected:
+                    raise ChatToolStateUnavailable("受保护的工具参数引用已存在")
+                fingerprint = self._argument_hash(secrets, call.arguments)
+                envelope = {"run_id": chat.id, "round": round_index, "call_id": call.call_id,
+                            "tool_key": call.tool_key, "arguments_hash": fingerprint, "arguments": call.arguments}
+                protected[reference] = secrets.encrypt(json.dumps(envelope, ensure_ascii=False, allow_nan=False))
+                references.append((call, safe, (reference, fingerprint)))
             chat.tool_progress_json = json.dumps(progress)
             db.commit()
+            for call, safe, reference in references:
+                call.arguments, call._argument_ref = safe, reference
 
     def restore_plan_arguments(self, plan, round_index):
         from app.services.secret_service import SecretService
 
+        secrets = SecretService()
         with self.sessions() as db:
             chat = self._lock(db)
-            progress = json.loads(chat.tool_progress_json or "{}")
-            token = progress.get("protected_arguments", {}).get(str(round_index))
-            raw = SecretService().decrypt(token) if token and token.startswith(SecretService.PREFIX) else None
-            if not raw:
-                raise ChatToolStateUnavailable("受保护的工具参数引用已失效")
-            envelope = json.loads(raw)
-            if envelope["run_id"] != chat.id or envelope["round"] != round_index:
-                raise ChatToolStateUnavailable("受保护的工具参数与当前运行不匹配")
+            protected = json.loads(chat.tool_progress_json or "{}").get("protected_arguments", {})
+            restored = []
             for call in plan.calls:
-                if call._argument_ref is not None:
-                    values = envelope["arguments"].get(str(call._argument_ref))
-                    if not isinstance(values, dict) or any(key not in call.arguments for key in values):
-                        raise ChatToolStateUnavailable("受保护的工具参数与当前调用不匹配")
-                    call.arguments.update(values)
+                if call._argument_ref is None:
+                    continue
+                try:
+                    reference, fingerprint = call._argument_ref
+                    token = protected.get(reference)
+                    raw = secrets.decrypt(token) if isinstance(token, str) and token.startswith(secrets.PREFIX) else None
+                    envelope = json.loads(raw) if raw else {}
+                    arguments = envelope.get("arguments")
+                    identity = (envelope.get("run_id"), envelope.get("round"), envelope.get("call_id"),
+                                envelope.get("tool_key"), envelope.get("arguments_hash"))
+                    if (identity != (chat.id, round_index, call.call_id, call.tool_key, fingerprint)
+                            or not isinstance(arguments, dict)
+                            or not hmac.compare_digest(self._argument_hash(secrets, arguments), fingerprint)
+                            or redact_sensitive_arguments(arguments) != call.arguments):
+                        raise ValueError()
+                except (ValueError, TypeError, AttributeError):
+                    raise ChatToolStateUnavailable("受保护的工具参数引用与当前调用不匹配") from None
+                restored.append((call, arguments))
+            for call, arguments in restored:
+                call.arguments = arguments
         return plan
 
     @staticmethod
@@ -256,45 +244,133 @@ class ChatToolPersistence:
             progress.pop("protected_arguments")
             chat.tool_progress_json = json.dumps(progress)
 
-    def hydrate_evidence(self, sources):
-        if all(isinstance(source, ExternalSource) for source in sources):
-            return sources
+    def hydrate_evidence(self, groups, executor, *, allow_stale=False):
+        """当前事务复核证据。引用和已展开对象都从权威业务记录读取。"""
+        if not any(groups):
+            return groups
         with self.sessions() as db:
             chat = self._lock(db)
-            result = self._restore_evidence(db, chat, sources, self._artifacts)
-            if self.policy["mode"] == "auto":
-                self._mark_stale_sources(db, chat, result)
+            verify = self._evidence_verifier(db, chat, executor)
+            return [self._hydrate_evidence(entries, verify, allow_stale=allow_stale) for entries in groups]
+
+    def verify_answer_evidence(self, entries, executor):
+        try:
+            self.hydrate_evidence([entries], executor)
+        except InvocationRuntimeError as exc:
+            raise ChatToolStateUnavailable(str(exc)) from exc
+
+    def _evidence_verifier(self, db, chat, executor, *, defer_approval=False):
+        from app.services.tools.catalog import ToolCatalog
+
+        self._verify_skill(db, chat)
+        catalog = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id)
+        verified = {}
+
+        def verify(artifact_id, *, source=None, expected_call=None, round_index=None):
+            if artifact_id is not None and artifact_id in verified:
+                return verified[artifact_id]
+            artifact = db.get(AgentArtifact, artifact_id) if artifact_id is not None else None
+            if source is not None:
+                if source.source_type != "workspace_file_revision" or source.provider != "workspace":
+                    raise ChatToolStateUnavailable("工具证据缺少可复核的业务回执")
+                candidates = db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
+                    AgentStep.tool_key == source.metadata.get("tool_key")))
+                step = next((item for item in candidates if item.call_id.partition(":")[2] == source.metadata.get("call_id")), None)
+            else:
+                step = db.get(AgentStep, artifact.step_id) if artifact else None
+            if not step or step.chat_run_id != chat.id:
+                raise ChatToolStateUnavailable("工具证据不属于当前运行")
+            if expected_call and (step.call_id != f"{round_index}:{expected_call.call_id}" or step.tool_key != expected_call.tool_key):
+                raise ChatToolStateUnavailable("工具任务引用的业务产物与调用不匹配")
+            saved = json.loads(step.result_json or "{}")
+            call = expected_call or PlannedToolCall(step.call_id.partition(":")[2], step.tool_key, "", "", step.tool_key,
+                1, "", arguments=json.loads(step.arguments_json))
+            definition = catalog.get_or_none(step.tool_key)
+            if self.skill and step.tool_key not in self.skill["allowed_tool_keys"]:
+                raise ChatToolStateUnavailable("工具已不在当前 Skill 权限内")
+            if source is not None:
+                receipt = saved.get("business_receipt")
+                restored = restore_business_receipt(db, chat, call, receipt)
+                if (not restored or restored[0].status != "success"
+                        or restored[0].sources[0].metadata.get("revision_id") != source.metadata.get("revision_id")):
+                    raise ChatToolStateUnavailable("文件写入回执已变化")
+                self._validate_sources(db, chat, restored[0].sources, check_revision=True)
+                self._verify_call_access(db, executor, definition, call, saved)
+                return restored
+            if saved.get("artifact_id") != artifact_id or artifact.artifact_type != "chat_tool_result":
+                raise ChatToolStateUnavailable("工具检查点引用的已提交产物不可用")
+            try:
+                result = ToolInvocationRuntime.resolve_verified_artifact(db, chat, step, artifact,
+                    executor=executor, definition=definition, call=call, snapshot=saved.get("tool_snapshot"),
+                    decode=codec.loads, sources=lambda result: (item for item in result[0].sources if
+                        not (defer_approval and result[0].status == "confirmation_required")),
+                    verify_access=lambda result: bool(result[0].sources) or result[0].status in {"success", "confirmation_required"})
+            except InvocationRuntimeError as exc:
+                verified[artifact_id] = exc
+                raise
+            verified[artifact_id] = result
             return result
 
-    def hydrate_dependency(self, entries, executor):
-        from app.services.tools.catalog import ToolCatalog
-        from app.services.tools.credentials import ToolCredentialResolver
-        from app.services.tools.schemas import PlannedToolCall
+        def resolve(artifact_id, **kwargs):
+            if isinstance(error := verified.get(artifact_id), InvocationRuntimeError):
+                raise error
+            return verify(artifact_id, **kwargs)
 
-        refs = {entry["ref"][0] for entry in entries if isinstance(entry, dict)}
-        if not refs:
-            return entries
-        with self.sessions() as db:
-            chat = self._lock(db)
-            catalog = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id)
-            resolver = ToolCredentialResolver(db)
-            for artifact_id in refs:
-                artifact = db.get(AgentArtifact, artifact_id, populate_existing=True)
-                step = db.get(AgentStep, artifact.step_id, populate_existing=True) if artifact else None
-                if not step or step.chat_run_id != chat.id or json.loads(step.result_json or "{}").get("artifact_id") != artifact_id:
-                    raise ChatToolStateUnavailable("依赖产物已失效")
-                snapshot = json.loads(step.result_json)["tool_snapshot"]
-                definition = catalog.get_or_none(step.tool_key)
-                call = PlannedToolCall(step.call_id, step.tool_key, "", "", step.tool_key, 1, "",
-                    arguments=json.loads(step.arguments_json))
-                if not definition or not self._reuse_allowed(db, executor, resolver, definition, call):
-                    raise ChatToolStateUnavailable("依赖产物的当前权限或凭据已变化")
-                if self.skill and call.tool_key not in self.skill["allowed_tool_keys"]:
-                    raise ChatToolStateUnavailable("依赖产物的 Skill 授权已变化")
-                ToolInvocationRuntime.resolve_verified_artifact(db, chat, step, artifact, executor=executor,
-                    definition=definition, call=call, snapshot=snapshot, decode=codec.loads,
-                    sources=lambda result: result[0].sources, verify_access=False)
-            return self._restore_evidence(db, chat, entries, self._artifacts)
+        return resolve
+
+    def _verify_skill(self, db, chat):
+        if not self.skill:
+            return
+        from app.services.plugin_service import require_plugin_skill_scope
+        from app.services.skill_catalog import SkillCatalog, SkillCatalogError
+
+        try:
+            require_plugin_skill_scope(db, chat.user_id, chat.project_id, self.skill["skill_key"])
+            if self.skill.get("manifest_digest"):
+                skill = SkillCatalog().resolve_for_execution(db=db, user_id=chat.user_id,
+                    project_id=chat.project_id, skill_key=self.skill["skill_key"])
+                if skill.to_public_dict() != self.skill:
+                    raise ChatToolStateUnavailable("Skill 版本或项目授权已变化")
+        except SkillCatalogError as exc:
+            raise ChatToolStateUnavailable("Skill 版本或项目授权已变化") from exc
+
+    @staticmethod
+    def _verify_call_access(db, executor, definition, call, saved):
+        from app.services.tools.credentials import ToolCredentialResolver
+
+        if definition is None or not ToolInvocationRuntime.reuse_allowed(db, executor, ToolCredentialResolver(db), definition, call):
+            raise ChatToolStateUnavailable("当前权限、凭据或资源范围已变化")
+        ToolInvocationRuntime.verify_snapshot(definition, saved.get("tool_snapshot"))
+
+    @staticmethod
+    def _hydrate_evidence(entries, verify, *, allow_stale):
+        sources = []
+        for entry in entries:
+            obj = isinstance(entry, ExternalSource)
+            ref = entry._checkpoint_ref if obj else entry["ref"]
+            stale = entry.metadata.get("agent_evidence_stale", False) if obj else entry["stale"]
+            used = entry.used_in_prompt if obj else entry["used_in_prompt"]
+            try:
+                if stale:
+                    raise InvocationRuntimeError("approval_state_changed", "证据已被当前回执替代")
+                if ref is None:
+                    response, _ = verify(None, source=entry)
+                    current = response.sources[0]
+                else:
+                    artifact_id, index = ref
+                    response, _ = verify(artifact_id)
+                    if type(index) is not int or not 0 <= index < len(response.sources):
+                        raise ChatToolStateUnavailable("工具证据引用超出产物范围")
+                    current = response.sources[index]
+                source = replace(current, metadata=dict(current.metadata), used_in_prompt=used, _checkpoint_ref=ref)
+            except InvocationRuntimeError as exc:
+                if not (allow_stale and exc.code in {"artifact_scope_changed", "approval_state_changed"} or stale):
+                    raise
+                # 保留引用供检查点重放，清除旧正文和结构化字段。
+                source = ExternalSource("stale_tool_evidence", "tool_runtime", "", "", used_in_prompt=False,
+                    metadata={"agent_evidence_stale": True}, _checkpoint_ref=ref)
+            sources.append(source)
+        return sources
 
     def encode_evidence(self, sources):
         return codec.sanitize(self._checkpoint_evidence(sources))
@@ -308,13 +384,13 @@ class ChatToolPersistence:
             return events
         with self.sessions() as db:
             chat = self._lock(db)
-            result = []
+            result, artifacts = [], {}
             for entry in events:
                 if isinstance(entry, ToolTraceEvent):
                     result.append(entry)
                     continue
                 artifact_id, index = entry["event_ref"]
-                _, stored = self._load_artifact(db, chat, artifact_id, self._artifacts)
+                _, stored = self._load_artifact(db, chat, artifact_id, artifacts)
                 if type(index) is not int or not 0 <= index < len(stored):
                     raise ChatToolStateUnavailable("工具事件引用超出产物范围")
                 result.append(replace(stored[index], _checkpoint_ref=(artifact_id, index)))
@@ -336,7 +412,8 @@ class ChatToolPersistence:
 
     def verify_plan(self, executor, plan, snapshots):
         with self.sessions() as db:
-            self._lock(db)
+            chat = self._lock(db)
+            self._verify_skill(db, chat)
             self._validate_plan(db, executor, plan, snapshots)
 
     def _validate_plan(self, db, executor, plan, snapshots):
@@ -369,7 +446,7 @@ class ChatToolPersistence:
             _task_artifact.reset(token)
             _expected_catalog.reset(catalog_token)
             _task_round.reset(round_token)
-        reply = {"artifact_id": artifact_id} if artifact_id else {"response": response}
+        reply = InvocationReceipt(artifact_id=artifact_id) if artifact_id else InvocationReceipt(response=response)
         # 正式结果事件已随产物提交。检查点只另记本次复用的事件。
         if artifact_id:
             events = [event for event in events if event.type == "tool_result_reused"]
@@ -406,61 +483,26 @@ class ChatToolPersistence:
             artifacts[artifact_id] = codec.loads(artifact.content_json)
         return artifacts[artifact_id]
 
-    @classmethod
-    def _restore_evidence(cls, db, chat, saved, artifacts):
-        sources = []
-        for entry in saved:
-            if isinstance(entry, ExternalSource):
-                sources.append(entry)
-                continue
-            artifact_id, index = entry["ref"]
-            response, _ = cls._load_artifact(db, chat, artifact_id, artifacts)
-            available = response.sources
-            if type(index) is not int or not 0 <= index < len(available):
-                raise ChatToolStateUnavailable("工具证据引用超出产物范围")
-            source = replace(available[index], metadata=dict(available[index].metadata),
-                used_in_prompt=entry["used_in_prompt"], _checkpoint_ref=(artifact_id, index))
-            if entry["stale"]:
-                source.metadata["agent_evidence_stale"] = True
-            sources.append(source)
-        return sources
-
     def read_checkpoint_reply(self, executor, call, reply, round_index):
         """读取已提交结果并复核当前授权；这里没有执行器或外部调用。"""
         with self.sessions() as db:
             chat = self._lock(db)
             events = reply["events"]
-            if "artifact_id" in reply:
-                from app.services.tools.catalog import ToolCatalog
-
-                step = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
-                    AgentStep.call_id == f"{round_index}:{call.call_id}"))
-                artifact = db.get(AgentArtifact, reply["artifact_id"])
-                state = json.loads(step.result_json or "{}") if step else {}
-                if not step or not artifact or state.get("artifact_id") != artifact.id or step.tool_key != call.tool_key:
-                    raise ChatToolStateUnavailable("工具任务引用的业务产物不存在或不匹配")
-                definition = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id).get_or_none(call.tool_key)
-                if not definition or state.get("tool_snapshot") != tool_execution_snapshot(definition):
-                    raise ChatToolStateUnavailable("工具任务结果的版本已变化")
-                if artifact.artifact_type != "chat_tool_result":
-                    raise ChatToolStateUnavailable("工具结果引用了错误的产物类型")
-                response, stored_events = ToolInvocationRuntime.resolve_verified_artifact(db, chat, step, artifact,
-                    executor=executor, definition=definition, call=call, snapshot=state.get("tool_snapshot"),
-                    decode=codec.loads, sources=lambda _: (),
-                    verify_access=lambda result: result[0].status in {"success", "confirmation_required"})
-                events = [replace(event, _checkpoint_ref=(artifact.id, index)) for index, event in enumerate(stored_events)] + events
-                self._link_evidence(artifact.id, response.sources)
-            else:
+            if "artifact_id" not in reply:
                 response = reply["response"]
-            # 审批提案在等待节点检查当前状态。其余结果须在依赖和结果绑定前确认来源仍有效。
-            if response.status != "confirmation_required" and response.result_semantics != "approval_draft":
-                auto = bool(self.policy and self.policy["mode"] == "auto")
-                try:
-                    self._validate_sources(db, chat, response.sources, check_revision=auto)
-                except ValueError:
-                    if not auto:
-                        raise
+                if response.sources:
+                    raise ChatToolStateUnavailable("工具响应缺少可复核的业务产物")
+                return response, events
+            artifact_id = reply["artifact_id"]
+            verify = self._evidence_verifier(db, chat, executor, defer_approval=True)
+            try:
+                response, stored_events = verify(artifact_id, expected_call=call, round_index=round_index)
+            except InvocationRuntimeError as exc:
+                if self.policy and self.policy["mode"] == "auto" and exc.code == "artifact_scope_changed":
                     return executor._skipped(call, "旧结果引用的资料版本已改变，请重新读取当前资料。")
+                raise
+            events = [replace(event, _checkpoint_ref=(artifact_id, index)) for index, event in enumerate(stored_events)] + events
+            self._link_evidence(artifact_id, response.sources)
             return response, events
 
     async def execute(self, executor, call, execute):

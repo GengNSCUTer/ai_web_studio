@@ -84,6 +84,85 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         persistence.verify()
         return persistence
 
+    def test_protected_arguments_are_immutable_and_bound_to_call_identity(self):
+        rid, _, persistence = self.fixture()
+
+        def protected_plan(marker):
+            call = self.tool("same-id", "workspace.files.search")
+            call.arguments = {"query": f"password={marker}", "limit": 2}
+            plan = ToolPlan("plan", "test", True, True, [call])
+            persistence.protect_plan_arguments(plan, 1)
+            return plan
+
+        first = protected_plan("sensitive-first-marker")
+        second = protected_plan("sensitive-second-marker")
+        self.assertNotEqual(first.calls[0]._argument_ref, second.calls[0]._argument_ref)
+        with self.sessions() as db:
+            progress = db.get(ChatRun, rid).tool_progress_json
+            self.assertEqual(len(json.loads(progress)["protected_arguments"]), 2)
+            self.assertNotIn("sensitive-first-marker", progress)
+        for plan, marker in ((first, "first"), (second, "second")):
+            self.assertEqual(persistence.restore_plan_arguments(deepcopy(plan), 1).calls[0].arguments["query"],
+                f"password=sensitive-{marker}-marker")
+        for field, value in (("call_id", "other-call"), ("tool_key", "workspace.files.list"),
+                             ("arguments", {**first.calls[0].arguments, "limit": 3}),
+                             ("_argument_ref", (second.calls[0]._argument_ref[0], first.calls[0]._argument_ref[1]))):
+            with self.subTest(field=field):
+                tampered = deepcopy(first)
+                setattr(tampered.calls[0], field, value)
+                with self.assertRaisesRegex(ChatToolStateUnavailable, "参数引用与当前调用不匹配"):
+                    persistence.restore_plan_arguments(tampered, 1)
+        with self.assertRaises(ChatToolStateUnavailable):
+            persistence.restore_plan_arguments(first, 2)
+
+    async def test_already_hydrated_source_rechecks_permission_in_same_lease(self):
+        _, _, persistence = self.fixture()
+        result = await self.context(persistence, FixedPlanner([self.tool("A")]))
+        source = result.sources[0]
+        self.assertTrue(source._checkpoint_ref)
+        with self.sessions.begin() as db:
+            db.add(WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False))
+        with self.sessions() as db:
+            service = ExternalContextService(db=db, user_id="u", project_id="p", conversation_id="c")
+            for entry in (source, persistence.encode_evidence([source])[0]):
+                with self.assertRaisesRegex(ValueError, "权限.*变化"):
+                    persistence.hydrate_evidence([[entry]], service.executor)
+
+    async def test_revoked_evidence_does_not_reach_next_planner(self):
+        from app.services.agent_graph import tool_rounds
+
+        _, _, persistence = self.fixture()
+        observe = tool_rounds.observe_round
+        planner = FixedPlanner([self.tool("A")], more=True)
+
+        def revoke(state, context, result):
+            again = observe(state, context, result)
+            self.assertTrue(again)
+            with self.sessions.begin() as db:
+                db.add(WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False))
+            return again
+
+        with patch.object(tool_rounds, "observe_round", revoke):
+            with self.assertRaisesRegex(ValueError, "权限.*变化"):
+                await self.context(persistence, planner)
+        self.assertEqual(planner.count, 1)
+
+    async def test_revoke_after_graph_finalization_blocks_answer_evidence(self):
+        from app.services.agent_graph import agent_graph
+
+        _, _, persistence = self.fixture()
+        finalize = agent_graph._finalize
+
+        async def revoke(state, runtime):
+            result = await finalize(state, runtime)
+            with self.sessions.begin() as db:
+                db.add(WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False))
+            return result
+
+        with patch.object(agent_graph, "_finalize", revoke):
+            with self.assertRaisesRegex(ValueError, "权限.*变化"):
+                await self.context(persistence, FixedPlanner([self.tool("A")]))
+
     async def test_completed_upstream_reused_and_inflight_read_retried_after_takeover(self):
         rid, old, first = self.fixture()
         started = asyncio.Event()
@@ -486,11 +565,9 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_valid_edit_preview_is_not_persisted_as_completed_write(self):
         _, _, persistence = self.fixture()
-        async def preview(executor, call):
-            return ToolCallResult(call, "success", [ExternalSource("workspace_file_edit_preview", "workspace",
-                "编辑预览", "仅展示Diff，文件尚未修改。")], 1, quality_status="valid", result_semantics="approval_draft"), []
-        with patch.object(ToolExecutor, "_execute", preview):
-            await self.context(persistence, FixedPlanner([self.tool("preview")]))
+        call = self.tool("preview", "workspace.files.propose_edit")
+        call.arguments.update(old_string="项目采用", new_string="项目使用")
+        await self.context(persistence, FixedPlanner([call]), query="请预览 notes.txt 中将项目采用改为项目使用，暂不写入。")
         with self.sessions() as db:
             step = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == persistence.claim.run_id, AgentStep.sequence > 0))
             self.assertEqual(step.status, "preview")

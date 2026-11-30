@@ -139,21 +139,38 @@ class AgentArtifactStore:
             self.verify_content(artifact)
             payload = json.loads(artifact.content_json)
             if artifact.artifact_type == "tool_result":
+                from app.services.tool_invocation_runtime import ToolInvocationRuntime
                 from app.services.tools.catalog import ToolCatalog
                 from app.services.tools.credentials import ToolCredentialResolver
-                from app.services.tools.schemas import tool_execution_snapshot
+                from app.services.tools.schemas import ExternalSource
                 scope = (run.user_id, run.project_id)
                 if scope not in self._catalogs:
                     self._catalogs[scope] = ToolCatalog(db=self.db, user_id=run.user_id, project_id=run.project_id)
                 definition = self._catalogs[scope].get_or_none(step.tool_key)
+                resolver = ToolCredentialResolver(self.db)
                 if (not definition or not definition.enabled_by_default
-                        or not ToolCredentialResolver(self.db).is_tool_enabled_for_workspace(
-                            project_id=run.project_id, tool_key=step.tool_key)):
+                        or not resolver.is_tool_enabled_for_workspace(project_id=run.project_id, tool_key=step.tool_key)
+                        or not ToolInvocationRuntime.credential_allowed(resolver, run.user_id, definition)):
                     return False
-                snapshots = json.loads(run.planner_state_json or "{}").get("tool_snapshots", {})
-                expected = snapshots.get(step.tool_key)
-                if expected and expected != tool_execution_snapshot(definition):
+                ToolInvocationRuntime.verify_recorded_snapshot(self.db, run, step, definition,
+                    json.loads(run.planner_state_json or "{}"))
+                # 跨 Run 读取也使用同一版本规则。产物引用交给下方带递归上限的校验。
+                ToolInvocationRuntime.validate_sources(self.db, run, [
+                    ExternalSource(entry.get("source_type", ""), entry.get("provider", ""), "", "",
+                        metadata=entry.get("metadata") or {})
+                    for entry in payload.get("sources", []) if isinstance(entry, dict)
+                    and entry.get("provider") != "agent_runtime"], check_revision=True)
+                file_id = json.loads(step.arguments_json or "{}").get("file_id")
+                if file_id and not self._file_allowed(run, file_id):
                     return False
+                for call_id in json.loads(step.depends_on_json or "[]"):
+                    dependency = self.db.scalar(select(AgentStep).where(AgentStep.run_id == run.id,
+                        AgentStep.call_id == call_id, AgentStep.status == "succeeded"))
+                    ref = json.loads(dependency.result_json or "{}").get("artifact_id") if dependency else None
+                    upstream = self.db.get(AgentArtifact, ref) if ref else None
+                    if (not upstream or upstream.step_id != dependency.id or not self.reusable(run, upstream,
+                            max_age_hours=max_age_hours, _visited=visited, _budget=budget)):
+                        return False
                 # 高频变化数据不能因用户放宽历史范围而被当作新鲜结果。
                 if definition.category in {"weather", "map_route", "map_distance"} and aware(artifact.created_at) < utcnow() - timedelta(minutes=15):
                     return False
@@ -203,11 +220,17 @@ class AgentArtifactStore:
                         return False
                     if not self._knowledge_allowed(run, metadata):
                         return False
-                    if metadata.get("artifact_id"):
-                        # 历史产物继续派生时，撤销/过期同样传播；限制深度并拒绝环。
-                        upstream = self.db.get(AgentArtifact, str(metadata["artifact_id"]))
+                    if source.get("source_type") == "agent_artifact_list":
+                        refs = (metadata.get("raw") or {}).get("artifacts", ())
+                    else:
+                        refs = [metadata] if metadata.get("artifact_id") else []
+                    for ref in refs:
+                        # 跨 Run 派生仍使用同一深度、总量及循环检测。
+                        upstream = self.db.get(AgentArtifact, str(ref["artifact_id"]))
                         upstream_run = self.owner(upstream) if upstream else None
-                        if not upstream or not upstream_run or upstream.user_id != run.user_id or upstream_run.project_id != run.project_id:
+                        if (not upstream or not upstream_run or upstream_run.user_id != run.user_id
+                                or upstream_run.project_id != run.project_id
+                                or (ref.get("content_hash") and upstream.content_hash != ref["content_hash"])):
                             return False
                         if not self.reusable(upstream_run, upstream, max_age_hours=max_age_hours, _visited=visited, _budget=budget):
                             return False

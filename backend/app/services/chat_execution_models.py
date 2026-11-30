@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +48,7 @@ class ChatExecutionContext:
     # 专门编辑模式直接展示真实执行状态，避免最终模型虚构审批或写入成功。
     verified_file_edit_answer: str | None = None
     review_required: bool = False
+    verify_tool_evidence: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass

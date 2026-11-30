@@ -16,6 +16,8 @@ from app.services.chat_execution_service import (
     ChatExecutionContext,
 )
 from app.services.chat_provider_service import ChatProviderService, ChatStreamEvent
+from app.services.chat_run_service import ChatLeaseLost
+from app.services.chat_tool_runtime import ChatToolStateUnavailable
 from app.services.chat_persistence_service import ChatPersistenceSnapshot, persist_stream_result
 from app.services.citation_audit_service import audit_answer_citations
 from app.services.agent_answer_review import review_agent_answer
@@ -348,6 +350,7 @@ def generate_chat_events(
     conversation_id = str(context.conversation.id)
     user_id = str(context.conversation.user_id)
     assistant_message_id = str(context.assistant_message.id)
+    verify_tool_evidence = getattr(context, "verify_tool_evidence", None)
     review_required = getattr(context, "review_required", False) and not getattr(context, "verified_file_edit_answer", None)
     query = str(getattr(context.user_message, "content", "") or "") if review_required else ""
     if getattr(context, 'verified_file_edit_answer', None) is not None:
@@ -366,6 +369,8 @@ def generate_chat_events(
                 reasoning_parts=reasoning_parts, assistant_message_id=assistant_message_id,
                 conversation_id=conversation_id, user_id=user_id, postgresql=postgresql)
         try:
+            if verify_tool_evidence:
+                await verify_tool_evidence()
             # 诊断通过业务事件发送，最终由订阅边界编码为SSE。
             yield _stream_event("context_info", conversation_id=conversation_id, info={
                 "notices": context.context_notices,
@@ -379,6 +384,8 @@ def generate_chat_events(
                 if event_type:
                     yield _stream_event(event_type, **payload)
             if context.tool_events or context.external_sources:
+                if verify_tool_evidence:
+                    await verify_tool_evidence()
                 yield _stream_event(
                     "tool_sources",
                     sources=context.external_sources,
@@ -390,6 +397,8 @@ def generate_chat_events(
                 # 状态来源是本轮实际记录；不调用最终模型，沿用正常流式持久化和generation校验。
                 provider_events = verified_edit_events()
             else:
+                if verify_tool_evidence:
+                    await verify_tool_evidence()
                 provider_events = provider_service.stream_chat_events(
                     provider_type=context.provider_type,
                     base_url=context.base_url,
@@ -466,8 +475,12 @@ def generate_chat_events(
 
             if review_required:
                 yield _stream_event("run_phase", phase="review")
+                if verify_tool_evidence:
+                    await verify_tool_evidence()
                 approved, status_value = await review_agent_answer(context, provider_service, query=query,
                     draft="".join(draft_parts))
+                if verify_tool_evidence:
+                    await verify_tool_evidence()
                 context.context_stats["answer_review_status"] = status_value
                 if approved and len(approved) <= settings.chat_run_max_chars:
                     content_parts.append(approved)
@@ -492,6 +505,9 @@ def generate_chat_events(
                 yield _stream_event("answer_delta", text="".join(content_parts))
             yield _stream_event("citation_audit", audit=context.context_details["citation_audit"])
             yield _stream_event("done", assistant_message_id=assistant_message_id)
+        except (ChatLeaseLost, ChatToolStateUnavailable):
+            # 权限复核失败由 Worker 收口，避免把失效来源或草稿一并写入终态。
+            raise
         except asyncio.CancelledError:
             # 生成任务被取消时保存部分内容；浏览器断开只影响SSE订阅，不取消Worker生成器。
             # 短时间屏蔽外部取消以完成数据库收口，避免部分回答永久留在streaming。

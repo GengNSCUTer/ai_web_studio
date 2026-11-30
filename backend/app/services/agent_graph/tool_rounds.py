@@ -191,9 +191,7 @@ def apply_plan(state, context, reply) -> bool:
             state["plan"].should_use_tools = bool(kept)
             state["plan"].trace_events.append({'type': 'tool_completed_target_reuse', 'skipped_calls': skipped})
         release_read_transaction(context.service.db)
-    used_ids = set(state["used_call_ids"])
-    state["plan"] = context.service._scope_plan_call_ids(state["plan"], state["round_index"], used_ids)
-    state["used_call_ids"] = sorted(used_ids)
+    state["used_call_ids"] = sorted(set(state["used_call_ids"]) | {call.call_id for call in state["plan"].calls})
     state["plan"].original_query = context.rewrite.original_query
     state["plan"].rewritten_query = state["routed_query"] if context.rewrite.did_rewrite else None
     plan_events = [

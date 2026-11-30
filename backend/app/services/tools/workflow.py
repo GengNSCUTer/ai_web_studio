@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import hmac
 import json
 import time
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
+from app.services.tool_invocation_runtime import dependency_readiness
 from app.services.tools.bindings import ToolResultBindingError, ToolResultBindingResolver
 from app.services.tools.executor import ToolExecutor
 from app.services.tools.catalog import ToolCatalog
@@ -23,6 +25,7 @@ from app.services.tools.schemas import (
     ToolCallResult,
     ToolPlan,
     ToolTraceEvent,
+    redact_sensitive_arguments,
 )
 
 
@@ -704,17 +707,14 @@ class ToolWorkflowService:
         pending = wave["pending"]
         terminal_by_call_id = wave["terminal_by_call_id"]
         sources_by_call_id = wave["sources_by_call_id"]
+        dependencies = {call_id: outcome.unlocks_strict_dependents for call_id, outcome in terminal_by_call_id.items()}
+        readiness = {call.call_id: dependency_readiness(call.depends_on, dependencies) for call in pending.values()}
         fallback_call_ids = wave["fallback_call_ids"]
         effective_max_parallel_calls = wave["limit"]
         if deadline is not None and time.perf_counter() >= deadline:
             result.deadline_exhausted = True
             for call in list(pending.values()):
-                failed_dependencies = [
-                    dependency
-                    for dependency in call.depends_on
-                    if dependency in terminal_by_call_id
-                    and not terminal_by_call_id[dependency].unlocks_strict_dependents
-                ]
+                _, failed_dependencies = readiness[call.call_id]
                 reason = (
                     "dependency_not_succeeded"
                     if failed_dependencies
@@ -745,7 +745,7 @@ class ToolWorkflowService:
         ready = [
             call
             for call in pending.values()
-            if all(dependency in terminal_by_call_id for dependency in call.depends_on)
+            if not readiness[call.call_id][0]
         ]
         if not ready:
             for call in list(pending.values()):
@@ -783,10 +783,7 @@ class ToolWorkflowService:
 
         executable: list[PlannedToolCall] = []
         for call in ready:
-            dependency_outcomes = [terminal_by_call_id[dependency] for dependency in call.depends_on]
-            failed_dependencies = [
-                outcome for outcome in dependency_outcomes if not outcome.unlocks_strict_dependents
-            ]
+            failed_dependencies = [terminal_by_call_id[key] for key in readiness[call.call_id][1]]
             if failed_dependencies:
                 dependency_quality = {
                     outcome.call_id: outcome.quality_status for outcome in failed_dependencies
@@ -1597,13 +1594,11 @@ class ToolWorkflowService:
 
     @classmethod
     def call_fingerprint_for(cls, call: PlannedToolCall) -> str:
-        """Return a versioned, argument-order-independent call fingerprint.
+        """调用指纹用于重放与去重，敏感参数使用带密钥的摘要。"""
+        canonical = f"tool_call_v1\n{call.tool_key}\n{cls._stable_arguments(call)}".encode()
+        if redact_sensitive_arguments(call.arguments) != call.arguments:
+            from app.services.secret_service import SecretService
 
-        The digest, rather than canonical arguments themselves, is written to
-        Outcome/Trace records.  This keeps the sync-run dedupe audit useful
-        without copying arbitrary model parameters into another observation
-        surface.
-        """
-
-        canonical = f"tool_call_v1\n{call.tool_key}\n{cls._stable_arguments(call)}"
-        return f"sha256:{sha256(canonical.encode('utf-8')).hexdigest()}"
+            key = SecretService().secret.encode()
+            return f"sha256:{hmac.digest(key, canonical, 'sha256').hex()}"
+        return f"sha256:{sha256(canonical).hexdigest()}"

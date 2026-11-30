@@ -72,13 +72,17 @@ class AgentArtifactToolProviderTest(unittest.TestCase):
         self.assertEqual(quality_event.payload["metadata"]["result_semantics"], "empty_answer")
 
     def test_artifact_list_and_read_require_durable_identity(self) -> None:
+        from app.services.tools.catalog import ToolCatalog
+        from app.services.tools.schemas import tool_execution_snapshot
+
+        key = "workspace.files.list"
         run = AgentRun(
             user_id=self.user_id,
             project_id=self.project_id,
             runtime_kind="durable_tool_workflow",
             status="succeeded",
             input_json="{}",
-            planner_state_json="{}",
+            planner_state_json=json.dumps({"tool_snapshots": {key: tool_execution_snapshot(ToolCatalog().get(key))}}),
             idempotency_key="artifact-quality-run",
         )
         self.db.add(run)
@@ -87,7 +91,7 @@ class AgentArtifactToolProviderTest(unittest.TestCase):
             run_id=run.id,
             sequence=1,
             call_id="artifact-quality-call",
-            tool_key="web.tavily.search",
+            tool_key=key,
             arguments_json="{}",
             arguments_hash="a" * 64,
             status="succeeded",

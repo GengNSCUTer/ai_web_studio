@@ -24,7 +24,7 @@ from app.services.tools.db_boundary import release_read_transaction
 from app.services.tools.schemas import (PlannedToolCall, ToolCallResult, ToolTraceEvent,
     tool_execution_snapshot)
 from app.services.tools.task_spec import build_task_spec
-from app.services.tool_invocation_runtime import ToolInvocationRuntime
+from app.services.tool_invocation_runtime import InvocationReceipt, ToolInvocationRuntime, dependency_readiness
 from app.services.tools.workflow import ToolCallDeadlineExceeded, ToolExecutionFailed, ToolRunCallLedger, ToolWorkflowService
 
 
@@ -52,39 +52,56 @@ class AgentGraphContext:
         return self.service.run_policy.mode == "auto"
 
 
-async def _read_state(state, context, *, sources=False, events=False, arguments=False, wave_evidence=False):
+async def _read_state(state, context, *, sources=False, events=False, arguments=False, wave_evidence=False, allow_stale=False):
     # 节点只修改自身输出，避免原地污染上一版 State 或中断位置。
     values = deepcopy(state)
-    if context.persistence is None:
+    persistence = context.persistence
+    if persistence is None:
         return values
     values["agent_state"]["planning_tokens"] = max(values["agent_state"]["planning_tokens"],
         context.accounted_planning_tokens)
-    if sources:
-        await _hydrate_sources(values, context)
     if events:
-        values["events"] = await asyncio.to_thread(context.persistence.hydrate_events, values["events"])
+        values["events"] = await asyncio.to_thread(persistence.hydrate_events, values["events"])
     plan = values.get("plan")
     if arguments and plan and any(call._argument_ref is not None for call in plan.calls):
-        await asyncio.to_thread(context.persistence.restore_plan_arguments, plan, values["round_index"])
-    wave = values.get("wave")
-    if wave and wave_evidence:
-        if arguments and plan:
-            for call in plan.calls:
-                if call._argument_ref is not None and call.call_id in wave["pending"]:
-                    wave["pending"][call.call_id].arguments = call.arguments
-        source_groups = wave["sources_by_call_id"]
-        for call_id, sources in source_groups.items():
-            source_groups[call_id] = await asyncio.to_thread(context.persistence.hydrate_dependency,
-                sources, context.workflow.executor)
-            context.workflow.executor.action_guard.remember_sources(source_groups[call_id])
-        wave["result"].sources = await asyncio.to_thread(context.persistence.hydrate_evidence, wave["result"].sources)
+        await asyncio.to_thread(persistence.restore_plan_arguments, plan, values["round_index"])
+    wave = values.get("wave") if wave_evidence else None
+    executor = context.workflow.executor
+    if wave:
+        for call in plan.calls:
+            if call._argument_ref is not None and call.call_id in wave["pending"]:
+                wave["pending"][call.call_id].arguments = call.arguments
+    if sources:
+        values["sources"], recovered = await asyncio.to_thread(persistence.hydrate_evidence,
+            [values["sources"], context.deadline_evidence], executor, allow_stale=allow_stale)
+        context.service._merge_sources(values["sources"], [source for source in recovered
+            if not source.metadata.get("agent_evidence_stale")])
+        if any(source.metadata.get("agent_evidence_stale") for source in values["sources"]):
+            rounds = {(item.get("metadata", {}).get("call_id"), item.get("metadata", {}).get("tool_key")): item["round"]
+                for item in values["observations"] if item.get("observation_kind") == "tool_evidence_projection"}
+            sources_by_round = {}
+            for source in values["sources"]:
+                key = (source.metadata.get("call_id"), source.metadata.get("tool_key"))
+                if key in rounds and not source.metadata.get("agent_evidence_stale"):
+                    sources_by_round.setdefault(rounds[key], []).append(source)
+            # 同一调用可能有多条来源，不能按 call_id 保留整组旧投影。
+            values["observations"] = [item for item in values["observations"]
+                if item.get("observation_kind") != "tool_evidence_projection"
+                and item.get("source_type") != "tool_error_feedback"]
+            for round_index, evidence in sources_by_round.items():
+                values["observations"].extend(context.service._build_observations(round_index=round_index,
+                    sources=evidence, registry=context.service.registry))
+        # 过期正文只可用于阻止外传。只有当前验证通过的证据才可授权文件修订。
+        executor.action_guard.read_revisions.clear()
+        executor.action_guard.remember_sources(values["sources"])
+    if wave:
+        groups = wave["sources_by_call_id"]
+        *verified, wave["result"].sources = await asyncio.to_thread(persistence.hydrate_evidence,
+            [*groups.values(), wave["result"].sources], executor)
+        for call_id, evidence in zip(groups, verified):
+            groups[call_id] = evidence
+            executor.action_guard.remember_sources(evidence)
     return values
-
-
-async def _hydrate_sources(values, context):
-    values["sources"] = await asyncio.to_thread(context.persistence.hydrate_evidence, values["sources"])
-    if context.deadline_evidence:
-        context.service._merge_sources(values["sources"], deepcopy(context.deadline_evidence))
 
 
 def _changes(previous, values, context):
@@ -129,7 +146,10 @@ async def _request_tool_plan(state):
     values = {key: state[key] for key in ("routed_query", "observations", "sources", "budget", "round_index", "planning_elapsed_ms")}
     values["agent_state"] = deepcopy(state["agent_state"])
     reply = await tool_rounds.request_plan(values, context)
-    if context.persistence is not None and (plan := reply.get("plan")):
+    if plan := reply.get("plan"):
+        reply["plan"] = plan = context.service._scope_plan_call_ids(plan, values["round_index"],
+            set(state["used_call_ids"]))
+    if context.persistence is not None and plan:
         reply["tool_snapshots"] = {call.tool_key: tool_execution_snapshot(definition) for call in plan.calls
             if (definition := context.service.registry.get_or_none(call.tool_key)) is not None}
         await asyncio.to_thread(context.persistence.protect_plan_arguments, plan, values["round_index"])
@@ -177,7 +197,7 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
                     sessions=context.persistence.sessions, checkpoint=checkpoint)
             else:
                 response, events = await ToolInvocationRuntime.execute_scoped(call, executor=executor)
-                reply = {"response": response, "events": events}
+                reply = InvocationReceipt(response=response, events=events)
         return {"key": key, **({"timed_out": True} if budget.expired() else reply)}
     except TimeoutError:
         if budget.expired():
@@ -215,7 +235,7 @@ async def _resolve_tool(context, call, key, task_result):
 
 async def _execute(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
-    values = await _read_state(state, context, arguments=True)
+    values = await _read_state(state, context, sources=True, arguments=True)
     policy = context.service.run_policy
     limit = policy.max_calls_per_plan if context.persistence else values["budget"].remaining_tool_calls
     values["wave"] = context.workflow.start_round(plan=values["plan"], query=values["routed_query"],
@@ -226,7 +246,7 @@ async def _execute(state, runtime: Runtime[AgentGraphContext]):
 
 async def _wave(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
-    values = await _read_state(state, context, arguments=True, wave_evidence=True)
+    values = await _read_state(state, context, sources=True, arguments=True, wave_evidence=True)
     plan_only = values.get("plan_only", False)
     deadline = context.deadline if plan_only else values["budget"].deadline
     wave = values["wave"]
@@ -240,7 +260,6 @@ async def _wave(state, runtime: Runtime[AgentGraphContext]):
     if plan_only:
         return Command(goto=END, update=_changes(state, values, context))
     if context.persistence is not None:
-        await _hydrate_sources(values, context)
         result.events = await asyncio.to_thread(context.persistence.hydrate_events, result.events)
     values["wave"] = None
     return await _observe(state, values, context, result)
@@ -261,7 +280,7 @@ async def _observe(state, values, context, result):
 
 async def _wait(state, runtime: Runtime[AgentGraphContext]):
     # Worker只在真实审批或沙箱状态就绪后提交 Command(resume=...)。
-    values = await _read_state(state, runtime.context, sources=True, events=True)
+    values = await _read_state(state, runtime.context, sources=True, events=True, allow_stale=True)
     interrupt({"round": values["round_index"], "refs": values["wait_refs"]})
     context = runtime.context
     if context.wait_resolution is None:
@@ -295,11 +314,13 @@ async def _background_wave(state, runtime: Runtime[AgentGraphContext]):
         return Command(goto=END, update={"completed": True})
     now = time.time()
     ready, blocked, future = [], [], []
+    outcomes = {key: (step["status"] == "succeeded" if step["status"] in TERMINAL_STEPS else None)
+                for key, step in steps.items()}
     for key, step in pending.items():
-        dependencies = [steps.get(dep, {}).get("status") for dep in step["depends_on"]]
-        if any(status is None or (status in TERMINAL_STEPS and status != "succeeded") for status in dependencies):
+        waiting, failed = dependency_readiness(step["depends_on"], outcomes, missing_is_failed=True)
+        if failed:
             blocked.append(key)
-        elif all(status == "succeeded" for status in dependencies):
+        elif not waiting:
             if step["available_at"] <= now:
                 ready.append(key)
             else:
@@ -495,4 +516,9 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
                 raise ChatLeaseLost() from exc
             result["events"].append(ToolTraceEvent("tool_persistence", {"chat_run_id": persistence.claim.run_id,
                 "recovered": persistence.claim.version > 1, "checkpoint_source": "langgraph"}))
-    return tool_rounds.finish(await _read_state(result, context, sources=True, events=True), context)
+    answer = tool_rounds.finish(await _read_state(result, context, sources=True, events=True,
+        allow_stale=context.adaptive), context)
+    if persistence is not None and answer.sources:
+        entries = deepcopy(persistence.encode_evidence(answer.sources))
+        answer.verify_tool_evidence = partial(asyncio.to_thread, persistence.verify_answer_evidence, entries, service.executor)
+    return answer

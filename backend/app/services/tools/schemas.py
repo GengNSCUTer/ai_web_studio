@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
@@ -246,7 +247,7 @@ class PlannedToolCall:
     depends_on: list[str] = field(default_factory=list)
     can_parallel: bool = True
     result_bindings: list[ToolResultBinding] = field(default_factory=list)
-    _argument_ref: int | None = field(default=None, repr=False)
+    _argument_ref: tuple[str, str] | None = field(default=None, repr=False)
 
     def public_arguments(self) -> dict[str, Any]:
         arguments = self.arguments
@@ -341,3 +342,4 @@ class ExternalContextResult:
     tool_plan: ToolPlan | None = None
     tool_events: list[ToolTraceEvent] = field(default_factory=list)
     evidence_section: EvidenceSection | None = None
+    verify_tool_evidence: Callable[[], Awaitable[None]] | None = None

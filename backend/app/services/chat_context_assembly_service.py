@@ -639,6 +639,7 @@ class ChatContextAssemblyService:
             context_details=context_details,
             verified_file_edit_answer=verified_file_edit_answer,
             review_required=review_required,
+            verify_tool_evidence=getattr(assembly.external_context_result, "verify_tool_evidence", None),
             context_summary=assembly.summary_bundle.summary,
             thinking_enabled=assembly.thinking_enabled,
             thinking_budget=assembly.thinking_budget,

@@ -12,8 +12,9 @@ from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
 from app.services.runtime_lease import utcnow
+from app.services.tools.catalog import ToolCatalog
 from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
-from app.services.tools.schemas import PlannedToolCall, ToolExecutionFeedbackError
+from app.services.tools.schemas import PlannedToolCall, ToolExecutionFeedbackError, tool_execution_snapshot
 from backend.tests import test_agent_artifact_tools as unit
 
 
@@ -23,7 +24,9 @@ class AgentArtifactStoreTest(unittest.TestCase):
 
     def artifact(self, *, kind="tool_result", preview="Redis可靠投递调研报告", payload=None, project_id=None):
         run = AgentRun(user_id=self.user_id, project_id=project_id or self.project_id,
-            runtime_kind="durable_tool_workflow", status="succeeded", input_json="{}", planner_state_json="{}",
+            runtime_kind="durable_tool_workflow", status="succeeded", input_json="{}",
+            planner_state_json=json.dumps({"tool_snapshots": {"workspace.files.list":
+                tool_execution_snapshot(ToolCatalog().get("workspace.files.list"))}}),
             idempotency_key="store-test:"+str(uuid4()))
         self.db.add(run)
         self.db.flush()

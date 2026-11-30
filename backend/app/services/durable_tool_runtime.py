@@ -46,7 +46,7 @@ from app.services.tools.schemas import (
 from app.services.tools.validation import ToolSchemaValidationError, ToolSchemaValidator
 from app.services.skill_catalog import SkillCatalog, SkillCatalogError, SkillExecutionContext
 from app.services.durable_worker_registry import DurableWorkerRegistry
-from app.services.tool_invocation_runtime import InvocationOutcome, InvocationRuntimeError, ToolInvocationRuntime
+from app.services.tool_invocation_runtime import InvocationOutcome, InvocationReceipt, InvocationRuntimeError, ToolInvocationRuntime
 from app.services.chat_tool_checkpoint import CheckpointLeaseLost, BackgroundCheckpointIdentity
 from app.services.runtime_lease import aware, owns_live_lease, watch_lease
 
@@ -414,30 +414,11 @@ class DurableToolRunService:
         db: Session,
     ) -> None:
         """回放或执行前检查工具和 Skill 是否仍是原审核版本。"""
-        state = DurableToolRunService._safe_json(run.planner_state_json)
-        snapshots = state.get("tool_snapshots") or {}
         try:
-            ToolInvocationRuntime.verify_snapshot(definition, snapshots.get(step.tool_key) if isinstance(snapshots, dict) else None)
+            ToolInvocationRuntime.verify_recorded_snapshot(db, run, step, definition,
+                DurableToolRunService._safe_json(run.planner_state_json))
         except InvocationRuntimeError as exc:
-            raise DurableToolRuntimeError(exc.code, "工具执行快照缺失或安全约束已变化。") from exc
-        skill = state.get("skill") if isinstance(state, dict) else None
-        if not isinstance(skill, dict) or not skill.get("skill_key"):
-            return
-        expected_version = str(skill.get("version") or "")
-        expected_digest = str(skill.get("manifest_digest") or "")
-        if not expected_version and not expected_digest:
-            return
-        try:
-            current_skill = SkillCatalog().resolve_for_execution(
-                db=db,
-                user_id=run.user_id,
-                project_id=run.project_id,
-                skill_key=str(skill["skill_key"]),
-            )
-        except SkillCatalogError as exc:
-            raise DurableToolRuntimeError("skill_snapshot_mismatch", "Skill 已失效或不再满足审核条件。") from exc
-        if current_skill.version != expected_version or current_skill.manifest_digest != expected_digest:
-            raise DurableToolRuntimeError("skill_snapshot_mismatch", "Skill 版本或审核摘要已变化，不能直接回放。")
+            raise DurableToolRuntimeError(exc.code, str(exc)) from exc
 
     @staticmethod
     def _new_delivery(run_id, when, *, version=0):
@@ -1072,11 +1053,14 @@ class BackgroundAgentWorker:
         try:
             prepared = BackgroundToolInvocation._execution_scope(db, run)
         except DurableToolRuntimeError:
-            prepared = {"verified": {}}
+            prepared = None
+        if prepared is not None:
+            prepared["steps"].update({step.call_id: step for step in steps if step.status == "succeeded"})
         for step in steps:
             if step.status != "succeeded":
                 continue
-            if payload := prepared["verified"].get(step.id):
+            payload = BackgroundToolInvocation._try_verified_artifact(db, run, step, prepared) if prepared is not None else None
+            if payload:
                 preview = "\n".join(item["display_text"] for item in payload["sources"])[:1500].strip()
                 if preview:
                     sections.append(preview)
@@ -1163,10 +1147,15 @@ class BackgroundToolInvocation:
                 return self._receipt(step)
             try:
                 prepared = self._execution_scope(db, run)
-                for key in json.loads(step.depends_on_json):
-                    source = self._source_step(db, run, key)
-                    self._verified_artifact(db, run, source, prepared)
+                self._verify_dependencies(db, run, step, prepared)
                 call = self._build_call(db, run, step, prepared)
+                definition = prepared["catalog"].get(call.tool_key)
+                if ToolActionGuard.is_network_tool(definition):
+                    # 对外发送前仍收集历史私有证据，固定计划也可能直接携带正文。
+                    prepared["sources"] = self._load_outbound_protection(db, run, prepared)
+                else:
+                    prepared["sources"] = [source for payload in prepared["verified"].values()
+                        if not isinstance(payload, Exception) for source in payload["sources"]]
                 if service._safe_json(step.result_json).get("artifact_id"):
                     self._verified_artifact(db, run, step, prepared)
                     self._set_outcome(db, run, step, "succeeded", None, None)
@@ -1182,7 +1171,8 @@ class BackgroundToolInvocation:
                 return self._receipt(step)
             run.current_step = max(run.current_step, step.sequence)
             db.commit()
-            return {**prepared, "call": call, "attempt": step.attempts}
+            return {**{key: prepared[key] for key in ("user_id", "project_id", "conversation_id",
+                "assistant_message_id", "scope", "sources")}, "call": call, "attempt": step.attempts}
 
     @staticmethod
     def _step(db, run, step_id):
@@ -1193,37 +1183,55 @@ class BackgroundToolInvocation:
 
     @staticmethod
     def _receipt(step):
-        return {"step_id": step.id, "status": step.status, "attempt": step.attempts,
-                "artifact_id": DurableToolRunService._safe_json(step.result_json).get("artifact_id")}
+        return InvocationReceipt(step_id=step.id, status=step.status, attempt=step.attempts,
+            artifact_id=DurableToolRunService._safe_json(step.result_json).get("artifact_id"))
 
-    @classmethod
-    def _execution_scope(cls, db, run):
+    @staticmethod
+    def _execution_scope(db, run):
         values = {key: getattr(run, key) for key in ("user_id", "project_id", "conversation_id", "assistant_message_id")}
         DurableToolRunService(db)._validate_scope(**values)
         scope = DurableToolRunService._safe_json(run.input_json).get("action_scope") or {}
-        prepared = {**values, "scope": scope, "sources": [], "verified": {}, "checking": set()}
-        for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.status == "succeeded")
-                               .order_by(AgentStep.sequence)):
-            try:
-                payload = cls._verified_artifact(db, run, step, prepared)
-            except (DurableToolRuntimeError, InvocationRuntimeError):
-                continue
-            prepared["sources"].extend(payload["sources"])
-        return prepared
+        catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
+        return {**values, "scope": scope, "sources": [], "catalog": catalog, "steps": {}, "verified": {}, "checking": set()}
+
+    @classmethod
+    def _load_outbound_protection(cls, db, run, prepared):
+        steps = db.scalars(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.status == "succeeded")
+                           .order_by(AgentStep.sequence)).all()
+        prepared["steps"].update({step.call_id: step for step in steps})
+        return [source for step in steps if (payload := cls._try_verified_artifact(db, run, step, prepared))
+                for source in payload["sources"]]
 
     @staticmethod
-    def _source_step(db, run, call_id):
-        step = db.scalar(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.call_id == call_id,
-                                               AgentStep.status == "succeeded"))
-        if step is None:
+    def _source_step(db, run, call_id, prepared):
+        steps = prepared["steps"]
+        if call_id not in steps:
+            steps[call_id] = db.scalar(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.call_id == call_id,
+                                                            AgentStep.status == "succeeded"))
+        if (step := steps[call_id]) is None:
             raise InvocationRuntimeError("dependency_failed", "依赖调用没有可复用的业务回执。")
         return step
+
+    @classmethod
+    def _verify_dependencies(cls, db, run, step, prepared):
+        for key in json.loads(step.depends_on_json):
+            cls._verified_artifact(db, run, cls._source_step(db, run, key, prepared), prepared)
+
+    @classmethod
+    def _try_verified_artifact(cls, db, run, step, prepared):
+        try:
+            return cls._verified_artifact(db, run, step, prepared)
+        except (DurableToolRuntimeError, InvocationRuntimeError):
+            return None
 
     @classmethod
     def _verified_artifact(cls, db, run, step, prepared):
         verified, checking = prepared["verified"], prepared["checking"]
         if step.id in verified:
-            return verified[step.id]
+            payload = verified[step.id]
+            if isinstance(payload, Exception):
+                raise payload
+            return payload
         if step.id in checking:
             raise InvocationRuntimeError("invalid_dependency_graph", "产物依赖存在循环。")
         artifact_id = DurableToolRunService._safe_json(step.result_json).get("artifact_id")
@@ -1232,8 +1240,7 @@ class BackgroundToolInvocation:
             raise InvocationRuntimeError("artifact_state_conflict", "业务回执缺少对应产物。")
         checking.add(step.id)
         try:
-            for key in json.loads(step.depends_on_json):
-                cls._verified_artifact(db, run, cls._source_step(db, run, key), prepared)
+            cls._verify_dependencies(db, run, step, prepared)
             call = cls._build_call(db, run, step, prepared)
             executor = cls._executor(db, prepared, ToolExecutor)
             definition = executor.catalog.get_or_none(call.tool_key)
@@ -1241,6 +1248,9 @@ class BackgroundToolInvocation:
             payload = ToolInvocationRuntime.resolve_verified_artifact(db, run, step, artifact,
                 executor=executor, definition=definition, call=call, snapshot=state.get("tool_snapshots", {}).get(step.tool_key),
                 decode=json.loads, sources=cls._sources)
+        except (DurableToolRuntimeError, InvocationRuntimeError) as exc:
+            verified[step.id] = exc
+            raise
         finally:
             checking.remove(step.id)
         verified[step.id] = payload
@@ -1249,7 +1259,7 @@ class BackgroundToolInvocation:
     @staticmethod
     def _executor(db, prepared, factory):
         values = {key: prepared[key] for key in ("user_id", "project_id", "conversation_id", "assistant_message_id")}
-        catalog = ToolCatalog(db=db, user_id=values["user_id"], project_id=values["project_id"])
+        catalog = prepared.get("catalog") or ToolCatalog(db=db, user_id=values["user_id"], project_id=values["project_id"])
         executor = factory(db=db, catalog=catalog, **values)
         if isinstance(executor, ToolExecutor):
             scope = prepared["scope"]
@@ -1324,8 +1334,7 @@ class BackgroundToolInvocation:
             if status == "succeeded":
                 try:
                     prepared = self._execution_scope(db, run)
-                    for key in json.loads(step.depends_on_json):
-                        self._verified_artifact(db, run, self._source_step(db, run, key), prepared)
+                    self._verify_dependencies(db, run, step, prepared)
                     call = self._build_call(db, run, step, prepared)
                     executor = self._executor(db, prepared, ToolExecutor)
                     if not ToolInvocationRuntime.reuse_allowed(db, executor, executor.credential_resolver,
@@ -1375,7 +1384,7 @@ class BackgroundToolInvocation:
 
     @classmethod
     def _build_call(cls, db: Session, run: AgentRun, step: AgentStep, prepared) -> PlannedToolCall:
-        catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
+        catalog = prepared["catalog"]
         definition = catalog.get_or_none(step.tool_key)
         if not definition or not definition.read_only or definition.risk_level != "low":
             raise DurableToolRuntimeError("unsafe_or_missing_tool", "工具已失效或不再满足只读低风险约束。")
@@ -1409,7 +1418,7 @@ class BackgroundToolInvocation:
 
         if call.result_bindings:
             by_call = {binding.source_call_id: cls._sources(cls._verified_artifact(db, run,
-                cls._source_step(db, run, binding.source_call_id), prepared)) for binding in call.result_bindings}
+                cls._source_step(db, run, binding.source_call_id, prepared), prepared)) for binding in call.result_bindings}
             try:
                 call, _ = ToolResultBindingResolver().resolve(call=call, sources_by_call_id=by_call, definition=definition)
             except ToolResultBindingError as exc:

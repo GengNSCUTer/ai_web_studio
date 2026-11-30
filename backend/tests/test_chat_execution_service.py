@@ -331,6 +331,31 @@ class ChatExecutionServiceTest(unittest.TestCase):
 
         asyncio.run(run_test())
 
+    def test_final_generation_does_not_send_revoked_tool_evidence(self) -> None:
+        from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
+        class ForbiddenProvider:
+            def stream_chat_events(self, **kwargs):
+                raise AssertionError("失效工具证据不能发送给最终模型")
+
+        async def run_test():
+            context = self._create_stream_context()
+            revoked = False
+
+            async def verify():
+                if revoked:
+                    raise ChatToolStateUnavailable("工具权限已变化")
+
+            context.verify_tool_evidence = verify
+            events = generate_chat_events(context, ForbiddenProvider())
+            self.assertEqual((await anext(events))["type"], "context_info")
+            self.assertEqual((await anext(events))["type"], "tool_sources")
+            revoked = True
+            with self.assertRaises(ChatToolStateUnavailable):
+                await anext(events)
+
+        asyncio.run(run_test())
+
     def test_chat_events_keep_unicode_diagnostics_and_full_sources_separate(self) -> None:
         """诊断直接传业务对象，来源摘要有界但不截断正式来源事件。"""
         class Provider:

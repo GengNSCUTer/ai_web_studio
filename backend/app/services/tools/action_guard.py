@@ -116,8 +116,12 @@ class ToolActionGuard:
                 if protected not in self._protected:
                     self._protected.append(protected)
 
+    @staticmethod
+    def is_network_tool(definition):
+        return definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox"}
+
     def check(self, definition, arguments):
-        network = definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox"}
+        network = self.is_network_tool(definition)
         if self.scope and NO_TOOLS.search(self.scope.original_task):
             return GuardDecision(False, "original_task_forbids_tools")
         if network and self.scope:
