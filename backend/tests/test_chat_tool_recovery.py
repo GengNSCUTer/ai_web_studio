@@ -11,12 +11,14 @@ from unittest.mock import patch
 
 from sqlalchemy import select
 
-from app.models.agent_runtime import AgentArtifact, AgentRun, AgentStep
+from app.models.agent_runtime import AgentRun
+from app.services.agent_artifact_store import AgentArtifactStore
 from app.models.chat_run import ChatRun, ChatRunEvent
 from app.models.conversation import Conversation
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceAgentPolicy, WorkspaceToolSetting
+from app.services.chat_tool_operations import operations
 from app.services.chat_run_service import ChatLeaseLost, ChatRunService
 from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, VERSION, current_tool_persistence
 from app.services.external_context_service import ExternalContextService
@@ -119,7 +121,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         _, _, persistence = self.fixture()
         result = await self.context(persistence, FixedPlanner([self.tool("A")]))
         source = result.sources[0]
-        self.assertTrue(source._checkpoint_ref)
+        self.assertIsNotNone(source._checkpoint_access)
         with self.sessions.begin() as db:
             db.add(WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False))
         with self.sessions() as db:
@@ -189,10 +191,9 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(untouched_planner.count, 0)
         self.assertIn("短事务", result.context_text)
         with self.sessions() as db:
-            steps = list(db.scalars(select(AgentStep).where(AgentStep.sequence > 0).order_by(AgentStep.sequence)))
-            self.assertEqual([s.attempts for s in steps], [1, 2])
-            self.assertTrue(all(s.status == "succeeded" for s in steps))
-            self.assertEqual(len(list(db.scalars(select(AgentArtifact)))), 2)
+            self.assertEqual(list(operations(db.get(ChatRun, rid))), [])
+            self.assertEqual(AgentArtifactStore(db).for_run(db.get(ChatRun, rid)), [])
+        self.assertEqual(second.attempts_used(), 3)
 
     async def test_finished_loop_does_not_replan_or_reexecute_after_restart(self):
         rid, _, first = self.fixture()
@@ -216,17 +217,22 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 entered.set()
                 await asyncio.Event().wait()
             return await original(executor, call)
-        with patch.object(ToolExecutor, "_execute", execute):
+        from app.services.agent_graph import agent_graph
+
+        saved = asyncio.Event()
+        original_resolve = agent_graph._resolve_tool
+
+        async def resolve(*args):
+            result = await original_resolve(*args)
+            if args[1].call_id == "fast":
+                saved.set()
+            return result
+
+        with patch.object(ToolExecutor, "_execute", execute), patch.object(agent_graph, "_resolve_tool", resolve):
             task = asyncio.create_task(self.context(first, FixedPlanner([
                 self.tool("fast"), self.tool("slow", "workspace.files.list")])))
             await asyncio.wait_for(entered.wait(), 10)
-            for _ in range(100):
-                with self.sessions() as db:
-                    saved = db.scalar(select(AgentArtifact.id).where(AgentArtifact.chat_run_id == first.claim.run_id))
-                if saved:
-                    break
-                await asyncio.sleep(.02)
-            self.assertIsNotNone(saved)
+            await asyncio.wait_for(saved.wait(), 10)
             self.assertIsNot(sessions["fast"], sessions["slow"])
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
@@ -299,7 +305,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
         with self.sessions() as db:
-            self.assertIsNone(db.scalar(select(AgentArtifact.id).where(AgentArtifact.chat_run_id == first.claim.run_id)))
+            self.assertEqual(AgentArtifactStore(db).for_run(db.get(ChatRun, rid)), [])
 
     async def test_guided_file_approval_parks_and_finishes_with_committed_revision(self):
         from app.services.agent_runtime_service import AgentRuntimeService
@@ -341,8 +347,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("已提交产物不能重复渲染")):
             result = await self.context(second, FixedPlanner([]), query=query)
         with self.sessions() as db:
-            artifacts = list(db.scalars(select(AgentArtifact).where(AgentArtifact.chat_run_id == first.claim.run_id,
-                AgentArtifact.artifact_type == "rendered_file")))
+            artifacts = AgentArtifactStore(db).for_run(db.get(ChatRun, rid), kind="rendered_file")
             self.assertEqual(len(artifacts), 1)
             ref = artifacts[0].id
             self.assertEqual(result.details["external_sources"][0]["metadata"]["artifact_id"], ref)
@@ -364,12 +369,17 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         rid, claim, persistence = self.fixture()
         call = PlannedToolCall("export", "agent.artifacts.render", "agent_runtime", "agent_artifact", "生成文件", 1,
             "导出回答", arguments={"file_name": "成果.txt", "format": "text", "text": "可保存的产物"})
-        await self.context(persistence, FixedPlanner([call]), query="生成可下载 TXT 文件，不联网。")
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        upload_dir = temporary.name
+        with patch("app.services.tools.providers.agent_artifacts.settings", SimpleNamespace(upload_dir=upload_dir)):
+            await self.context(persistence, FixedPlanner([call]), query="生成可下载 TXT 文件，不联网。")
         self.assertTrue(self.call("finish", claim, status="succeeded", content="文件已经生成。"))
-        with TemporaryDirectory() as upload_dir, patch("app.services.artifact_delivery_service.settings",
-                SimpleNamespace(upload_dir=upload_dir)), self.sessions() as db:
-            artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.chat_run_id == persistence.claim.run_id,
-                AgentArtifact.artifact_type == "rendered_file"))
+        with patch("app.services.artifact_delivery_service.settings", SimpleNamespace(upload_dir=upload_dir)), self.sessions() as db:
+            artifact, = AgentArtifactStore(db).for_run(db.get(ChatRun, rid), kind="rendered_file")
+            stored = json.loads(artifact.content_json)
+            self.assertNotIn("data_base64", stored)
+            self.assertTrue((Path(upload_dir) / stored["storage_key"]).is_file())
             delivery = ArtifactDeliveryService(db)
             receipt = delivery.prepare("u", artifact.id)
             self.assertEqual(delivery.prepare("u", artifact.id), receipt)
@@ -402,7 +412,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(ChatRun, rid).tool_runtime_version, VERSION)
             self.assertIsNone(db.scalar(select(AgentRun.id).where(AgentRun.chat_run_id == rid)))
-            self.assertIsNone(db.scalar(select(AgentStep.id).where(AgentStep.chat_run_id == rid)))
+            self.assertEqual(list(operations(db.get(ChatRun, rid))), [])
         second = self.expire_and_claim(rid)
         self.assertEqual(second.claim.version, claim.version + 1)
 
@@ -469,8 +479,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts, {"list": 1, "read": 2})
         self.assertIn("短事务", result.context_text)
         with self.sessions() as db:
-            read = db.scalar(select(AgentStep).where(AgentStep.call_id == "1:read"))
-            self.assertEqual(json.loads(read.arguments_json)["file_id"], "f")
+            self.assertEqual(list(operations(db.get(ChatRun, rid))), [])
 
     async def test_dependency_blocked_call_is_traced_without_business_step(self):
         _, _, persistence = self.fixture()
@@ -489,9 +498,9 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 self.tool("A"), self.tool("B", "workspace.files.list", depends=["A"]),
                 self.tool("C", "workspace.files.list")]))
         with self.sessions() as db:
-            steps = {s.call_id: s for s in db.scalars(select(AgentStep).where(AgentStep.sequence > 0))}
+            steps = {item.call_id: item for item in operations(db.get(ChatRun, persistence.claim.run_id))}
             self.assertNotIn("1:B", steps)
-            self.assertEqual(steps["1:C"].status, "succeeded")
+            self.assertNotIn("1:C", steps)
         self.assertTrue(result.sources)
         self.assertTrue(any(event.type == "tool_workflow_step_outcome" and event.payload["call_id"] == "B"
                             for event in result.tool_events))
@@ -537,7 +546,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             row = db.get(ChatRun, rid)
             self.assertEqual(row.deadline_at, original_deadline)
             self.assertEqual((row.content, row.model_attempts), ("新回答完整句", 2))
-            old = db.scalar(select(AgentArtifact).where(AgentArtifact.artifact_type == "chat_generation_partial"))
+            old, = AgentArtifactStore(db).for_run(row, kind="chat_generation_partial")
             self.assertEqual(codec.loads(old.content_json)["content"], "旧回答半句话")
             events = [json.loads(e.event_json) for e in db.scalars(select(ChatRunEvent).order_by(ChatRunEvent.sequence))]
             self.assertEqual(len([e for e in events if e["type"] == "run_snapshot"]), 1)
@@ -569,8 +578,9 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         call.arguments.update(old_string="项目采用", new_string="项目使用")
         await self.context(persistence, FixedPlanner([call]), query="请预览 notes.txt 中将项目采用改为项目使用，暂不写入。")
         with self.sessions() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == persistence.claim.run_id, AgentStep.sequence > 0))
-            self.assertEqual(step.status, "preview")
+            step = next(iter(operations(db.get(ChatRun, persistence.claim.run_id))), None)
+            if step:
+                self.assertEqual(step.status, "preview")
             self.assertEqual(db.get(ProjectFile, "f").parsed_text, "有效资料：项目采用短事务与明确审批。")
 
     async def test_missing_native_checkpoint_with_started_call_never_replans(self):

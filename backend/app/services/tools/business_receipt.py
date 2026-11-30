@@ -3,8 +3,9 @@
 from contextvars import ContextVar
 import json
 
-from app.models.agent_runtime import AgentApproval, AgentArtifact, AgentRun, AgentStep, FileRevision, PatchDraft
+from app.models.agent_runtime import AgentApproval, AgentRun, FileRevision, PatchDraft
 from app.models.plugin import SandboxJob
+from app.services.chat_tool_operations import find_operation, save_operation
 from app.services.runtime_lease import aware, utcnow
 from app.services.tools.schemas import ExternalSource, ToolCallResult, ToolTraceEvent, redact_sensitive_text
 from sqlalchemy import select
@@ -26,6 +27,7 @@ def link_business_receipt(step, kind, ref):
         saved = json.loads(step.result_json or "{}")
         saved["business_receipt"] = {"kind": kind, "id": ref}
         step.result_json = json.dumps(saved)
+        save_operation(step)
 
 
 def restore_business_receipt(db, run, call, receipt):
@@ -57,8 +59,8 @@ def restore_business_receipt(db, run, call, receipt):
         from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
         from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
 
-        artifact = db.get(AgentArtifact, reference, populate_existing=True)
-        step = db.get(AgentStep, artifact.step_id) if artifact else None
+        artifact = AgentArtifactStore(db).get(run.user_id, reference, project_id=run.project_id or "global")
+        step = find_operation(run, artifact.step_id) if artifact else None
         if not artifact or artifact.artifact_type != "rendered_file" or not step:
             return None
         if artifact.prompt_state != "stored" or step.tool_key != call.tool_key:

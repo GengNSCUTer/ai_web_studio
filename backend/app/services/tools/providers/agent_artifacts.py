@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-import base64
+import hashlib
 import json
 import re
 from typing import Any
 
-from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.models.agent_runtime import AgentArtifact, AgentRun
+from app.models.agent_runtime import AgentRun
 from app.models.chat_run import ChatRun
+from app.core.config import settings
+from app.services.workspace_artifact_delivery import write_private_file
 from app.services.artifact_rendering import render_text_artifact
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolExecutionFeedbackError
 from app.services.agent_artifact_store import AgentArtifactStore, POLICIES
@@ -55,8 +56,14 @@ class AgentArtifactToolProvider:
         run = self.db.get(ChatRun, step.chat_run_id) if step and step.chat_run_id else None
         if not run or (run.user_id, run.project_id) != (self.user_id, self.project_id):
             raise ToolExecutionFeedbackError("文件生成仅可在当前可恢复聊天任务内执行。")
+        if len(data) > 5 * 1024 * 1024:
+            raise ToolExecutionFeedbackError("文件产物超过大小限制。")
+        try:
+            storage_key = write_private_file(settings.upload_dir, (run.user_id, "chat_exports", run.id), step.id, name, data)
+        except (OSError, ValueError) as exc:
+            raise ToolExecutionFeedbackError("无法写入私有文件产物。") from exc
         payload = {"file_name": name, "format": file_format, "text": text,
-                   "data_base64": base64.b64encode(data).decode("ascii")}
+                   "storage_key": storage_key, "file_digest": hashlib.sha256(data).hexdigest()}
         item = AgentArtifactStore(self.db).create(run=run, step=step, artifact_type="rendered_file",
             content_json=json.dumps(payload, ensure_ascii=False), preview=name, max_bytes=5 * 1024 * 1024)
         link_business_receipt(step, "rendered_file", item.id)
@@ -69,25 +76,18 @@ class AgentArtifactToolProvider:
                               metadata={"artifact_id": artifact_id, "file_name": name, "format": file_format,
                                         "tool_key": "agent.artifacts.render"})
 
-    def _base_statement(self):
-        return AgentArtifactStore(self.db).visible_statement(user_id=self.user_id, project_id=self.project_id)
-
     async def _list(self, call: PlannedToolCall) -> tuple[list[ExternalSource], dict[str, Any]]:
         run_id = str(call.arguments.get("run_id") or "").strip()
         limit = self._bounded_int(call.arguments.get("limit"), default=10, lower=1, upper=self.MAX_LIST_RESULTS)
         max_age = self._bounded_int(call.arguments.get("max_age_hours"), default=168, lower=1, upper=720)
         query = str(call.arguments.get("query") or "").strip()[:300]
         logical_type = str(call.arguments.get("artifact_type") or "").strip()
-        statement = self._base_statement()
-        if run_id:
-            statement = statement.where(or_(AgentArtifact.run_id == run_id, AgentArtifact.chat_run_id == run_id,
-                AgentArtifact.chat_run_id == select(AgentRun.chat_run_id).where(AgentRun.id == run_id).scalar_subquery()))
-        if logical_type:
-            statement = statement.where(AgentArtifact.artifact_type.in_(
-                [key for key, policy in POLICIES.items() if policy.logical_type == logical_type]))
-        candidates = [(artifact, chat or agent) for artifact, agent, chat in self.db.execute(
-            statement.order_by(AgentArtifact.created_at.desc(), AgentArtifact.id.desc()).limit(60))]
         store = AgentArtifactStore(self.db)
+        linked = self.db.get(AgentRun, run_id) if run_id else None
+        if linked and (linked.user_id, linked.project_id) == (self.user_id, self.project_id) and linked.chat_run_id:
+            run_id = linked.chat_run_id
+        kinds = [key for key, policy in POLICIES.items() if policy.logical_type == logical_type] if logical_type else None
+        candidates = store.visible(self.user_id, self.project_id, run_id=run_id, kinds=kinds)
         ranked = [(self._query_score(query, artifact.preview), -index, artifact, run)
             for index, (artifact, run) in enumerate(candidates) if store.reusable(run, artifact, max_age_hours=max_age)]
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -185,20 +185,19 @@ class AgentArtifactToolProvider:
         max_chars = self._bounded_int(
             call.arguments.get("max_chars"), default=6000, lower=200, upper=self.MAX_READ_CHARS
         )
-        row = self.db.execute(self._base_statement().where(AgentArtifact.id == artifact_id).limit(1)).first()
-        if not row:
-            # Do not reveal whether another user/project owns this ID.
+        store = AgentArtifactStore(self.db)
+        artifact = store.get(self.user_id, artifact_id, project_id=self.project_id)
+        run = store.owner(artifact) if artifact else None
+        if not run or (run.user_id, run.project_id) != (self.user_id, self.project_id):
             raise ToolExecutionFeedbackError("当前工作区中未找到该 Artifact。")
-        artifact, agent, chat = row
-        run = chat or agent
-        if not AgentArtifactStore(self.db).reusable(run, artifact,
+        if not store.reusable(run, artifact,
                 max_age_hours=self._bounded_int(call.arguments.get("max_age_hours"), default=168, lower=1, upper=720)):
             raise ToolExecutionFeedbackError("该产物已过期、来源变化或当前范围不再允许使用；请重新取得证据。")
         visible = artifact.content_json
         if artifact.artifact_type in {"document_export", "rendered_file"}:
             # 二进制文档供下载；工具按需读取正文与来源，避免把 base64 当证据送给模型。
             payload = json.loads(visible)
-            visible = json.dumps({k: v for k, v in payload.items() if k != "data_base64"}, ensure_ascii=False)
+            visible = json.dumps({k: v for k, v in payload.items() if k not in {"data_base64", "storage_key", "file_digest"}}, ensure_ascii=False)
         elif artifact.artifact_type == "tool_result":
             visible = json.dumps({k: v for k, v in json.loads(visible).items() if k != "events"}, ensure_ascii=False)
         content = visible[:max_chars]

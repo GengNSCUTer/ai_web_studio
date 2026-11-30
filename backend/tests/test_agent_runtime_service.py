@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401
 from app.core.database import Base
-from app.models.agent_runtime import AgentApproval, AgentRunAuditEvent, AgentRun, AgentStep, FileRevision, PatchDraft
+from app.models.agent_runtime import AgentApproval, AgentRunAuditEvent, AgentRun, FileRevision, PatchDraft
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.project import Project
@@ -70,7 +70,7 @@ class AgentRuntimeServiceTest(unittest.TestCase):
         self.assertIn("-old value", proposal.diff_text)
         self.assertIn("+new value", proposal.diff_text)
         self.assertEqual(self.db.scalar(select(AgentRun)).status, "waiting_approval")
-        self.assertEqual(self.db.scalar(select(AgentStep)).status, "waiting_approval")
+        self.assertEqual(self.db.scalar(select(PatchDraft)).status, "proposed")
         self.assertEqual(self.db.scalar(select(PatchDraft)).status, "proposed")
         self.assertEqual(self.db.scalar(select(AgentApproval)).status, "pending")
         self.assertEqual(self.db.scalar(select(AgentRunAuditEvent)).state_version, 1)

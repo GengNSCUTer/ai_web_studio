@@ -2,7 +2,7 @@ from datetime import datetime
 import json
 from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Index, func, text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Index, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -36,40 +36,6 @@ class AgentRun(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
-class AgentStep(Base):
-    __tablename__ = "agent_steps"
-    __table_args__ = (
-        UniqueConstraint("run_id", "sequence", name="uq_agent_steps_run_sequence"),
-        UniqueConstraint("run_id", "call_id", name="uq_agent_steps_run_call"),
-        UniqueConstraint("chat_run_id", "sequence", name="uq_agent_steps_chat_sequence"),
-        UniqueConstraint("chat_run_id", "call_id", name="uq_agent_steps_chat_call"),
-        CheckConstraint("(run_id IS NULL) <> (chat_run_id IS NULL)", name="ck_agent_steps_run_owner"),
-    )
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
-    chat_run_id: Mapped[str | None] = mapped_column(ForeignKey("chat_runs.id", ondelete="CASCADE"))
-    sequence: Mapped[int] = mapped_column(Integer)
-    call_id: Mapped[str] = mapped_column(String(128))
-    tool_key: Mapped[str] = mapped_column(String(160), index=True)
-    arguments_json: Mapped[str] = mapped_column(Text)
-    arguments_hash: Mapped[str] = mapped_column(String(64), index=True)
-    status: Mapped[str] = mapped_column(String(32), default="planned", index=True)
-    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
-    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
-    depends_on_json: Mapped[str] = mapped_column(Text, default="[]")
-    result_bindings_json: Mapped[str] = mapped_column(Text, default="[]")
-    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
-    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
-    lease_version: Mapped[int] = mapped_column(Integer, default=0)
-    dead_lettered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AgentRunAuditEvent(Base):
@@ -107,9 +73,11 @@ class AgentApproval(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
-    step_id: Mapped[str] = mapped_column(ForeignKey("agent_steps.id", ondelete="CASCADE"), index=True)
+    step_id: Mapped[str] = mapped_column(String(36), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     action: Mapped[str] = mapped_column(String(64))
+    target_id: Mapped[str | None] = mapped_column(String(36))
+    result_json: Mapped[str | None] = mapped_column(Text)
     arguments_hash: Mapped[str] = mapped_column(String(64))
     nonce_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
@@ -130,7 +98,7 @@ class FileRevision(Base):
     parsed_text: Mapped[str] = mapped_column(Text)
     created_by: Mapped[str] = mapped_column(String(64), default="system")
     source_run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"), nullable=True)
-    source_step_id: Mapped[str | None] = mapped_column(ForeignKey("agent_steps.id"), nullable=True)
+    source_step_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -139,9 +107,10 @@ class PatchDraft(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
-    step_id: Mapped[str] = mapped_column(ForeignKey("agent_steps.id", ondelete="CASCADE"), unique=True, index=True)
+    step_id: Mapped[str] = mapped_column(String(36), unique=True, index=True)
     project_file_id: Mapped[str] = mapped_column(ForeignKey("project_files.id", ondelete="CASCADE"), index=True)
     base_revision_id: Mapped[str] = mapped_column(ForeignKey("file_revisions.id"))
+    expected_revision_id: Mapped[str | None] = mapped_column(String(36))
     base_content_hash: Mapped[str] = mapped_column(String(64))
     old_string: Mapped[str] = mapped_column(Text)
     new_string: Mapped[str] = mapped_column(Text)
@@ -154,39 +123,6 @@ class PatchDraft(Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class AgentArtifact(Base):
-    """Immutable structured result of a durable Tool Step.
-
-    Prompt only receives a compact summary or a later explicit read. The complete,
-    redacted result remains tied to Run/Step for result binding and recovery.
-    """
-
-    __tablename__ = "agent_artifacts"
-    __table_args__ = (
-        CheckConstraint("(run_id IS NULL) <> (chat_run_id IS NULL)", name="ck_agent_artifacts_run_owner"),
-        CheckConstraint("step_id IS NOT NULL OR (chat_run_id IS NOT NULL AND artifact_type='chat_generation_partial')",
-                        name="ck_agent_artifacts_invocation"),
-    )
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
-    chat_run_id: Mapped[str | None] = mapped_column(ForeignKey("chat_runs.id", ondelete="CASCADE"), index=True)
-    step_id: Mapped[str | None] = mapped_column(ForeignKey("agent_steps.id", ondelete="CASCADE"), index=True)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
-    artifact_type: Mapped[str] = mapped_column(String(64), default="tool_result")
-    content_hash: Mapped[str] = mapped_column(String(64), index=True)
-    preview: Mapped[str] = mapped_column(Text)
-    content_json: Mapped[str] = mapped_column(Text)
-    char_count: Mapped[int] = mapped_column(Integer, default=0)
-    prompt_state: Mapped[str] = mapped_column(String(32), default="stored", index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-    @property
-    def owner_run_id(self) -> str:
-        return self.chat_run_id or self.run_id
-
-
 class AgentOutboxEvent(Base):
     """后台 Run 的可靠投递和唯一执行租约。旧步骤投递保留作历史审计。"""
 
@@ -197,7 +133,7 @@ class AgentOutboxEvent(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     event_key: Mapped[str] = mapped_column(String(192), unique=True, index=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
-    step_id: Mapped[str | None] = mapped_column(ForeignKey("agent_steps.id", ondelete="CASCADE"), index=True)
+    step_id: Mapped[str | None] = mapped_column(String(36), index=True)
     event_type: Mapped[str] = mapped_column(String(64), default="agent_run.requested")
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)

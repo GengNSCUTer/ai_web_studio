@@ -321,9 +321,55 @@ class MigrationPostgresTest(unittest.TestCase):
         require_current_schema(self.engine)
         with self.engine.connect() as db:
             self.assertEqual(db.scalar(text("select status from agent_runs where id='old-bg'")), "succeeded")
-            removed = db.scalar(text("select count(*) from information_schema.columns where table_name='agent_steps' "
-                "and column_name in ('lease_owner', 'lease_expires_at', 'heartbeat_at')"))
-            self.assertEqual(removed, 0)
+            self.assertFalse(inspect(db).has_table("agent_steps"))
+
+    def test_native_store_cutover_preserves_old_result_identity_and_approval(self):
+        import hashlib
+        import json
+
+        from app.models.agent_runtime import AgentApproval, AgentRun
+        from app.services.agent_artifact_store import AgentArtifactStore
+
+        upgrade_database(self.engine, target="20261130_01")
+        payload = '{"content":"迁移前的结果"}'
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        sessions = sessionmaker(self.engine)
+        with sessions.begin() as db:
+            db.execute(text("insert into users(id,email) values ('owner','native-store@example.test')"))
+            db.add(AgentRun(id="historical-run", user_id="owner", status="succeeded",
+                runtime_kind="durable_tool_workflow", idempotency_key="historical-run"))
+            db.flush()
+            db.execute(text("""insert into agent_steps(id,run_id,sequence,call_id,tool_key,arguments_json,
+                arguments_hash,status,attempts,depends_on_json,result_bindings_json,max_attempts,lease_version,result_json)
+                values ('old-call','historical-run',1,'call','agent.artifacts.save_to_workspace',:arguments,
+                'digest','succeeded',1,'[]','[]',3,1,:receipt)"""),
+                {"arguments": '{"artifact_id":"old-result"}', "receipt": '{"business_receipt":{"status":"applied"}}'})
+            db.execute(text("""insert into agent_artifacts(id,run_id,step_id,user_id,artifact_type,content_hash,preview,
+                content_json,char_count,prompt_state) values ('old-result','historical-run','old-call','owner',
+                'tool_result',:digest,'旧结果',:payload,:length,'stored')"""),
+                {"digest": digest, "payload": payload, "length": len(payload)})
+            db.execute(text("""insert into agent_approvals(id,run_id,step_id,user_id,action,arguments_hash,status,
+                decision_mode,expires_at) values ('old-approval','historical-run','old-call','owner',
+                'agent.artifacts.save_to_workspace','digest','consumed','user_confirmation',now())"""))
+
+        upgrade_database(self.engine)
+        require_current_schema(self.engine)
+        with self.engine.connect() as conn:
+            self.assertFalse(inspect(conn).has_table("agent_steps"))
+            self.assertFalse(inspect(conn).has_table("agent_artifacts"))
+        with sessions.begin() as db:
+            run = db.get(AgentRun, "historical-run")
+            artifact, = AgentArtifactStore(db).for_run(run)
+            self.assertEqual((artifact.id, artifact.step_id, artifact.content_json), ("old-result", "old-call", payload))
+            self.assertEqual(AgentArtifactStore(db).get("owner", "old-result"), artifact)
+            self.assertIsNone(AgentArtifactStore(db).get("another-user", "old-result"))
+            self.assertEqual(json.loads(run.planner_state_json)["completed_calls"][0]["id"], "old-call")
+            approval = db.get(AgentApproval, "old-approval")
+            self.assertEqual((approval.step_id, approval.target_id), ("old-call", "old-result"))
+            self.assertEqual(json.loads(approval.result_json)["business_receipt"]["status"], "applied")
+            db.delete(run)
+        with sessions() as db:
+            self.assertIsNone(AgentArtifactStore(db).get("owner", "old-result"))
 
     def test_summary_upgrade_keeps_old_summary_and_can_downgrade(self):
         upgrade_database(self.engine,target='20261111_02')

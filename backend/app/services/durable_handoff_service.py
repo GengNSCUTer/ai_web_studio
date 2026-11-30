@@ -16,11 +16,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.agent_runtime import AgentArtifact, AgentRun
+from app.services.agent_artifact_store import AgentArtifactStore
+from app.models.agent_runtime import AgentRun
 from app.services.durable_tool_runtime import DurableToolRunService, DurableToolRuntimeError
 from app.services.skill_catalog import SkillCatalog, SkillCatalogError
 from app.services.tools.catalog import ToolCatalog
@@ -308,14 +309,7 @@ class DurableHandoffService:
             ).first()
             if retry:
                 existing = retry
-        existing_artifact_count = 0
-        if existing:
-            existing_artifact_count = int(
-                self.db.scalar(
-                    select(func.count(AgentArtifact.id)).where(AgentArtifact.run_id == existing.id)
-                )
-                or 0
-            )
+        existing_artifact_count = len(AgentArtifactStore(self.db).for_run(existing)) if existing else 0
         payload = {
             "version": self.TOKEN_VERSION,
             "handoff_id": secrets.token_urlsafe(18),

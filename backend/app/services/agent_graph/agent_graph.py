@@ -21,7 +21,8 @@ from app.services.chat_tool_state import AgentGraphState, chat_state_serializer
 from app.services.tools import runtime_codec as codec
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.db_boundary import release_read_transaction
-from app.services.tools.schemas import (PlannedToolCall, ToolCallResult, ToolTraceEvent,
+from app.services.tools.quality import is_usable_tool_result
+from app.services.tools.schemas import (PlannedToolCall, ToolTraceEvent,
     tool_execution_snapshot)
 from app.services.tools.task_spec import build_task_spec
 from app.services.tool_invocation_runtime import InvocationReceipt, ToolInvocationRuntime, dependency_readiness
@@ -178,11 +179,11 @@ async def _plan(state, runtime: Runtime[AgentGraphContext]):
 
 
 @task
-async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str], deadline=None):
+async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str], deadline=None, prior_sources=(), background=None):
     """每次主调用和备用调用各有自己的原生 Task 返回值。"""
     context = get_runtime(AgentGraphContext).context
     if context.background is not None:
-        return {"key": key, **await context.background.checkpoint_reply(*key)}
+        return {"key": key, **await context.background.checkpoint_reply(*background)}
     executor = context.workflow.executor
     call = deepcopy(call)
     remaining = None if deadline is None else deadline - time.perf_counter()
@@ -192,7 +193,8 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
     try:
         async with budget:
             if context.persistence is not None:
-                checkpoint = partial(context.persistence.checkpoint_reply, expected=executor, round_index=key[0])
+                checkpoint = partial(context.persistence.checkpoint_reply, expected=executor, round_index=key[0],
+                    prior_sources=prior_sources)
                 reply = await ToolInvocationRuntime.execute_scoped(call, executor=executor,
                     sessions=context.persistence.sessions, checkpoint=checkpoint)
             else:
@@ -207,9 +209,11 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
         return {"key": key, "executor_failed": True}
 
 
-def _dispatch_tool(context, round_index, deadline, call):
+def _dispatch_tool(context, round_index, deadline, sources, call):
     key = [round_index, call.call_id, ToolWorkflowService.call_fingerprint_for(call)]
-    task_result = _execute_tool_call(call, key, deadline)
+    prior = tuple(source for source in sources if source._checkpoint_access and
+        source._checkpoint_access["fingerprint"] == key[2]) if call.tool_key == "workspace.files.read" else ()
+    task_result = _execute_tool_call(call, key, deadline, prior)
     return partial(_resolve_tool, context, call, key, task_result)
 
 
@@ -251,7 +255,7 @@ async def _wave(state, runtime: Runtime[AgentGraphContext]):
     deadline = context.deadline if plan_only else values["budget"].deadline
     wave = values["wave"]
     if wave["pending"]:
-        dispatch = partial(_dispatch_tool, context, values["round_index"], deadline)
+        dispatch = partial(_dispatch_tool, context, values["round_index"], deadline, values.get("sources", ()))
         await context.workflow.run_wave(wave, plan=values["plan"], query=values["routed_query"],
             call_ledger=values["call_ledger"], deadline=deadline, dispatch=dispatch)
     if wave["pending"]:
@@ -327,8 +331,8 @@ async def _background_wave(state, runtime: Runtime[AgentGraphContext]):
                 future.append(step["available_at"])
     if blocked or (not ready and not future):
         for key in blocked or pending:
-            steps[key] = await asyncio.to_thread(context.background.skip,
-                 steps[key]["id"], "dependency_failed" if blocked else "invalid_dependency_graph")
+            steps[key] = context.background._outcome(steps[key], "skipped",
+                "dependency_failed" if blocked else "invalid_dependency_graph")
         return Command(goto="background_wave", update={"background_steps": steps})
     if not ready:
         return Command(goto="background_wait", update={"background_wake_at": min(future)})
@@ -339,13 +343,14 @@ async def _background_execute(state, runtime: Runtime[AgentGraphContext]):
     # 固定成员后并行调用，同一原生 Task 协议返回业务回执。
     context = runtime.context
     steps = dict(state["background_steps"])
-    batch = [(key, _execute_tool_call(None, [steps[key]["id"], steps[key]["attempt"]], context.deadline))
-             for key in state["background_batch"]]
+    batch = [(key, _execute_tool_call(None, [steps[key]["id"], steps[key]["attempt"]], context.deadline,
+                background=(steps[key], steps))) for key in state["background_batch"]]
     replies = [(key, await task_result) for key, task_result in batch]
     for key, reply in replies:
         if reply.get("key") != [steps[key]["id"], steps[key]["attempt"]]:
             raise RuntimeError("后台工具调用回执与步骤不匹配")
-        steps[key] = await asyncio.to_thread(context.background.read_checkpoint_reply, steps[key]["id"], {field: value for field, value in reply.items() if field != "key"})
+        outcome = {field: value for field, value in reply.items() if field != "key"}
+        steps[key] = await asyncio.to_thread(context.background.read_checkpoint_reply, steps[key], outcome, steps)
     return Command(goto="background_wave", update={"background_steps": steps, "background_batch": []})
 
 
@@ -398,6 +403,34 @@ async def run_tool_plan(workflow, *, plan, query, max_tool_calls=None, max_paral
 _test_savers = WeakKeyDictionary()
 
 
+def delete_test_checkpoint(db, thread_id):
+    saver = _test_savers.get(db.get_bind())
+    if saver is not None:
+        saver.delete_thread(thread_id)
+
+
+def checkpoint_snapshot(db, thread_id):
+    """按调用方已经验证的 Run 身份读取原生状态。"""
+    bind = db.get_bind()
+    if bind.dialect.name == "postgresql":
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        connection = db.connection()
+        connection.exec_driver_sql("SET LOCAL search_path TO aiws_graph, public")
+        saver = PostgresSaver(connection.connection.driver_connection, serde=chat_state_serializer())
+    else:
+        saver = _test_savers.get(bind)
+    if saver is None:
+        return None
+    config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+    return saver.get_tuple(config)
+
+
+def checkpoint_values(db, thread_id):
+    checkpoint = checkpoint_snapshot(db, thread_id)
+    return checkpoint.checkpoint["channel_values"] if checkpoint else None
+
+
 async def run_background_graph(bind, identity, invocation, steps, deadline):
     from app.services.chat_tool_checkpoint import background_checkpointer
 
@@ -410,29 +443,26 @@ async def run_background_graph(bind, identity, invocation, steps, deadline):
         graph = _build_agent_graph(saver)
         previous = await graph.aget_state(config)
         if previous.values.get("completed"):
-            return None
+            return None, previous.values["background_steps"]
         graph_input = None if "background_steps" in previous.values else {"background_steps": steps}
         if previous.interrupts:
             wake_at = previous.interrupts[0].value["wake_at"]
             if wake_at > time.time():
-                return wake_at
+                return wake_at, previous.values["background_steps"]
             graph_input = Command(resume={item.id: True for item in previous.interrupts})
         result = await _ainvoke(graph, graph_input, context, config, durability="sync")
         if result.get("__interrupt__"):
-            return result["__interrupt__"][0].value["wake_at"]
+            return result["__interrupt__"][0].value["wake_at"], result["background_steps"]
         if not result.get("completed"):
             raise RuntimeError("后台 Agent 图尚未结束")
-        return None
+        return None, result["background_steps"]
 
     with tracing_context(enabled=False):
         if bind.dialect.name == "postgresql":
             async with background_checkpointer(bind.url, identity) as saver:
                 return await invoke(saver)
         saver = _test_savers.setdefault(bind, InMemorySaver(serde=chat_state_serializer()))
-        wake_at = await invoke(saver)
-        if wake_at is None:
-            await saver.adelete_thread(identity.thread_id)
-        return wake_at
+        return await invoke(saver)
 
 
 async def _ainvoke(graph, initial, context, config, *, durability=None):
@@ -452,8 +482,16 @@ async def _invoke_chat(graph, config, context, initial):
     values = previous.values if previous.values.get("checkpoint_schema") is not None else None
     node = previous.next[0] if previous.next else "done" if values else "reserve"
     try:
+        pending_sources = []
+        if values and node == "wave" and time.perf_counter() >= values["budget"].deadline:
+            checkpoint = await graph.checkpointer.aget_tuple(config)
+            for _, channel, reply in checkpoint.pending_writes:
+                if channel == "__return__" and isinstance(reply, dict) and reply.get("key", [None])[0] == values["round_index"]:
+                    response = reply.get("response")
+                    if response is not None and is_usable_tool_result(response):
+                        pending_sources.extend(response.sources)
         context.accounted_planning_tokens, context.deadline_evidence = await asyncio.to_thread(
-            persistence.validate_state, values, context, next_node=node)
+            persistence.validate_state, values, context, next_node=node, pending_sources=pending_sources)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ChatToolStateUnavailable(str(exc)) from exc
     graph_input = None

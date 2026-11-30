@@ -26,7 +26,8 @@ def run(output):
     from playwright.sync_api import sync_playwright, expect
     from stage46a_real_e2e import prepare_fixture, cleanup
     from app.core.database import SessionLocal
-    from app.models.agent_runtime import AgentArtifact, AgentRun, AgentStep
+    from app.models.agent_runtime import AgentRun
+    from app.services.durable_tool_runtime import DurableToolRunService
     from app.models.message import Message
 
     report = {"scope": "真实在线模型、浏览器、独立托管Worker、生产同库临时项目；只读任务"}
@@ -123,7 +124,7 @@ def run(output):
                 "JOIN aiws_graph.runtime_threads t ON t.thread_id=c.thread_id WHERE t.run_id=:rid "
                 "ORDER BY c.checkpoint_id DESC"), {"rid": run_id}).all()
             assert checkpoints and checkpoints[0][0]["channel_values"]["phase"] == "reconciled"
-            assert all(step.attempts == 1 for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run_id)))
+            assert all(step.attempts == 1 for step in DurableToolRunService(db).step_views(db.get(AgentRun, run_id)))
             report.update({"run_status": run_row.status, "runtime_engine": state["runtime_engine"],
                 "native_checkpoint_count": len(checkpoints), "steps": len(snapshot["steps"]),
                 "artifacts": len(snapshot["artifacts"]), "browser_errors": errors,

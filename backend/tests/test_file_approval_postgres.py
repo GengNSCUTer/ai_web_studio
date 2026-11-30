@@ -13,7 +13,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.core.migrations import upgrade_database
-from app.models.agent_runtime import AgentApproval, AgentRun, AgentStep, FileRevision, PatchDraft
+from app.models.agent_runtime import AgentApproval, AgentRun, FileRevision, PatchDraft
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceAgentPolicy, WorkspaceToolSetting

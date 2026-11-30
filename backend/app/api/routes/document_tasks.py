@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
 from app.api.routes.artifacts import download_response
-from app.models.agent_runtime import AgentArtifact, AgentRun
+from app.models.agent_runtime import AgentRun
 from app.models.user import User
 from app.models.project import Project
 from app.services.document_task_service import DocumentTaskService, DocumentTaskError, KIND
@@ -40,10 +40,9 @@ def get_task(run_id: str, db: Session = Depends(get_db), user: User = Depends(ge
 
 
 def artifact_for_user(db, user_id, run_id, artifact_id):
-    DocumentTaskService(db).get(user_id, run_id)
-    item = db.scalar(select(AgentArtifact).where(AgentArtifact.id == artifact_id,
-                     AgentArtifact.run_id == run_id, AgentArtifact.user_id == user_id))
-    if not item:
+    run = DocumentTaskService(db).get(user_id, run_id)
+    item = AgentArtifactStore(db).get(user_id, artifact_id, project_id=run.project_id)
+    if not item or item.run_id != run.id:
         raise DocumentTaskError("产物不存在或无权访问。")
     try:
         AgentArtifactStore.verify_content(item)

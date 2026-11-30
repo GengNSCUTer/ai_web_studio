@@ -5,15 +5,16 @@ from datetime import timedelta
 import hashlib
 import json
 
-from sqlalchemy import and_, func, or_, select
+from uuid import uuid4
 
-from app.models.agent_runtime import AgentArtifact, AgentRun, AgentStep
+from app.models.agent_runtime import AgentRun
 from app.models.chat_run import ChatRun
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.message import Message
 from app.models.conversation import Conversation
 from app.services.runtime_lease import aware, utcnow
+from app.services.langgraph_store import transaction_store
 
 
 class ArtifactStoreError(ValueError):
@@ -41,6 +42,73 @@ LOGICAL_VISIBLE_TYPES = tuple(sorted({p.logical_type for p in POLICIES.values() 
 VISIBLE_STORAGE_TYPES = tuple(key for key, policy in POLICIES.items() if policy.visible_to_tools)
 
 
+def artifact_namespace(user_id, project_id=None):
+    return ("agent-results", user_id) + ((project_id,) if project_id else ())
+
+
+@dataclass(frozen=True)
+class StoredAgentResult:
+    """只在业务读取边界构造的视图。"""
+
+    item: object
+
+    @property
+    def id(self):
+        return self.item.key
+
+    @property
+    def user_id(self):
+        return self.item.namespace[1]
+
+    @property
+    def project_id(self):
+        return self.item.namespace[2] if self.item.namespace[2] != "global" else None
+
+    @property
+    def chat_run_id(self):
+        return self.item.value["owner"] if self.item.value["owner_type"] == "chat" else None
+
+    @property
+    def run_id(self):
+        return self.item.value["owner"] if self.item.value["owner_type"] == "agent" else None
+
+    @property
+    def owner_run_id(self):
+        return self.item.value["owner"]
+
+    @property
+    def step_id(self):
+        return self.item.value.get("invocation")
+
+    @property
+    def artifact_type(self):
+        return self.item.value["kind"]
+
+    @property
+    def preview(self):
+        return self.item.value["preview"]
+
+    @property
+    def content_json(self):
+        return self.item.value["payload"]
+
+    @property
+    def content_hash(self):
+        return self.item.value["digest"]
+
+    @property
+    def prompt_state(self):
+        return self.item.value.get("state", "stored")
+
+    @property
+    def char_count(self):
+        return len(self.content_json)
+
+    @property
+    def created_at(self):
+        return self.item.created_at
+
+
 class AgentArtifactStore:
     def __init__(self, db):
         self.db = db
@@ -65,7 +133,7 @@ class AgentArtifactStore:
             raise ArtifactStoreError("产物内容校验失败。")
 
     def create(self, *, run, step, content_json, artifact_type, preview="", prompt_state="stored",
-               max_chars=None, max_bytes=None):
+               max_chars=None, max_bytes=None, key=None):
         is_chat = isinstance(run, ChatRun)
         if step is not None:
             self.validate_scope(run, step)
@@ -82,31 +150,64 @@ class AgentArtifactStore:
         if ((max_chars is not None and len(content_json) > max_chars)
                 or (max_bytes is not None and len(content_json.encode()) > max_bytes)):
             raise ArtifactStoreError("产物超过持久化大小限制。")
-        artifact = AgentArtifact(run_id=None if is_chat else run.id, chat_run_id=run.id if is_chat else None,
-            step_id=step.id if step is not None else None, user_id=run.user_id,
-            artifact_type=artifact_type, content_hash=hashlib.sha256(content_json.encode()).hexdigest(),
-            preview=preview, content_json=content_json, char_count=len(content_json), prompt_state=prompt_state)
-        self.db.add(artifact)
-        self.db.flush()
-        return artifact
+        key = key or str(uuid4())
+        namespace = artifact_namespace(run.user_id, run.project_id or "global")
+        result = {"owner": run.id, "owner_type": "chat" if is_chat else "agent", "invocation": step.id if step else None,
+            "kind": artifact_type, "preview": preview, "payload": content_json,
+            "digest": hashlib.sha256(content_json.encode()).hexdigest(), "state": prompt_state}
+        with transaction_store(self.db) as store:
+            if store.get(namespace, key):
+                raise ArtifactStoreError("结果引用已存在，必须通过原调用对账。")
+            store.put(namespace, key, {**result, "id": key}, index=False)
+            return StoredAgentResult(store.get(namespace, key))
 
-    def visible_statement(self, *, user_id, project_id):
-        return (select(AgentArtifact, AgentRun, ChatRun)
-            .outerjoin(AgentRun, AgentRun.id == AgentArtifact.run_id)
-            .outerjoin(ChatRun, ChatRun.id == AgentArtifact.chat_run_id)
-            .join(Project, Project.id == func.coalesce(ChatRun.project_id, AgentRun.project_id))
-            .outerjoin(Conversation, Conversation.id == ChatRun.conversation_id)
-            .join(AgentStep, AgentStep.id == AgentArtifact.step_id)
-            .where(AgentArtifact.user_id == user_id, Project.user_id == user_id, Project.id == project_id,
-                or_(and_(AgentRun.user_id == user_id, AgentStep.run_id == AgentRun.id),
-                    and_(ChatRun.user_id == user_id, AgentStep.chat_run_id == ChatRun.id,
-                         Conversation.user_id == user_id, Conversation.project_id == project_id)),
-                AgentStep.status == "succeeded", AgentArtifact.artifact_type.in_(VISIBLE_STORAGE_TYPES),
-                AgentArtifact.prompt_state.notin_(("revoked", "expired", "archived"))))
+    def get(self, user_id, artifact_id, *, project_id=None):
+        with transaction_store(self.db) as store:
+            if project_id is not None:
+                item = store.get(artifact_namespace(user_id, project_id), artifact_id)
+            else:
+                items = store.search(artifact_namespace(user_id), filter={"id": artifact_id}, limit=1)
+                item = items[0] if items else None
+        return StoredAgentResult(item) if item else None
+
+    def for_run(self, run, *, kind=None):
+        query = {"owner": run.id, "owner_type": "chat" if isinstance(run, ChatRun) else "agent"}
+        if kind:
+            query["kind"] = kind
+        with transaction_store(self.db) as store:
+            records = store.search(artifact_namespace(run.user_id, run.project_id or "global"), filter=query, limit=256)
+        return sorted((StoredAgentResult(item) for item in records), key=lambda result: (result.created_at, result.id))
+
+    def count_background_results(self, user_id):
+        namespace = artifact_namespace(user_id)
+        limit, offset = 128, 0
+        with transaction_store(self.db) as store:
+            while True:
+                page = store.search(namespace, filter={"kind": "tool_result", "owner_type": "agent"},
+                                    limit=limit, offset=offset)
+                offset += len(page)
+                if len(page) < limit:
+                    return offset
+
+    def visible(self, user_id, project_id, *, run_id=None, kinds=None, limit=60):
+        if not project_id:
+            return []
+        project = self.db.get(Project, project_id, populate_existing=True)
+        if not project or project.user_id != user_id:
+            return []
+        kinds = set(VISIBLE_STORAGE_TYPES if kinds is None else kinds) & set(VISIBLE_STORAGE_TYPES)
+        namespace = artifact_namespace(user_id, project_id)
+        scope = {"owner": run_id} if run_id else {}
+        with transaction_store(self.db) as store:
+            records = [StoredAgentResult(item) for kind in kinds for item in
+                       store.search(namespace, filter={**scope, "kind": kind}, limit=limit)]
+        records.sort(key=lambda item: (item.created_at, item.id), reverse=True)
+        return [(item, owner) for item in records[:limit] if (owner := self.owner(item)) is not None
+                and (owner.user_id, owner.project_id) == (user_id, project_id)]
 
     def reusable(self, run, artifact, *, max_age_hours=168, _visited=None, _budget=None):
         """只判断当前是否可作为历史证据，不授予执行原工具或写入的权限。"""
-        current = self.db.get(AgentArtifact, artifact.id, populate_existing=True)
+        current = self.get(run.user_id, artifact.id, project_id=run.project_id or "global")
         owner = self.owner(current) if current else None
         if not owner or type(owner) is not type(run) or owner.id != run.id:
             return False
@@ -130,7 +231,15 @@ class AgentArtifactStore:
         if artifact.id in visited or len(visited) >= 8:
             return False
         visited.add(artifact.id)
-        step = self.db.get(AgentStep, artifact.step_id, populate_existing=True)
+        if isinstance(run, ChatRun):
+            from app.services.chat_tool_operations import find_operation
+
+            steps = [find_operation(run, artifact.step_id)]
+        else:
+            from app.services.durable_tool_runtime import DurableToolRunService
+
+            steps = DurableToolRunService(self.db).step_views(run)
+        step = next((item for item in steps if item and item.id == artifact.step_id), None)
         project = self.db.get(Project, run.project_id, populate_existing=True) if run.project_id else None
         if not step or step.status != "succeeded" or not project or project.user_id != run.user_id:
             return False
@@ -164,10 +273,9 @@ class AgentArtifactStore:
                 if file_id and not self._file_allowed(run, file_id):
                     return False
                 for call_id in json.loads(step.depends_on_json or "[]"):
-                    dependency = self.db.scalar(select(AgentStep).where(AgentStep.run_id == run.id,
-                        AgentStep.call_id == call_id, AgentStep.status == "succeeded"))
+                    dependency = next((item for item in steps if item.call_id == call_id and item.status == "succeeded"), None)
                     ref = json.loads(dependency.result_json or "{}").get("artifact_id") if dependency else None
-                    upstream = self.db.get(AgentArtifact, ref) if ref else None
+                    upstream = self.get(run.user_id, ref, project_id=run.project_id) if ref else None
                     if (not upstream or upstream.step_id != dependency.id or not self.reusable(run, upstream,
                             max_age_hours=max_age_hours, _visited=visited, _budget=budget)):
                         return False
@@ -188,9 +296,7 @@ class AgentArtifactStore:
                             or conversation.project_id != run.project_id or message.status != "done"
                             or message.generation_id != request.get("source_generation_id")):
                         return False
-                evidence = artifact if artifact.artifact_type == "document_evidence" else self.db.scalar(
-                    select(AgentArtifact).where(AgentArtifact.run_id == run.id,
-                        AgentArtifact.user_id == run.user_id, AgentArtifact.artifact_type == "document_evidence").limit(1))
+                evidence = artifact if artifact.artifact_type == "document_evidence" else next(iter(self.for_run(run, kind="document_evidence")), None)
                 if not evidence:
                     return False
                 # 草稿/导出隐式依赖取证步骤，继承同一撤销、时效、步骤状态与归属检查。
@@ -226,7 +332,7 @@ class AgentArtifactStore:
                         refs = [metadata] if metadata.get("artifact_id") else []
                     for ref in refs:
                         # 跨 Run 派生仍使用同一深度、总量及循环检测。
-                        upstream = self.db.get(AgentArtifact, str(ref["artifact_id"]))
+                        upstream = self.get(run.user_id, str(ref["artifact_id"]), project_id=run.project_id)
                         upstream_run = self.owner(upstream) if upstream else None
                         if (not upstream or not upstream_run or upstream_run.user_id != run.user_id
                                 or upstream_run.project_id != run.project_id

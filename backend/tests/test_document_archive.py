@@ -7,7 +7,8 @@ import unittest
 from fastapi import HTTPException
 
 from app.api.routes.document_tasks import download_artifact, get_task, router
-from app.models.agent_runtime import AgentRun, AgentStep
+from backend.tests import agent_graph_fixtures as graph_fixture
+from app.models.agent_runtime import AgentRun
 from app.models.project import Project
 from app.models.user import User
 from app.services.agent_artifact_store import AgentArtifactStore
@@ -27,9 +28,9 @@ class DocumentArchiveTest(unittest.TestCase):
                 status="succeeded", idempotency_key="doc-archive", input_json='{"file_name":"已交付.md"}')
             db.add(run)
             db.flush()
-            step = AgentStep(run_id=run.id, sequence=1, call_id="export", tool_key="documents.export",
+            step = graph_fixture.seed_archived_call(run, sequence=1, call_id="export", tool_key="documents.export",
                 status="succeeded", arguments_json="{}", arguments_hash="archive-fixture")
-            db.add(step)
+
             db.flush()
             content = "已交付的历史文档".encode()
             artifact = AgentArtifactStore(db).create(run=run, step=step, artifact_type="document_export",

@@ -7,7 +7,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models.agent_runtime import AgentOutboxEvent, AgentRun, AgentStep, AgentWorkerHeartbeat
+from app.models.agent_runtime import AgentOutboxEvent, AgentRun, AgentWorkerHeartbeat
 
 
 def _now() -> datetime:
@@ -26,7 +26,7 @@ class DurableWorkerRegistry:
         self.db = db
 
     def check_database(self) -> None:
-        for model in (AgentRun, AgentStep, AgentOutboxEvent, AgentWorkerHeartbeat):
+        for model in (AgentRun, AgentOutboxEvent, AgentWorkerHeartbeat):
             self.db.execute(select(model.__table__.c[0]).limit(1))
         self.db.execute(text("select 1"))
 

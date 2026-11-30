@@ -7,7 +7,6 @@ from chat_sse_client import chat_response, sse_events
 from pathlib import Path
 import sys
 import time
-from uuid import uuid4
 
 import httpx
 from docx import Document
@@ -17,9 +16,12 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 
 def run(output, *, artifact_review=False):
-    from sqlalchemy import delete, select, text
+    from sqlalchemy import delete, text
+    from app.models.chat_run import ChatRun
+    from app.services.chat_tool_runtime import invocation_snapshot
+    from types import SimpleNamespace
     from app.core.database import SessionLocal
-    from app.models.agent_runtime import AgentRun, AgentStep
+    from app.models.agent_runtime import AgentRun
     from app.models.project import Project
     from stage46a_real_e2e import prepare_fixture, cleanup
     from playwright.sync_api import sync_playwright, expect
@@ -65,7 +67,7 @@ def run(output, *, artifact_review=False):
             assert chat["status"] == "succeeded" and "# 阶段 4.6A 临时文件" in chat["content"]
             assert events[-1]["type"] == "done"
             with SessionLocal() as db:
-                steps = list(db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat["id"], AgentStep.sequence > 0)))
+                steps = [SimpleNamespace(**item) for item in invocation_snapshot(db, db.get(ChatRun, chat["id"]))]
                 assert {"workspace.files.search", "workspace.files.read"} <= {s.tool_key for s in steps}
                 assert all(s.status == "succeeded" and s.attempts == 1 for s in steps)
                 report["native_checkpoints"] = db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoints c "
@@ -115,7 +117,7 @@ def run(output, *, artifact_review=False):
                 from app.services.tools.schemas import PlannedToolCall
                 from app.services.tools.catalog import ToolCatalog
                 with SessionLocal() as db:
-                    document_steps = {s.id: s.attempts for s in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == artifact_run_id))}
+                    document_steps = {s.id: s.attempts for s in (SimpleNamespace(**item) for item in invocation_snapshot(db, db.get(ChatRun, artifact_run_id)))}
                     executor = ToolExecutor(db=db, user_id=uid, project_id=pid, catalog=ToolCatalog(db=db,user_id=uid,project_id=pid),
                         original_task="允许使用在线语义Embedding查找当前项目的历史报告预览")
                     result, _ = asyncio.run(executor.execute(PlannedToolCall("semantic-history", "agent.artifacts.list",
@@ -142,9 +144,9 @@ def run(output, *, artifact_review=False):
                 history_chat = api("/chat/runs/" + response.headers["x-chat-run-id"])
                 assert history_chat["status"] == "succeeded" and "只读" in history_chat["content"]
                 with SessionLocal() as db:
-                    history_steps = list(db.scalars(select(AgentStep).where(AgentStep.chat_run_id == history_chat["id"], AgentStep.sequence > 0)))
+                    history_steps = [SimpleNamespace(**item) for item in invocation_snapshot(db, db.get(ChatRun, history_chat["id"]))]
                     assert {"agent.artifacts.list","agent.artifacts.read"} <= {s.tool_key for s in history_steps}
-                    assert document_steps == {s.id:s.attempts for s in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == artifact_run_id))}
+                    assert document_steps == {s.id:s.attempts for s in (SimpleNamespace(**item) for item in invocation_snapshot(db, db.get(ChatRun, artifact_run_id)))}
                 report["cases"].append({"name":"history_artifact_discovery_and_reuse", "passed":True,
                     "online_embedding":retrieval,"new_chat_without_old_ids":True,"document_stages_reexecuted":0,
                     "answer_chars":len(history_chat["content"])})

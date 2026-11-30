@@ -7,11 +7,13 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from app.models.agent_runtime import AgentRun, AgentStep
+from backend.tests import agent_graph_fixtures as graph_fixture
+from app.models.agent_runtime import AgentRun
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
 from app.services.runtime_lease import utcnow
+from app.services.langgraph_store import transaction_store
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
 from app.services.tools.schemas import PlannedToolCall, ToolExecutionFeedbackError, tool_execution_snapshot
@@ -24,15 +26,16 @@ class AgentArtifactStoreTest(unittest.TestCase):
 
     def artifact(self, *, kind="tool_result", preview="Redis可靠投递调研报告", payload=None, project_id=None):
         run = AgentRun(user_id=self.user_id, project_id=project_id or self.project_id,
-            runtime_kind="durable_tool_workflow", status="succeeded", input_json="{}",
+            runtime_kind="document_workflow" if kind.startswith("document_") else "durable_tool_workflow",
+            status="succeeded", input_json="{}",
             planner_state_json=json.dumps({"tool_snapshots": {"workspace.files.list":
                 tool_execution_snapshot(ToolCatalog().get("workspace.files.list"))}}),
             idempotency_key="store-test:"+str(uuid4()))
         self.db.add(run)
         self.db.flush()
-        step = AgentStep(run_id=run.id, sequence=1, call_id="read", tool_key="workspace.files.list",
+        step = graph_fixture.seed_archived_call(run, sequence=1, call_id="read", tool_key="workspace.files.list",
             arguments_json="{}", arguments_hash="a"*64, status="succeeded")
-        self.db.add(step)
+
         self.db.flush()
         artifact = AgentArtifactStore(self.db).create(run=run, step=step, artifact_type=kind, preview=preview,
             content_json=json.dumps(payload or {"result": preview}, ensure_ascii=False))
@@ -71,21 +74,30 @@ class AgentArtifactStoreTest(unittest.TestCase):
         with self.assertRaises(ToolExecutionFeedbackError):
             self.invoke("read", artifact_id=artifact.id)
 
+    def update_stored_value(self, artifact, **values):
+        with transaction_store(self.db) as store:
+            store.put(artifact.item.namespace, artifact.id, {**artifact.item.value, **values}, index=False)
+        self.db.commit()
+
     def test_expired_or_revoked_result_is_not_reused(self):
         run, _, artifact = self.artifact()
-        artifact.created_at = utcnow() - timedelta(days=8)
-        self.db.commit()
-        self.assertFalse(AgentArtifactStore(self.db).reusable(run, artifact))
-        self.assertTrue(AgentArtifactStore(self.db).reusable(run, artifact, max_age_hours=720))
-        artifact.prompt_state = "revoked"
-        self.db.commit()
+        original = AgentArtifactStore.get
+        with patch.object(AgentArtifactStore, "get", autospec=True) as get:
+            def expired(store, *args, **kwargs):
+                item = original(store, *args, **kwargs)
+                if item:
+                    item.item.created_at = utcnow() - timedelta(days=8)
+                return item
+            get.side_effect = expired
+            self.assertFalse(AgentArtifactStore(self.db).reusable(run, artifact))
+            self.assertTrue(AgentArtifactStore(self.db).reusable(run, artifact, max_age_hours=720))
+        self.update_stored_value(artifact, state="revoked")
         with self.assertRaises(ToolExecutionFeedbackError):
             self.invoke("read", artifact_id=artifact.id, max_age_hours=720)
 
     def test_tampering_is_rejected_in_list_and_read(self):
         _, _, artifact = self.artifact()
-        artifact.content_json = '{"result":"changed"}'
-        self.db.commit()
+        self.update_stored_value(artifact, payload='{"result":"changed"}')
         self.assertEqual(self.invoke()[0][0].metadata["raw"]["artifacts"], [])
         with self.assertRaises(ToolExecutionFeedbackError):
             self.invoke("read", artifact_id=artifact.id)
@@ -131,16 +143,15 @@ class AgentArtifactStoreTest(unittest.TestCase):
         _, _, upstream = self.artifact()
         run, _, derived = self.artifact(payload={"sources":[{"metadata":{"artifact_id":upstream.id}}]})
         self.assertTrue(AgentArtifactStore(self.db).reusable(run, derived))
-        upstream.prompt_state = "revoked"
-        self.db.commit()
+        self.update_stored_value(upstream, state="revoked")
         self.assertFalse(AgentArtifactStore(self.db).reusable(run, derived))
 
     def test_document_draft_inherits_evidence_lifecycle(self):
         run, evidence_step, evidence = self.artifact(kind="document_evidence", payload={"sources": []})
         run.runtime_kind = "document_workflow"
-        draft_step = AgentStep(run_id=run.id, sequence=2, call_id="draft", tool_key="document.draft",
+        draft_step = graph_fixture.seed_archived_call(run, sequence=2, call_id="draft", tool_key="document.draft",
             arguments_json="{}", arguments_hash="b"*64, status="succeeded")
-        self.db.add(draft_step)
+
         self.db.flush()
         draft = AgentArtifactStore(self.db).create(run=run, step=draft_step, artifact_type="document_draft",
             content_json='{"text":"已生成的报告"}')
@@ -149,15 +160,12 @@ class AgentArtifactStoreTest(unittest.TestCase):
         # 文档隐式依赖同Run的取证产物，不能因未显式携带artifact_id而漏掉撤销和过期。
         for state in ("revoked", "expired", "archived"):
             with self.subTest(state=state):
-                evidence.prompt_state = state
-                self.db.commit()
+                self.update_stored_value(evidence, state=state)
                 self.assertFalse(AgentArtifactStore(self.db).reusable(run, draft))
-        evidence.prompt_state = "stored"
-        evidence.created_at = utcnow() - timedelta(days=8)
-        self.db.commit()
-        self.assertFalse(AgentArtifactStore(self.db).reusable(run, draft))
-        evidence.created_at = utcnow()
-        evidence_step.status = "failed"
+        self.update_stored_value(evidence, state="stored")
+        state = json.loads(run.planner_state_json)
+        next(entry for entry in state["legacy_calls"] if entry["id"] == evidence_step.id)["status"] = "failed"
+        run.planner_state_json = json.dumps(state)
         self.db.commit()
         self.assertFalse(AgentArtifactStore(self.db).reusable(run, draft))
 

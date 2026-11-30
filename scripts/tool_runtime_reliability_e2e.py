@@ -56,8 +56,10 @@ def child(url, rid, claim, window, audit_path):
     event.listen(engine, "before_cursor_execute", lambda *_: counts.update(sqlalchemy_statements=1))
     persistence = ChatToolPersistence(harness.sessions, claim)
     persistence.verify()
-    original_execute, original_complete = ToolExecutor._execute, persistence._complete_call
-    original_record = persistence.record_outcomes
+    from app.services.chat_tool_checkpoint import ChatToolPostgresSaver
+
+    original_execute = ToolExecutor._execute
+    original_writes = ChatToolPostgresSaver.aput_writes
 
     def crash():
         Path(audit_path).write_text(json.dumps({"fault_epoch": time.time(), "counts": dict(counts)}))
@@ -83,27 +85,23 @@ def child(url, rid, claim, window, audit_path):
             crash()
         return result
 
-    def complete(step_id, result):
-        original_complete(step_id, result)
-        if window == "after_commit":
+    async def put_writes(saver, config, writes, task_id, task_path=""):
+        result_ready = any(channel == "__return__" and "key" in value for channel, value in writes)
+        if result_ready and window == "before_checkpoint":
+            crash()
+        await original_writes(saver, config, writes, task_id, task_path)
+        if result_ready and window == "after_commit":
             crash()
 
-    def record_outcomes(run):
-        if window == "before_checkpoint":
-            crash()
-        original_record(run)
-
-    persistence._complete_call, persistence.record_outcomes = complete, record_outcomes
-    with patch.object(ToolExecutor, "_execute", execute):
+    with patch.object(ToolExecutor, "_execute", execute), patch.object(ChatToolPostgresSaver, "aput_writes", put_writes):
         context(harness, persistence, [harness.tool("A"), harness.tool("B", "workspace.files.list", depends=["A"])])
     raise AssertionError("没有命中指定故障窗口")
 
 
 def run(output, *, normal_repeats=0):
-    from sqlalchemy import event, select, text
-    from app.models.agent_runtime import AgentArtifact, AgentStep
+    from sqlalchemy import event, text
     from app.models.chat_run import ChatRun
-    from app.services.chat_tool_runtime import ChatToolPersistence
+    from app.services.chat_tool_runtime import ChatToolPersistence, invocation_snapshot
     from app.services.runtime_lease import aware, utcnow
     from app.services.tools.executor import ToolExecutor
     from backend.tests.test_chat_tool_recovery_postgres import ChatToolRecoveryPostgresTest
@@ -157,7 +155,7 @@ def run(output, *, normal_repeats=0):
                     audit.unlink()
                     counts.update(prior["counts"])
                     with harness.sessions() as db:
-                        before_artifacts = len(list(db.scalars(select(AgentArtifact).where(AgentArtifact.chat_run_id == first.claim.run_id))))
+                        before_artifacts = sum(item["status"] == "succeeded" for item in invocation_snapshot(db, db.get(ChatRun, rid)))
                         expires = aware(db.get(ChatRun, rid).lease_expires_at)
                     wait_started = time.perf_counter()
                     while utcnow() <= expires:
@@ -198,10 +196,10 @@ def run(output, *, normal_repeats=0):
                         recovery_ready_ms=None, recovery_latency_ms=None)
                 event.remove(harness.engine, "before_cursor_execute", listener)
                 with harness.sessions() as db:
-                    steps = list(db.scalars(select(AgentStep).where(AgentStep.chat_run_id==first.claim.run_id,AgentStep.sequence>0)))
+                    steps = invocation_snapshot(db, db.get(ChatRun, first.claim.run_id))
                     case.update(artifact_reuse_count=reused, reusable_artifacts_at_fault=before_artifacts,
                         tool_requests=counts["tool_requests"], sql_statements=counts["sqlalchemy_statements"],
-                        step_attempts=sum(s.attempts for s in steps), native_checkpoint_rows=db.scalar(text(
+                        step_attempts=sum(step["attempts"] for step in steps), native_checkpoint_rows=db.scalar(text(
                             "SELECT count(*) FROM aiws_graph.checkpoints c JOIN aiws_graph.runtime_threads t USING(thread_id) WHERE t.chat_run_id=:rid"),
                             {"rid":first.claim.run_id}), lease_wait_seconds=round(wait_seconds,2),
                         elapsed_ms=round((time.perf_counter()-started)*1000,2), model_requests=0, model_tokens=0)

@@ -12,7 +12,9 @@ from sqlalchemy.orm import sessionmaker
 from app.core.database import Base
 from app.models.project import Project
 from app.models.user import User
-from app.models.agent_runtime import AgentArtifact, AgentRun, AgentStep
+from app.services.agent_artifact_store import AgentArtifactStore
+from backend.tests import agent_graph_fixtures as graph_fixture
+from app.models.agent_runtime import AgentRun
 from app.services.tools.executor import ToolExecutor
 from app.services.tools.schemas import PlannedToolCall
 
@@ -87,8 +89,7 @@ class AgentArtifactToolProviderTest(unittest.TestCase):
         )
         self.db.add(run)
         self.db.flush()
-        step = AgentStep(
-            run_id=run.id,
+        step = graph_fixture.seed_archived_call(run,
             sequence=1,
             call_id="artifact-quality-call",
             tool_key=key,
@@ -96,19 +97,10 @@ class AgentArtifactToolProviderTest(unittest.TestCase):
             arguments_hash="a" * 64,
             status="succeeded",
         )
-        self.db.add(step)
+
         self.db.flush()
-        artifact = AgentArtifact(
-            run_id=run.id,
-            step_id=step.id,
-            user_id=self.user_id,
-            artifact_type="tool_result",
-            content_hash=hashlib.sha256(json.dumps({"result": "可读取的持久化结果"}, ensure_ascii=False).encode()).hexdigest(),
-            preview="脱敏产物摘要",
-            content_json=json.dumps({"result": "可读取的持久化结果"}, ensure_ascii=False),
-            char_count=20,
-        )
-        self.db.add(artifact)
+        artifact = AgentArtifactStore(self.db).create(run=run, step=step, artifact_type="tool_result",
+            content_json=json.dumps({"result": "可读取的持久化结果"}, ensure_ascii=False), preview="脱敏产物摘要")
         self.db.commit()
 
         executor = ToolExecutor(

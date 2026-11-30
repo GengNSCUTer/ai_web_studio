@@ -115,9 +115,12 @@ class ExternalSource:
     metadata: dict[str, Any] = field(default_factory=dict)
     _checkpoint_ref: tuple[str, int] | None = field(default=None, repr=False, compare=False)
 
+    _checkpoint_access: dict[str, Any] | None = field(default=None, repr=False)
+
     def to_public_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload.pop("_checkpoint_ref")
+        payload.pop("_checkpoint_access")
         payload["title"] = redact_sensitive_text(payload.get("title"))
         payload["display_text"] = redact_sensitive_text(payload.get("display_text"))
         payload["url"] = redact_sensitive_text(payload.get("url")) if payload.get("url") else None

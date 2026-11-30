@@ -4,6 +4,7 @@ import difflib
 import hmac
 import json
 import secrets
+from uuid import uuid4
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -14,10 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.models.agent_runtime import (
     AgentApproval,
-    AgentArtifact,
     AgentRunAuditEvent,
     AgentRun,
-    AgentStep,
     FileRevision,
     PatchDraft,
 )
@@ -225,29 +224,12 @@ class AgentRuntimeService:
         )
         self.db.add(run)
         self.db.flush()
-        step = AgentStep(
-            run_id=run.id,
-            sequence=1,
-            call_id=call_id,
-            tool_key="workspace.files.apply_edit",
-            arguments_json=json.dumps(
-                {
-                    "file_id": file_id,
-                    "old_string": old_string,
-                    "new_string": new_string,
-                    "expected_revision_id": expected_revision_id,
-                },
-                ensure_ascii=False,
-            ),
-            arguments_hash=arguments_hash,
-            status="waiting_approval",
-            depends_on_json=json.dumps(depends_on or []),
-        )
-        self.db.add(step)
-        self.db.flush()
+        draft_id = str(uuid4())
         draft = PatchDraft(
+            id=draft_id,
             run_id=run.id,
-            step_id=step.id,
+            step_id=draft_id,
+            expected_revision_id=expected_revision_id,
             project_file_id=file_id,
             base_revision_id=base_revision.id,
             base_content_hash=base_revision.content_hash,
@@ -261,7 +243,7 @@ class AgentRuntimeService:
         )
         approval = AgentApproval(
             run_id=run.id,
-            step_id=step.id,
+            step_id=draft_id,
             user_id=user_id,
             action="workspace.files.apply_edit",
             arguments_hash=arguments_hash,
@@ -298,7 +280,7 @@ class AgentRuntimeService:
             return proposal
         proposal = FileEditProposal(
             run_id=run.id,
-            step_id=step.id,
+            step_id=draft_id,
             patch_draft_id=draft.id,
             approval_id=approval.id,
             file_id=file_id,
@@ -310,16 +292,16 @@ class AgentRuntimeService:
         return proposal
 
     @staticmethod
-    def _validate_file_approval_run(approval, run, step, expected_state_version):
+    def _validate_file_approval_run(approval, run, draft, expected_state_version):
         if (approval.action != "workspace.files.apply_edit" or run.user_id != approval.user_id
-                or step.run_id != run.id or step.id != approval.step_id):
+                or draft.run_id != run.id or draft.step_id != approval.step_id):
             raise AgentRuntimeError("approval_not_found", "审批不存在。")
         state = json.loads(run.planner_state_json or "{}")
         if run.runtime_kind != "file_edit" or state.get("runtime_engine") != FILE_APPROVAL_VERSION:
             raise AgentRuntimeError("unsupported_runtime_version", "未知或缺失文件审批运行时，请重新生成提案。")
         if expected_state_version is not None and run.state_version != expected_state_version:
             raise AgentRuntimeError("approval_version_conflict", "审批版本已变化，请重新查看提案。")
-        if run.status != "waiting_approval" or step.status != "waiting_approval":
+        if run.status != "waiting_approval" or draft.status not in {"proposed", "expired"}:
             raise AgentRuntimeError("approval_not_pending", "当前任务不再等待文件审批。")
         return state
 
@@ -420,15 +402,14 @@ class AgentRuntimeService:
             raise AgentRuntimeError("invalid_approval_token", "确认挑战不匹配，请重新获取。")
 
         run = self.db.scalars(select(AgentRun).where(AgentRun.id == approval.run_id).with_for_update()).first()
-        step = self.db.scalars(select(AgentStep).where(AgentStep.id == approval.step_id).with_for_update()).first()
         project_file = self.db.scalars(
             select(ProjectFile)
             .where(ProjectFile.id == draft.project_file_id, ProjectFile.user_id == user_id)
             .with_for_update()
         ).first()
-        if not run or not step or not project_file:
+        if not run or not project_file:
             raise AgentRuntimeError("runtime_state_missing", "Agent 恢复状态不完整，拒绝写入。")
-        state = self._validate_file_approval_run(approval, run, step, expected_state_version)
+        state = self._validate_file_approval_run(approval, run, draft, expected_state_version)
         resolver = ToolCredentialResolver(self.db)
         mode = resolver.get_workspace_permission_mode(project_id=run.project_id)
         if (mode == "read_only" or not resolver.is_tool_enabled_for_workspace(
@@ -441,25 +422,21 @@ class AgentRuntimeService:
             conversation_id=run.conversation_id, assistant_message_id=run.assistant_message_id)
         if project_file.project_id != run.project_id or WorkspaceFileToolProvider.is_sensitive_file_name(project_file.file_name):
             raise AgentRuntimeError("file_scope_changed", "文件范围或敏感级别已变化，拒绝应用提案。")
-        if approval.arguments_hash != step.arguments_hash or approval.arguments_hash != draft.arguments_hash:
+        if approval.arguments_hash != draft.arguments_hash:
             raise AgentRuntimeError("arguments_changed", "审批参数哈希不一致，拒绝写入。")
-        args = json.loads(step.arguments_json)
         if self._arguments_hash(user_id=user_id, project_id=run.project_id, file_id=draft.project_file_id,
                 old_string=draft.old_string, new_string=draft.new_string,
-                expected_revision_id=args.get("expected_revision_id")) != approval.arguments_hash:
+                expected_revision_id=draft.expected_revision_id) != approval.arguments_hash:
             raise AgentRuntimeError("arguments_changed", "提案原始参数已变化，拒绝写入。")
         current = project_file.parsed_text or ""
         latest_revision = self.db.scalar(select(FileRevision.id).where(FileRevision.project_file_id == project_file.id)
             .order_by(FileRevision.revision_number.desc()).limit(1))
         if self._hash_text(current) != draft.base_content_hash or latest_revision != draft.base_revision_id:
             run.status = "conflict"
-            step.status = "conflict"
-            step.error_code = "file_revision_conflict"
-            step.error_message = "文件在审批期间已发生变化，未覆盖新版本。"
             draft.status = "conflict"
             approval.status = "expired"
             run.state_version += 1
-            self._record_audit(run, step, [{"type": "file_revision_conflict", "draft_id": draft.id}])
+            self._record_audit(run, None, [{"type": "file_revision_conflict", "draft_id": draft.id}])
             wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
             self.db.commit()
             raise AgentRuntimeError("file_revision_conflict", "文件已变化，请重新读取并生成 Diff。")
@@ -494,7 +471,7 @@ class AgentRuntimeService:
                 else "agent_approved_edit"
             ),
             source_run_id=run.id,
-            source_step_id=step.id,
+            source_step_id=draft.step_id,
         )
         self.db.add(revision)
         draft.status = "applied"
@@ -502,19 +479,13 @@ class AgentRuntimeService:
         approval.status = "consumed"
         approval.consumed_at = utcnow()
         approval.nonce_hash = None
-        step.status = "succeeded"
-        step.attempts = (step.attempts or 0) + 1
-        step.result_json = json.dumps(
-            {"file_id": project_file.id, "revision_number": revision_number, "content_hash": revision.content_hash}
-        )
-        step.finished_at = utcnow()
         run.status = "succeeded"
         run.finished_at = utcnow()
         run.state_version += 1
         self.db.flush()
         self._record_audit(
             run,
-            step,
+            None,
             [{"type": "file_edit_applied", "revision_id": revision.id, "revision_number": revision_number}],
         )
         wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
@@ -532,25 +503,22 @@ class AgentRuntimeService:
             raise AgentRuntimeError("approval_not_found", "审批不存在。")
         draft = self.db.scalars(select(PatchDraft).where(PatchDraft.step_id == approval.step_id)).first()
         run = self.db.get(AgentRun, approval.run_id, with_for_update=True)
-        step = self.db.get(AgentStep, approval.step_id, with_for_update=True)
         if approval.status == "consumed":
             raise AgentRuntimeError("already_consumed", "已应用的编辑不能再拒绝。")
         if approval.status == "rejected" and draft:
             return self._apply_result(approval, draft, None, status="rejected")
-        if not run or not step or not draft:
+        if not run or not draft:
             raise AgentRuntimeError("runtime_state_missing", "审批状态不完整。")
-        self._validate_file_approval_run(approval, run, step, expected_state_version)
+        self._validate_file_approval_run(approval, run, draft, expected_state_version)
         if approval.status not in {"pending", "expired"}:
             raise AgentRuntimeError("approval_not_pending", "当前审批不能拒绝。")
         approval.status = "rejected"
         approval.nonce_hash = None
         draft.status = "rejected"
-        step.status = "cancelled"
-        step.finished_at = utcnow()
         run.status = "cancelled"
         run.finished_at = utcnow()
         run.state_version += 1
-        self._record_audit(run, step, [{"type": "approval_rejected"}])
+        self._record_audit(run, None, [{"type": "approval_rejected"}])
         wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
         self.db.commit()
         return self._apply_result(approval, draft, None, status="rejected")
@@ -662,16 +630,18 @@ class AgentRuntimeService:
         ).first()
         if not run:
             return None
-        step_scope = AgentStep.run_id == run.id
-        artifact_scope = AgentArtifact.run_id == run.id
+        from app.services.agent_artifact_store import AgentArtifactStore
+        from app.services.durable_tool_runtime import DurableToolRunService
+
+        steps = DurableToolRunService(self.db).step_views(run)
+        store = AgentArtifactStore(self.db)
+        artifacts = store.for_run(run)
         if run.chat_run_id:
             chat = self.db.get(ChatRun, run.chat_run_id)
             conversation = self.db.get(Conversation, chat.conversation_id) if chat else None
             if (chat and conversation and (chat.user_id, chat.project_id) == (user_id, run.project_id)
                     and (conversation.user_id, conversation.project_id) == (user_id, run.project_id)):
-                step_scope |= AgentStep.chat_run_id == chat.id
-                artifact_scope |= AgentArtifact.chat_run_id == chat.id
-        steps = list(self.db.scalars(select(AgentStep).where(step_scope).order_by(AgentStep.sequence, AgentStep.created_at)))
+                artifacts.extend(store.for_run(chat))
         audit_event = self.db.scalars(
             select(AgentRunAuditEvent)
             .where(AgentRunAuditEvent.run_id == run.id)
@@ -680,7 +650,6 @@ class AgentRuntimeService:
         ).first()
         approvals = list(self.db.scalars(select(AgentApproval).where(AgentApproval.run_id == run.id)).all())
         drafts = list(self.db.scalars(select(PatchDraft).where(PatchDraft.run_id == run.id)).all())
-        artifacts = list(self.db.scalars(select(AgentArtifact).where(artifact_scope)).all())
         return {"run": run, "steps": steps, "latest_audit_event": audit_event, "approvals": approvals, "drafts": drafts,
                 "artifacts": artifacts}
 
@@ -690,15 +659,14 @@ class AgentRuntimeService:
     def _proposal_for_run(self, run: AgentRun, user_id: str) -> FileEditProposal:
         if run.user_id != user_id:
             raise AgentRuntimeError("run_not_found", "Agent Run 不存在。")
-        step = self.db.scalars(select(AgentStep).where(AgentStep.run_id == run.id).limit(1)).first()
         draft = self.db.scalars(select(PatchDraft).where(PatchDraft.run_id == run.id).limit(1)).first()
         approval = self.db.scalars(select(AgentApproval).where(AgentApproval.run_id == run.id).limit(1)).first()
         project_file = self.db.get(ProjectFile, draft.project_file_id) if draft else None
-        if not step or not draft or not approval or not project_file:
+        if not draft or not approval or not project_file:
             raise AgentRuntimeError("runtime_state_missing", "Agent Run 状态不完整。")
         return FileEditProposal(
             run_id=run.id,
-            step_id=step.id,
+            step_id=draft.step_id,
             patch_draft_id=draft.id,
             approval_id=approval.id,
             file_id=draft.project_file_id,
@@ -708,7 +676,7 @@ class AgentRuntimeService:
             expires_at=draft.expires_at,
         )
 
-    def _record_audit(self, run: AgentRun, step: AgentStep | None, observations: list[dict[str, Any]]) -> None:
+    def _record_audit(self, run: AgentRun, step, observations: list[dict[str, Any]]) -> None:
         self.db.add(
             AgentRunAuditEvent(
                 run_id=run.id,

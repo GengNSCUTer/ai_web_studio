@@ -12,7 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.api.deps import get_current_user, get_db
 from app.core.database import SessionLocal
-from app.models.agent_runtime import AgentStep
+from app.services.chat_tool_runtime import invocation_snapshot
 from app.models.chat_run import ChatRun, ChatRunEvent
 from app.models.conversation import Conversation
 from app.models.project import Project
@@ -67,10 +67,8 @@ def get_chat_tool_invocations(run_id: str, db=Depends(get_db), user=Depends(get_
     if (not conversation or conversation.project_id != run.project_id
             or (run.project_id and (not project or project.user_id != user.id))):
         raise HTTPException(404, "工具调用记录不存在")
-    rows = db.execute(select(AgentStep.id, AgentStep.tool_key, AgentStep.status, AgentStep.attempts)
-        .where(AgentStep.chat_run_id == run.id).order_by(AgentStep.sequence)).mappings().all()
     return {"status": "succeeded" if run.tool_finished_at is not None else run.status,
-            "steps": [dict(row) for row in rows]}
+            "steps": invocation_snapshot(db, run)}
 
 
 @router.post("/{run_id}/cancel")

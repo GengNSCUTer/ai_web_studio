@@ -1,12 +1,10 @@
 from app.models.attachment import Attachment
 from app.models.agent_runtime import (
     AgentApproval,
-    AgentArtifact,
     AgentRunAuditEvent,
     AgentOutboxEvent,
     AgentWorkerHeartbeat,
     AgentRun,
-    AgentStep,
     FileRevision,
     PatchDraft,
 )
@@ -58,10 +56,8 @@ event.listen(Base.metadata, "after_create", _install_memory_search)
 __all__ = [
     "Attachment",
     "AgentRun",
-    "AgentStep",
     "AgentRunAuditEvent",
     "AgentApproval",
-    "AgentArtifact",
     "AgentOutboxEvent",
     "AgentWorkerHeartbeat",
     "PatchDraft",

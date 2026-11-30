@@ -18,8 +18,8 @@ from sqlalchemy import delete, select
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models import Conversation, Message, Project, ProjectFile, User, UserSetting
-from app.models.agent_runtime import (AgentApproval, AgentArtifact, AgentRunAuditEvent, AgentOutboxEvent,
-                                      AgentRun, AgentStep, FileRevision, PatchDraft)
+from app.models.agent_runtime import (AgentApproval, AgentRunAuditEvent, AgentOutboxEvent,
+                                      AgentRun, FileRevision, PatchDraft)
 from app.models.chat_run import ChatRun
 from app.models.knowledge import KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeRetrievalLog
 from app.models.observability import ChatRuntimeMetric
@@ -408,7 +408,7 @@ class PilotRunner:
                 db.execute(delete(WorkspaceToolSetting).where(WorkspaceToolSetting.project_id == project_id))
                 db.execute(delete(PatchDraft).where(PatchDraft.run_id.in_(runs)))
                 db.execute(delete(FileRevision).where(FileRevision.project_file_id.in_(files)))
-                for model in (AgentApproval, AgentArtifact, AgentRunAuditEvent, AgentOutboxEvent, AgentStep):
+                for model in (AgentApproval, AgentRunAuditEvent, AgentOutboxEvent):
                     db.execute(delete(model).where(model.run_id.in_(runs)))
                 db.execute(delete(AgentRun).where(AgentRun.project_id == project_id))
                 db.execute(delete(ProjectFile).where(ProjectFile.project_id == project_id))

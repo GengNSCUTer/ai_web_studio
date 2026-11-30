@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from sqlalchemy import func, select
 
-from app.models.agent_runtime import AgentApproval, AgentStep, FileRevision
+from app.models.agent_runtime import AgentApproval, FileRevision
 from app.models.chat_run import ChatRun
 from app.models.message import Message
 from app.models.plugin import SandboxJob
@@ -204,9 +204,9 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(result.status, ("success", "confirmation_required"))
                     self.assertTrue(any(event.type == "tool_result_reused" for event in events))
         with self.sessions() as db:
-            steps = db.scalars(select(AgentStep).where(AgentStep.chat_run_id == first.claim.run_id, AgentStep.sequence > 0)
-                               .order_by(AgentStep.sequence)).all()
-            self.assertEqual([step.attempts for step in steps], [1, 0])
+            from app.services.chat_tool_operations import operations
+            entries = list(operations(db.get(ChatRun, first.claim.run_id)))
+            self.assertEqual([entry.attempts for entry in entries], [1, 0])
 
     async def test_repeated_sandbox_confirmation_recovers_committed_job(self):
         await self.assert_reuses_receipt_after_worker_loss("sandbox.python.execute", {"code": "print(7)"}, "用 Python 计算")

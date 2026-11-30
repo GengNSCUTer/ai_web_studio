@@ -19,16 +19,18 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 def child(run_id):
     from app.core.database import SessionLocal, engine
-    from app.services.chat_tool_runtime import ChatToolPersistence
+    from app.services.chat_tool_checkpoint import ChatToolPostgresSaver
     from app.services.chat_run_worker import ChatRunWorker
     from app.services.durable_checkpoint_service import checkpoint_pool_lifespan
     from app.services.provider_client_pool import start_provider_client_pool, close_provider_client_pool
-    original = ChatToolPersistence._complete_call
-    def stop_after_commit(self, step_id, result):
-        original(self, step_id, result)
-        if self.claim.run_id == run_id:
+    original = ChatToolPostgresSaver.aput_writes
+
+    async def stop_after_commit(self, config, writes, task_id, task_path=""):
+        await original(self, config, writes, task_id, task_path)
+        if any(channel == "__return__" and "key" in value for channel, value in writes):
             os._exit(83)
-    ChatToolPersistence._complete_call = stop_after_commit
+
+    ChatToolPostgresSaver.aput_writes = stop_after_commit
     async def execute():
         start_provider_client_pool()
         try:
@@ -43,7 +45,8 @@ def run(output):
     from playwright.sync_api import sync_playwright, expect
     from stage46a_real_e2e import prepare_fixture, cleanup
     from app.core.database import SessionLocal
-    from app.models.agent_runtime import AgentArtifact, AgentStep
+    from app.services.agent_artifact_store import AgentArtifactStore
+    from app.services.chat_tool_runtime import invocation_snapshot
     from app.models.chat_run import ChatRun, ChatRunEvent
     from app.models.message import Message
     from app.models.project import Project
@@ -112,10 +115,10 @@ def run(output):
         save()
         assert result.returncode == 83, "子进程未在真实工具结果提交后退出"
         with SessionLocal() as db:
-            first = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == rid, AgentStep.sequence > 0,
-                AgentStep.status == "succeeded").order_by(AgentStep.sequence))
+            first = next((step for step in invocation_snapshot(db, db.get(ChatRun, rid))
+                          if step["status"] == "succeeded"), None)
             assert first, "退出前没有已提交的工具步骤"
-            first_id, first_key = first.id, first.tool_key
+            first_id, first_key = first["id"], first["tool_key"]
         # 不修改租约时间：等待真实45秒租约过期，由正式Worker自动发现和接管。
         ctl("start", "agent-worker")
         with sync_playwright() as p:
@@ -127,16 +130,16 @@ def run(output):
                 assert final["status"] == "succeeded", final["error_code"]
                 assert "阶段 4.6A 临时文件" in final["content"] and "只读" in final["content"]
                 with SessionLocal() as db:
-                    first = db.get(AgentStep, first_id)
-                    assert first.attempts == 1, "已提交步骤被重新执行"
-                    steps = list(db.scalars(select(AgentStep).where(AgentStep.chat_run_id == rid, AgentStep.sequence > 0)))
-                    assert {"workspace.files.search", "workspace.files.read"}.issubset({s.tool_key for s in steps})
+                    steps = invocation_snapshot(db, db.get(ChatRun, rid))
+                    first = next(step for step in steps if step["id"] == first_id)
+                    assert first["attempts"] == 1, "已提交步骤被重新执行"
+                    assert {"workspace.files.search", "workspace.files.read"}.issubset({s["tool_key"] for s in steps})
                     assert db.get(ChatRun, rid).lease_version == 2
                     assert db.get(Message, final["assistant_message_id"]).content == final["content"]
                 expect(page.locator("article.message-assistant .chat-markdown").last).to_contain_text("临时文件", timeout=30000)
                 page.locator("section.chat-surface").screenshot(path=str(output.with_suffix(".tool-recovered.png")))
                 report["cases"].append({"case": "真实工具提交后进程退出、真实租约到期、接管并完成回答", "status": "passed",
-                    "reused_tool": first_key, "saved_step_attempts": first.attempts,
+                    "reused_tool": first_key, "saved_step_attempts": first["attempts"],
                     "chat_worker_attempts": 2, "final_generation_attempts": final["model_attempts"], "final_chars": len(final["content"])})
                 save()
             finally:
@@ -165,8 +168,7 @@ def run(output):
                 save()
                 assert final["status"] == "succeeded" and final["model_attempts"] == 2
                 with SessionLocal() as db:
-                    old = db.scalar(select(AgentArtifact).where(AgentArtifact.chat_run_id == rid2,
-                        AgentArtifact.artifact_type == "chat_generation_partial"))
+                    old, = AgentArtifactStore(db).for_run(db.get(ChatRun, rid2), kind="chat_generation_partial")
                     archived = codec.loads(old.content_json)
                     assert archived["content"].startswith(prefix)
                     events = [json.loads(e.event_json) for e in db.scalars(select(ChatRunEvent).where(

@@ -1,5 +1,6 @@
 """真实PG检查点与业务产物、租约写入、重试和版本兼容。"""
 
+from backend.tests import agent_graph_fixtures as graph_fixture
 import asyncio
 import json
 import os
@@ -14,7 +15,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.core.migrations import upgrade_database
-from app.models.agent_runtime import AgentArtifact, AgentOutboxEvent, AgentRun, AgentStep
+from app.services.agent_artifact_store import AgentArtifactStore
+from app.models.agent_runtime import AgentOutboxEvent, AgentRun
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceToolSetting
@@ -102,10 +104,10 @@ class DurableGraphPostgresTest(unittest.TestCase):
             conn.execute(text(f'DROP DATABASE "{self.name}" WITH (FORCE)'))
         self.admin.dispose()
 
-    def enqueue(self, calls=None):
+    def enqueue(self, calls=None, *, max_attempts=3):
         with self.factory() as db:
             run = DurableToolRunService(db).enqueue(user_id=self.uid, project_id=self.pid,
-                conversation_id=self.cid, assistant_message_id=None, calls=calls or [
+                conversation_id=self.cid, assistant_message_id=None, max_attempts=max_attempts, calls=calls or [
                     {"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}])
             return run.id
 
@@ -115,7 +117,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), 1)
             self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.runtime_threads")), 0)
 
     def test_retry_under_new_lease_reloads_business_state(self):
@@ -123,7 +125,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
         worker = BackgroundAgentWorker(session_factory=self.factory, owner="graph-a", executor_factory=FailingExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+            step = graph_fixture.call(db, rid)
             self.assertEqual(step.status, "pending")
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid))
             self.assertEqual(event.status, "pending")
@@ -132,10 +134,10 @@ class DurableGraphPostgresTest(unittest.TestCase):
         worker = BackgroundAgentWorker(session_factory=self.factory, owner="graph-b", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+            step = graph_fixture.call(db, rid)
             self.assertEqual(step.status, "succeeded")
             self.assertEqual(step.attempts, 2)
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), 1)
 
     def test_unmarked_run_cannot_bypass_version_check(self):
         rid = self.enqueue()
@@ -149,7 +151,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "failed")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 0)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), 0)
             self.assertEqual(db.execute(text("SELECT count(*) FROM aiws_graph.checkpoints")).scalar(), 0)
 
     def test_new_lease_uses_requeue_after_commit_and_worker_exit(self):
@@ -166,7 +168,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
         with patch.object(first, "_release", new=stop):
             self.assertTrue(asyncio.run(first.run_once()))
         with self.factory() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+            step = graph_fixture.call(db, rid)
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid))
             self.assertEqual(step.status, "pending")
             self.assertEqual(event.status, "pending")
@@ -174,10 +176,10 @@ class DurableGraphPostgresTest(unittest.TestCase):
         second = BackgroundAgentWorker(session_factory=self.factory, owner="retry-new", executor_factory=SuccessfulExecutor)
         self.assertTrue(asyncio.run(second.run_once()))
         with self.factory() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+            step = graph_fixture.call(db, rid)
             self.assertEqual(step.status, "succeeded")
             self.assertEqual(step.attempts, 2)
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), 1)
 
     def test_unknown_runtime_version_is_not_executed_as_legacy(self):
         from unittest.mock import Mock
@@ -193,7 +195,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
         asyncio.run(worker.run_once())
         factory.assert_not_called()
         with self.factory() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+            step = graph_fixture.call(db, rid)
             self.assertEqual(step.error_code, "unsupported_runtime_version")
 
     def test_managed_pool_is_closed_at_lifespan_exit(self):
@@ -248,7 +250,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), len(calls))
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), len(calls))
             self.assertEqual(db.query(Message).filter_by(conversation_id=self.cid, role="assistant").count(), 1)
             request_count = db.execute(text("SELECT count(*) FROM graph_test_requests WHERE call_id='A'")).scalar()
             self.assertEqual(request_count, 1)
@@ -310,7 +312,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
         asyncio.run(execute())
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 2)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), 2)
             self.assertEqual(db.query(Message).filter_by(conversation_id=self.cid, role="assistant").count(), 1)
 
     def test_late_worker_cannot_save_artifact_after_real_takeover(self):
@@ -336,7 +338,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
             release.set()
             await running
             with self.factory() as db:
-                self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 0)
+                self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), 0)
                 event = db.get(AgentOutboxEvent, takeover.outbox_id)
                 self.assertEqual(event.lease_owner, "second")
                 self.assertEqual(event.lease_version, takeover.version)
@@ -345,7 +347,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
 
         asyncio.run(execute())
         with self.factory() as db:
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 1)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), 1)
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
 
     def test_takeover_blocks_revoked_or_changed_source_from_binding_and_projection(self):
@@ -369,11 +371,11 @@ class DurableGraphPostgresTest(unittest.TestCase):
                 worker = BackgroundAgentWorker(session_factory=self.factory, owner="before-revocation")
                 claim = worker._claim()
                 invocation = BackgroundToolInvocation(self.factory, claim, ToolExecutor)
-                with self.factory() as db:
-                    step_id = db.scalar(select(AgentStep.id).where(AgentStep.run_id == rid, AgentStep.call_id == "A"))
-                receipt = asyncio.run(invocation.checkpoint_reply(step_id, 0))
+                _, _, steps = invocation.load()
+                receipt = asyncio.run(invocation.checkpoint_reply(steps["A"], steps))
                 self.assertEqual(receipt["status"], "succeeded")
-                self.assertEqual(set(receipt), {"step_id", "status", "attempt", "artifact_id"})
+                self.assertIn("artifact_id", json.loads(receipt["result_json"]))
+                self.assertNotIn("content", receipt)
                 with self.factory.begin() as db:
                     db.get(AgentOutboxEvent, claim.outbox_id).lease_expires_at = utcnow() - timedelta(seconds=1)
                     if mode == "permission":
@@ -384,9 +386,11 @@ class DurableGraphPostgresTest(unittest.TestCase):
                     self.assertTrue(asyncio.run(BackgroundAgentWorker(session_factory=self.factory, owner="takeover").run_once()))
                 with self.factory.begin() as db:
                     self.assertEqual(db.get(AgentRun, rid).status, "failed")
-                    step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid, AgentStep.call_id == "B"))
-                    self.assertEqual((step.status, step.attempts), ("failed", 0))
-                    self.assertEqual(step.error_code, "artifact_permission_changed" if mode == "permission" else "artifact_scope_changed")
+                    step = graph_fixture.call(db, rid, "B")
+                    self.assertEqual((step.status, step.attempts, step.error_code), ("skipped", 0, "dependency_failed"))
+                    source = graph_fixture.call(db, rid, "A")
+                    self.assertEqual(source.status, "failed")
+                    self.assertEqual(source.error_code, "artifact_permission_changed" if mode == "permission" else "artifact_scope_changed")
                     messages = db.scalars(select(Message).where(Message.conversation_id == self.cid, Message.role == "assistant")).all()
                     self.assertTrue(all(private_body not in message.content for message in messages))
                     db.query(WorkspaceToolSetting).filter_by(project_id=self.pid).delete()
@@ -397,10 +401,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
 
         calls = [{"call_id": f"s{i}", "tool_key": "workspace.files.list", "arguments": {},
                   "depends_on": [f"s{i - 1}"] if i else []} for i in range(12)]
-        rid = self.enqueue(calls)
-        with self.factory.begin() as db:
-            for step in db.scalars(select(AgentStep).where(AgentStep.run_id == rid)):
-                step.max_attempts = 5
+        rid = self.enqueue(calls, max_attempts=5)
         counts = Counter()
 
         class FifthTryExecutor(SuccessfulExecutor):
@@ -415,7 +416,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
         with self.factory() as db:
             self.assertEqual(db.get(AgentRun, rid).status, "succeeded")
             self.assertEqual(counts, {f"s{i}": 5 for i in range(12)})
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=rid).count(), 12)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, rid))), 12)
 
     def test_infrastructure_retry_limit_and_permanent_graph_failure_settle_run(self):
         from unittest.mock import patch
@@ -432,7 +433,7 @@ class DurableGraphPostgresTest(unittest.TestCase):
                     self.assertEqual(json.loads(run.planner_state_json)["infrastructure_retries"], attempt)
                     self.assertEqual(run.status, "queued" if attempt < 4 else "failed")
                     self.assertEqual(event.error_code, "background_infrastructure_error")
-                    step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+                    step = graph_fixture.call(db, rid)
                     self.assertEqual(step.attempts, 0)
                     event.available_at = utcnow() - timedelta(seconds=1)
         rid = self.enqueue([{"call_id": "new", "tool_key": "workspace.files.list", "arguments": {}}])
@@ -446,15 +447,11 @@ class DurableGraphPostgresTest(unittest.TestCase):
                 .order_by(Message.created_at.desc()).limit(1)))
 
     def test_replay_same_event_advances_old_lease_version(self):
-        rid = self.enqueue()
-        with self.factory() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
-            step.max_attempts = 1
-            db.commit()
+        rid = self.enqueue(max_attempts=1)
         first = BackgroundAgentWorker(session_factory=self.factory, owner="old", executor_factory=FailingExecutor)
         asyncio.run(first.run_once())
         with self.factory() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+            step = graph_fixture.call(db, rid)
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == rid))
             self.assertEqual(step.status, "dead_letter")
             old_version = event.lease_version
@@ -462,6 +459,6 @@ class DurableGraphPostgresTest(unittest.TestCase):
         second = BackgroundAgentWorker(session_factory=self.factory, owner="new", executor_factory=FailingExecutor)
         asyncio.run(second.run_once())
         with self.factory() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == rid))
+            step = graph_fixture.call(db, rid)
             self.assertEqual(step.status, "dead_letter")
             self.assertGreater(step.lease_version, old_version)

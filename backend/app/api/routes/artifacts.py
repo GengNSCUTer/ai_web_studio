@@ -30,7 +30,7 @@ def download_artifact(artifact_id: str, db: Session = Depends(get_db), user: Use
     try:
         payload, mime, data = artifact_payload(artifact)
         return download_response(data, file_name=payload["file_name"], mime_type=mime)
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, OSError) as exc:
         raise HTTPException(409, "产物无法校验") from exc
 
 

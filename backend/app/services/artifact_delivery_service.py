@@ -5,11 +5,12 @@ from datetime import timedelta
 import hashlib
 import hmac
 import json
+from uuid import uuid4
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 
 from app.core.config import settings
-from app.models.agent_runtime import AgentApproval, AgentArtifact, AgentRun, AgentRunAuditEvent, AgentStep
+from app.models.agent_runtime import AgentApproval, AgentRun, AgentRunAuditEvent
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.project import Project
@@ -17,7 +18,7 @@ from app.models.tool_config import WorkspaceAgentPolicy
 from app.services.agent_artifact_store import AgentArtifactStore
 from app.services.artifact_rendering import MIME_TYPES
 from app.services.runtime_lease import aware, utcnow
-from app.services.workspace_artifact_delivery import store_workspace_artifact
+from app.services.workspace_artifact_delivery import read_private_export, store_workspace_artifact
 
 
 SAVE_ACTION = "agent.artifacts.save_to_workspace"
@@ -28,20 +29,30 @@ class ArtifactDeliveryError(ValueError):
 
 
 def private_artifact(db, user_id, artifact_id):
-    return db.scalar(select(AgentArtifact).join(ChatRun, ChatRun.id == AgentArtifact.chat_run_id)
-        .join(Conversation, Conversation.id == ChatRun.conversation_id)
-        .outerjoin(Project, Project.id == ChatRun.project_id).where(AgentArtifact.id == artifact_id,
-            AgentArtifact.user_id == user_id, ChatRun.user_id == user_id, Conversation.user_id == user_id,
-            Conversation.project_id.is_not_distinct_from(ChatRun.project_id),
-            or_(ChatRun.project_id.is_(None), Project.user_id == user_id),
-            AgentArtifact.artifact_type == "rendered_file", AgentArtifact.prompt_state == "stored")
-        .execution_options(populate_existing=True))
+    store = AgentArtifactStore(db)
+    item = store.get(user_id, artifact_id)
+    run = store.owner(item) if item else None
+    if (not isinstance(run, ChatRun) or run.user_id != user_id or run.project_id != item.project_id
+            or item.artifact_type != "rendered_file" or item.prompt_state != "stored"):
+        return None
+    conversation = db.get(Conversation, run.conversation_id, populate_existing=True)
+    project = db.get(Project, run.project_id, populate_existing=True) if run.project_id else None
+    if (not conversation or (conversation.user_id, conversation.project_id) != (user_id, run.project_id)
+            or run.project_id and (not project or project.user_id != user_id)):
+        return None
+    return item
 
 
-def artifact_payload(artifact):
+def artifact_payload(artifact, *, upload_dir=None):
     AgentArtifactStore.verify_content(artifact)
     payload = json.loads(artifact.content_json)
-    return payload, MIME_TYPES[payload["format"]], base64.b64decode(payload["data_base64"], validate=True)
+    if "storage_key" in payload:
+        data = read_private_export(upload_dir or settings.upload_dir, artifact.user_id, artifact.chat_run_id, payload["storage_key"])
+        if hashlib.sha256(data).hexdigest() != payload["file_digest"]:
+            raise ArtifactDeliveryError("私有文件已变化。")
+    else:
+        data = base64.b64decode(payload["data_base64"], validate=True)
+    return payload, MIME_TYPES[payload["format"]], data
 
 
 class ArtifactDeliveryService:
@@ -81,29 +92,21 @@ class ArtifactDeliveryService:
             self.db.flush()
         elif (run.user_id, run.project_id) != (chat.user_id, chat.project_id):
             raise ArtifactDeliveryError("当前会话的工作区范围已变化。")
-        step = self.db.scalar(select(AgentStep).where(AgentStep.run_id == run.id,
-            AgentStep.call_id == f"save-artifact:{artifact.id}"))
-        if step is None:
-            sequence = self.db.scalar(select(func.max(AgentStep.sequence)).where(AgentStep.run_id == run.id)) or 0
-            step = AgentStep(run_id=run.id, sequence=sequence + 1, call_id=f"save-artifact:{artifact.id}",
-                tool_key=SAVE_ACTION, status="waiting_approval", arguments_json=json.dumps({"artifact_id": artifact.id}),
-                arguments_hash=artifact.content_hash)
-            self.db.add(step)
-            self.db.flush()
-        approval = self.db.scalar(select(AgentApproval).where(AgentApproval.step_id == step.id,
-            AgentApproval.user_id == user_id, AgentApproval.action == SAVE_ACTION).with_for_update()
-            .execution_options(populate_existing=True))
+        approval = self.db.scalar(select(AgentApproval).where(AgentApproval.run_id == run.id,
+            AgentApproval.target_id == artifact.id, AgentApproval.user_id == user_id,
+            AgentApproval.action == SAVE_ACTION).with_for_update().execution_options(populate_existing=True))
         if approval is None:
-            approval = AgentApproval(run_id=run.id, step_id=step.id, user_id=user_id, action=SAVE_ACTION,
+            approval_id = str(uuid4())
+            approval = AgentApproval(id=approval_id, run_id=run.id, step_id=approval_id,
+                user_id=user_id, action=SAVE_ACTION, target_id=artifact.id,
                 arguments_hash=artifact.content_hash, status="pending", expires_at=utcnow() + timedelta(hours=24))
             self.db.add(approval)
         elif approval.status != "consumed" and (approval.status != "pending" or aware(approval.expires_at) <= utcnow()):
-            step.status, step.finished_at = "waiting_approval", None
             approval.status, approval.nonce_hash = "pending", None
             approval.expires_at = utcnow() + timedelta(hours=24)
-            self._audit(run, step, approval, "artifact_save_reopened")
+            self._audit(run, approval, "artifact_save_reopened")
         self.db.flush()
-        response = self._result(run, step, approval)
+        response = self._result(run, approval)
         self.db.commit()
         return response
 
@@ -112,53 +115,50 @@ class ArtifactDeliveryService:
         run_id = self.db.scalar(select(AgentApproval.run_id).where(*where))
         run = self._lock_run(run_id, user_id)
         approval = self.db.scalar(select(AgentApproval).where(*where).with_for_update().execution_options(populate_existing=True))
-        step = self.db.get(AgentStep, approval.step_id, populate_existing=True) if approval else None
-        if not step or step.run_id != run.id or step.tool_key != SAVE_ACTION:
+        if not approval or approval.run_id != run.id or not approval.target_id:
             raise ArtifactDeliveryError("保存审批不存在。")
         if approval.status == ("consumed" if token is not None else "rejected"):
-            response = self._result(run, step, approval)
+            response = self._result(run, approval)
             self.db.commit()
             return response
         if expected_state_version is not None and expected_state_version != run.state_version:
             raise ArtifactDeliveryError("审批版本已变化，请重新确认。")
-        if approval.status not in {"pending", "expired"} or step.status != "waiting_approval":
+        if approval.status not in {"pending", "expired"}:
             raise ArtifactDeliveryError("当前保存请求已结束。")
         if token is not None:
-            self._approve(run, step, approval, token)
+            self._approve(run, approval, token)
         else:
             approval.status = "rejected"
-            step.status = "cancelled"
-        approval.nonce_hash, step.finished_at = None, utcnow()
-        self._audit(run, step, approval, "artifact_save_applied" if token is not None else "artifact_save_rejected")
-        response = self._result(run, step, approval)
+        approval.nonce_hash = None
+        self._audit(run, approval, "artifact_save_applied" if token is not None else "artifact_save_rejected")
+        response = self._result(run, approval)
         self.db.commit()
         return response
 
-    def _approve(self, run, step, approval, token):
+    def _approve(self, run, approval, token):
         if (approval.status != "pending" or aware(approval.expires_at) <= utcnow() or not approval.nonce_hash
                 or not hmac.compare_digest(approval.nonce_hash, hashlib.sha256(token.encode()).hexdigest())):
             raise ArtifactDeliveryError("确认挑战已过期或不匹配。")
         self._verify_workspace(run.project_id)
-        artifact = private_artifact(self.db, run.user_id, json.loads(step.arguments_json).get("artifact_id"))
-        if (not artifact or artifact.chat_run_id != run.chat_run_id or artifact.content_hash != step.arguments_hash
-                or step.arguments_hash != approval.arguments_hash or step.call_id != f"save-artifact:{artifact.id}"):
+        artifact = private_artifact(self.db, run.user_id, approval.target_id)
+        if (not artifact or artifact.chat_run_id != run.chat_run_id or artifact.content_hash != approval.arguments_hash):
             raise ArtifactDeliveryError("已确认的文件版本发生变化。")
         try:
             payload, mime, data = artifact_payload(artifact)
             item = store_workspace_artifact(self.db, upload_dir=settings.upload_dir,
-                delivery_id=f"aiws-artifact-delivery:{step.id}", project_id=run.project_id, user_id=run.user_id,
+                delivery_id=f"aiws-artifact-delivery:{approval.step_id}", project_id=run.project_id, user_id=run.user_id,
                 file_name=payload["file_name"], mime_type=mime, text=payload["text"], data=data)
         except (ValueError, TypeError, KeyError, OSError) as exc:
             raise ArtifactDeliveryError("文件产物无法保存。") from exc
         approval.status, approval.consumed_at = "consumed", utcnow()
-        step.status, step.result_json = "succeeded", json.dumps({"file_id": item.id, "file_name": item.file_name})
+        approval.result_json = json.dumps({"file_id": item.id, "file_name": item.file_name})
 
-    def _audit(self, run, step, approval, event):
+    def _audit(self, run, approval, event):
         run.state_version += 1
-        self.db.add(AgentRunAuditEvent(run_id=run.id, step_sequence=step.sequence, state_version=run.state_version,
+        self.db.add(AgentRunAuditEvent(run_id=run.id, step_sequence=run.current_step, state_version=run.state_version,
             details_json=json.dumps([{"type": event, "approval_id": approval.id}])))
 
     @staticmethod
-    def _result(run, step, approval):
+    def _result(run, approval):
         return {"approval_id": approval.id, "status": approval.status, "state_version": run.state_version,
-                **json.loads(step.result_json or "{}")}
+                **json.loads(approval.result_json or "{}")}

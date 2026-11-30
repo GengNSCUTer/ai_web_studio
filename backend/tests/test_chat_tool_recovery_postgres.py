@@ -15,7 +15,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.core.migrations import upgrade_database
-from app.models.agent_runtime import AgentArtifact, AgentRunAuditEvent, AgentRun, AgentStep
+from app.models.agent_runtime import AgentRunAuditEvent, AgentRun
+from app.services.agent_artifact_store import AgentArtifactStore
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.user import User
@@ -57,8 +58,11 @@ def crash_child(url, rid, claim, window):
 
     async def put_writes(saver, config, writes, task_id, task_path=""):
         await original_writes(saver, config, writes, task_id, task_path)
-        if window == "parallel_pending_read" and any(channel == "__return__" and "key" in value for channel, value in writes):
-            saved_read.set()
+        if any(channel == "__return__" and "key" in value for channel, value in writes):
+            if window == "parallel_pending_read":
+                saved_read.set()
+            if window == "after_artifact":
+                os._exit(81)
         if window in {"pending_plan", "protected_plan"} and any(
                 channel == "__return__" and "plan" in value for channel, value in writes):
             os._exit(81)
@@ -105,6 +109,7 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         with self.engine.begin() as db:
             db.execute(text("TRUNCATE users CASCADE"))
             db.execute(text("TRUNCATE chat_test_calls"))
+            db.execute(text("TRUNCATE aiws_graph.store"))
             # 此历史配置表没有用户/项目外键，不能假设TRUNCATE users会级联它。
             db.execute(text("TRUNCATE workspace_tool_settings"))
             db.execute(text("TRUNCATE workspace_agent_policies"))
@@ -141,8 +146,8 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         async with chat_checkpointer(self.engine.url, identity) as saver:
             state = await agent_graph._build_agent_graph(saver).aget_state(identity.config)
         self.assertNotIn("workflow_result", state.values)
-        self.assertTrue(all("ref" in item for item in state.values["sources"]))
-        self.assertTrue(any(isinstance(event, dict) and "event_ref" in event for event in state.values["events"]))
+        self.assertTrue(all(item._checkpoint_access for item in state.values["sources"]))
+        self.assertTrue(any(event.type == "tool_workflow_step_outcome" for event in state.values["events"]))
 
 
     async def test_parallel_pending_writes_preserve_finished_read_across_process_exit(self):
@@ -160,8 +165,12 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         with self.sessions() as db:
             channels = set(db.scalars(text("SELECT DISTINCT channel FROM aiws_graph.checkpoint_writes")))
             self.assertIn("__return__", channels)
+            from app.services.chat_tool_runtime import invocation_snapshot
+
+            step, = invocation_snapshot(db, db.get(ChatRun, rid))
+            self.assertEqual((step["tool_key"], step["status"], step["attempts"]), ("workspace.files.read", "succeeded", 1))
         calls = []
-        original = ToolExecutor.execute
+        original = ToolExecutor._execute
 
         async def execute(executor, call):
             calls.append(call.call_id)
@@ -172,13 +181,35 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         async with chat_checkpointer(self.engine.url, identity) as saver:
             saved = await saver.aget_tuple(identity.config)
             returns = [value for _, channel, value in saved.pending_writes if channel == "__return__"]
-        self.assertEqual([(item["key"][1], bool(item["artifact_id"])) for item in returns], [("A", True)])
-        with patch.object(ToolExecutor, "execute", execute):
+        self.assertEqual([(item["key"][1], bool(item["response"].sources)) for item in returns], [("A", True)])
+        with patch.object(ToolExecutor, "_execute", execute):
             updated = await self.context(second, unit.FixedPlanner([]))
         self.assertEqual(calls, ["B"])
         self.assertIn("短事务", updated.context_text)
 
-    async def test_real_exit_after_artifact_commit_before_task_result_does_not_reexecute(self):
+    async def test_deadline_after_parallel_exit_keeps_native_pending_read(self):
+        import time
+
+        rid, claim, _ = self.fixture()
+        process = multiprocessing.get_context("spawn").Process(target=crash_child,
+            args=(self.engine.url.render_as_string(hide_password=False), rid, claim, "parallel_pending_read"))
+        process.start()
+        try:
+            await asyncio.to_thread(process.join, 30)
+            self.assertEqual(process.exitcode, 81)
+        finally:
+            if process.is_alive():
+                process.terminate()
+                await asyncio.to_thread(process.join, 5)
+        second = self.expire_and_claim(rid)
+        expired = time.time() + 120
+        with patch("app.services.tools.run_policy.time.time", return_value=expired), patch.object(
+                ToolExecutor, "_execute", side_effect=AssertionError("超时后不能发起新的调用")):
+            result = await self.context(second, unit.FixedPlanner([]))
+        self.assertIn("短事务", result.context_text)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "tool_wall_clock_budget_exhausted")
+
+    async def test_real_exit_after_native_task_result_does_not_reexecute(self):
         rid, claim, first = self.fixture()
         process = multiprocessing.get_context("spawn").Process(target=crash_child,
             args=(self.engine.url.render_as_string(hide_password=False), rid, claim, "after_artifact"))
@@ -186,8 +217,8 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         await asyncio.to_thread(process.join, 30)
         self.assertEqual(process.exitcode, 81)
         with self.sessions() as db:
-            self.assertIsNotNone(db.scalar(select(AgentArtifact.id).where(AgentArtifact.chat_run_id == rid)))
-            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'")), 1)
+            self.assertEqual(AgentArtifactStore(db).for_run(db.get(ChatRun, rid)), [])
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'")), 2)
         second = self.expire_and_claim(rid)
         with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("不得重做已提交工具")):
             result = await self.context(second, unit.FixedPlanner([]))
@@ -287,5 +318,5 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
             db.delete(db.get(Conversation, "c"))
             db.commit()
             self.assertEqual(db.scalar(select(func.count()).select_from(AgentRun)), 0)
-            self.assertEqual(db.scalar(select(func.count()).select_from(AgentArtifact)), 0)
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.store")), 0)
             self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.runtime_threads")), 0)

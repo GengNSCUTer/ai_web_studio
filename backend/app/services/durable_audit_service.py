@@ -10,7 +10,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.agent_runtime import AgentArtifact, AgentRunAuditEvent, AgentOutboxEvent, AgentRun, AgentStep
+from app.services.agent_artifact_store import AgentArtifactStore
+from app.models.agent_runtime import AgentRunAuditEvent, AgentOutboxEvent, AgentRun
 
 
 class DurableAuditError(ValueError):
@@ -64,9 +65,9 @@ class DurableAuditService:
         snapshots = planner_state.get("tool_snapshots")
         has_snapshot = isinstance(snapshots, dict) and bool(snapshots)
         skill = planner_state.get("skill") if isinstance(planner_state.get("skill"), dict) else None
-        steps = list(
-            self.db.scalars(select(AgentStep).where(AgentStep.run_id == run.id).order_by(AgentStep.sequence)).all()
-        )
+        from app.services.durable_tool_runtime import DurableToolRunService
+
+        steps = DurableToolRunService(self.db).step_views(run)
         audit_events = list(
             self.db.scalars(
                 select(AgentRunAuditEvent)
@@ -74,11 +75,7 @@ class DurableAuditService:
                 .order_by(AgentRunAuditEvent.state_version.asc())
             ).all()
         )
-        artifacts = list(
-            self.db.scalars(
-                select(AgentArtifact).where(AgentArtifact.run_id == run.id).order_by(AgentArtifact.created_at.asc())
-            ).all()
-        )
+        artifacts = AgentArtifactStore(self.db).for_run(run)
         outbox = list(
             self.db.scalars(
                 select(AgentOutboxEvent)

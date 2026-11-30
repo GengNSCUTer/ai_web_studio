@@ -16,10 +16,20 @@ def store_workspace_artifact(db, *, upload_dir, delivery_id, user_id, project_id
         if (existing.user_id, existing.project_id) != (user_id, project_id):
             raise ValueError("文件交付记录归属不一致。")
         return existing
+    key = write_private_file(upload_dir, (user_id, "project_documents", project_id), file_id, file_name, data)
+    item = ProjectFile(id=file_id, project_id=project_id, user_id=user_id, kind="generated_document",
+        file_name=file_name, mime_type=mime_type, file_size=len(data), parsed_text=text,
+        storage_key=key)
+    db.add(item)
+    db.flush()
+    return item
+
+
+def write_private_file(upload_dir, parts, file_id, file_name, data):
     root = Path(upload_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     directory = root
-    for part in (user_id, "project_documents", project_id):
+    for part in parts:
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", part):
             raise ValueError("文件归属标识非法。")
         directory = directory / part
@@ -42,9 +52,19 @@ def store_workspace_artifact(db, *, upload_dir, delivery_id, user_id, project_id
             os.replace(temp, target)
         finally:
             temp.unlink(missing_ok=True)
-    item = ProjectFile(id=file_id, project_id=project_id, user_id=user_id, kind="generated_document",
-        file_name=file_name, mime_type=mime_type, file_size=len(data), parsed_text=text,
-        storage_key=str(target.relative_to(root)))
-    db.add(item)
-    db.flush()
-    return item
+    return target.relative_to(root).as_posix()
+
+
+def read_private_export(upload_dir, user_id, chat_id, storage_key):
+    key = Path(storage_key)
+    if key.parts[:3] != (user_id, "chat_exports", chat_id) or len(key.parts) != 4:
+        raise ValueError("文件存储范围已变化。")
+    root = Path(upload_dir).resolve()
+    path = root.joinpath(key)
+    if path.resolve() != path:
+        raise ValueError("文件路径已变化。")
+    with path.open("rb") as handle:
+        data = handle.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        raise ValueError("文件产物超过读取上限。")
+    return data

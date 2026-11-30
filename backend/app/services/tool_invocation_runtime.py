@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from typing import Any, NotRequired, TypedDict
 
 from app.models.chat_run import ChatRun
-from app.models.agent_runtime import AgentApproval, AgentArtifact, FileRevision, PatchDraft
+from app.models.agent_runtime import AgentApproval, FileRevision, PatchDraft
 from app.models.plugin import SandboxJob
 from app.models.project_file import ProjectFile
 from app.services.workspace_file_provenance import content_hash
@@ -267,8 +267,9 @@ class ToolInvocationRuntime:
                     or WorkspaceFileToolProvider.is_sensitive_file_name(item.file_name)):
                 return False
         if call.arguments.get("artifact_id"):
-            item = db.get(AgentArtifact, str(call.arguments["artifact_id"]), populate_existing=True)
-            run = AgentArtifactStore(db).owner(item) if item else None
+            store = AgentArtifactStore(db)
+            item = store.get(executor.user_id, str(call.arguments["artifact_id"]), project_id=executor.project_id or "global")
+            run = store.owner(item) if item else None
             if not item or not run or item.user_id != executor.user_id or run.user_id != executor.user_id or run.project_id != executor.project_id:
                 return False
         return True
@@ -307,7 +308,7 @@ class ToolInvocationRuntime:
                 refs = raw.get("artifacts", ()) if source.source_type == "agent_artifact_list" else [source.metadata]
                 store = AgentArtifactStore(db)
                 for ref in refs:
-                    artifact = db.get(AgentArtifact, ref.get("artifact_id"), populate_existing=True) if ref.get("artifact_id") else None
+                    artifact = store.get(chat.user_id, ref["artifact_id"], project_id=chat.project_id or "global") if ref.get("artifact_id") else None
                     owner = store.owner(artifact) if artifact else None
                     if (not owner or (owner.user_id, owner.project_id) != (chat.user_id, chat.project_id)
                             or (source.source_type != "agent_artifact_file" and artifact.content_hash != ref.get("content_hash"))
@@ -372,7 +373,7 @@ class ToolInvocationRuntime:
 
     @classmethod
     def create_artifact(cls, db, *, run, step, content_json, artifact_type="tool_result",
-                        preview="", max_chars=None, max_bytes=None, prompt_state="stored"):
+                        preview="", max_chars=None, max_bytes=None, prompt_state="stored", key=None):
         """调用方已核对当前租约；产物与Step/事件状态必须在同一事务提交。"""
         InvocationIdentity.from_step(run, step)
         if not isinstance(content_json, str):
@@ -383,7 +384,7 @@ class ToolInvocationRuntime:
         try:
             return AgentArtifactStore(db).create(run=run, step=step, artifact_type=artifact_type,
                 content_json=content_json, preview=preview, prompt_state=prompt_state,
-                max_chars=max_chars, max_bytes=max_bytes)
+                max_chars=max_chars, max_bytes=max_bytes, key=key)
         except ArtifactStoreError as exc:
             raise InvocationRuntimeError("artifact_serialization_failed", str(exc)) from exc
 

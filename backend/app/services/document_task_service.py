@@ -5,8 +5,9 @@ import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.agent_runtime import AgentArtifact, AgentRun, AgentStep
+from app.models.agent_runtime import AgentRun
 from app.models.project import Project
+from app.services.agent_artifact_store import AgentArtifactStore
 
 
 KIND = "document_workflow"
@@ -30,10 +31,12 @@ class DocumentTaskService:
 
     def snapshot(self, user_id, run_id):
         run = self.get(user_id, run_id)
-        artifacts = list(self.db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == run.id, AgentArtifact.user_id == user_id)
-                                           .order_by(AgentArtifact.created_at)))
+        artifacts = AgentArtifactStore(self.db).for_run(run)
         state = json.loads(run.planner_state_json)
-        delivery = self.db.scalar(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.call_id == "delivery"))
+        from app.services.durable_tool_runtime import DurableToolRunService
+
+        steps = DurableToolRunService(self.db).step_views(run)
+        delivery = next((step for step in steps if step.call_id == "delivery"), None)
         generated = any(a.artifact_type == "document_export" for a in artifacts)
         return {"id": run.id, "project_id": run.project_id, "conversation_id": run.conversation_id,
                 "status": run.status, "current_step": run.current_step, "file_name": json.loads(run.input_json)["file_name"],
@@ -43,7 +46,7 @@ class DocumentTaskService:
                 "result_message_id": state.get("document_result_message_id"),
                 "steps": [{"id": s.id, "stage": s.call_id, "status": s.status, "attempts": s.attempts,
                            "error_code": s.error_code, "error_message": s.error_message}
-                          for s in self.db.scalars(select(AgentStep).where(AgentStep.run_id == run.id).order_by(AgentStep.sequence))],
+                          for s in steps],
                 "artifacts": [{"id": a.id, "stage": a.artifact_type, "preview": a.preview,
                               "download_url": f"/api/document-tasks/{run.id}/artifacts/{a.id}/download" if a.artifact_type == "document_export" else None}
                               for a in artifacts]}

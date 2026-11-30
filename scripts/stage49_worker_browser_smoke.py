@@ -18,8 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.core.database import SessionLocal  # noqa: E402
+from app.services.agent_artifact_store import AgentArtifactStore
 from app.models.agent_runtime import (  # noqa: E402
-    AgentArtifact, AgentRunAuditEvent, AgentOutboxEvent, AgentRun, AgentStep, AgentWorkerHeartbeat,
+    AgentRunAuditEvent, AgentOutboxEvent, AgentRun, AgentWorkerHeartbeat,
 )
 from app.models.conversation import Conversation  # noqa: E402
 from app.models.message import Message  # noqa: E402
@@ -64,10 +65,8 @@ def prepare() -> tuple[str, str, str, str, str]:
 
 def cleanup(project_id: str, conversation_id: str, run_id: str, worker_owner: str) -> None:
     with SessionLocal() as db:
-        db.execute(delete(AgentArtifact).where(AgentArtifact.run_id == run_id))
         db.execute(delete(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run_id))
         db.execute(delete(AgentRunAuditEvent).where(AgentRunAuditEvent.run_id == run_id))
-        db.execute(delete(AgentStep).where(AgentStep.run_id == run_id))
         db.execute(delete(AgentRun).where(AgentRun.id == run_id))
         db.execute(delete(Message).where(Message.conversation_id == conversation_id))
         db.execute(delete(Conversation).where(Conversation.id == conversation_id))
@@ -161,7 +160,7 @@ def main() -> None:
             assert run and run.status == "succeeded"
             assert heartbeat and heartbeat.status == "stopped"
             assert len(projected) == 1
-            assert db.scalar(select(func.count()).select_from(AgentArtifact).where(AgentArtifact.run_id == run_id)) == 1
+            assert len(AgentArtifactStore(db).for_run(run)) == 1
         print("stage49 real Worker + browser + conversation projection: OK")
     finally:
         if worker and worker.poll() is None:

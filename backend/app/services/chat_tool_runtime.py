@@ -7,23 +7,24 @@ from datetime import datetime
 import hmac
 import json
 import time
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
+from types import SimpleNamespace
 
-from sqlalchemy import func, select
-
-from app.models.agent_runtime import AgentApproval, AgentArtifact, AgentStep
 from app.models.conversation import Conversation
+from app.models.chat_run import ChatRun
+from app.services.agent_artifact_store import AgentArtifactStore
 from app.models.project import Project
 from app.models.message import Message
+from app.services.chat_tool_operations import find_operation, operations, save_operation
 from app.services.chat_agent_wait import wait_metadata, wait_states
 from app.services.chat_run_service import ChatLeaseLost, ChatRunService
 from app.services.runtime_lease import aware, utcnow
 from app.services.tools import runtime_codec as codec
 from app.services.tools.business_receipt import current_business_invocation, restore_business_receipt
 from app.services.tools.quality import is_usable_tool_result
-from app.services.tools.schemas import tool_execution_snapshot, ExternalSource, ToolTraceEvent, PlannedToolCall, redact_sensitive_arguments
+from app.services.tools.schemas import tool_execution_snapshot, ExternalSource, ToolTraceEvent, PlannedToolCall, ToolCallResult, redact_sensitive_arguments
 from app.services.tool_invocation_runtime import (
-    InvocationOutcome, InvocationReceipt, InvocationRuntimeError, ToolInvocationRuntime, current_invocation_runtime,
+    InvocationOutcome, InvocationReceipt, InvocationRecoveryPolicy, InvocationRuntimeError, ToolInvocationRuntime, current_invocation_runtime,
 )
 
 
@@ -32,8 +33,8 @@ _task_artifact = ContextVar("chat_tool_task_artifact", default=None)
 _expected_catalog = ContextVar("chat_tool_expected_catalog", default=None)
 _task_round = ContextVar("chat_tool_round", default=0)
 MAX_INVOCATIONS = 128
-VERSION = "langgraph_chat_tools_v6"
-CHECKPOINT_SCHEMA = 6
+VERSION = "langgraph_chat_tools_v7"
+CHECKPOINT_SCHEMA = 7
 
 
 class ChatToolStateUnavailable(ValueError):
@@ -70,17 +71,17 @@ class ChatToolPersistence:
         with self.sessions() as db:
             self._lock(db)
 
-    def validate_state(self, state, context, *, next_node):
+    def validate_state(self, state, context, *, next_node, pending_sources=()):
         """接管前核对业务事实，模型预算仍以已登记消耗为准。"""
         executor = context.service.executor
         self.policy = context.service.run_policy.to_public_dict()
         self.skill = context.skill_context.to_public_dict() if context.skill_context else None
         with self.sessions() as db:
             chat = self._lock(db)
-            planning_tokens = json.loads(chat.tool_progress_json or "{}").get("planning_tokens", 0)
+            progress = json.loads(chat.tool_progress_json or "{}")
+            planning_tokens = progress.get("planning_tokens", 0)
             if state is None:
-                if chat.tool_finished_at is not None or db.scalar(select(AgentStep.id).where(
-                        AgentStep.chat_run_id == chat.id).limit(1)) is not None:
+                if (chat.tool_finished_at is not None or progress.get("read_attempts") or progress.get("operations")):
                     raise ChatToolStateUnavailable("工具运行缺少恢复数据，不能重新规划旧任务")
                 return planning_tokens, []
             if state.get("checkpoint_schema") != CHECKPOINT_SCHEMA:
@@ -94,7 +95,8 @@ class ChatToolPersistence:
             self._validate_plan(db, executor, state.get("plan"), state.get("tool_snapshots", {}))
             recover_evidence = []
             if executing and time.perf_counter() >= state["budget"].deadline:
-                for step in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id, AgentStep.sequence > 0)):
+                recover_evidence.extend(self._hydrate_evidence(pending_sources, verify, allow_stale=context.adaptive))
+                for step in operations(chat):
                     artifact_id = json.loads(step.result_json or "{}").get("artifact_id")
                     if not artifact_id:
                         continue
@@ -111,8 +113,10 @@ class ChatToolPersistence:
 
     @staticmethod
     def _attempts(db, chat_id):
-        return db.scalar(select(func.coalesce(func.sum(AgentStep.attempts), 0)).where(
-            AgentStep.chat_run_id == chat_id, AgentStep.sequence > 0)) or 0
+        chat = db.get(ChatRun, chat_id)
+        read_attempts = sum(json.loads(chat.tool_progress_json or "{}").get("read_attempts", {}).values())
+        write_attempts = sum(operation.attempts for operation in operations(chat))
+        return read_attempts + write_attempts
 
     def attempts_used(self):
         with self.sessions() as db:
@@ -131,8 +135,7 @@ class ChatToolPersistence:
             for state in states:
                 if state["kind"] != "approval" or state["status"] != "consumed":
                     continue
-                step = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
-                    AgentStep.call_id == f"{round_index}:{state['call_id']}"))
+                step = next((item for item in operations(chat) if item.call_id == f"{round_index}:{state['call_id']}"), None)
                 if not step:
                     continue
                 receipt = json.loads(step.result_json).get("business_receipt")
@@ -269,15 +272,17 @@ class ChatToolPersistence:
         def verify(artifact_id, *, source=None, expected_call=None, round_index=None):
             if artifact_id is not None and artifact_id in verified:
                 return verified[artifact_id]
-            artifact = db.get(AgentArtifact, artifact_id) if artifact_id is not None else None
+            artifact = AgentArtifactStore(db).get(chat.user_id, artifact_id, project_id=chat.project_id or "global") if artifact_id is not None else None
             if source is not None:
+                if source._checkpoint_access is not None:
+                    self._verify_native_read(db, chat, executor, catalog, source)
+                    return source
                 if source.source_type != "workspace_file_revision" or source.provider != "workspace":
                     raise ChatToolStateUnavailable("工具证据缺少可复核的业务回执")
-                candidates = db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
-                    AgentStep.tool_key == source.metadata.get("tool_key")))
+                candidates = (item for item in operations(chat) if item.tool_key == source.metadata.get("tool_key"))
                 step = next((item for item in candidates if item.call_id.partition(":")[2] == source.metadata.get("call_id")), None)
             else:
-                step = db.get(AgentStep, artifact.step_id) if artifact else None
+                step = find_operation(chat, artifact.step_id) if artifact else None
             if not step or step.chat_run_id != chat.id:
                 raise ChatToolStateUnavailable("工具证据不属于当前运行")
             if expected_call and (step.call_id != f"{round_index}:{expected_call.call_id}" or step.tool_key != expected_call.tool_key):
@@ -296,7 +301,7 @@ class ChatToolPersistence:
                     raise ChatToolStateUnavailable("文件写入回执已变化")
                 self._validate_sources(db, chat, restored[0].sources, check_revision=True)
                 self._verify_call_access(db, executor, definition, call, saved)
-                return restored
+                return restored[0].sources[0]
             if saved.get("artifact_id") != artifact_id or artifact.artifact_type != "chat_tool_result":
                 raise ChatToolStateUnavailable("工具检查点引用的已提交产物不可用")
             try:
@@ -317,6 +322,89 @@ class ChatToolPersistence:
             return verify(artifact_id, **kwargs)
 
         return resolve
+
+    def _verify_native_read(self, db, chat, executor, catalog, source):
+        access = source._checkpoint_access
+        call = access["call"]
+        definition = catalog.get_or_none(call.tool_key)
+        if (access["run_id"] != chat.id or not definition or (self.skill and call.tool_key not in self.skill["allowed_tool_keys"])
+                or not InvocationRecoveryPolicy.for_tool(definition).allows_unknown_result_retry):
+            raise InvocationRuntimeError("artifact_permission_changed", "工具证据的当前权限或范围已变化。")
+        self._validate_sources(db, chat, [source], check_revision=True)
+        self._verify_call_access(db, executor, definition, call, {"tool_snapshot": access["snapshot"]})
+
+    def reuse_native_file_read(self, executor, call, sources):
+        from app.services.tools.workflow import ToolWorkflowService
+
+        if call.tool_key != "workspace.files.read" or call.arguments.get("refresh") is True:
+            return None
+        signature = ToolWorkflowService.call_fingerprint_for(call)
+        for source in reversed(sources):
+            access = source._checkpoint_access
+            if (not access or not source.used_in_prompt or source.metadata.get("quality_status") != "valid"
+                    or source.metadata.get("empty_reason") or access["fingerprint"] != signature):
+                continue
+            try:
+                current, = self.hydrate_evidence([[source]], executor)[0]
+            except InvocationRuntimeError as exc:
+                if exc.code != "artifact_scope_changed":
+                    raise
+                continue
+            current = replace(current, citation_label=None, metadata={**current.metadata, "call_id": call.call_id})
+            event = ToolTraceEvent("tool_result_reused", {"call_id": call.call_id, "tool_key": call.tool_key,
+                "chat_run_id": self.claim.run_id, "reuse_kind": "read_within_run"})
+            return ToolCallResult(call, "success", [current], 0, quality_status="valid"), [event]
+        return None
+
+    def _reserve_native_read(self, executor, call, round_index, expected):
+        from app.services.tools.catalog import ToolCatalog
+        from app.services.tools.workflow import ToolWorkflowService
+
+        with self.sessions() as db:
+            chat = self._lock(db)
+            catalog = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id)
+            current = catalog.get_or_none(call.tool_key)
+            if not current or not InvocationRecoveryPolicy.for_tool(current).allows_unknown_result_retry:
+                raise ChatToolStateUnavailable("工具定义或执行权限已变化。")
+            snapshot = tool_execution_snapshot(expected)
+            self._verify_skill(db, chat)
+            if self.skill and call.tool_key not in self.skill["allowed_tool_keys"]:
+                raise ChatToolStateUnavailable("工具已不在当前 Skill 权限内。")
+            self._verify_call_access(db, executor, current, call, {"tool_snapshot": snapshot})
+            progress = json.loads(chat.tool_progress_json or "{}")
+            counts = progress.setdefault("read_attempts", {})
+            fingerprint = ToolWorkflowService.call_fingerprint_for(call)
+            key = f"{round_index}:{call.call_id}:{fingerprint}"
+            attempts = counts.get(key, 0)
+            if attempts >= 3 or (self.policy and self._attempts(db, chat.id) >= self.policy["max_total_tool_calls"]):
+                return None
+            counts[key] = attempts + 1
+            chat.tool_progress_json = json.dumps(progress)
+            db.commit()
+            public_call = replace(call, arguments=call.public_arguments(), _argument_ref=None)
+            return {"run_id": chat.id, "call": public_call, "snapshot": snapshot, "fingerprint": fingerprint}
+
+    async def _native_read(self, execute, call, expected, round_index, prior_sources):
+        from app.services.tools.db_boundary import release_read_transaction
+
+        executor = execute.__self__
+        release_read_transaction(executor.db)
+        if prior_sources:
+            reused = await asyncio.to_thread(self.reuse_native_file_read, executor, call, prior_sources)
+            if reused is not None:
+                response, events = reused
+                return codec.sanitize({"response": response, "events": events})
+        async with self.write_lock:
+            access = await asyncio.to_thread(self._reserve_native_read, executor, call, round_index, expected)
+        if access is None:
+            response, events = executor._skipped(call, "该任务实际工具请求已达到重试或总预算。")
+        else:
+            # 普通读取只有原生 Task 成功写入后才视为已完成。
+            response, events = await executor._execute(call)
+            for source in response.sources:
+                source._checkpoint_access = access
+                source.metadata.setdefault("quality_status", response.quality_status)
+        return codec.sanitize({"response": response, "events": events})
 
     def _verify_skill(self, db, chat):
         if not self.skill:
@@ -354,8 +442,7 @@ class ChatToolPersistence:
                 if stale:
                     raise InvocationRuntimeError("approval_state_changed", "证据已被当前回执替代")
                 if ref is None:
-                    response, _ = verify(None, source=entry)
-                    current = response.sources[0]
+                    current = verify(None, source=entry)
                 else:
                     artifact_id, index = ref
                     response, _ = verify(artifact_id)
@@ -404,10 +491,11 @@ class ChatToolPersistence:
                 return
             chat.tool_finished_at = utcnow()
             self.clear_protected_arguments(chat)
-            for step in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
-                    AgentStep.sequence > 0, AgentStep.status == "running")):
-                step.status, step.error_code = "blocked", "recovery_outcome_unknown"
-                step.finished_at = utcnow()
+            for operation in operations(chat):
+                if operation.status == "running":
+                    operation.status, operation.error_code = "blocked", "recovery_outcome_unknown"
+                    operation.finished_at = utcnow()
+                    save_operation(operation)
             db.commit()
 
     def verify_plan(self, executor, plan, snapshots):
@@ -434,8 +522,11 @@ class ChatToolPersistence:
             if self.skill and call.tool_key not in self.skill["allowed_tool_keys"]:
                 raise ValueError("工具已不在当前Skill权限内")
 
-    async def checkpoint_reply(self, execute, call, *, expected, round_index):
-        """原生 Task 保存业务产物引用；未提交业务产物的结果直接入图。"""
+    async def checkpoint_reply(self, execute, call, *, expected, round_index, prior_sources=()):
+        """普通读取直接返回原生 Task 结果，副作用仍使用业务回执。"""
+        definition = expected.catalog.get_or_none(call.tool_key)
+        if definition and InvocationRecoveryPolicy.for_tool(definition).allows_unknown_result_retry:
+            return await self._native_read(execute, call, definition, round_index, prior_sources)
         token = _task_artifact.set(None)
         catalog_token = _expected_catalog.set(expected.catalog)
         round_token = _task_round.set(round_index)
@@ -474,8 +565,8 @@ class ChatToolPersistence:
     @classmethod
     def _load_artifact(cls, db, chat, artifact_id, artifacts):
         if artifact_id not in artifacts:
-            artifact = db.get(AgentArtifact, artifact_id)
-            step = db.get(AgentStep, artifact.step_id) if artifact and artifact.step_id else None
+            artifact = AgentArtifactStore(db).get(chat.user_id, artifact_id, project_id=chat.project_id or "global")
+            step = find_operation(chat, artifact.step_id) if artifact and artifact.step_id else None
             if (not step or not artifact or step.chat_run_id != chat.id
                     or json.loads(step.result_json or "{}").get("artifact_id") != artifact.id):
                 raise ChatToolStateUnavailable("工具检查点引用的已提交产物不可用")
@@ -490,8 +581,15 @@ class ChatToolPersistence:
             events = reply["events"]
             if "artifact_id" not in reply:
                 response = reply["response"]
-                if response.sources:
-                    raise ChatToolStateUnavailable("工具响应缺少可复核的业务产物")
+                verify = self._evidence_verifier(db, chat, executor)
+                try:
+                    if any(source._checkpoint_access is None for source in response.sources):
+                        raise ChatToolStateUnavailable("工具响应缺少可复核的调用信息")
+                    response.sources = self._hydrate_evidence(response.sources, verify, allow_stale=False)
+                except InvocationRuntimeError as exc:
+                    if self.policy and self.policy["mode"] == "auto" and exc.code == "artifact_scope_changed":
+                        return executor._skipped(call, "旧结果引用的资料版本已改变，请重新读取当前资料。")
+                    raise
                 return response, events
             artifact_id = reply["artifact_id"]
             verify = self._evidence_verifier(db, chat, executor, defer_approval=True)
@@ -548,7 +646,7 @@ class ChatToolPersistence:
 
     def lock_business_step(self, db, step_id):
         chat = self._lock(db)
-        step = db.get(AgentStep, step_id, populate_existing=True)
+        step = find_operation(chat, step_id)
         if (not step or step.chat_run_id != chat.id or step.status != "running"
                 or step.lease_version != self.claim.version):
             raise ChatLeaseLost()
@@ -580,8 +678,8 @@ class ChatToolPersistence:
                     require_plugin_skill_scope(db, chat.user_id, chat.project_id, self.skill["skill_key"])
                 except SkillCatalogError:
                     return "blocked", "Skill 的版本或项目授权已变化。"
-            step = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == chat.id, AgentStep.call_id == key))
-            # 复用现有指纹算法；AgentStep列存64位摘要，不存展示用的sha256:前缀。
+            step = next((item for item in operations(chat) if item.call_id == key), None)
+            # 回执指纹绑定实际执行参数。
             signature = ToolWorkflowService.call_fingerprint_for(call).split(":", 1)[1]
             if step:
                 state = json.loads(step.result_json or "{}")
@@ -590,7 +688,7 @@ class ChatToolPersistence:
                     return "blocked", "工具或参数与已保存步骤不一致。"
                 if not self._reuse_allowed(db, executor, resolver, definition, call):
                     return "blocked", "当前权限、文件范围或凭据不再允许复用该结果。"
-                artifact = db.get(AgentArtifact, state.get("artifact_id")) if state.get("artifact_id") else None
+                artifact = AgentArtifactStore(db).get(chat.user_id, state["artifact_id"], project_id=chat.project_id or "global") if state.get("artifact_id") else None
                 if state.get("business_receipt"):
                     if artifact is not None:
                         ToolInvocationRuntime.validate_artifact(chat, step, artifact)
@@ -618,15 +716,13 @@ class ChatToolPersistence:
                 if decision.action == "block":
                     return "blocked", decision.reason
             else:
-                sequence = (db.scalar(select(func.max(AgentStep.sequence)).where(AgentStep.chat_run_id == chat.id)) or 0) + 1
+                sequence = max((item.sequence for item in operations(chat)), default=0) + 1
                 if sequence > MAX_INVOCATIONS:
-                    return "blocked", "持久化工具步骤已达到上限。"
-                step = AgentStep(chat_run_id=chat.id, sequence=sequence, call_id=key, tool_key=call.tool_key,
-                    arguments_json=json.dumps(call.public_arguments(), ensure_ascii=False),
-                    arguments_hash=signature, status="running", attempts=0, max_attempts=3,
-                        result_json=json.dumps({"tool_snapshot": tool_execution_snapshot(definition)}))
-                db.add(step)
-                db.flush()
+                    return "blocked", "持久化写操作已达到上限。"
+                step = SimpleNamespace(_run=chat, chat_run_id=chat.id, id=str(uuid4()), sequence=sequence,
+                    call_id=key, tool_key=call.tool_key, arguments_json=json.dumps(call.public_arguments(), ensure_ascii=False),
+                    arguments_hash=signature, status="running", attempts=0, max_attempts=1, started_at=None,
+                    result_json=json.dumps({"tool_snapshot": tool_execution_snapshot(definition)}))
             if not definition.read_only and not step.attempts:
                 blocked, restored, receipt = self._prior_business_action(db, chat, step, definition, call, signature)
                 if restored:
@@ -640,14 +736,6 @@ class ChatToolPersistence:
                     return "reused", restored, "business_receipt", artifact_id
                 if blocked:
                     return "blocked", "相同业务动作已发起或目标仍待核实，请查看原回执。"
-            if definition.read_only and not step.attempts and self._reuse_allowed(db, executor, resolver, definition, call):
-                restored = self._reusable_read(db, chat, step, definition, call, signature)
-                if restored:
-                    step.arguments_hash = signature
-                    step.arguments_json = json.dumps(call.public_arguments(), ensure_ascii=False)
-                    artifact_id = self._store_result(db, chat, step, restored)
-                    db.commit()
-                    return "reused", restored, "read_within_run", artifact_id
             if self.policy and self._attempts(db, chat.id) >= self.policy["max_total_tool_calls"]:
                 return "blocked", "该任务实际工具请求已达到总预算，不再发起新的调用。"
             step.arguments_hash = signature
@@ -658,51 +746,9 @@ class ChatToolPersistence:
             except InvocationRuntimeError as exc:
                 return "blocked", str(exc)
             step_id = step.id
+            save_operation(step)
             db.commit()
             return "execute", step_id
-
-    @classmethod
-    def _reusable_read(cls, db, chat, step, definition, call, signature):
-        from app.services.agent_artifact_store import AgentArtifactStore
-
-        if definition.risk_level != "low" or call.arguments.get("refresh") is True:
-            return None
-        ttl = {"workspace.files.read": 0, "agent.artifacts.read": 0, "web.tavily.search": 120,
-               "web.exa.search": 120, "amap.maps.weather": 60}.get(call.tool_key)
-        if ttl is None:
-            return None
-        previous = db.scalar(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
-            AgentStep.tool_key == call.tool_key, AgentStep.id != step.id, AgentStep.attempts > 0,
-            AgentStep.arguments_hash == signature, AgentStep.status == "succeeded")
-            .order_by(AgentStep.sequence.desc()).limit(1))
-        if not previous or not previous.finished_at or (ttl and aware(previous.finished_at) + timedelta(seconds=ttl) <= utcnow()):
-            return None
-        saved = json.loads(previous.result_json or "{}")
-        if saved.get("tool_snapshot") != tool_execution_snapshot(definition):
-            return None
-        artifact = db.get(AgentArtifact, saved.get("artifact_id")) if saved.get("artifact_id") else None
-        if not artifact:
-            return None
-        try:
-            ToolInvocationRuntime.validate_artifact(chat, previous, artifact)
-            ToolInvocationRuntime.verify_artifact_content(artifact)
-            result, _ = codec.loads(artifact.content_json)
-            if not is_usable_tool_result(result):
-                return None
-            cls._validate_sources(db, chat, result.sources, check_revision=True)
-            if call.tool_key == "agent.artifacts.read":
-                original = db.get(AgentArtifact, call.arguments["artifact_id"])
-                origin_run = AgentArtifactStore(db).owner(original) if original else None
-                if not original or not origin_run or not AgentArtifactStore(db).reusable(origin_run, original):
-                    return None
-                if not all(source.metadata.get("content_hash") == original.content_hash for source in result.sources):
-                    return None
-        except (ValueError, KeyError, TypeError):
-            return None
-        # 下游绑定和引用只看到本轮调用 ID，正文和来源版本仍对应原证据。
-        sources = [replace(source, metadata={**source.metadata, "call_id": call.call_id}, citation_label=None)
-                   for source in result.sources]
-        return replace(result, call=call, sources=sources, elapsed_ms=0), []
 
     @staticmethod
     def _prior_business_action(db, chat, step, definition, call, signature):
@@ -711,9 +757,8 @@ class ChatToolPersistence:
             return {key: value for key, value in arguments.items() if key != "expected_revision_id"}
 
         target = call.arguments.get("file_id")
-        candidates = db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
-            AgentStep.tool_key == call.tool_key, AgentStep.id != step.id, AgentStep.attempts > 0)
-            .order_by(AgentStep.sequence)).all()
+        candidates = [item for item in operations(chat) if item.tool_key == call.tool_key
+                      and item.id != step.id and item.attempts > 0]
         for prior in candidates:
             saved = json.loads(prior.result_json or "{}")
             arguments = json.loads(prior.arguments_json)
@@ -736,7 +781,7 @@ class ChatToolPersistence:
     def _complete_call(self, step_id, result):
         with self.sessions() as db:
             chat = self._lock(db)
-            step = db.get(AgentStep, step_id, populate_existing=True)
+            step = find_operation(chat, step_id)
             if (not step or step.chat_run_id != chat.id or step.lease_version != self.claim.version
                     or step.status != "running"):
                 raise ChatLeaseLost()
@@ -755,7 +800,43 @@ class ChatToolPersistence:
         state.update(artifact_id=artifact.id, quality_status=response.quality_status, result_status=response.status)
         step.result_json = json.dumps(state)
         step.finished_at = utcnow()
+        save_operation(step)
         return artifact.id
+
+
+def invocation_snapshot(db, chat):
+    from app.services.agent_graph.agent_graph import checkpoint_snapshot
+
+    rows = {item.call_id.partition(":")[2]: {"id": item.id, "tool_key": item.tool_key,
+        "status": item.status, "attempts": item.attempts} for item in operations(chat)}
+    checkpoint = checkpoint_snapshot(db, f"chat-run:{chat.id}")
+    if checkpoint is None:
+        return list(rows.values())
+    state = checkpoint.checkpoint["channel_values"]
+    counts = {}
+    for key, count in json.loads(chat.tool_progress_json or "{}").get("read_attempts", {}).items():
+        call_id = key.partition(":")[2].rsplit(":sha256:", 1)[0]
+        counts[call_id] = counts.get(call_id, 0) + count
+
+    def add_read(call_id, tool_key, status):
+        if call_id and tool_key and call_id not in rows:
+            rows[call_id] = {"id": str(uuid5(NAMESPACE_URL, f"chat-run:{chat.id}:{call_id}")), "tool_key": tool_key,
+                "status": status, "attempts": counts.get(call_id, 0)}
+
+    events = list(state.get("events", ()))
+    if wave := state.get("wave"):
+        events.extend(wave["result"].events)
+    for event in events:
+        if isinstance(event, ToolTraceEvent) and event.type == "tool_workflow_step_outcome":
+            add_read(event.payload.get("call_id"), event.payload.get("tool_key"),
+                     event.payload.get("execution_status") or "skipped")
+    # 并行节点尚未完成时，已持久化的 Task 仍可投影状态。
+    for _, channel, reply in checkpoint.pending_writes:
+        if channel == "__return__" and isinstance(reply, dict) and isinstance(reply.get("response"), ToolCallResult):
+            response = reply["response"]
+            add_read(response.call.call_id, response.call.tool_key, InvocationOutcome.from_result(response).step_status)
+    return list(rows.values())
+
 
 def archive_partial_generation(db, chat):
     """与正文重置在同一事务保存旧生成片段。"""
@@ -771,7 +852,8 @@ def archive_partial_generation(db, chat):
 def close_tool_run(db, chat, status):
     """父任务收口时关闭未完成调用，已提交产物仍可追溯。"""
     ChatToolPersistence.clear_protected_arguments(chat)
-    for step in db.scalars(select(AgentStep).where(AgentStep.chat_run_id == chat.id,
-            AgentStep.status.in_(("planned", "running", "pending")))):
-        step.status = "cancelled" if status == "cancelled" else "failed"
-        step.finished_at = utcnow()
+    for operation in operations(chat):
+        if operation.status in {"planned", "running", "pending"}:
+            operation.status = "cancelled" if status == "cancelled" else "failed"
+            operation.finished_at = utcnow()
+            save_operation(operation)

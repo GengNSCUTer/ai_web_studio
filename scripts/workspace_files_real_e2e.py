@@ -21,7 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.core.database import SessionLocal  # noqa: E402
-from app.models import (AgentArtifact, AgentRunAuditEvent, AgentOutboxEvent, AgentRun, AgentStep,
+from app.services.agent_artifact_store import AgentArtifactStore
+from app.services.durable_tool_runtime import DurableToolRunService
+from app.models import (AgentRunAuditEvent, AgentOutboxEvent, AgentRun,
                         Conversation, Message, Project, ProjectFile, ToolCallRun, ToolRouteRun)  # noqa: E402
 from app.services.durable_handoff_service import DurableHandoffService  # noqa: E402
 from stage46a_real_e2e import prepare_fixture, cleanup  # noqa: E402
@@ -132,8 +134,8 @@ def run_worker_case(user_id: str, project_id: str):
             raise AssertionError("真实后台 Worker 未在验收时限内收口任务。")
         with SessionLocal() as db:
             run = db.get(AgentRun, run_id)
-            steps = list(db.scalars(select(AgentStep).where(AgentStep.run_id == run_id).order_by(AgentStep.sequence)).all())
-            artifacts = list(db.scalars(select(AgentArtifact).where(AgentArtifact.run_id == run_id)).all())
+            steps = DurableToolRunService(db).step_views(run)
+            artifacts = AgentArtifactStore(db).for_run(run)
             message_id = json.loads(run.planner_state_json or "{}").get("durable_result_message_id")
             message = db.get(Message, message_id) if message_id else None
             if run.status != "succeeded" or [step.status for step in steps] != ["succeeded", "succeeded"]:
@@ -144,7 +146,7 @@ def run_worker_case(user_id: str, project_id: str):
                     "correct_fact_returned": True, "execution": "independent_worker", "llm_final_answer": False}
     finally:
         with SessionLocal() as db:
-            for model in (AgentArtifact, AgentOutboxEvent, AgentRunAuditEvent, AgentStep, AgentRun):
+            for model in (AgentOutboxEvent, AgentRunAuditEvent, AgentRun):
                 column = model.id if model is AgentRun else model.run_id
                 db.execute(delete(model).where(column == run_id))
             db.commit()

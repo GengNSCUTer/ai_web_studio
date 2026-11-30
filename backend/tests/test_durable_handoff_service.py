@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.tests import agent_graph_fixtures as graph_fixture
 
 import json
 import unittest
@@ -9,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401
 from app.core.database import Base
-from app.models.agent_runtime import AgentOutboxEvent, AgentRun, AgentStep
+from app.models.agent_runtime import AgentOutboxEvent, AgentRun
 from app.models.project import Project
 from app.models.tool_config import UserSkillInstallation
 from app.models.user import User
@@ -88,7 +89,7 @@ class DurableHandoffServiceTest(unittest.TestCase):
             second = service.confirm(user_id=self.user_id, handoff_token=preview.handoff_token)
             self.assertEqual(first.id, second.id)
             self.assertEqual(first.runtime_kind, "durable_tool_workflow")
-            self.assertEqual(db.query(AgentStep).filter_by(run_id=first.id).count(), 1)
+            self.assertEqual(len(graph_fixture.calls(db, first.id)), 1)
             self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=first.id).count(), 1)
 
     def test_same_plan_preview_exposes_existing_run_and_confirm_reuses_it(self) -> None:

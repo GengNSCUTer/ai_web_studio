@@ -81,7 +81,7 @@ def main(output=None):
                     if not file_row.parsed_text.startswith(OLD + "\n"):
                         raise AssertionError("只读预览阶段文件被修改。")
                     report["preview_did_not_write"] = True
-                # 普通Chat现已保存AgentStep；从真实界面查询，不依赖测试直接读取ORM对象。
+                # 通过公开接口查看原生 Task 和业务回执投影。
                 # 查询成功后按钮会改名“刷新”，用稳定事件文字定位父面板。
                 panel = page.locator("details.reasoning-panel").filter(has_text="tool_persistence").first
                 panel.locator(":scope > summary").click()

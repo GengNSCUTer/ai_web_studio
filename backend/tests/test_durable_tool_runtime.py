@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.tests import agent_graph_fixtures as graph_fixture
 
 import asyncio
 import json
@@ -13,7 +14,8 @@ from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401
 from app.core.database import Base
-from app.models.agent_runtime import AgentArtifact, AgentRunAuditEvent, AgentOutboxEvent, AgentRun, AgentStep
+from app.services.agent_artifact_store import AgentArtifactStore
+from app.models.agent_runtime import AgentRunAuditEvent, AgentOutboxEvent, AgentRun
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.project import Project
@@ -429,7 +431,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
         adapter.run.assert_not_called()
         with self.SessionLocal() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             self.assertEqual(step.status, "skipped")
 
     def test_replay_fails_closed_when_tool_snapshot_changed(self) -> None:
@@ -445,7 +447,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             state["tool_snapshots"]["workspace.files.search"]["fingerprint"] = "0" * 64
             run.planner_state_json = json.dumps(state)
             db.commit()
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             with self.assertRaises(DurableToolRuntimeError) as ctx:
                 DurableToolRunService(db).replay_dead_letter(run_id=run_id, step_id=step.id, user_id=self.user_id)
             self.assertEqual(ctx.exception.code, "tool_snapshot_mismatch")
@@ -527,11 +529,11 @@ class DurableToolRuntimeTest(unittest.TestCase):
             run = db.get(AgentRun, run_id)
             self.assertEqual(run.runtime_kind, "durable_tool_workflow")
             self.assertEqual(run.status, "succeeded")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 2)
-            self.assertEqual([step.status for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run_id).order_by(AgentStep.sequence))], ["succeeded", "succeeded"])
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 2)
+            self.assertEqual([step.status for step in graph_fixture.calls(db, run_id)], ["succeeded", "succeeded"])
             self.assertEqual({event.status for event in db.scalars(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run_id))}, {"succeeded"})
 
-            artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.run_id == run_id).limit(1))
+            artifact = next(iter(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), None)
             result, _ = asyncio.run(
                 ToolExecutor(db=db, user_id=self.user_id, project_id=self.project_id).execute(
                     PlannedToolCall(
@@ -569,7 +571,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
-            artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.run_id == run_id).limit(1))
+            artifact = next(iter(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), None)
             payload = json.loads(artifact.content_json)
 
             self.assertEqual(run.status, "succeeded")
@@ -621,7 +623,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
                         }
                     ],
                 )
-                step = db.scalar(select(AgentStep).where(AgentStep.run_id == run.id))
+                step = graph_fixture.call(db, run.id)
                 self.assertEqual(json.loads(step.arguments_json), {"limit": 5, "query": "hello"})
                 run_id = run.id
 
@@ -652,11 +654,11 @@ class DurableToolRuntimeTest(unittest.TestCase):
 
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             self.assertEqual(run.status, "failed")
             self.assertEqual(step.status, "failed")
             self.assertEqual(step.error_code, "artifact_too_large")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 0)
 
     def test_artifact_persistence_redacts_untrusted_source_payload(self) -> None:
         run_id = self._enqueue([{"call_id": "secret", "tool_key": "workspace.files.list", "arguments": {}}])
@@ -669,7 +671,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
 
         with self.SessionLocal() as db:
-            artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.run_id == run_id))
+            artifact = next(iter(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), None)
             self.assertIsNotNone(artifact)
             assert artifact is not None
             self.assertNotIn("secret-value", artifact.content_json)
@@ -689,10 +691,10 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
 
         with self.SessionLocal() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             self.assertEqual(step.status, "failed")
             self.assertEqual(step.error_code, "artifact_serialization_failed")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 0)
 
     def test_quality_failure_is_terminal_and_blocks_dependents(self) -> None:
         run_id = self._enqueue(
@@ -714,14 +716,14 @@ class DurableToolRuntimeTest(unittest.TestCase):
 
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
-            first = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id == "first"))
+            first = graph_fixture.call(db, run_id, "first")
             self.assertEqual(first.status, "failed")
             self.assertEqual(first.error_code, "tool_result_quality_invalid")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 0)
 
         self.assertFalse(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
-            second = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id == "second"))
+            second = graph_fixture.call(db, run_id, "second")
             self.assertEqual(second.status, "skipped")
             self.assertEqual(second.error_code, "dependency_failed")
 
@@ -748,11 +750,11 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id == "preview"))
+            step = graph_fixture.call(db, run_id, "preview")
             self.assertEqual(run.status, "failed")
             self.assertEqual(step.status, "failed")
             self.assertEqual(step.error_code, "tool_result_quality_invalid")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 0)
 
     def test_cyclic_dag_is_rejected_before_writing_state(self) -> None:
         with self.SessionLocal() as db:
@@ -915,7 +917,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             asyncio.run(old_worker.execute_run(first_claim))
         with self.SessionLocal() as db:
             self.assertEqual(db.get(AgentOutboxEvent, new_claim.outbox_id).lease_owner, "worker-new")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 0)
 
     def test_active_worker_can_renew_its_lease(self) -> None:
         self._enqueue([{"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}])
@@ -947,16 +949,16 @@ class DurableToolRuntimeTest(unittest.TestCase):
         asyncio.run(worker.execute_run(owner))
         with self.SessionLocal() as db:
             self.assertEqual(db.get(AgentRun, run_id).status, "succeeded")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 2)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 2)
 
     def test_stale_in_memory_claim_is_fenced_before_writing_artifact(self) -> None:
         run_id = self._enqueue([{"call_id": "list", "tool_key": "workspace.files.list", "arguments": {}}])
         worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="old", executor_factory=SuccessfulExecutor)
         claim = worker._claim()
-        with self.SessionLocal() as db:
-            step_id = db.scalar(select(AgentStep.id).where(AgentStep.run_id == run_id))
         invocation = BackgroundToolInvocation(self.SessionLocal, claim, SuccessfulExecutor)
-        prepared = invocation._prepare(step_id, 0)
+        _, _, steps = invocation.load()
+        entry = next(iter(steps.values()))
+        prepared = invocation._prepare(entry, steps)
         result, events = asyncio.run(SuccessfulExecutor().execute(prepared["call"]))
         reply = invocation._result_outcome(prepared["call"], result, events)
         with self.SessionLocal() as stale_db:
@@ -970,9 +972,9 @@ class DurableToolRuntimeTest(unittest.TestCase):
             with self.assertRaises(CheckpointLeaseLost):
                 DurableToolRunService(stale_db).locked_claim(claim)
         with self.assertRaises(CheckpointLeaseLost):
-            invocation._commit(step_id, prepared["attempt"], reply)
+            invocation._commit(prepared["step"], steps, reply)
         with self.SessionLocal() as db:
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 0)
 
     def test_failed_read_only_tool_retries_then_reaches_dlq(self) -> None:
         run_id = self._enqueue(
@@ -982,7 +984,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         worker = BackgroundAgentWorker(session_factory=self.SessionLocal, owner="worker-b", executor_factory=FailingExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run_id))
             self.assertEqual(step.status, "pending")
             self.assertEqual(step.attempts, 1)
@@ -991,7 +993,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run_id))
             self.assertEqual(step.attempts, 2)
             self.assertEqual(step.status, "dead_letter")
@@ -1012,7 +1014,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertFalse(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
             run = db.get(AgentRun, run_id)
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run_id))
             self.assertEqual(step.attempts, 1)
             self.assertEqual(step.status, "failed")
@@ -1046,7 +1048,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             run = db.get(AgentRun, run_id)
             statuses = {
                 step.call_id: step.status
-                for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run_id))
+                for step in graph_fixture.calls(db, run_id)
             }
             self.assertEqual(
                 statuses,
@@ -1068,7 +1070,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(failing_worker.run_once()))
 
         with self.SessionLocal() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             self.assertEqual(step.status, "dead_letter")
             replayed = DurableToolRunService(db).replay_dead_letter(
                 run_id=run_id,
@@ -1111,7 +1113,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             conversation.context_summary = "包含旧后台失败结果的摘要"
             conversation.context_summary_boundary_message_id = message_id
             db.commit()
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             DurableToolRunService(db).replay_dead_letter(run_id=run_id, step_id=step.id, user_id=self.user_id)
             self.assertIn("已重新排队", db.get(Message, message_id).content)
             self.assertIsNone(conversation.context_summary)
@@ -1181,8 +1183,8 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
 
         with self.SessionLocal() as db:
-            source = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id == "source"))
-            dependent = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id == "dependent"))
+            source = graph_fixture.call(db, run_id, "source")
+            dependent = graph_fixture.call(db, run_id, "dependent")
             self.assertEqual(source.status, "dead_letter")
             self.assertEqual(dependent.status, "skipped")
             self.assertEqual(dependent.error_code, "dependency_failed")
@@ -1193,8 +1195,8 @@ class DurableToolRuntimeTest(unittest.TestCase):
             )
             self.assertEqual(replayed.status, "queued")
             self.assertEqual(db.query(AgentOutboxEvent).filter_by(run_id=run_id).count(), 1)
-            self.assertEqual(source.status, "pending")
-            self.assertEqual(dependent.status, "pending")
+            self.assertEqual(graph_fixture.call(db, run_id, "source").status, "pending")
+            self.assertEqual(graph_fixture.call(db, run_id, "dependent").status, "pending")
             checkpoint = db.scalar(
                 select(AgentRunAuditEvent)
                 .where(AgentRunAuditEvent.run_id == run_id)
@@ -1211,7 +1213,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             run = db.get(AgentRun, run_id)
             statuses = {
                 step.call_id: step.status
-                for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run_id))
+                for step in graph_fixture.calls(db, run_id)
             }
             self.assertEqual(statuses, {"source": "succeeded", "dependent": "succeeded"})
             self.assertEqual(run.status, "succeeded")
@@ -1230,8 +1232,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
             )
             db.add(legacy_run)
             db.flush()
-            legacy_step = AgentStep(
-                run_id=legacy_run.id,
+            legacy_step = graph_fixture.seed_archived_call(legacy_run,
                 sequence=1,
                 call_id="legacy",
                 tool_key="workspace.files.list",
@@ -1239,7 +1240,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
                 arguments_hash="legacy",
                 status="dead_letter",
             )
-            db.add(legacy_step)
+
             db.flush()
             db.add(
                 AgentOutboxEvent(
@@ -1250,17 +1251,8 @@ class DurableToolRuntimeTest(unittest.TestCase):
                     lease_expires_at=utcnow() - timedelta(seconds=1),
                 )
             )
-            db.add(
-                AgentArtifact(
-                    run_id=legacy_run.id,
-                    step_id=legacy_step.id,
-                    user_id=self.user_id,
-                    content_hash="legacy",
-                    preview="legacy",
-                    content_json="{}",
-                    char_count=2,
-                )
-            )
+            AgentArtifactStore(db).create(run=legacy_run, step=legacy_step, artifact_type="document_evidence",
+                content_json="{}", preview="legacy")
             db.commit()
 
             metrics = DurableToolRunService(db).metrics(user_id=self.user_id)
@@ -1293,8 +1285,8 @@ class DurableToolRuntimeTest(unittest.TestCase):
         self.assertTrue(asyncio.run(worker.run_once()))
 
         with self.SessionLocal() as db:
-            source = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id == "source"))
-            dependent = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id, AgentStep.call_id == "dependent"))
+            source = graph_fixture.call(db, run_id, "source")
+            dependent = graph_fixture.call(db, run_id, "dependent")
             self.assertEqual(source.status, "dead_letter")
             self.assertEqual(dependent.status, "skipped")
             DurableToolRunService(db).replay_dead_letter(
@@ -1308,7 +1300,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         with self.SessionLocal() as db:
             statuses = {
                 step.call_id: step.status
-                for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run_id))
+                for step in graph_fixture.calls(db, run_id)
             }
             self.assertEqual(
                 statuses,
@@ -1367,10 +1359,10 @@ class DurableToolRuntimeTest(unittest.TestCase):
         )
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
-            step = db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+            step = graph_fixture.call(db, run_id)
             self.assertEqual(step.status, "skipped")
             self.assertEqual(step.error_code, "skill_scope_violation")
-            self.assertEqual(db.query(AgentArtifact).filter_by(run_id=run_id).count(), 0)
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 0)
 
     def test_artifact_tool_requires_an_explicit_project_scope(self) -> None:
         run_id = self._enqueue(
@@ -1383,7 +1375,7 @@ class DurableToolRuntimeTest(unittest.TestCase):
         )
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
-            artifact = db.scalar(select(AgentArtifact).where(AgentArtifact.run_id == run_id))
+            artifact = next(iter(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), None)
             result, _ = asyncio.run(
                 ToolExecutor(db=db, user_id=self.user_id, project_id=None).execute(
                     PlannedToolCall(

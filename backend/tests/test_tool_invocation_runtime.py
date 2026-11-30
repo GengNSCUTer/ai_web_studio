@@ -1,5 +1,6 @@
 """共享执行语义的边界测试，直接检查事务/租户/审批，不复刻实现分支。"""
 
+from backend.tests import agent_graph_fixtures as graph_fixture
 from copy import deepcopy
 import asyncio
 from datetime import timedelta
@@ -10,7 +11,8 @@ import unittest
 
 from sqlalchemy import select
 
-from app.models.agent_runtime import AgentArtifact, AgentRun, AgentStep
+from app.services.agent_artifact_store import AgentArtifactStore
+from app.models.agent_runtime import AgentRun
 from app.models.agent_runtime import AgentOutboxEvent
 from app.models.tool_config import WorkspaceToolSetting
 from app.services.runtime_lease import utcnow
@@ -72,7 +74,7 @@ class InvocationJournalTest(unittest.TestCase):
 
     def fixture(self, db):
         run_id = self._enqueue([{"call_id": "a", "tool_key": "workspace.files.list", "arguments": {}}])
-        return db.get(AgentRun, run_id), db.scalar(select(AgentStep).where(AgentStep.run_id == run_id))
+        return db.get(AgentRun, run_id), graph_fixture.call(db, run_id)
 
     def test_attempt_limit_applies_after_process_interruption(self):
         with self.SessionLocal() as db:
@@ -93,8 +95,8 @@ class InvocationJournalTest(unittest.TestCase):
             artifact_id, step_id = artifact.id, step.id
             step.status = "succeeded"
             db.rollback()
-            self.assertIsNone(db.get(AgentArtifact, artifact_id))
-            self.assertEqual(db.get(AgentStep, step_id).status, "pending")
+            self.assertIsNone(AgentArtifactStore(db).get(run.user_id, artifact_id, project_id=run.project_id or "global"))
+            self.assertEqual(graph_fixture.call(db, run.id).status, "pending")
 
     def test_same_call_id_different_run_cannot_reuse_result(self):
         with self.SessionLocal() as db:
@@ -113,7 +115,7 @@ class InvocationJournalTest(unittest.TestCase):
             with self.assertRaises(InvocationRuntimeError):
                 ToolInvocationRuntime.create_artifact(db, run=run, step=step,
                     content_json='"中文"', max_bytes=5)
-            self.assertIsNone(db.scalar(select(AgentArtifact).where(AgentArtifact.run_id == run.id)))
+            self.assertEqual(AgentArtifactStore(db).for_run(run), [])
 
     def test_committed_artifact_has_stable_integrity_and_scope(self):
         with self.SessionLocal() as db:
@@ -123,23 +125,24 @@ class InvocationJournalTest(unittest.TestCase):
             self.assertEqual(artifact.content_hash, hashlib.sha256(artifact.content_json.encode()).hexdigest())
             identity = ToolInvocationRuntime.validate_artifact(run, step, artifact)
             self.assertEqual(identity, InvocationIdentity.from_step(run, step))
-            other = deepcopy(artifact)
-            other.user_id = "foreign-user"
+            other = SimpleNamespace(run_id=artifact.run_id, step_id=artifact.step_id, user_id="foreign-user")
             with self.assertRaises(InvocationRuntimeError):
                 ToolInvocationRuntime.validate_artifact(run, step, other)
 
     def test_exhausted_durable_step_does_not_send_fourth_request(self):
         with self.SessionLocal() as db:
             run, step = self.fixture(db)
-            step.attempts = step.max_attempts
-            step_id = step.id
+            state = json.loads(run.planner_state_json)
+            state["tool_attempts"] = {step.id: step.max_attempts}
+            run.planner_state_json = json.dumps(state)
+            run_id = run.id
             db.commit()
         worker = durable.BackgroundAgentWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
         self.assertTrue(asyncio.run(worker.run_once()))
         with self.SessionLocal() as db:
-            step = db.get(AgentStep, step_id)
+            step = graph_fixture.call(db, run_id)
             self.assertEqual((step.attempts, step.status, step.error_code), (3, "dead_letter", "max_attempts_exhausted"))
-            self.assertIsNone(db.scalar(select(AgentArtifact).where(AgentArtifact.step_id == step_id)))
+            self.assertEqual(AgentArtifactStore(db).for_run(db.get(AgentRun, step.run_id)), [])
 
     def test_expired_lease_cannot_start_attempt(self):
         with self.SessionLocal() as db:
@@ -174,7 +177,10 @@ class InvocationJournalTest(unittest.TestCase):
         event = db.scalar(select(AgentOutboxEvent).where(AgentOutboxEvent.run_id == run.id))
         # 模拟结果已经提交、调度事件/终态未一致收口的对账窗口，不发送新外部请求。
         event.status, event.available_at, event.lease_owner, event.lease_expires_at = "pending", utcnow(), None, None
-        run.status, step.status = "queued", "pending"
+        run.status = "queued"
+        state = json.loads(run.planner_state_json)
+        state.pop("completed_calls", None)
+        run.planner_state_json = json.dumps(state)
         db.commit()
 
     def test_durable_reuses_committed_artifact_without_another_attempt(self):
@@ -184,11 +190,11 @@ class InvocationJournalTest(unittest.TestCase):
         worker = durable.BackgroundAgentWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
         asyncio.run(worker.run_once())
         with self.SessionLocal() as db:
-            self.reopen_committed(db, db.get(AgentRun, run_id), db.get(AgentStep, step_id))
+            self.reopen_committed(db, db.get(AgentRun, run_id), graph_fixture.call(db, run_id))
         asyncio.run(worker.run_once())
         with self.SessionLocal() as db:
-            self.assertEqual((db.get(AgentStep, step_id).status, db.get(AgentStep, step_id).attempts), ("succeeded", 1))
-            self.assertEqual(len(list(db.scalars(select(AgentArtifact).where(AgentArtifact.step_id == step_id)))), 1)
+            self.assertEqual((graph_fixture.call(db, run_id).status, graph_fixture.call(db, run_id).attempts), ("succeeded", 1))
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(AgentRun, run_id))), 1)
 
     def test_durable_cached_result_does_not_bypass_current_permission(self):
         with self.SessionLocal() as db:
@@ -197,12 +203,12 @@ class InvocationJournalTest(unittest.TestCase):
         worker = durable.BackgroundAgentWorker(session_factory=self.SessionLocal, executor_factory=durable.SuccessfulExecutor)
         asyncio.run(worker.run_once())
         with self.SessionLocal() as db:
-            self.reopen_committed(db, db.get(AgentRun, run_id), db.get(AgentStep, step_id))
+            self.reopen_committed(db, db.get(AgentRun, run_id), graph_fixture.call(db, run_id))
             db.add(WorkspaceToolSetting(project_id=self.project_id, tool_key="workspace.files.list", is_enabled=False))
             db.commit()
         asyncio.run(worker.run_once())
         with self.SessionLocal() as db:
-            step = db.get(AgentStep, step_id)
+            step = graph_fixture.call(db, run_id)
             self.assertEqual((step.status, step.attempts), ("failed", 1))
             self.assertEqual(step.error_code, "artifact_permission_changed")
 
