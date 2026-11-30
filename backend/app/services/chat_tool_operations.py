@@ -1,6 +1,6 @@
 """聊天副作用栅栏，跟随 ChatRun 事务提交。"""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 import json
 
 
@@ -25,7 +25,7 @@ class WriteFence:
     call_id: str
     tool_key: str
     arguments_hash: str
-    tool_snapshot: dict | None
+    tool_snapshot: dict | None = None
     attempts: int = 0
     lease_version: int | None = None
     status: str = "running"
@@ -46,7 +46,7 @@ class WriteFence:
     def read(cls, run, operation_id, values):
         fields = {key: value for key, value in values.items() if key in cls.__dataclass_fields__}
         fields.pop("id", None)
-        if "result_json" in values:
+        if "result_json" in values or "arguments_json" in values:
             from app.services.tools.schemas import PlannedToolCall
 
             result = json.loads(values.get("result_json") or "{}")
@@ -68,10 +68,11 @@ def find_operation(run, operation_id):
     return WriteFence.read(run, operation_id, value) if value is not None else None
 
 
-def save_operation(operation):
+def save_operation(operation: WriteFence):
     run = operation._run
     progress = json.loads(run.tool_progress_json or "{}")
     progress.setdefault("operations", {})[operation.id] = {
-        key: value for key, value in vars(operation).items() if key not in {"_run", "id"} and value is not None
+        spec.name: value for spec in fields(WriteFence) if spec.name not in {"_run", "id"}
+        and (value := getattr(operation, spec.name)) is not None
     }
     run.tool_progress_json = json.dumps(progress, ensure_ascii=False)

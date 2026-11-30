@@ -74,15 +74,13 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         return TestClient(app)
 
     def test_tool_invocation_details_use_chat_id_and_expose_no_parameters(self):
-        from app.services.chat_tool_operations import save_operation
-        from types import SimpleNamespace
-
         run = self.create()
         self.call("claim_next", "A")
         with self.sessions() as db:
-            save_operation(SimpleNamespace(id="tool-step", _run=db.get(ChatRun, run), sequence=1, call_id="1:read",
-                tool_key="workspace.files.read", status="succeeded", attempts=1,
-                arguments_json='{"content":"只保留在服务端"}', arguments_hash="hash"))
+            row = db.get(ChatRun, run)
+            row.tool_progress_json = json.dumps({"operations": {"tool-step": {"id": "tool-step", "sequence": 1,
+                "call_id": "1:read", "tool_key": "workspace.files.read", "status": "succeeded", "attempts": 1,
+                "arguments_json": '{"content":"只保留在服务端"}', "arguments_hash": "hash"}}})
             db.commit()
         path = f"/api/chat/runs/{run}/tool-invocations"
         with self.client() as client:
