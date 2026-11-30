@@ -365,10 +365,8 @@ class ToolInvocationRuntime:
             raise InvocationRuntimeError("invocation_already_terminal", "调用已收口，不能重新开始。")
         if int(step.attempts or 0) >= int(step.max_attempts or 0):
             raise InvocationRuntimeError("attempts_exhausted", "调用已达到最大执行尝试次数。")
-        now = utcnow()
         step.attempts = int(step.attempts or 0) + 1
         step.status, step.lease_version = "running", lease_version
-        step.started_at = step.started_at or now
         return identity
 
     @classmethod

@@ -371,6 +371,21 @@ class MigrationPostgresTest(unittest.TestCase):
         with sessions() as db:
             self.assertIsNone(AgentArtifactStore(db).get("owner", "old-result"))
 
+    def test_store_scope_upgrade_removes_legacy_orphan_and_schedules_file(self):
+        import json
+
+        upgrade_database(self.engine, target="20261130_04")
+        path = "owner/chat_exports/deleted-chat/artifact-deleted.md"
+        item = {"owner": "deleted-chat", "owner_type": "chat", "kind": "rendered_file",
+                "payload": json.dumps({"storage_key": path})}
+        with self.engine.begin() as conn:
+            conn.execute(text("INSERT INTO aiws_graph.store(prefix,key,value) VALUES "
+                              "('agent-results.owner.global','old',CAST(:item AS jsonb))"), {"item": json.dumps(item)})
+        upgrade_database(self.engine)
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.scalar(text("SELECT count(*) FROM aiws_graph.store WHERE key='old'")), 0)
+            self.assertEqual(conn.scalar(text("SELECT storage_key FROM aiws_graph.export_cleanup")), path)
+
     def test_summary_upgrade_keeps_old_summary_and_can_downgrade(self):
         upgrade_database(self.engine,target='20261111_02')
         with self.engine.begin() as c:

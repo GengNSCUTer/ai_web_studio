@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 from app.models.agent_runtime import AgentRun
 from app.models.chat_run import ChatRun
 from app.core.config import settings
-from app.services.workspace_artifact_delivery import write_private_file
+from app.services.workspace_artifact_delivery import (
+    confirm_export_cleanup_reservation, private_file_key, reserve_export_cleanup, write_private_file,
+)
 from app.services.artifact_rendering import render_text_artifact
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolExecutionFeedbackError
 from app.services.agent_artifact_store import AgentArtifactStore, POLICIES
@@ -59,7 +61,14 @@ class AgentArtifactToolProvider:
         if len(data) > 5 * 1024 * 1024:
             raise ToolExecutionFeedbackError("文件产物超过大小限制。")
         try:
-            storage_key = write_private_file(settings.upload_dir, (run.user_id, "chat_exports", run.id), step.id, name, data)
+            parts = (run.user_id, "chat_exports", run.id)
+            storage_key = private_file_key(parts, step.id, name)
+            reserve_export_cleanup(self.db, storage_key)
+            self.db.commit()
+            # 预约需先持久化。重新锁定业务调用，确认租约和审批边界仍有效。
+            step = lock_business_receipt(self.db, call.tool_key)
+            confirm_export_cleanup_reservation(self.db, storage_key)
+            write_private_file(settings.upload_dir, parts, step.id, name, data, recoverable=True)
         except (OSError, ValueError) as exc:
             raise ToolExecutionFeedbackError("无法写入私有文件产物。") from exc
         payload = {"file_name": name, "format": file_format, "text": text,

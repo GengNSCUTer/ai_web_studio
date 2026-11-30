@@ -13,9 +13,9 @@ class AgentRun(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
-    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id"), nullable=True, index=True)
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
     conversation_id: Mapped[str | None] = mapped_column(
-        ForeignKey("conversations.id", deferrable=True, initially="DEFERRED"), nullable=True, index=True)
+        ForeignKey("conversations.id", ondelete="CASCADE"), nullable=True, index=True)
     assistant_message_id: Mapped[str | None] = mapped_column(
         ForeignKey("messages.id", deferrable=True, initially="DEFERRED"), nullable=True, index=True)
     # 已交付文件的保存审批及迁移前任务链接可追溯到聊天。
@@ -97,7 +97,7 @@ class FileRevision(Base):
     content_hash: Mapped[str] = mapped_column(String(64), index=True)
     parsed_text: Mapped[str] = mapped_column(Text)
     created_by: Mapped[str] = mapped_column(String(64), default="system")
-    source_run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id"), nullable=True)
+    source_run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True)
     source_step_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

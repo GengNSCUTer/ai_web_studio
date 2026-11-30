@@ -641,7 +641,7 @@ class AgentRuntimeService:
             conversation = self.db.get(Conversation, chat.conversation_id) if chat else None
             if (chat and conversation and (chat.user_id, chat.project_id) == (user_id, run.project_id)
                     and (conversation.user_id, conversation.project_id) == (user_id, run.project_id)):
-                artifacts.extend(store.for_run(chat))
+                artifacts.extend(item for item in store.for_run(chat) if item.artifact_type != "chat_large_read")
         audit_event = self.db.scalars(
             select(AgentRunAuditEvent)
             .where(AgentRunAuditEvent.run_id == run.id)

@@ -7,6 +7,9 @@ import json
 
 from uuid import uuid4
 
+from langgraph.store.base import Item
+from sqlalchemy import select, text
+
 from app.models.agent_runtime import AgentRun
 from app.models.chat_run import ChatRun
 from app.models.project import Project
@@ -30,6 +33,7 @@ class ArtifactPolicy:
 
 POLICIES = {
     "tool_result": ArtifactPolicy("tool_result", True),
+    "chat_large_read": ArtifactPolicy("tool_result", False),
     "chat_tool_result": ArtifactPolicy("tool_result", False),
     "document_evidence": ArtifactPolicy("evidence_snapshot", True),
     "document_draft": ArtifactPolicy("document_draft", True),
@@ -170,24 +174,52 @@ class AgentArtifactStore:
                 item = items[0] if items else None
         return StoredAgentResult(item) if item else None
 
-    def for_run(self, run, *, kind=None):
+    @staticmethod
+    def _stored_rows(rows):
+        return [StoredAgentResult(Item(namespace=tuple(row.prefix.split(".")), key=row.key, value=row.value,
+            created_at=row.created_at, updated_at=row.updated_at)) for row in rows]
+
+    def for_run(self, run, *, kind=None, limit=None, after=None):
+        """按创建时间与稳定 ID 读取，支持显式游标。"""
+        namespace = artifact_namespace(run.user_id, run.project_id or "global")
         query = {"owner": run.id, "owner_type": "chat" if isinstance(run, ChatRun) else "agent"}
         if kind:
             query["kind"] = kind
+        if self.db.get_bind().dialect.name == "postgresql":
+            filters = " AND value->>'kind'=:kind" if kind else ""
+            if after:
+                filters += " AND (created_at,key) > (:created_at,:key)"
+            rows = self.db.execute(text("""SELECT prefix,key,value,created_at,updated_at FROM aiws_graph.store
+                WHERE prefix=:prefix AND value->>'owner_type'=:owner_type AND value->>'owner'=:owner"""
+                + filters + " ORDER BY created_at,key LIMIT :limit"),
+                {**query, "prefix": ".".join(namespace), "limit": limit,
+                 **({"created_at": after[0], "key": after[1]} if after else {})})
+            return self._stored_rows(rows)
         with transaction_store(self.db) as store:
-            records = store.search(artifact_namespace(run.user_id, run.project_id or "global"), filter=query, limit=256)
-        return sorted((StoredAgentResult(item) for item in records), key=lambda result: (result.created_at, result.id))
+            records = self._memory_search(store, namespace, query)
+        records = sorted((StoredAgentResult(item) for item in records), key=lambda item: (item.created_at, item.id))
+        return [item for item in records if after is None or (item.created_at, item.id) > after][:limit]
+
+    @staticmethod
+    def _memory_search(store, namespace, filters):
+        batch_size = 128
+        records = []
+        while True:
+            batch = store.search(namespace, filter=filters, limit=batch_size, offset=len(records))
+            records.extend(batch)
+            if len(batch) < batch_size:
+                return records
 
     def count_background_results(self, user_id):
         namespace = artifact_namespace(user_id)
-        limit, offset = 128, 0
+        if self.db.get_bind().dialect.name == "postgresql":
+            prefix = ".".join(namespace)
+            return self.db.scalar(text("""SELECT count(*) FROM aiws_graph.store
+                WHERE prefix COLLATE "C">=:lower AND prefix COLLATE "C"<:upper
+                AND value->>'kind'='tool_result' AND value->>'owner_type'='agent'"""),
+                {"lower": prefix + ".", "upper": prefix + "/"})
         with transaction_store(self.db) as store:
-            while True:
-                page = store.search(namespace, filter={"kind": "tool_result", "owner_type": "agent"},
-                                    limit=limit, offset=offset)
-                offset += len(page)
-                if len(page) < limit:
-                    return offset
+            return len(self._memory_search(store, namespace, {"kind": "tool_result", "owner_type": "agent"}))
 
     def visible(self, user_id, project_id, *, run_id=None, kinds=None, limit=60):
         if not project_id:
@@ -196,14 +228,41 @@ class AgentArtifactStore:
         if not project or project.user_id != user_id:
             return []
         kinds = set(VISIBLE_STORAGE_TYPES if kinds is None else kinds) & set(VISIBLE_STORAGE_TYPES)
+        if not kinds:
+            return []
         namespace = artifact_namespace(user_id, project_id)
+        if self.db.get_bind().dialect.name == "postgresql":
+            scope = " AND s.value->>'owner'=:run_id" if run_id else ""
+            records = self._stored_rows(self.db.execute(text("""SELECT s.prefix,s.key,s.value,s.created_at,s.updated_at
+                FROM aiws_graph.store s WHERE s.prefix COLLATE "C"=:prefix
+                AND s.value->>'kind' IN ('tool_result','document_evidence','document_draft',
+                    'rendered_file','document_export','document_delivery')
+                AND s.value->>'kind'=ANY(:kinds)""" + scope + """
+                AND (EXISTS (SELECT 1 FROM public.agent_runs r WHERE s.value->>'owner_type'='agent'
+                    AND r.id=s.value->>'owner' AND r.user_id=:user_id AND r.project_id=:project_id)
+                  OR EXISTS (SELECT 1 FROM public.chat_runs c JOIN public.conversations v ON v.id=c.conversation_id
+                    WHERE s.value->>'owner_type'='chat' AND c.id=s.value->>'owner' AND c.user_id=:user_id
+                    AND c.project_id=:project_id AND v.user_id=c.user_id AND v.project_id=c.project_id))
+                ORDER BY s.created_at DESC,s.key DESC LIMIT :limit"""),
+                {"prefix": ".".join(namespace), "kinds": sorted(kinds), "run_id": run_id,
+                 "user_id": user_id, "project_id": project_id, "limit": limit}))
+            agents = self._owners(AgentRun, {item.run_id for item in records if item.run_id})
+            chats = self._owners(ChatRun, {item.chat_run_id for item in records if item.chat_run_id})
+            return [(item, owner) for item in records if (owner := (chats.get(item.chat_run_id) if item.chat_run_id
+                    else agents.get(item.run_id))) is not None and (owner.user_id, owner.project_id) == (user_id, project_id)]
         scope = {"owner": run_id} if run_id else {}
         with transaction_store(self.db) as store:
             records = [StoredAgentResult(item) for kind in kinds for item in
-                       store.search(namespace, filter={**scope, "kind": kind}, limit=limit)]
+                       self._memory_search(store, namespace, {**scope, "kind": kind})]
         records.sort(key=lambda item: (item.created_at, item.id), reverse=True)
-        return [(item, owner) for item in records[:limit] if (owner := self.owner(item)) is not None
-                and (owner.user_id, owner.project_id) == (user_id, project_id)]
+        return [(item, owner) for item in records if (owner := self.owner(item)) is not None
+                and (owner.user_id, owner.project_id) == (user_id, project_id)][:limit]
+
+    def _owners(self, model, identifiers):
+        if not identifiers:
+            return {}
+        return {row.id: row for row in self.db.scalars(select(model).where(model.id.in_(identifiers))
+            .execution_options(populate_existing=True))}
 
     def reusable(self, run, artifact, *, max_age_hours=168, _visited=None, _budget=None):
         """只判断当前是否可作为历史证据，不授予执行原工具或写入的权限。"""

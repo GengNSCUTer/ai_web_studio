@@ -48,7 +48,10 @@ def crash_child(url, rid, claim, window):
             if window == "parallel_pending_read":
                 await asyncio.wait_for(saved_read.wait(), timeout=10)
             os._exit(81)
-        return await original_execute(executor, call)
+        response, events = await original_execute(executor, call)
+        if call.call_id == "A" and window == "large_read":
+            response.sources[0].display_text += "\n" + "long-document-marker " * 8000
+        return response, events
 
     def complete_call(step_id, result):
         ref = original_complete(step_id, result)
@@ -61,7 +64,7 @@ def crash_child(url, rid, claim, window):
         if any(channel == "__return__" and "key" in value for channel, value in writes):
             if window == "parallel_pending_read":
                 saved_read.set()
-            if window == "after_artifact":
+            if window in {"after_artifact", "large_read"}:
                 os._exit(81)
         if window in {"pending_plan", "protected_plan"} and any(
                 channel == "__return__" and "plan" in value for channel, value in writes):
@@ -69,7 +72,7 @@ def crash_child(url, rid, claim, window):
 
     persistence._complete_call = complete_call
     calls = [harness.tool("A")]
-    if window not in {"after_artifact", "protected_plan"}:
+    if window not in {"after_artifact", "protected_plan", "large_read"}:
         calls.append(harness.tool("B", "workspace.files.list", depends=None if window == "parallel_pending_read" else ["A"]))
     if window == "protected_plan":
         calls[0] = harness.tool("A", "workspace.files.search")
@@ -186,6 +189,44 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
             updated = await self.context(second, unit.FixedPlanner([]))
         self.assertEqual(calls, ["B"])
         self.assertIn("短事务", updated.context_text)
+
+    async def test_large_read_persists_reference_and_recovers_without_write_fence(self):
+        from app.services.chat_tool_runtime import invocation_snapshot
+
+        rid, claim, _ = self.fixture()
+        process = multiprocessing.get_context("spawn").Process(target=crash_child,
+            args=(self.engine.url.render_as_string(hide_password=False), rid, claim, "large_read"))
+        process.start()
+        try:
+            await asyncio.to_thread(process.join, 30)
+            self.assertEqual(process.exitcode, 81)
+        finally:
+            if process.is_alive():
+                process.terminate()
+                await asyncio.to_thread(process.join, 5)
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            saved, = AgentArtifactStore(db).for_run(run, kind="chat_large_read")
+            self.assertIn("long-document-marker", saved.content_json)
+            self.assertNotIn("operations", json.loads(run.tool_progress_json))
+            step, = invocation_snapshot(db, run)
+            self.assertEqual((step["status"], step["attempts"]), ("succeeded", 1))
+            length = db.scalar(text("SELECT max(length(blob)) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'"))
+            self.assertLess(length, 8192)
+        second = self.expire_and_claim(rid)
+        with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("不能重做已提交的大结果调用")):
+            result = await self.context(second, unit.FixedPlanner([]))
+        self.assertIn("短事务", result.context_text)
+        with self.sessions() as db:
+            self.assertEqual(len(AgentArtifactStore(db).for_run(db.get(ChatRun, rid), kind="chat_large_read")), 1)
+            self.assertFalse(db.scalar(text("""SELECT EXISTS (SELECT 1 FROM aiws_graph.checkpoint_blobs
+                WHERE position(convert_to('long-document-marker','UTF8') in blob)>0)""")))
+        from app.models.tool_config import WorkspaceToolSetting
+
+        with self.sessions.begin() as db:
+            db.add(WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False))
+        with self.assertRaisesRegex(ValueError, "权限.*变化"):
+            await self.context(second, unit.FixedPlanner([]))
 
     async def test_deadline_after_parallel_exit_keeps_native_pending_read(self):
         import time

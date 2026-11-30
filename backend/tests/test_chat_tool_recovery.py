@@ -583,6 +583,24 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(step.status, "preview")
             self.assertEqual(db.get(ProjectFile, "f").parsed_text, "有效资料：项目采用短事务与明确审批。")
 
+    def test_write_fence_keeps_required_identity_and_omits_request_body(self):
+        rid, _, persistence = self.fixture()
+        call = self.tool("edit", "workspace.files.apply_edit")
+        call.arguments.update(old_string="旧片段", new_string="新片段", expected_revision_id="revision")
+        with self.sessions() as db:
+            executor = ToolExecutor(db=db, user_id="u", project_id="p")
+            action, ref = persistence._begin_call(executor, call)
+            self.assertEqual(action, "execute")
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            fence = json.loads(run.tool_progress_json)["operations"][ref]
+            self.assertEqual(fence["resource"], {"file_id": "f", "expected_revision_id": "revision"})
+            self.assertEqual(fence["attempts"], 1)
+            self.assertNotIn("sequence", fence)
+            self.assertNotIn("arguments_json", fence)
+            self.assertNotIn("result_json", fence)
+            self.assertNotIn("旧片段", run.tool_progress_json)
+
     async def test_missing_native_checkpoint_with_started_call_never_replans(self):
         _, _, first = self.fixture()
         with self.sessions() as db:

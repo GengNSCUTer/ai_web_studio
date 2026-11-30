@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.services.chat_run_worker import ChatRunWorker
 from app.services.durable_tool_runtime import BackgroundAgentWorker
 from app.services.durable_worker_registry import DurableWorkerRegistry
+from app.services.workspace_artifact_delivery import cleanup_private_exports
 
 logger = logging.getLogger(__name__)
 
@@ -46,12 +47,17 @@ class AgentWorker:
         except TimeoutError:
             pass
 
+    def _cleanup_exports(self):
+        with self.sessions() as db:
+            cleanup_private_exports(db, settings.upload_dir)
+
     async def run_forever(self):
         instance = await asyncio.to_thread(self._registry, "register")
         loop = asyncio.get_running_loop()
         maintenance = (
             (2, self.chat._reconcile),
             (60, self.chat._prune_events),
+            (60, self._cleanup_exports),
             (self.background.RECONCILE_INTERVAL_SECONDS, self.background.reconcile),
         )
         due = [0.0] * len(maintenance)

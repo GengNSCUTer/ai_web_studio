@@ -24,9 +24,7 @@ def lock_business_receipt(db, tool_key):
 
 def link_business_receipt(step, kind, ref):
     if step is not None:
-        saved = json.loads(step.result_json or "{}")
-        saved["business_receipt"] = {"kind": kind, "id": ref}
-        step.result_json = json.dumps(saved)
+        step.business_receipt = {"kind": kind, "id": ref}
         save_operation(step)
 
 

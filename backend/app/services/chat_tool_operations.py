@@ -1,28 +1,77 @@
-"""聊天写操作的前置栅栏和业务回执，跟随 ChatRun 原事务。"""
+"""聊天副作用栅栏，跟随 ChatRun 事务提交。"""
 
-from datetime import datetime
+from dataclasses import dataclass, field
 import json
-from types import SimpleNamespace
+
+
+def target_arguments(arguments):
+    return {key: arguments[key] for key in ("file_id", "expected_revision_id", "artifact_id") if key in arguments}
+
+
+def replacement_fingerprint(call):
+    from dataclasses import replace
+    from app.services.tools.workflow import ToolWorkflowService
+
+    if not call.arguments.get("file_id"):
+        return None
+    return ToolWorkflowService.call_fingerprint_for(replace(call, arguments={
+        key: value for key, value in call.arguments.items() if key != "expected_revision_id"}))
+
+
+@dataclass
+class WriteFence:
+    _run: object
+    id: str
+    call_id: str
+    tool_key: str
+    arguments_hash: str
+    tool_snapshot: dict | None
+    attempts: int = 0
+    lease_version: int | None = None
+    status: str = "running"
+    resource: dict = field(default_factory=dict)
+    replacement: str | None = None
+    business_receipt: dict | None = None
+    artifact_id: str | None = None
+
+    @property
+    def chat_run_id(self):
+        return self._run.id
+
+    @property
+    def max_attempts(self):
+        return 1
+
+    @classmethod
+    def read(cls, run, operation_id, values):
+        fields = {key: value for key, value in values.items() if key in cls.__dataclass_fields__}
+        fields.pop("id", None)
+        if "result_json" in values:
+            from app.services.tools.schemas import PlannedToolCall
+
+            result = json.loads(values.get("result_json") or "{}")
+            arguments = json.loads(values.get("arguments_json") or "{}")
+            call = PlannedToolCall(values["call_id"], values["tool_key"], "", "", "", 1, "", arguments=arguments)
+            fields.update(resource=target_arguments(arguments), replacement=replacement_fingerprint(call),
+                tool_snapshot=result.get("tool_snapshot"), business_receipt=result.get("business_receipt"),
+                artifact_id=result.get("artifact_id"))
+        return cls(run, operation_id, **fields)
 
 
 def operations(run):
     progress = json.loads(run.tool_progress_json or "{}")
-    for item in progress.get("operations", {}).values():
-        values = dict(item)
-        for field in ("started_at", "finished_at"):
-            if values.get(field):
-                values[field] = datetime.fromisoformat(values[field])
-        yield SimpleNamespace(**values, chat_run_id=run.id, _run=run)
+    return (WriteFence.read(run, key, item) for key, item in progress.get("operations", {}).items())
 
 
 def find_operation(run, operation_id):
-    return next((item for item in operations(run) if item.id == operation_id), None)
+    value = json.loads(run.tool_progress_json or "{}").get("operations", {}).get(operation_id)
+    return WriteFence.read(run, operation_id, value) if value is not None else None
 
 
 def save_operation(operation):
     run = operation._run
     progress = json.loads(run.tool_progress_json or "{}")
-    values = {key: (value.isoformat() if isinstance(value, datetime) else value)
-              for key, value in vars(operation).items() if key not in {"_run", "chat_run_id"}}
-    progress.setdefault("operations", {})[operation.id] = values
+    progress.setdefault("operations", {})[operation.id] = {
+        key: value for key, value in vars(operation).items() if key not in {"_run", "id"} and value is not None
+    }
     run.tool_progress_json = json.dumps(progress, ensure_ascii=False)

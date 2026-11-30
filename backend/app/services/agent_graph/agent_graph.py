@@ -482,7 +482,7 @@ async def _invoke_chat(graph, config, context, initial):
     values = previous.values if previous.values.get("checkpoint_schema") is not None else None
     node = previous.next[0] if previous.next else "done" if values else "reserve"
     try:
-        pending_sources = []
+        pending_sources, pending_artifacts = [], []
         if values and node == "wave" and time.perf_counter() >= values["budget"].deadline:
             checkpoint = await graph.checkpointer.aget_tuple(config)
             for _, channel, reply in checkpoint.pending_writes:
@@ -490,8 +490,11 @@ async def _invoke_chat(graph, config, context, initial):
                     response = reply.get("response")
                     if response is not None and is_usable_tool_result(response):
                         pending_sources.extend(response.sources)
+                    elif reply.get("large_read"):
+                        pending_artifacts.append(reply["artifact_id"])
         context.accounted_planning_tokens, context.deadline_evidence = await asyncio.to_thread(
-            persistence.validate_state, values, context, next_node=node, pending_sources=pending_sources)
+            persistence.validate_state, values, context, next_node=node, pending_sources=pending_sources,
+            pending_artifacts=pending_artifacts)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ChatToolStateUnavailable(str(exc)) from exc
     graph_input = None
