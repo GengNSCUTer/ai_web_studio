@@ -1,59 +1,93 @@
 from pathlib import Path
 from pathlib import PurePosixPath
+from collections.abc import Iterable
 import posixpath
 from xml.etree import ElementTree as ET
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from docx import Document
+from docx.opc.exceptions import OpcError
+from docx.table import Table
 from pypdf import PdfReader
+from pypdf.errors import PdfReadError
+from lxml.etree import XMLSyntaxError
+
+from app.core.config import settings
+
+
+class DocumentParseError(ValueError):
+    """文档没有合法的本地解析结果。"""
+
+
+class DocumentParseLimitExceeded(DocumentParseError):
+    """解析超出资源上限，调用方必须显式报告失败。"""
+
+
+def owned_upload_path(user_id: str, path: Path) -> Path | None:
+    user_root = (Path(settings.upload_dir) / user_id).resolve()
+    resolved = path.resolve()
+    # 普通上传只写用户目录的直属文件。导出、索引等内部产物仍由专用授权入口访问。
+    return resolved if resolved.parent == user_root and resolved.is_file() else None
 
 
 class FileParserService:
     SUPPORTED_TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".docx"}
     SUPPORTED_PDF_EXTENSIONS = {".pdf"}
-    MAX_PARSED_TEXT_CHARS = 24000
+    PREVIEW_CHARS = 24_000
+    MAX_OFFICE_UNPACKED_BYTES = 128 * 1024 * 1024
 
     def parse_file(self, file_path: Path, max_chars: int | None = None) -> str | None:
+        limit = settings.document_parse_max_chars if max_chars is None else max_chars
+        try:
+            return self._parse_file(file_path, limit)
+        except DocumentParseError:
+            raise
+        except (PdfReadError, OSError, ValueError, KeyError, BadZipFile, OpcError, XMLSyntaxError) as exc:
+            raise DocumentParseError("无法读取文档的有效正文") from exc
+
+    def _parse_file(self, file_path: Path, limit: int) -> str | None:
         suffix = file_path.suffix.lower()
-        if suffix in self.SUPPORTED_TEXT_EXTENSIONS:
-            return self._truncate(self._parse_text_file(file_path), max_chars=max_chars)
+        if suffix == ".docx":
+            with ZipFile(file_path) as archive:
+                self._check_office_size(archive)
+            return self._join_parts(self._parse_docx(file_path), "\n", limit)
         if suffix in self.SUPPORTED_PDF_EXTENSIONS:
-            return self._truncate(self._parse_pdf(file_path), max_chars=max_chars)
+            return self._join_parts(self._parse_pdf(file_path), "\n\n", limit)
         if suffix == ".pptx":
-            return self._truncate(self._parse_pptx(file_path), max_chars=max_chars)
-        return None
+            return self._join_parts(self._parse_pptx(file_path), "\n\n", limit)
+        if suffix not in self.SUPPORTED_TEXT_EXTENSIONS:
+            return None
+        with file_path.open(encoding="utf-8", errors="ignore", newline="") as source:
+            return self._join_parts((source.read(max(0, limit) + 1),), "", limit)
 
-    def _parse_text_file(self, file_path: Path) -> str:
-        if file_path.suffix.lower() == ".docx":
-            return self._parse_docx(file_path)
-        return file_path.read_text(encoding="utf-8", errors="ignore").strip()
+    @classmethod
+    def _check_office_size(cls, archive: ZipFile) -> None:
+        if sum(item.file_size for item in archive.infolist()) > cls.MAX_OFFICE_UNPACKED_BYTES:
+            raise DocumentParseLimitExceeded("Office 文档解压后大小超过解析上限")
 
-    def _parse_docx(self, file_path: Path) -> str:
+    def _parse_docx(self, file_path: Path) -> Iterable[str]:
         document = Document(str(file_path))
-        parts = [paragraph.text.strip() for paragraph in document.paragraphs if paragraph.text.strip()]
-        return "\n".join(parts).strip()
+        for block in document.iter_inner_content():
+            if isinstance(block, Table):
+                yield from ("\t".join(cell.text for cell in row.cells) for row in block.rows)
+            else:
+                yield block.text
 
-    def _parse_pdf(self, file_path: Path) -> str:
+    def _parse_pdf(self, file_path: Path) -> Iterable[str]:
         reader = PdfReader(str(file_path))
-        parts: list[str] = []
         for page in reader.pages:
-            text = page.extract_text() or ""
-            if text.strip():
-                parts.append(text.strip())
-        return "\n\n".join(parts).strip()
+            yield page.extract_text() or ""
 
-    def _parse_pptx(self, file_path: Path) -> str:
+    def _parse_pptx(self, file_path: Path) -> Iterable[str]:
         # 使用演示文稿关系表中的展示顺序；文件名数字顺序也不一定等于用户排序。
         p = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
         a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
         r = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
         with ZipFile(file_path) as archive:
-            if sum(item.file_size for item in archive.infolist()) > 128 * 1024 * 1024:
-                raise ValueError("PPTX 解压后大小超过解析限制")
+            self._check_office_size(archive)
             presentation = ET.fromstring(archive.read("ppt/presentation.xml"))
             relationships = ET.fromstring(archive.read("ppt/_rels/presentation.xml.rels"))
             targets = {item.get("Id"): item for item in relationships}
-            parts: list[str] = []
             for page, slide in enumerate(presentation.iter(p + "sldId"), 1):
                 relation = targets.get(slide.get(r + "id"))
                 if relation is None or relation.get("TargetMode") == "External":
@@ -72,11 +106,16 @@ class FileParserService:
                     if text:
                         paragraphs.append(text)
                 if paragraphs:
-                    parts.append(f"## 幻灯片 {page}\n\n" + "\n".join(paragraphs))
-            return "\n\n".join(parts)
+                    yield f"## 幻灯片 {page}\n\n" + "\n".join(paragraphs)
 
-    def _truncate(self, content: str, max_chars: int | None = None) -> str | None:
-        normalized = content.strip()
-        if not normalized:
-            return None
-        return normalized[: (max_chars or self.MAX_PARSED_TEXT_CHARS)]
+    @staticmethod
+    def _join_parts(parts: Iterable[str], separator: str, limit: int) -> str | None:
+        retained = []
+        chars = 0
+        for part in parts:
+            chars += len(part) + (len(separator) if retained else 0)
+            if chars > limit:
+                raise DocumentParseLimitExceeded(f"文档解析文本超过 {limit} 字符上限")
+            retained.append(part)
+        content = separator.join(retained)
+        return content if content.strip() else None

@@ -5,11 +5,13 @@ import logging
 import re
 
 from app.services.memory_extraction_policy import redact_source
+from app.services.provider_capabilities import ProviderOutputLimit
 
 logger = logging.getLogger(__name__)
 SUMMARY_SECTIONS = (
     "用户目标与原话约束", "关键事实与术语", "已完成工作与决策", "错误与解决方式", "未完成事项与下一步",
 )
+SUMMARY_CORRECTION = "\n上次输出未通过格式或长度校验。五个小节都要保留，缩短背景、重复讨论和过程。"
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*$", re.MULTILINE)
 _CLAUSE = re.compile(r"[^。！？；\n]+")
 _PART = re.compile(r"[^，,]+")
@@ -92,7 +94,15 @@ def validate_summary(text, facts, runtime):
     return text
 
 
+def summary_model_limits(runtime):
+    budget = runtime.budget
+    output = min(budget.model_output_token_limit or budget.reserved_output_tokens, budget.max_summary_tokens,
+                 max(1, budget.model_context_window // 2))
+    return min(budget.max_total_tokens, budget.model_context_window - output), output
+
+
 async def generate_summary(provider, runtime, *, existing, rows, facts, timeout):
+    input_limit, output_limit = summary_model_limits(runtime)
     messages = build_summary_prompt(existing_summary=existing, source_messages=rows,
                                     max_summary_chars=runtime.budget.max_summary_chars)
     input_tokens = 0
@@ -100,20 +110,24 @@ async def generate_summary(provider, runtime, *, existing, rows, facts, timeout)
     async def generate():
         nonlocal input_tokens
         for attempt in range(2):
-            input_tokens += runtime.tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0)
-            text = await provider.complete_chat(
-                provider_type=runtime.provider_type, base_url=runtime.base_url, api_key=runtime.provider_api_key,
-                model_name=runtime.resolved_model, messages=messages, temperature=.2, top_p=.9,
-                max_tokens=min(2048, runtime.budget.max_summary_tokens),
-            )
+            tokens = runtime.tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0)
+            if tokens > input_limit:
+                raise InvalidSummary("summary_input_budget_exceeded")
+            input_tokens += tokens
             try:
+                text = await provider.complete_chat(
+                    provider_type=runtime.provider_type, base_url=runtime.base_url, api_key=runtime.provider_api_key,
+                    model_name=runtime.resolved_model, messages=messages, temperature=.2, top_p=.9,
+                    max_tokens=output_limit,
+                )
                 return validate_summary(text, facts, runtime)
-            except InvalidSummary as exc:
-                logger.info("摘要输出校验失败 code=%s attempt=%d", exc.args[0], attempt + 1)
+            except (InvalidSummary, ProviderOutputLimit) as exc:
+                reason = exc.args[0] if isinstance(exc, InvalidSummary) else "summary_output_budget_exceeded"
+                logger.info("摘要输出校验失败 code=%s attempt=%d", reason, attempt + 1)
                 if attempt:
-                    raise
+                    raise InvalidSummary(reason) from exc
                 # 使用同一批可信输入，不把上一次可能含有敏感信息的输出送回模型。
-                messages[-1]["content"] += "\n上次输出未通过格式或长度校验。五个小节都要保留，缩短背景、重复讨论和过程。"
+                messages[-1]["content"] += SUMMARY_CORRECTION
 
     summary = await asyncio.wait_for(generate(), timeout)
     return summary, input_tokens

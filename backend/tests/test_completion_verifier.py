@@ -5,8 +5,10 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.services.attachment_context_service import AttachmentContextResult
+from app.services.external_context_service import ExternalContextService
 from app.services.tools.task_spec import build_task_spec, TaskSpec
-from app.services.tools.completion_verifier import verify_completion
+from app.services.tools.completion_verifier import verify_completion, verify_final_completion
 from app.services.tools.schemas import ExternalSource
 
 
@@ -31,6 +33,29 @@ class CompletionVerifierTest(unittest.TestCase):
         self.assertFalse(result.answer_semantics_verified)
         self.assertEqual(result.evidence_refs, ("read-1",))
         self.assertNotIn("已核对正文", str(result.to_public_dict()))
+
+    def test_final_coverage_requires_every_page_of_one_revision(self):
+        spec = TaskSpec("读取 f", ("workspace.files.read",), "required_tools", required_files=("file_id:f",))
+        first = source(evidence_pretruncated=True, citation_body_truncated=True, line_start=1, start_char=0,
+                       next_line=1, next_char=30, page_body_chars=len("已核对正文"))
+        last = source(evidence_pretruncated=True, citation_body_truncated=True, line_start=1, start_char=30,
+                      next_line=None, next_char=None, page_body_chars=len("已核对正文"))
+
+        def verify(*sources):
+            items = {}
+            for index, evidence in enumerate(sources, 1):
+                label = f"[T{index}]"
+                items[label] = {**evidence.to_public_dict(), "citation_label": label, "used_in_prompt": True}
+            return verify_final_completion(spec=spec, final_source_map=items, terminal_reason="completed")
+
+        self.assertEqual(verify(first, last).status, "complete")
+        self.assertEqual(len(ExternalContextService._merge_sources([], [first, last])[0]), 2)
+        self.assertEqual(verify(first).status, "partial")
+        last.metadata["revision_id"] = "changed"
+        self.assertEqual(verify(first, last).status, "partial")
+        last.metadata["revision_id"] = "r"
+        last.display_text = "节选"
+        self.assertEqual(verify(first, last).status, "partial")
 
     def test_empty_uncertain_and_trimmed_sources_do_not_satisfy(self):
         for s in [source(empty_reason="empty"), source(quality_status="uncertain"), source()]:
@@ -106,7 +131,7 @@ class CompletionVerifierTest(unittest.TestCase):
             evidence_sufficiency=SimpleNamespace(guidance="原有证据约束"),
             memory_bundle=MemoryRetrievalResult(),
             summary_bundle=SimpleNamespace(summary=None, boundary_message_id=None),
-            attachment_context_result=SimpleNamespace(context_text=None),
+            attachment_context_result=AttachmentContextResult(context_text=None),
             knowledge_context_result=SimpleNamespace(context_text=None, evidence_section=None), skill_context=None)
         # 捕获真正传给PromptBuilder的约束；在后续预算/DB工作前停止，避免伪造其它运行时。
         with patch("app.services.chat_context_assembly_service.ContextPromptBuilder") as builder:

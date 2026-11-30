@@ -70,6 +70,13 @@ class ToolSchemaValidator:
             raise ToolSchemaValidationError(f"{definition.tool_key} input_schema 不合法。") from exc
         if errors:
             first = errors[0]
+            if first.validator == "oneOf" and not first.path:
+                alternatives = [item.get("required", []) for item in first.validator_value]
+                if alternatives and all(len(fields) == 1 for fields in alternatives):
+                    options = " 或 ".join(fields[0] for fields in alternatives)
+                    if not any(fields[0] in normalized for fields in alternatives):
+                        raise ToolSchemaValidationError(f"{definition.tool_key} 缺少必填参数：{options}")
+                    raise ToolSchemaValidationError(f"{definition.tool_key} 只能提供以下参数之一：{options}")
             path = ".".join(str(part) for part in first.path)
             location = f".{path}" if path else ""
             raise ToolSchemaValidationError(

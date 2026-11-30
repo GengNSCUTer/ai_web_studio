@@ -344,12 +344,26 @@ class ChatRunService:
             content = reasoning = sources = audit = None
         elif run.deadline_at and aware(run.deadline_at) <= utcnow():
             status, error_code = "expired", "run_total_timeout"
+        if error_code == "output_budget_exhausted":
+            # append 超限时回滚整批，不能再从 Worker 的内存把该批写到历史快照。
+            content = reasoning = audit = None
+        answer_event = ({"type": "answer_delta", "text": content}
+                        if run.phase == "review" and status == "succeeded" and content else None)
+        final_chars = len(run.content if content is None else content) + len(
+            run.reasoning_content if reasoning is None else reasoning)
+        answer_bytes = len(json.dumps(answer_event, ensure_ascii=False).encode("utf-8")) if answer_event else 0
+        if (final_chars > settings.chat_run_max_chars
+                or run.event_bytes + answer_bytes > settings.chat_run_event_max_bytes):
+            # 保留已提交片段，超限的正式正文和对应审核结果都不进入快照或 SSE。
+            if status not in {"expired", "cancelled"}:
+                status, error_code = "failed", "output_budget_exhausted"
+            content = reasoning = audit = answer_event = None
+        if answer_event:
+            self._event(run, answer_event)
         if content is not None:
-            if run.phase == "review" and status == "succeeded" and content:
-                self._event(run, {"type": "answer_delta", "text": content})
-            run.content = content[:settings.chat_run_max_chars]
+            run.content = content
         if reasoning is not None:
-            run.reasoning_content = reasoning[:max(0, settings.chat_run_max_chars - len(run.content))]
+            run.reasoning_content = reasoning
         if sources is not None:
             run.sources_json = json.dumps(sources, ensure_ascii=False)
         if audit is not None:
@@ -412,6 +426,8 @@ class ChatRunService:
                 ContextBudgetExceeded.code: ContextBudgetExceeded.public_message,
                 "tool_state_unavailable": "工具执行状态无法安全恢复，请重新发起任务。",
                 "output_budget_exhausted": "回答超过本次任务的保存上限，请缩小回答范围后重试。",
+                "output_token_limit": "模型达到本次输出 Token 上限，可查看已发布的部分正文。",
+                "answer_review_budget_exhausted": "回答超出可审核范围，本轮未发布未经核实的正文。",
             }
             self._event(run, {"type": "model_error", "error_code": error_code,
                 "error": public_errors.get(error_code, "回答生成已中断，已保留收到的内容。可查看详情或重新生成。"),
@@ -470,10 +486,10 @@ class ChatRunService:
         elif run.deadline_at and aware(run.deadline_at) <= utcnow():
             self._terminal(run, "expired", "run_total_timeout")
         elif self._can_recover(run):
-            if content is not None:
-                run.content = content[:settings.chat_run_max_chars]
-            if reasoning is not None:
-                run.reasoning_content = reasoning[:max(0, settings.chat_run_max_chars - len(run.content))]
+            final_content = run.content if content is None else content
+            final_reasoning = run.reasoning_content if reasoning is None else reasoning
+            if len(final_content) + len(final_reasoning) <= settings.chat_run_max_chars:
+                run.content, run.reasoning_content = final_content, final_reasoning
             self._message(run, "streaming")
             self._requeue(run, error_code)
         else:

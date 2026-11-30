@@ -139,6 +139,15 @@ class AgentArtifactStoreTest(unittest.TestCase):
         self.assertIn("有效业务结果", sources[0].display_text)
         self.assertTrue(sources[0].metadata["historical_snapshot"])
 
+    def test_artifact_pages_reconstruct_visible_body(self):
+        body = {"result": "事实" * 130 + "末尾标记"}
+        _, _, artifact = self.artifact(payload={**body, "events": ["内部事件"]})
+        first, page = self.invoke("read", artifact_id=artifact.id, max_chars=200)
+        self.assertEqual(page["next_offset"], 200)
+        second, last = self.invoke("read", artifact_id=artifact.id, offset=page["next_offset"], max_chars=200)
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual(json.loads(first[0].display_text + second[0].display_text), body)
+
     def test_upstream_revocation_propagates_to_derived_artifact(self):
         _, _, upstream = self.artifact()
         run, _, derived = self.artifact(payload={"sources":[{"metadata":{"artifact_id":upstream.id}}]})

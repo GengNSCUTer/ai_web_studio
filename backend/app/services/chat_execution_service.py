@@ -5,6 +5,7 @@ import asyncio
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.config import settings as server_settings
 from app.models.user import User
 from app.repositories.attachment_repo import AttachmentRepository
 from app.repositories.conversation_repo import ConversationRepository
@@ -19,10 +20,11 @@ from app.services.chat_execution_models import (
     ChatRuntimeConfig,
     ExistingTurnExecutionInput,
 )
-from app.services.chat_provider_service import resolve_provider_base_url
+from app.services.chat_provider_service import fit_thinking_budget, resolve_provider_base_url
 from app.services.chat_turn_bootstrapper import ChatTurnBootstrapper, clean_optional_str
-from app.services.context_governance_service import ContextBudgetPlanner, ContextGovernanceService
+from app.services.context_governance_service import ContextBudgetExceeded, ContextBudgetPlanner, ContextGovernanceService
 from app.services.message_service import MessageService
+from app.services.provider_capabilities import resolve_model_token_limits
 from app.services.setting_service import SettingService
 from app.services.skill_catalog import SkillCatalog, SkillCatalogError, SkillExecutionContext
 from app.services.tokenizer_service import TokenizerEstimator
@@ -105,13 +107,22 @@ class ChatExecutionService:
             raise
 
     async def _assemble_turn(self, turn, payload, history_rows, generation_id):
-        runtime = self._build_runtime_config(turn.conversation)
+        run_limit = getattr(payload, "output_token_limit", None)
+        runtime = (self._build_runtime_config(turn.conversation, output_token_limit=run_limit)
+                   if run_limit is not None else self._build_runtime_config(turn.conversation))
+        thinking_budget = payload.thinking_budget
+        if payload.thinking_enabled:
+            try:
+                thinking_budget = fit_thinking_budget(runtime.provider_type, thinking_budget,
+                                                      runtime.budget.reserved_output_tokens)
+            except ValueError as exc:
+                raise ContextBudgetExceeded() from exc
         skill = self._resolve_skill_execution_context(skill_key=payload.skill_key, conversation=turn.conversation)
         return await self.context_assembly_service.build_execution_context(
             conversation=turn.conversation, history_rows=history_rows if history_rows is not None else [],
             user_message=turn.user_message, assistant_message=turn.assistant_message, runtime=runtime,
             skill_context=skill, generation_id=generation_id, thinking_enabled=payload.thinking_enabled,
-            thinking_budget=payload.thinking_budget, web_search_enabled=payload.web_search_enabled,
+            thinking_budget=thinking_budget, web_search_enabled=payload.web_search_enabled,
             knowledge_base_id=payload.knowledge_base_id, knowledge_base_ids=payload.knowledge_base_ids,
             tool_run_mode=payload.tool_run_mode, history_mode=getattr(payload, "history_mode", "complete"),
         )
@@ -155,7 +166,7 @@ class ChatExecutionService:
         except Exception:
             self.db.rollback()
 
-    def _build_runtime_config(self, conversation: object) -> ChatRuntimeConfig:
+    def _build_runtime_config(self, conversation: object, *, output_token_limit: int | None = None) -> ChatRuntimeConfig:
         # 运行时配置是“用户设置 + 会话覆盖”的合并结果。
         # 会话上的 model_name 优先于用户默认模型；provider/base_url/api_key 来自用户设置。
         settings = self.setting_service.get_or_create_user_settings(self.current_user.id)
@@ -167,10 +178,21 @@ class ChatExecutionService:
             configured_ollama_base_url=clean_optional_str(settings.ollama_base_url),
             configured_api_base_url=clean_optional_str(getattr(settings, "api_base_url", None)),
         )
+        window = getattr(settings, "model_context_window", None) or SettingService.default_context_window_for_provider(provider_type)
+        limit = min(output_token_limit or server_settings.chat_run_max_output_tokens,
+                    server_settings.chat_run_max_output_tokens)
+        model_limits = resolve_model_token_limits(provider_type, base_url or (
+            "https://api.anthropic.com" if provider_type == "anthropic" else ""), resolved_model)
+        if model_limits:
+            window = min(window, model_limits[0])
+            if model_limits[1] is not None:
+                limit = min(limit, model_limits[1])
         budget = ContextBudgetPlanner.build(
-            model_context_window=max(8192, int(getattr(settings, "model_context_window", 128000) or 128000)),
+            model_context_window=window,
             context_mode=clean_optional_str(getattr(settings, "context_mode", "balanced")) or "balanced",
-            requested_output_tokens=getattr(settings, "max_tokens", None),
+            requested_output_tokens=getattr(settings, "max_tokens", None) or limit,
+            output_token_limit=limit,
+            window_source="deployment_and_account" if model_limits else "account",
         )
         tokenizer = TokenizerEstimator(model_name=resolved_model)
         governance_service = ContextGovernanceService(budget=budget, tokenizer=tokenizer)

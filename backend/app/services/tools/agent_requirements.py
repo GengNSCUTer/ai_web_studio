@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from app.services.evidence_validation import usable_evidence
+from app.services.evidence_validation import complete_workspace_pages, usable_evidence
 
 
 def merge_requirements(existing, proposals, original_query):
@@ -22,7 +22,9 @@ def merge_requirements(existing, proposals, original_query):
 
 
 def check_requirements(requirements, sources, *, complete=False):
-    available = [source for source in sources if not source.metadata.get("agent_evidence_stale") and usable_evidence(source, complete=complete)]
+    complete_pages = complete_workspace_pages(sources)
+    available = [source for source in sources if not source.metadata.get("agent_evidence_stale")
+                 and (usable_evidence(source, complete=complete) or id(source) in complete_pages)]
     # 此字段只由注册的受审运行器写入。外部正文、raw 和模型计划都不能自报完成。
     facts = [source.metadata["verified_result"] for source in available
              if source.metadata.get("tool_key") == "workspace.files.inspect_csv" and isinstance(source.metadata.get("verified_result"), dict)]
@@ -34,7 +36,8 @@ def check_requirements(requirements, sources, *, complete=False):
                   if isinstance(group, dict) and isinstance(group.get("name"), str) and group["name"]}
         if kind == "resource":
             matched = any(source.source_type in {"workspace_file_read", "agent_artifact_read"}
-                          and usable_evidence(source, complete=True) and target and target in (
+                          and (id(source) in complete_pages or (usable_evidence(source, complete=True)
+                               and not source.metadata.get("evidence_pretruncated"))) and target and target in (
                               source.metadata.get("file_name"), source.metadata.get("file_id"),
                               source.metadata.get("artifact_id")) for source in available)
         elif kind == "approval":
@@ -57,7 +60,9 @@ def check_requirements(requirements, sources, *, complete=False):
                           and item.get("coverage_start", "9999") <= requirement["start"]
                           and item.get("coverage_end", "") >= requirement["end"] for item in relevant)
         elif kind == "page_coverage":
-            matched = any(item.get("coverage_complete") is True for item in relevant)
+            matched = any(item.get("coverage_complete") is True for item in relevant) or any(
+                id(source) in complete_pages and (not target or target in (source.metadata.get("file_id"),
+                    source.metadata.get("file_name"))) for source in available)
         elif kind == "group_count":
             matched = len(groups) >= requirement["minimum"]
         else:

@@ -71,6 +71,12 @@ class Settings:
     chat_run_queue_seconds: int = int(os.getenv("CHAT_RUN_QUEUE_SECONDS", "300"))
     chat_run_total_seconds: int = int(os.getenv("CHAT_RUN_TOTAL_SECONDS", "900"))
     chat_run_max_output_tokens: int = int(os.getenv("CHAT_RUN_MAX_OUTPUT_TOKENS", "8192"))
+    provider_model_token_limits: str = os.getenv("PROVIDER_MODEL_TOKEN_LIMITS", "[]")
+    summary_source_token_target: int = int(os.getenv("SUMMARY_SOURCE_TOKEN_TARGET", "8192"))
+    agent_planner_output_token_target: int = int(os.getenv("AGENT_PLANNER_OUTPUT_TOKEN_TARGET", "1400"))
+    agent_planner_total_token_limit: int = int(os.getenv("AGENT_PLANNER_TOTAL_TOKEN_LIMIT", "524288"))
+    memory_query_embedding_chars: int = int(os.getenv("MEMORY_QUERY_EMBEDDING_CHARS", "2000"))
+    knowledge_rerank_document_chars: int = int(os.getenv("KNOWLEDGE_RERANK_DOCUMENT_CHARS", "4000"))
     chat_run_max_chars: int = int(os.getenv("CHAT_RUN_MAX_CHARS", "200000"))
     chat_run_event_max_bytes: int = int(os.getenv("CHAT_RUN_EVENT_MAX_BYTES", "8388608"))
     chat_run_global_concurrency: int = int(os.getenv("CHAT_RUN_GLOBAL_CONCURRENCY", "16"))
@@ -98,6 +104,7 @@ class Settings:
 
     # 文件上传存储根目录
     upload_dir: str = os.getenv("UPLOAD_DIR", str(ROOT_DIR / "uploads"))
+    document_parse_max_chars: int = int(os.getenv("DOCUMENT_PARSE_MAX_CHARS", "2000000"))
     # 所有 Web 实例共享数据库租约；限额不是单进程内的 Semaphore。
     user_chat_concurrency: int = int(os.getenv("USER_CHAT_CONCURRENCY", "2"))
     user_upload_concurrency: int = int(os.getenv("USER_UPLOAD_CONCURRENCY", "2"))

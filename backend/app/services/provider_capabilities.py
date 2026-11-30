@@ -1,9 +1,34 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+import json
 from typing import Literal
 
 import httpx
+
+from app.core.config import settings
+
+
+class ProviderOutputLimit(ValueError):
+    """模型达到输出限制，返回的正文或工具参数可能不完整。"""
+
+
+@lru_cache(maxsize=4)
+def _model_token_limits(value: str) -> dict[tuple[str, str, str], tuple[int, int | None]]:
+    limits = {}
+    for entry in json.loads(value):
+        key = (entry["provider"], entry["base_url"].rstrip("/"), entry["model"])
+        window, output = entry["context_window"], entry.get("max_output_tokens")
+        if (type(window) is not int or window < 2 or
+                (output is not None and (type(output) is not int or output < 1)) or key in limits):
+            raise ValueError("模型 Token 限额无效或重复")
+        limits[key] = (window, output)
+    return limits
+
+
+def resolve_model_token_limits(provider: str, base_url: str, model: str | None) -> tuple[int, int | None] | None:
+    return _model_token_limits(settings.provider_model_token_limits).get((provider, base_url.rstrip("/"), model or ""))
 
 
 PromptCacheMode = Literal[

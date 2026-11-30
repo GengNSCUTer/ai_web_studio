@@ -111,8 +111,9 @@ class SummaryRebuildWorker:
             if conv.context_summary_boundary_message_id != job.cursor_message_id:
                 raise ValueError("summary_cursor_changed")
             runtime = ChatExecutionService(db=db, current_user=user)._build_runtime_config(conv)
+            existing = job.partial_summary or conv.context_summary
             batch = select_summary_batch(rows, tokenizer=runtime.tokenizer,
-                max_tokens=summary_source_budget(runtime.budget), partial_id=job.partial_message_id, offset=job.partial_offset)
+                max_tokens=summary_source_budget(runtime, existing), partial_id=job.partial_message_id, offset=job.partial_offset)
             source_snapshot = [(r.id, r.content, r.generation_id) for r in rows[:len(batch.rows)]]
             checkpoint = ConversationSummaryService(db).checkpoint(conv)
             if checkpoint and checkpoint.mode == "fallback":
@@ -124,7 +125,7 @@ class SummaryRebuildWorker:
             facts = merge_summary_facts(previous, [row for row in rows if row.id in completed])
             data = SimpleNamespace(runtime=runtime, batch=batch, revision=job.source_revision,
                 old_boundary=conv.context_summary_boundary_message_id, old_summary=conv.context_summary,
-                existing=job.partial_summary or conv.context_summary, snapshot=source_snapshot,
+                existing=existing, snapshot=source_snapshot,
                 facts=facts, estimated_input_tokens=0)
             db.commit()
             return data

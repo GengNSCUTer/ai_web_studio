@@ -54,6 +54,10 @@ def utcnow() -> datetime:
 
 
 def classify_job_error(exc: Exception) -> str:
+    from app.services.file_parser_service import DocumentParseLimitExceeded
+
+    if isinstance(exc, DocumentParseLimitExceeded):
+        return "document_parse_limit"
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return "provider_unavailable"
     if isinstance(exc, (PermissionError, FileNotFoundError, ValueError)):
@@ -68,6 +72,7 @@ def safe_error_message(error_code: str) -> str:
     return {
         "provider_unavailable": "外部服务暂时不可用，任务将按有限退避策略重试。",
         "invalid_request": "任务输入或资源状态不合法，已停止自动重试。",
+        "document_parse_limit": "文档解析超过资源上限，未发布截断索引。请拆分文档后重新入库。",
         "job_failed": "任务执行失败，将在达到最大尝试次数前重试。",
         "generation_conflict": "知识库索引版本已变化，任务将按最新版本构建。",
         "lease_expired": "知识库任务执行超时，已结束本次尝试。",

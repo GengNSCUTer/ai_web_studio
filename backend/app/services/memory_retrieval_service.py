@@ -16,6 +16,7 @@ import numpy as np
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.user_memory import UserMemory
 from app.models.conversation import Conversation
@@ -464,7 +465,12 @@ class MemoryRetrievalService:
             return await asyncio.to_thread(self._finalize, user_id, project_id, query, max_chars,
                 self.signature(config), [], hit["semantic"], hit["ranking"], diagnostics, cache_state, turn_query=turn_query)
         facts = [row for row in rows if row.memory_type not in PREFERENCE_TYPES]
-        clean_query = redact_source(query).strip()[:2000]
+        clean_query = redact_source(query).strip()
+        query_limit = max(16, settings.memory_query_embedding_chars)
+        if len(clean_query) > query_limit:
+            head_size = (query_limit - 3) // 2
+            clean_query = clean_query[:head_size] + "\n…\n" + clean_query[-(query_limit - 3 - head_size):]
+            diagnostics["embedding_query_partial"] = True
         if (facts or cache_state.get("has_facts")) and clean_query and config:
             signature = self.signature(config)
             dimensions = config["dimensions"]

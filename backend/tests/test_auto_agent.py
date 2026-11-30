@@ -131,6 +131,29 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(persistence.attempts_used(), 2)
         self.assertTrue(any(s.source_type == "agent_artifact_file" for s in result.sources))
 
+    async def test_render_from_artifact_reference_preserves_full_text(self):
+        from app.services.agent_artifact_store import AgentArtifactStore
+
+        rid, _, persistence = self.fixture()
+        text = "# 已核实的文档\n\n" + "完整正文\n" * 4000 + "末尾条件"
+
+        def render_reference(request):
+            artifact_id = next(item["metadata"]["artifact_id"] for item in request["execution"]["observations"]
+                               if item["source_type"] == "agent_artifact_file")
+            return plan_call("agent.artifacts.render", {"file_name":"成果.docx", "format":"docx",
+                                                       "source_artifact_id":artifact_id}, "convert")
+
+        model = ScriptedModel(plan_call("agent.artifacts.render",
+            {"file_name":"成果.md", "format":"markdown", "text":text}, "initial"), render_reference, {"action":"finish"})
+        await self.run_agent(persistence, model, "生成 Markdown 和 Word 两份可下载文件，不联网。")
+        with self.sessions() as db:
+            artifacts = AgentArtifactStore(db).for_run(db.get(ChatRun, rid), kind="rendered_file")
+            self.assertEqual(len(artifacts), 2)
+            markdown, word = sorted((json.loads(item.content_json) for item in artifacts), key=lambda item: item["file_name"], reverse=True)
+            self.assertEqual(markdown["text"], word["text"])
+            self.assertEqual(word["text"], text)
+            self.assertEqual(word["format"], "docx")
+
     async def test_invalid_boolean_is_corrected_before_execution(self):
         _, _, persistence = self.fixture()
         invalid = plan_call("workspace.files.read", {"file_id": "f"})

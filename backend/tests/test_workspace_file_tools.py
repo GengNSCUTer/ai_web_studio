@@ -99,6 +99,27 @@ class WorkspaceFileToolProviderTest(unittest.TestCase):
         self.assertNotIn("file-other-user", sources[0].display_text)
         self.assertNotIn("private-agent-design", str(sources[0].metadata))
 
+    def test_long_line_cursor_continues_on_same_revision(self):
+        item = self.db.get(ProjectFile, "file-current")
+        line = "字" * 13_000 + "TAIL"
+        item.parsed_text = line + "\n第二行"
+        self.db.commit()
+        args = {"file_id": item.id}
+        first, page = self.provider._read_file(build_call("workspace.files.read", args))
+        self.assertEqual(page["next_line"], 1)
+        self.assertGreater(page["next_char"], 0)
+        self.assertFalse(page["coverage_complete"])
+        second, last = self.provider._read_file(build_call("workspace.files.read", {**args,
+            "start_line": page["next_line"], "start_char": page["next_char"],
+            "expected_revision_id": page["revision_id"]}))
+        self.assertEqual(first[0].metadata["raw"]["content"] + second[0].metadata["raw"]["content"], item.parsed_text)
+        self.assertIsNone(last["next_char"])
+        item.parsed_text = line + "\n更新"
+        self.db.commit()
+        with self.assertRaises(ToolExecutionFeedbackError):
+            self.provider._read_file(build_call("workspace.files.read", {**args, "start_char": page["next_char"],
+                "expected_revision_id": page["revision_id"]}))
+
     def test_completion_reuse_rechecks_database_content_and_owner(self):
         from types import SimpleNamespace
         from app.services.agent_graph.tool_rounds import _read_is_current

@@ -224,6 +224,12 @@ class ExternalContextService:
                 and getattr(source, "provider", None) == "workspace"
                 and source_type in {"workspace_file_search", "workspace_file_list"}):
             return ("workspace_page", source_type, str(metadata["page_id"]), str(metadata.get("file_id") or "list"))
+        if isinstance(metadata, dict) and source_type == "workspace_file_read" and "page_body_chars" in metadata:
+            return ("workspace_file_read", *(str(metadata.get(field)) for field in (
+                "file_id", "revision_id", "line_start", "start_char", "next_line", "next_char")))
+        if isinstance(metadata, dict) and source_type == "agent_artifact_read" and "offset" in metadata:
+            return ("agent_artifact_read", *(str(metadata.get(field)) for field in (
+                "artifact_id", "content_hash", "offset", "next_offset")))
         raw = metadata.get("raw") if isinstance(metadata, dict) else None
         canonical_text = raw.get("content") if isinstance(raw, dict) else None
         if not isinstance(canonical_text, str) or not canonical_text.strip():

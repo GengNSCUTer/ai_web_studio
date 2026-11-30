@@ -16,6 +16,7 @@ from app.schemas.project import (
 )
 from app.schemas.document_delivery import DocumentDraftCreate, DocumentDraftResponse
 from app.services.document_delivery_service import DocumentDeliveryError, DocumentDeliveryService
+from app.services.file_parser_service import DocumentParseError, DocumentParseLimitExceeded
 from app.services.project_service import ProjectFileService, ProjectService
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -84,11 +85,13 @@ def add_project_file(
 ) -> ProjectFileResponse:
     if not payload.storage_key.startswith(f"{current_user.id}/"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid storage key")
-    file_item = ProjectFileService(ProjectFileRepository(db), ProjectRepository(db)).add_file(
-        project_id,
-        current_user.id,
-        payload,
-    )
+    try:
+        file_item = ProjectFileService(ProjectFileRepository(db), ProjectRepository(db)).add_file(
+            project_id, current_user.id, payload)
+    except DocumentParseLimitExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except DocumentParseError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not file_item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
     return file_item

@@ -46,8 +46,19 @@ class AgentArtifactToolProvider:
 
     async def _render(self, call):
         from app.services.tools.business_receipt import lock_business_receipt, link_business_receipt
+        from app.services.tools.db_boundary import release_read_transaction
 
-        text = call.arguments["text"]
+        reference = call.arguments.get("source_artifact_id")
+        text = call.arguments.get("text")
+        if bool(reference) == bool(text):
+            raise ToolExecutionFeedbackError("文件生成须提供正文或一个已授权的正文产物引用。")
+        upstream = None
+        if reference:
+            upstream = self._render_input(reference)
+            text = json.loads(upstream.content_json).get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ToolExecutionFeedbackError("引用的产物没有可导出的完整正文。")
+            release_read_transaction(self.db)
         file_format = call.arguments["format"]
         try:
             name, _, data = await asyncio.to_thread(render_text_artifact, file_name=call.arguments["file_name"],
@@ -68,16 +79,30 @@ class AgentArtifactToolProvider:
             # 预约需先持久化。重新锁定业务调用，确认租约和审批边界仍有效。
             step = lock_business_receipt(self.db, call.tool_key)
             confirm_export_cleanup_reservation(self.db, storage_key)
+            if upstream and self._render_input(reference).content_hash != upstream.content_hash:
+                raise ToolExecutionFeedbackError("引用的正文产物已变化，请重新读取。")
             write_private_file(settings.upload_dir, parts, step.id, name, data, recoverable=True)
         except (OSError, ValueError) as exc:
             raise ToolExecutionFeedbackError("无法写入私有文件产物。") from exc
         payload = {"file_name": name, "format": file_format, "text": text,
                    "storage_key": storage_key, "file_digest": hashlib.sha256(data).hexdigest()}
+        if upstream:
+            payload["sources"] = [{"metadata": {"artifact_id": upstream.id, "content_hash": upstream.content_hash}}]
         item = AgentArtifactStore(self.db).create(run=run, step=step, artifact_type="rendered_file",
             content_json=json.dumps(payload, ensure_ascii=False), preview=name, max_bytes=5 * 1024 * 1024)
         link_business_receipt(step, "rendered_file", item.id)
         self.db.commit()
         return [self.rendered_source(item.id, name, file_format)], {"operation": "render", "artifact_id": item.id}
+
+    def _render_input(self, reference):
+        store = AgentArtifactStore(self.db)
+        artifact = store.get(self.user_id, reference, project_id=self.project_id) if self.project_id else None
+        owner = store.owner(artifact) if artifact else None
+        if (not owner or (owner.user_id, owner.project_id) != (self.user_id, self.project_id)
+                or artifact.artifact_type not in {"document_draft", "rendered_file", "document_export"}
+                or not store.reusable(owner, artifact)):
+            raise ToolExecutionFeedbackError("正文产物不存在、已过期或当前范围无权使用。")
+        return artifact
 
     @staticmethod
     def rendered_source(artifact_id, name, file_format):
@@ -209,10 +234,14 @@ class AgentArtifactToolProvider:
             visible = json.dumps({k: v for k, v in payload.items() if k not in {"data_base64", "storage_key", "file_digest"}}, ensure_ascii=False)
         elif artifact.artifact_type == "tool_result":
             visible = json.dumps({k: v for k, v in json.loads(visible).items() if k != "events"}, ensure_ascii=False)
-        content = visible[:max_chars]
-        truncated = len(visible) > len(content)
-        if truncated:
-            content += "\n[Artifact 内容已达本次读取上限]"
+        offset = call.arguments.get("offset", 0)
+        if type(offset) is not int or offset < 0 or (offset and offset >= len(visible)):
+            raise ToolExecutionFeedbackError("产物读取偏移超出正文范围。")
+        content = visible[offset:offset + max_chars]
+        end = offset + len(content)
+        has_more = end < len(visible)
+        page = {"offset": offset, "next_offset": end if has_more else None, "total_chars": len(visible),
+                "truncated": bool(offset or has_more)}
         return (
             [
                 ExternalSource(
@@ -226,7 +255,8 @@ class AgentArtifactToolProvider:
                         "step_id": artifact.step_id,
                         "content_hash": artifact.content_hash,
                         "access_scope": self.ACCESS_SCOPE,
-                        "truncated": truncated,
+                        **page,
+                        "evidence_pretruncated": page["truncated"],
                         "artifact_type": POLICIES[artifact.artifact_type].logical_type,
                         "format_version": 1,
                         "snapshot_at": artifact.created_at.isoformat(),
@@ -238,6 +268,7 @@ class AgentArtifactToolProvider:
                             "content_hash": artifact.content_hash,
                             "access_scope": self.ACCESS_SCOPE,
                             "content": content,
+                            **page,
                         },
                     },
                 )
@@ -247,7 +278,7 @@ class AgentArtifactToolProvider:
                 "operation": "read",
                 "artifact_id": artifact.id,
                 "returned_chars": len(content),
-                "truncated": truncated,
+                **page,
             },
         )
 

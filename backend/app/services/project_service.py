@@ -1,7 +1,11 @@
+from pathlib import Path
+
+from app.core.config import settings
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.repositories.project_file_repo import ProjectFileRepository
 from app.repositories.project_repo import ProjectRepository
+from app.services.file_parser_service import FileParserService, owned_upload_path
 from app.schemas.project import (
     ProjectCreate,
     ProjectFileCreate,
@@ -80,6 +84,11 @@ class ProjectFileService:
     def add_file(self, project_id: str, user_id: str, payload: ProjectFileCreate) -> ProjectFileResponse | None:
         if not self.project_repo.get_by_user(project_id, user_id):
             return None
+        parsed_text = payload.parsed_text
+        if payload.kind == "file":
+            path = owned_upload_path(user_id, Path(settings.upload_dir) / payload.storage_key)
+            if path:
+                parsed_text = FileParserService().parse_file(path) or parsed_text
         project_file = ProjectFile(
             project_id=project_id,
             user_id=user_id,
@@ -88,7 +97,7 @@ class ProjectFileService:
             mime_type=payload.mime_type,
             file_size=payload.file_size,
             storage_key=payload.storage_key,
-            parsed_text=payload.parsed_text,
+            parsed_text=parsed_text,
         )
         return ProjectFileResponse.model_validate(self.repo.save(project_file))
 

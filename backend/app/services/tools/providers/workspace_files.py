@@ -333,23 +333,48 @@ class WorkspaceFileToolProvider:
             )
 
         start_line = self._bounded_int(call.arguments.get("start_line"), default=1, lower=1, upper=1_000_000)
+        start_char = call.arguments.get("start_char", 0)
+        if type(start_char) is not int or start_char < 0:
+            raise ToolExecutionFeedbackError("start_char 必须是非负整数。")
+        if start_char and not call.arguments.get("expected_revision_id"):
+            raise ToolExecutionFeedbackError("续读行内位置时必须提供上一页的 revision_id。")
         max_lines = self._bounded_int(
             call.arguments.get("max_lines"), default=80, lower=1, upper=self.MAX_READ_LINES
         )
         lines = text.splitlines()
         start_index = min(start_line - 1, len(lines))
         end_index = min(len(lines), start_index + max_lines)
+        if start_char and (start_index == len(lines) or start_char >= len(self._redact_text(lines[start_index]))):
+            raise ToolExecutionFeedbackError("start_char 超出当前行的正文范围。")
         rendered_lines: list[str] = []
         canonical_lines: list[str] = []
         chars = 0
+        next_line, next_char = start_index + 1, start_char
         for index, line in enumerate(lines[start_index:end_index], start=start_index + 1):
-            rendered = f"{index}: {self._redact_text(line)}"
-            if chars + len(rendered) + 1 > self.MAX_SOURCE_CHARS:
-                rendered_lines.append("[文件片段已达安全输出上限]")
+            offset = start_char if index == start_index + 1 else 0
+            prefix = f"{index}: "
+            available = self.MAX_SOURCE_CHARS - chars - len(prefix) - 1
+            if available < 1:
                 break
-            rendered_lines.append(rendered)
-            canonical_lines.append(self._redact_text(line))
-            chars += len(rendered) + 1
+            suffix = self._redact_text(line)[offset:]
+            fragment = suffix[:available]
+            rendered_lines.append(prefix + fragment)
+            canonical_lines.append(fragment)
+            chars += len(prefix) + len(fragment) + 1
+            if len(fragment) < len(suffix):
+                next_line, next_char = index, offset + len(fragment)
+                break
+            next_line, next_char = index + 1, 0
+        has_more = next_line <= len(lines)
+        page = {
+            "line_start": start_index + 1,
+            "line_end": start_index + len(canonical_lines),
+            "start_char": start_char,
+            "coverage_complete": not (start_index or start_char or has_more),
+            "next_line": next_line if has_more else None,
+            "next_char": next_char if has_more else None,
+            "page_body_chars": len("\n".join(rendered_lines).strip()),
+        }
         display_text = "\n".join(rendered_lines) or "请求的行范围为空。"
         return (
             [
@@ -362,16 +387,14 @@ class WorkspaceFileToolProvider:
                         **provenance,
                         "mime_type": item.mime_type or item.kind,
                         "file_name": item.file_name,
-                        "line_start": start_index + 1,
-                        "line_end": min(end_index, start_index + len(rendered_lines)),
-                        "evidence_pretruncated": start_index > 0 or len(canonical_lines) < len(lines),
+                        **page,
+                        "evidence_pretruncated": not page["coverage_complete"],
                         "raw": {
                             **provenance,
                             "file_name": item.file_name,
                             # 与展示的已读取行相同，但不包含展示行号，保留替换所需空白。
                             "content": "\n".join(canonical_lines),
-                            "line_start": start_index + 1,
-                            "line_end": min(end_index, start_index + len(rendered_lines)),
+                            **page,
                         },
                     },
                 )
@@ -381,8 +404,7 @@ class WorkspaceFileToolProvider:
                 "operation": "read",
                 "file_id": item.id,
                 "revision_id": provenance["revision_id"],
-                "line_start": start_index + 1,
-                "line_end": min(end_index, start_index + len(rendered_lines)),
+                **page,
             },
         )
 

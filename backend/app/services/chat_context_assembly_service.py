@@ -147,6 +147,16 @@ class ChatContextAssemblyService:
     async def assemble(self, assembly: ChatAssemblyRuntime) -> ChatExecutionContext:
         self.snapshot(assembly)
         assembly.phases.append("snapshot")
+        attachment_service = AttachmentContextService()
+        if any(item.kind == "file" for item in assembly.attachments):
+            assembly.attachment_context_result = await asyncio.to_thread(
+                attachment_service.build_context, attachments=assembly.attachments,
+                query=assembly.query, user_id=self.user_id,
+                max_chars=assembly.runtime.budget.max_attachment_chars,
+                max_tokens=assembly.runtime.budget.max_attachment_tokens,
+                count_tokens=assembly.runtime.tokenizer.estimate_text_tokens)
+        else:
+            assembly.attachment_context_result = attachment_service.build_context(attachments=[], query="", max_chars=0)
         await self.summary_preflight(assembly)
         assembly.phases.append("summary_preflight")
         # 召回各用独立会话。共享会话的阶段仍顺序执行，并保留原始异常类型。
@@ -214,11 +224,10 @@ class ChatContextAssemblyService:
             for row in assembly.history_rows
         ]
 
-        # 提交后并发检索只读快照和各自会话。
-        # 文件片段准备也在原始附件仍已加载时完成。
-        assembly.attachment_context_result = AttachmentContextService().build_context(
-            attachments=list(getattr(assembly.user_message, "attachments", []) or []), query=assembly.query,
-            max_chars=assembly.runtime.budget.max_attachment_chars)
+        # 附件原文在短事务之外读取，工作线程只接触普通值。
+        assembly.attachments = [SimpleNamespace(**{key: getattr(item, key, None) for key in (
+            "id", "kind", "file_name", "parsed_text", "storage_path")})
+            for item in (getattr(assembly.user_message, "attachments", []) or [])]
         self.db.commit()
 
     @staticmethod
@@ -370,6 +379,10 @@ class ChatContextAssemblyService:
             evidence_guidance = FINAL_COMPLETION_GUIDANCE
         elif completion.get("status") in {"partial", "clarify", "blocked"}:
             evidence_guidance += "\n工具证据检查未全部满足：仅回答已核实部分，说明缺口，不得声称任务全部完成。等待审批不等于文件已写入。"
+        if any(assembly.attachment_context_result.diagnostics.get(key) for key in (
+            "attachment_truncated_chunks", "attachment_truncated_chars", "attachment_unavailable_count",
+        )):
+            evidence_guidance += "\n附件正文只覆盖部分原文，全篇任务须明确说明缺失范围。"
         assembly.memory_bundle.recheck_for_prompt(self.db, user_id=self.user_id,
             project_id=assembly.conversation.project_id)
         assembly.prompt_result = ContextPromptBuilder().build_chat_messages(
@@ -513,6 +526,7 @@ class ChatContextAssemblyService:
             "citation_smalltalk": is_smalltalk_query(assembly.query),
             "memory_retrieval": assembly.memory_diagnostics,
             "attachment_chunks": assembly.attachment_context_result.details.get("attachment_chunks", []),
+            "attachment_unavailable_files": assembly.attachment_context_result.details.get("attachment_unavailable_files", []),
             "external_sources": combined_public_sources,
             "final_source_map": final_source_map,
             "review_attachment_context": assembly.governed_context.retained_reference_texts.get("attachment_context"),
@@ -564,11 +578,15 @@ class ChatContextAssemblyService:
                 *assembly.external_context_result.notices,
                 *assembly.knowledge_context_result.notices,
                 *assembly.governed_context.notices,
+                *(["附件原文未能完整读取，本轮仅使用可用片段。"]
+                  if assembly.attachment_context_result.diagnostics.get("attachment_unavailable_count") else []),
             ],
             context_stats={
                 "context_mode": assembly.runtime.budget.context_mode,
                 "model_context_window": assembly.runtime.budget.model_context_window,
+                "model_context_window_source": assembly.runtime.budget.window_source,
                 "budget_reserved_output_tokens": assembly.runtime.budget.reserved_output_tokens,
+                "budget_model_output_token_limit": assembly.runtime.budget.model_output_token_limit,
                 "budget_max_total_chars": assembly.runtime.budget.max_total_chars,
                 "budget_max_total_tokens": assembly.runtime.budget.max_total_tokens,
                 "budget_max_attachment_chars": assembly.runtime.budget.max_attachment_chars,
@@ -697,6 +715,7 @@ class ChatContextAssemblyService:
                 api_key=runtime.provider_api_key,
                 model_name=runtime.resolved_model,
                 max_input_tokens=runtime.budget.max_total_tokens,
+                max_output_tokens=runtime.budget.model_output_token_limit,
             ),
         }
         if tool_run_mode == "auto":

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import httpx
 
 from app.core.config import settings
+from app.services.provider_capabilities import ProviderOutputLimit, resolve_model_token_limits
 from app.services.provider_client_pool import ProviderClientPool, get_provider_client_pool
 
 
@@ -43,6 +44,10 @@ class OllamaService:
             payload = response.json()
         return [item["name"] for item in payload.get("models", [])]
 
+    def _context_options(self, model_name: str) -> dict[str, int]:
+        limits = resolve_model_token_limits("ollama", self.base_url, model_name)
+        return {"num_ctx": limits[0]} if limits else {}
+
     async def stream_chat(
         self,
         *,
@@ -72,8 +77,11 @@ class OllamaService:
             "think": thinking_enabled,
             "keep_alive": settings.ollama_keep_alive,
         }
+        options = self._context_options(model_name)
         if max_tokens is not None:
-            payload["options"] = {"num_predict": max(1, int(max_tokens))}
+            options["num_predict"] = max(1, int(max_tokens))
+        if options:
+            payload["options"] = options
 
         async with self._http_client() as client:
             try:
@@ -105,6 +113,10 @@ class OllamaService:
                         if chunk:
                             yield OllamaChatEvent(type="answer_delta", text=chunk)
                         if data.get("done"):
+                            if "eval_count" in data or "prompt_eval_count" in data:
+                                yield OllamaChatEvent(type="provider_usage", data={"provider": "ollama",
+                                    "input_tokens": data.get("prompt_eval_count", 0),
+                                    "output_tokens": data.get("eval_count", 0)})
                             reason = data.get("done_reason")
                             if reason in {"length", "stop"}:
                                 yield OllamaChatEvent(type="provider_finish", data={"finish_reason": reason})
@@ -123,7 +135,7 @@ class OllamaService:
         top_p: float | None = None,
         max_tokens: int | None = None,
     ) -> str:
-        options: dict[str, float | int] = {}
+        options: dict[str, float | int] = {**self._context_options(model_name)}
         if temperature is not None:
             options["temperature"] = temperature
         if top_p is not None:
@@ -160,4 +172,6 @@ class OllamaService:
                 raise RuntimeError("Ollama 响应超时，请稍后重试") from exc
 
         data = response.json()
+        if data.get("done_reason") == "length":
+            raise ProviderOutputLimit()
         return (data.get("message", {}).get("content") or "").strip()

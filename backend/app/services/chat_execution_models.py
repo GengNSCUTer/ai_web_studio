@@ -72,6 +72,7 @@ class ExistingTurnExecutionInput:
     skill_key: str | None = None
     tool_run_mode: str = "quick_chat"
     history_mode: str = "complete"
+    output_token_limit: int | None = None
 
 
 @dataclass

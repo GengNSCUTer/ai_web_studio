@@ -326,6 +326,24 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"type": "run_snapshot"', events[0])
         self.assertIn("完整", events[0])
 
+    async def test_oversized_review_finishes_failed_without_publishing_a_different_body(self):
+        from dataclasses import replace
+        from app.core.config import settings
+
+        run = self.create()
+        claim = self.call("claim_next", "A")
+        self.call("append", claim, [{"type": "run_phase", "phase": "review"}])
+        with patch("app.services.chat_run_service.settings", replace(settings, chat_run_max_chars=5)):
+            self.call("finish", claim, status="succeeded", content="不得公开的超限正文")
+        snapshot = self.snapshot(run)
+        self.assertEqual((snapshot["status"], snapshot["error_code"], snapshot["content"]),
+                         ("failed", "output_budget_exhausted", ""))
+        events = [e async for e in subscribe_events(run, "u", after=0, sessions=self.sessions)]
+        self.assertNotIn("不得公开的超限正文", "".join(events))
+        self.assertNotIn('"type": "done"', "".join(events))
+        with self.sessions() as db:
+            self.assertEqual(db.get(Message, snapshot["assistant_message_id"]).content, snapshot["content"])
+
     async def test_replay_cursor_and_pruned_snapshot_do_not_generate(self):
         run = self.create()
         claim = self.call("claim_next", "A")

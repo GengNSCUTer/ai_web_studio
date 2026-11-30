@@ -16,10 +16,16 @@ class SummaryRebuildRequired(RuntimeError):
         super().__init__(code)
 
 
-def summary_source_budget(budget):
-    # 保留已有摘要、指令和输出空间；来源预算独立于最终问答的历史窗口。
-    return max(256, min(8192, budget.model_context_window - budget.max_summary_tokens - 2048,
-                        budget.max_total_tokens // 2))
+def summary_source_budget(runtime, existing):
+    from app.core.config import settings
+    from app.services.summary_output import SUMMARY_CORRECTION, build_summary_prompt, summary_model_limits
+
+    input_limit, _ = summary_model_limits(runtime)
+    messages = build_summary_prompt(existing_summary=existing, source_messages=(),
+                                    max_summary_chars=runtime.budget.max_summary_chars)
+    messages[-1]["content"] += SUMMARY_CORRECTION
+    instructions = runtime.tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0)
+    return min(settings.summary_source_token_target, input_limit - instructions)
 
 
 def select_summary_batch(rows, *, tokenizer, max_tokens, partial_id=None, offset=0):

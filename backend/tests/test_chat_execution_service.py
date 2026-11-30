@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1006,7 +1007,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
 
         async def run_test() -> None:
             context = self._create_stream_context()
-            timeout_settings = SimpleNamespace(
+            timeout_settings = replace(settings,
                 chat_first_token_timeout_seconds=0.01,
                 chat_stream_idle_timeout_seconds=1.0,
                 chat_stream_total_timeout_seconds=1.0,
@@ -1030,7 +1031,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
 
         async def run_test() -> None:
             context = self._create_stream_context()
-            timeout_settings = SimpleNamespace(
+            timeout_settings = replace(settings,
                 chat_first_token_timeout_seconds=1.0,
                 chat_stream_idle_timeout_seconds=0.01,
                 chat_stream_total_timeout_seconds=1.0,
@@ -1055,7 +1056,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
 
         async def run_test() -> None:
             context = self._create_stream_context()
-            timeout_settings = SimpleNamespace(
+            timeout_settings = replace(settings,
                 chat_first_token_timeout_seconds=1.0,
                 chat_stream_idle_timeout_seconds=1.0,
                 chat_stream_total_timeout_seconds=0.025,

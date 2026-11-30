@@ -12,11 +12,23 @@ import anyio
 from openai import APIStatusError, AsyncOpenAI
 
 from app.core.config import settings
-from app.services.provider_capabilities import resolve_provider_capabilities
+from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
 from app.services.provider_client_pool import ProviderClientPool, get_provider_client_pool
 
 
 OPENAI_COMPATIBLE_PROVIDER_TYPES = frozenset({"openai-compatible", "vllm"})
+ANTHROPIC_LENGTH_STOPS = frozenset({"max_tokens", "model_context_window_exceeded"})
+
+
+def fit_thinking_budget(provider_type: str, requested: int | None, max_tokens: int) -> int | None:
+    if provider_type == "anthropic":
+        if max_tokens <= 1024:
+            raise ValueError("当前输出预算不足以启用 Anthropic 深度思考")
+        visible_reserve = min(1024, max_tokens // 4, max_tokens - 1024)
+        return min(max(1024, requested or 1024), max_tokens - visible_reserve)
+    if requested is None:
+        return None
+    return min(max(1, requested), max(1, max_tokens - 1))
 
 
 @dataclass(frozen=True)
@@ -294,6 +306,8 @@ class ChatProviderService:
                 raise
         if not response.choices:
             return "", []
+        if getattr(response.choices[0], "finish_reason", None) == "length":
+            raise ProviderOutputLimit()
         message = response.choices[0].message
         return message.content or "", [(item.id, item.function.name, item.function.arguments)
             for item in (message.tool_calls or []) if item.type == "function"]
@@ -348,6 +362,8 @@ class ChatProviderService:
                 path="messages",
                 json_body=payload,
             )
+            if response.get("stop_reason") in ANTHROPIC_LENGTH_STOPS:
+                raise ProviderOutputLimit()
             return "".join(
                 str(block.get("text") or "")
                 for block in response.get("content", [])
@@ -384,6 +400,8 @@ class ChatProviderService:
 
         if not response.choices:
             return ""
+        if getattr(response.choices[0], "finish_reason", None) == "length":
+            raise ProviderOutputLimit()
         return (response.choices[0].message.content or "").strip()
 
     @staticmethod
@@ -538,10 +556,9 @@ class ChatProviderService:
         if system_blocks:
             payload["system"] = system_blocks
         if thinking_enabled:
-            budget = max(1024, int(thinking_budget or 1024))
+            budget = fit_thinking_budget("anthropic", thinking_budget, payload["max_tokens"])
             payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
             payload["temperature"] = 1
-            payload["max_tokens"] = max(payload["max_tokens"], budget + 1)
         else:
             payload["temperature"] = temperature
             payload["top_p"] = top_p
@@ -593,6 +610,7 @@ class ChatProviderService:
         )
         usage = {"provider": "anthropic", "input_tokens": 0, "output_tokens": 0,
                  "cache_creation_input_tokens": 0, "cached_input_tokens": 0}
+        finish_reason = None
         try:
             async with self._http_client(
                 base_url=kwargs["base_url"],
@@ -617,6 +635,11 @@ class ChatProviderService:
                         except ValueError:
                             continue
                         event_type = event.get("type")
+                        if event_type == "message_delta":
+                            stop_reason = (event.get("delta") or {}).get("stop_reason")
+                            if stop_reason:
+                                finish_reason = ("length" if stop_reason in ANTHROPIC_LENGTH_STOPS else
+                                                 "stop" if stop_reason in {"end_turn", "stop_sequence"} else stop_reason)
                         event_usage = (event.get("message") or {}).get("usage") or event.get("usage") or {}
                         if event_usage:
                             usage["input_tokens"] = int(event_usage.get("input_tokens", usage["input_tokens"]) or 0)
@@ -636,6 +659,8 @@ class ChatProviderService:
                                     text=text,
                                 )
             yield ChatStreamEvent(type="provider_usage", data=usage)
+            if finish_reason:
+                yield ChatStreamEvent(type="provider_finish", data={"finish_reason": finish_reason})
         except httpx.TimeoutException as exc:
             raise RuntimeError("模型服务响应超时，请稍后重试") from exc
         except httpx.HTTPError as exc:

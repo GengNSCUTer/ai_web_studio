@@ -203,6 +203,20 @@ class KnowledgeContextService:
         groups = [tuple((part, result) for result in part.candidates) for part in partials]
         return [entry for row in zip_longest(*groups) for entry in row if entry is not None][:100]
 
+    @staticmethod
+    def _rerank_excerpt(content: str, anchors: tuple[str, ...], limit: int) -> str:
+        if len(content) <= limit:
+            return content
+        # 以查询命中最多的窗口为准，超长的候选不固定读取开头。
+        normalized = content.lower()
+        offsets = [0, len(content) - limit]
+        for anchor in anchors:
+            for offset in (normalized.find(anchor), normalized.rfind(anchor)):
+                if offset >= 0:
+                    offsets.append(min(max(0, offset - limit // 3), len(content) - limit))
+        best = max(offsets, key=lambda start: (sum(anchor in normalized[start:start + limit] for anchor in anchors), -start))
+        return content[best:best + limit]
+
     async def _rank_multi(self, partials, query, *, timeout):
         pool = self._multi_pool(partials)
         rank_mode = "local_rank_interleave"
@@ -212,8 +226,11 @@ class KnowledgeContextService:
                 model = SimpleNamespace(rerank_provider=config.config.knowledge_rerank_provider,
                                         rerank_model=config.config.knowledge_rerank_model)
                 if config.knowledge_keys["rerank"] and model.rerank_provider != "ollama":
+                    anchors = query_anchors(query)
+                    limit = max(1, settings.knowledge_rerank_document_chars)
                     reranked = await asyncio.wait_for(KnowledgeRerankService(config).rerank(user_id=self.user_id,
-                        knowledge_base=model, query=query, documents=[result.chunk.content[:4000] for _, result in pool],
+                        knowledge_base=model, query=query,
+                        documents=[self._rerank_excerpt(result.chunk.content, anchors, limit) for _, result in pool],
                         top_n=len(pool)), timeout=timeout)
                     ranked = {}
                     for index, score in reranked:

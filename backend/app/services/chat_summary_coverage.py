@@ -61,6 +61,15 @@ class ChatSummaryCoverage:
         governance = assembly.runtime.governance_service
         builder = ContextPromptBuilder()
         chars, tokens = governance.require_fit(self._base(assembly, summary))
+        attachments = getattr(assembly, "attachment_context_result", None)
+        attachment_text = getattr(attachments, "context_text", None)
+        if attachment_text:
+            evidence_chars, evidence_tokens = governance.message_cost({"role": "user", "content": attachment_text})
+            chars += min(evidence_chars, (governance.budget.max_total_chars - chars) // 2)
+            tokens += min(evidence_tokens, (governance.budget.max_total_tokens - tokens) // 2)
+        if getattr(assembly, "knowledge_base_id", None) or getattr(assembly, "knowledge_base_ids", None):
+            chars += min(governance.budget.max_attachment_chars // 2, (governance.budget.max_total_chars - chars) // 4)
+            tokens += min(governance.budget.max_attachment_tokens // 2, (governance.budget.max_total_tokens - tokens) // 4)
         selected = []
         while True:
             page = query
@@ -137,7 +146,7 @@ class ChatSummaryCoverage:
             self._block(conversation, target, started)
         source = self.db.scalars(pending).all()
         runtime = assembly.runtime
-        batch = select_summary_batch(source, tokenizer=runtime.tokenizer, max_tokens=summary_source_budget(runtime.budget))
+        batch = select_summary_batch(source, tokenizer=runtime.tokenizer, max_tokens=summary_source_budget(runtime, existing))
         if len(batch.completed) != len(source):
             self._block(conversation, target, started)
         facts = merge_summary_facts(facts, source)

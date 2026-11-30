@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
-from app.services.evidence_validation import usable_evidence
+from app.services.evidence_validation import complete_workspace_pages, usable_evidence
 from app.services.tools.edit_preview_completion import missing_preview_tools, missing_approval_tools
 from app.services.tools.task_spec import TaskSpec, missing_file_targets
 from app.services.tools.schemas import ExternalSource
@@ -94,10 +94,11 @@ def verify_final_completion(*, spec: TaskSpec, final_source_map: dict,
                             terminal_reason: str, next_action: str = "stop") -> CompletionVerdict:
     """只使用预算治理后实际保留的正文；节选可引用，但不能证明整项工具证据齐全。"""
     sources = sources_from_final_map(final_source_map)
-    full = [s for s in sources if usable_evidence(s, complete=True)]
+    complete_pages = complete_workspace_pages(sources)
+    full = [s for s in sources if usable_evidence(s, complete=True) or id(s) in complete_pages]
     verdict = verify_completion(spec=spec, sources=full, terminal_reason=terminal_reason, next_action=next_action)
     partial = [s for s in sources if usable_evidence(s) and s.metadata.get("citation_body_truncated")
-               and s.metadata.get("tool_key") in spec.required_tools]
+               and id(s) not in complete_pages and s.metadata.get("tool_key") in spec.required_tools]
     status = verdict.status
     if partial and status == "blocked" and terminal_reason != "action_scope_denied":
         status = "partial"

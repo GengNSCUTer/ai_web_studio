@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import re
 
+from app.services.evidence_validation import complete_workspace_pages
 from app.services.tools.completion_contract import infer_read_completion, contract_applies, _effective_required_tool_keys
 from app.services.tools.edit_preview_completion import preview_requirement, approval_requirement
 
@@ -39,12 +40,13 @@ def missing_file_targets(spec: TaskSpec | None, sources: list) -> tuple[str, ...
     if spec is None or not spec.required_files:
         return ()
     available = set()
+    complete_pages = complete_workspace_pages(sources)
     for source in sources:
         meta = source.metadata
         if (source.source_type != "workspace_file_read" or meta.get("tool_key") != "workspace.files.read"
                 or not source.used_in_prompt or not source.display_text.strip() or meta.get("empty_reason")
-                or meta.get("quality_status", "valid") != "valid" or meta.get("evidence_pretruncated")
-                or meta.get("citation_body_truncated")):
+                or meta.get("quality_status", "valid") != "valid"
+                or (id(source) not in complete_pages and (meta.get("evidence_pretruncated") or meta.get("citation_body_truncated")))):
             continue
         for key in ("file_id", "file_name"):
             if meta.get(key):

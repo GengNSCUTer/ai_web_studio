@@ -39,6 +39,10 @@ class ChatOutputLimitError(RuntimeError):
 
 def _public_stream_error(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, ChatOutputLimitError):
+        if exc.args == ("storage",):
+            return "output_budget_exhausted", "回答超过本次任务的保存上限。已保存的正文仍可查看。"
+        if exc.args == ("review",):
+            return "answer_review_budget_exhausted", "回答超出可审核范围，本轮未发布未经核实的正文。"
         return "output_token_limit", "模型达到本次输出Token上限，已保留部分回答，请缩小回答范围后重试。"
     if isinstance(exc, ChatStreamTimeoutError):
         messages = {
@@ -420,16 +424,22 @@ def generate_chat_events(
                 total_timeout_seconds=settings.chat_stream_total_timeout_seconds,
             )
             draft_parts = []
-            draft_chars = 0
+            output_chars = 0
+            length_stopped = False
             async with aclosing(provider_events):
                 async for event in provider_events:
                     if event.type == "provider_finish" and event.data:
                         reason = str(event.data.get("finish_reason") or "unknown")
                         context.context_stats["provider_finish_reason"] = reason
                         yield _stream_event("provider_finish", finish_reason=reason)
-                        if reason == "length":
-                            raise ChatOutputLimitError()
+                        length_stopped |= reason == "length"
                         continue
+                    if event.type in {"reasoning_delta", "answer_delta"} and not (
+                        review_required and event.type == "reasoning_delta"
+                    ):
+                        output_chars += len(event.text)
+                        if output_chars > settings.chat_run_max_chars:
+                            raise ChatOutputLimitError("storage")
                     if event.type == "reasoning_delta":
                         if review_required:
                             continue
@@ -439,9 +449,6 @@ def generate_chat_events(
                         continue
                     if event.type == "answer_delta":
                         if review_required:
-                            draft_chars += len(event.text)
-                            if draft_chars > settings.chat_run_max_chars:
-                                raise ChatOutputLimitError()
                             draft_parts.append(event.text)
                             continue
                         content_parts.append(event.text)
@@ -473,6 +480,8 @@ def generate_chat_events(
                         )
                         yield _stream_event("provider_usage", **event.data)
 
+            if length_stopped:
+                raise ChatOutputLimitError()
             if review_required:
                 yield _stream_event("run_phase", phase="review")
                 if verify_tool_evidence:
@@ -482,7 +491,11 @@ def generate_chat_events(
                 if verify_tool_evidence:
                     await verify_tool_evidence()
                 context.context_stats["answer_review_status"] = status_value
-                if approved and len(approved) <= settings.chat_run_max_chars:
+                if status_value == "budget_exhausted":
+                    raise ChatOutputLimitError("review")
+                if approved:
+                    if len(approved) > settings.chat_run_max_chars:
+                        raise ChatOutputLimitError("storage")
                     content_parts.append(approved)
                 else:
                     message = "本次未能核实完整回答。"

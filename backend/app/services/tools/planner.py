@@ -9,8 +9,10 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from app.core.config import settings
 from app.services.chat_provider_service import ChatProviderService
 from app.services.skill_catalog import SkillExecutionContext
+from app.services.tokenizer_service import TokenizerEstimator
 from app.services.tools.bindings import ToolResultBindingError, ToolResultBindingResolver
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.completion_contract import augment_plan, infer_read_completion
@@ -31,6 +33,7 @@ class PlannerRuntime:
     api_key: str | None
     model_name: str
     max_input_tokens: int = 8192
+    max_output_tokens: int | None = None
 
 
 class LLMToolPlanner:
@@ -170,6 +173,12 @@ class LLMToolPlanner:
                 observations=observations or [],
                 skill_context=skill_context,
             )
+            prompt_tokens = TokenizerEstimator(model_name=runtime.model_name).estimate_messages_tokens(
+                messages, image_equiv_tokens=0)
+            available = runtime.max_input_tokens - prompt_tokens
+            output_tokens = min(available, runtime.max_output_tokens or available, settings.agent_planner_output_token_target)
+            if output_tokens < 1:
+                raise ValueError("tool_planning_input_budget_exceeded")
             text = await asyncio.wait_for(
                 self.chat_provider.complete_chat(
                     provider_type=runtime.provider_type,
@@ -179,7 +188,7 @@ class LLMToolPlanner:
                     messages=messages,
                     temperature=0.0,
                     top_p=0.1,
-                    max_tokens=1800,
+                    max_tokens=output_tokens,
                 ),
                 timeout=self.planner_timeout_seconds,
             )
@@ -865,9 +874,9 @@ class LLMToolPlanner:
         return data
 
     @staticmethod
-    def _format_recent_messages(messages: list[object]) -> str:
+    def _format_recent_messages(messages: list[object], *, bounded: bool = True) -> str:
         lines: list[str] = []
-        for message in messages[-8:]:
+        for message in (messages[-8:] if bounded else messages):
             role = getattr(message, "role", None)
             content = getattr(message, "content", None)
             if isinstance(message, dict):
@@ -875,7 +884,7 @@ class LLMToolPlanner:
                 content = message.get("content", content)
             text = " ".join(str(content or "").split()).strip()
             if text:
-                lines.append(f"{role or 'unknown'}: {text[:400]}")
+                lines.append(f"{role or 'unknown'}: {text[:400] if bounded else text}")
         return "\n".join(lines)
 
 

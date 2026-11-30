@@ -62,11 +62,13 @@ class ContextBudgetConfig:
     max_attachment_chars: int
     max_image_equiv_chars: int
     max_summary_chars: int
+    window_source: str = "account"
+    model_output_token_limit: int | None = None
 
 
 class ContextBudgetPlanner:
     HARD_MAX_CONTEXT_WINDOW = 1_048_576
-    MIN_CONTEXT_WINDOW = 8192
+    MIN_CONTEXT_WINDOW = 2
     RESERVED_OUTPUT_TOKENS = 8192
 
     MODE_HISTORY_LIMITS = {
@@ -100,6 +102,8 @@ class ContextBudgetPlanner:
         model_context_window: int,
         context_mode: str | None,
         requested_output_tokens: int | None = None,
+        output_token_limit: int | None = None,
+        window_source: str = "account",
     ) -> ContextBudgetConfig:
         normalized_mode = context_mode or "balanced"
         if normalized_mode not in cls.MODE_CHAR_RATIOS:
@@ -109,6 +113,8 @@ class ContextBudgetPlanner:
         requested_reserve = max(1, int(requested_output_tokens or cls.RESERVED_OUTPUT_TOKENS))
         # 小上下文模型不能固定预留 8192，否则“输入预算 + 输出预留”会超过模型窗口。
         reserved_output_tokens = min(requested_reserve, max(1, bounded_window // 2))
+        if output_token_limit is not None:
+            reserved_output_tokens = min(reserved_output_tokens, max(1, output_token_limit))
         input_token_budget = bounded_window - reserved_output_tokens
 
         ratio_budget = int(input_token_budget * cls.MODE_CHAR_RATIOS[normalized_mode])
@@ -136,6 +142,8 @@ class ContextBudgetPlanner:
             max_attachment_chars=max_attachment_chars,
             max_image_equiv_chars=max_image_equiv_chars,
             max_summary_chars=max_summary_chars,
+            window_source=window_source,
+            model_output_token_limit=output_token_limit,
         )
 
 

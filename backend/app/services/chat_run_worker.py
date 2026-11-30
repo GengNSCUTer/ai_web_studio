@@ -128,11 +128,10 @@ class ChatRunWorker:
                 options = {name: request.get(name) for name in (
                     "model_name", "system_prompt", "thinking_enabled", "thinking_budget", "web_search_enabled",
                     "knowledge_base_id", "knowledge_base_ids", "skill_key", "tool_run_mode")}
-                output_tokens = run.max_output_tokens
                 context = await service.prepare_existing_turn_execution(ExistingTurnExecutionInput(
                     conversation=conversation, history_rows=history, user_message=user_message,
-                    assistant_message=assistant, history_mode=request.get("history_mode", "complete"), **options))
-                context.max_tokens = min(context.max_tokens or output_tokens, output_tokens)
+                    assistant_message=assistant, history_mode=request.get("history_mode", "complete"),
+                    output_token_limit=run.max_output_tokens, **options))
                 context.context_stats.update(chat_run_id=claim.run_id, chat_run_lease_version=claim.version,
                                              chat_run_output_token_limit=context.max_tokens)
                 if not await asyncio.to_thread(self._call, "start_generation", claim,

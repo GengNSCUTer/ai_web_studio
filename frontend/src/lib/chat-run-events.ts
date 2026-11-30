@@ -22,6 +22,9 @@ export function chatRunFailureMessage(code?: string | null): string | null {
   if (code === "context_summary_rebuilding") return "较早对话正在后台恢复摘要，本轮尚未生成回答。请稍后重新生成。";
   if (code === "context_summary_rebuild_failed") return "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。";
   if (code === "context_budget_exceeded") return "系统提示、当前问题或图片超过本轮输入预算。请缩短问题或系统提示、减少图片，或将大段材料作为文件附件上传。";
+  if (code === "output_token_limit") return "模型达到本次输出 Token 上限，可查看已发布的部分正文。";
+  if (code === "output_budget_exhausted") return "回答超过本次任务的保存上限，请缩小回答范围后重试。";
+  if (code === "answer_review_budget_exhausted") return "回答超出可审核范围，本轮未发布未经核实的正文。";
   return null;
 }
 

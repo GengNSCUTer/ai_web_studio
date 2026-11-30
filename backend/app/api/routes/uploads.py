@@ -13,7 +13,7 @@ from app.api.resource_limits import upload_capacity
 from app.services.resource_quota_service import ResourceQuotaService
 from app.core.config import settings
 from app.models.user import User
-from app.services.file_parser_service import FileParserService
+from app.services.file_parser_service import DocumentParseError, DocumentParseLimitExceeded, FileParserService
 from app.schemas.upload import UploadItemResponse
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
@@ -138,7 +138,12 @@ def _persist_upload_batch(pending_uploads: list[PendingUpload], *, user_id: str)
             written_paths.append(item.target_path)
             item.target_path.write_bytes(item.content)
 
-            parsed_text = parser.parse_file(item.target_path)
+            try:
+                parsed_text = parser.parse_file(item.target_path) if item.kind == "file" else None
+            except DocumentParseLimitExceeded as exc:
+                raise HTTPException(status_code=413, detail=str(exc)) from exc
+            except DocumentParseError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             if item.kind == "file" and not parsed_text:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -152,7 +157,7 @@ def _persist_upload_batch(pending_uploads: list[PendingUpload], *, user_id: str)
                     file_size=len(item.content),
                     kind=item.kind,
                     storage_key=f"{user_id}/{item.stored_name}",
-                    parsed_text=parsed_text,
+                    parsed_text=parsed_text[:parser.PREVIEW_CHARS] if parsed_text else None,
                 )
             )
     except Exception:
