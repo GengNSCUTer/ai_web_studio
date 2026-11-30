@@ -61,13 +61,14 @@ async def _read_state(state, context, *, sources=False, events=False, arguments=
         return values
     values["agent_state"]["planning_tokens"] = max(values["agent_state"]["planning_tokens"],
         context.accounted_planning_tokens)
+    executor = context.workflow.executor
     if events:
-        values["events"] = await asyncio.to_thread(persistence.hydrate_events, values["events"])
+        values["events"] = await asyncio.to_thread(persistence.hydrate_events, values["events"], executor,
+            allow_stale=allow_stale)
     plan = values.get("plan")
     if arguments and plan and any(call._argument_ref is not None for call in plan.calls):
         await asyncio.to_thread(persistence.restore_plan_arguments, plan, values["round_index"])
     wave = values.get("wave") if wave_evidence else None
-    executor = context.workflow.executor
     if wave:
         for call in plan.calls:
             if call._argument_ref is not None and call.call_id in wave["pending"]:
@@ -264,7 +265,8 @@ async def _wave(state, runtime: Runtime[AgentGraphContext]):
     if plan_only:
         return Command(goto=END, update=_changes(state, values, context))
     if context.persistence is not None:
-        result.events = await asyncio.to_thread(context.persistence.hydrate_events, result.events)
+        result.events = await asyncio.to_thread(context.persistence.hydrate_events, result.events,
+            context.workflow.executor, allow_stale=context.adaptive)
     values["wave"] = None
     return await _observe(state, values, context, result)
 

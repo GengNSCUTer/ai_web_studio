@@ -26,6 +26,7 @@ from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, ChatTo
 from app.services.agent_graph import agent_graph
 from app.services.runtime_lease import utcnow
 from app.services.tools.executor import ToolExecutor
+from app.services.tools.schemas import ToolTraceEvent
 from backend.tests import test_chat_tool_recovery as unit
 
 
@@ -49,8 +50,12 @@ def crash_child(url, rid, claim, window):
                 await asyncio.wait_for(saved_read.wait(), timeout=10)
             os._exit(81)
         response, events = await original_execute(executor, call)
-        if call.call_id == "A" and window == "large_read":
+        if call.call_id == "A" and window in {"large_read", "large_store_only"}:
             response.sources[0].display_text += "\n" + "long-document-marker " * 8000
+        if call.call_id == "A" and window == "large_no_sources":
+            response.sources = []
+            response.quality_metadata = {"structured": ["structured-only-marker " * 2800]}
+            events.append(ToolTraceEvent("test_structured_tool_trace", {"data": "trace-only-marker " * 4400}))
         return response, events
 
     def complete_call(step_id, result):
@@ -60,8 +65,11 @@ def crash_child(url, rid, claim, window):
         return ref
 
     async def put_writes(saver, config, writes, task_id, task_path=""):
+        tool_return = any(channel == "__return__" and "key" in value for channel, value in writes)
+        if tool_return and window in {"large_store_only", "large_no_sources"}:
+            os._exit(81)
         await original_writes(saver, config, writes, task_id, task_path)
-        if any(channel == "__return__" and "key" in value for channel, value in writes):
+        if tool_return:
             if window == "parallel_pending_read":
                 saved_read.set()
             if window in {"after_artifact", "large_read"}:
@@ -72,7 +80,7 @@ def crash_child(url, rid, claim, window):
 
     persistence._complete_call = complete_call
     calls = [harness.tool("A")]
-    if window not in {"after_artifact", "protected_plan", "large_read"}:
+    if window not in {"after_artifact", "protected_plan", "large_read", "large_store_only", "large_no_sources"}:
         calls.append(harness.tool("B", "workspace.files.list", depends=None if window == "parallel_pending_read" else ["A"]))
     if window == "protected_plan":
         calls[0] = harness.tool("A", "workspace.files.search")
@@ -190,8 +198,74 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
         self.assertEqual(calls, ["B"])
         self.assertIn("短事务", updated.context_text)
 
+    async def _crash_before_large_read_task_write(self, window):
+        rid, claim, _ = self.fixture()
+        process = multiprocessing.get_context("spawn").Process(target=crash_child,
+            args=(self.engine.url.render_as_string(hide_password=False), rid, claim, window))
+        process.start()
+        try:
+            await asyncio.to_thread(process.join, 30)
+            self.assertEqual(process.exitcode, 81)
+        finally:
+            if process.is_alive():
+                process.terminate()
+                await asyncio.to_thread(process.join, 5)
+        with self.sessions() as db:
+            artifact, = AgentArtifactStore(db).for_run(db.get(ChatRun, rid), kind="chat_large_read")
+            self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'")), 1)
+            self.assertEqual(db.scalars(text("SELECT call_id FROM chat_test_calls")).all(), ["A"])
+        return rid, artifact.content_json
+
+    async def test_large_read_store_commit_before_task_write_is_reused_without_new_request(self):
+        rid, payload = await self._crash_before_large_read_task_write("large_store_only")
+        self.assertIn("long-document-marker", payload)
+        second = self.expire_and_claim(rid)
+        with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("Store 已提交，接管不能请求工具")):
+            result = await self.context(second, unit.FixedPlanner([]))
+        self.assertIn("短事务", result.context_text)
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            self.assertEqual(list(json.loads(run.tool_progress_json)["read_attempts"].values()), [1])
+            self.assertEqual(len(AgentArtifactStore(db).for_run(run, kind="chat_large_read")), 1)
+
+    async def test_large_structured_result_and_trace_without_sources_use_same_recovery(self):
+        rid, payload = await self._crash_before_large_read_task_write("large_no_sources")
+        from app.services.tools import runtime_codec as codec
+
+        stored = codec.loads(payload)
+        self.assertEqual(stored["result"][0].sources, [])
+        self.assertLess(len(stored["result"][0].quality_metadata["structured"][0].encode()), 128 * 1024)
+        event, = [event for event in stored["result"][1] if event.type == "test_structured_tool_trace"]
+        self.assertLess(len(event.payload["data"].encode()), 128 * 1024)
+        self.assertGreater(len(payload.encode()), 128 * 1024)
+        second = self.expire_and_claim(rid)
+        with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("无来源结果同样可恢复")):
+            result = await self.context(second, unit.FixedPlanner([]))
+        event, = [event for event in result.tool_events if event.type == "test_structured_tool_trace"]
+        self.assertIn("trace-only-marker", event.payload["data"])
+        with self.sessions() as db:
+            largest = db.scalar(text("SELECT max(length(blob)) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'"))
+            self.assertLess(largest, 8192)
+            self.assertFalse(db.scalar(text("""SELECT EXISTS (SELECT 1 FROM aiws_graph.checkpoint_blobs
+                WHERE position(convert_to('trace-only-marker','UTF8') in blob)>0)""")))
+
+    async def test_large_read_store_commit_before_task_write_survives_expired_tool_budget(self):
+        import time
+
+        rid, _ = await self._crash_before_large_read_task_write("large_store_only")
+        second = self.expire_and_claim(rid)
+        with patch("app.services.tools.run_policy.time.time", return_value=time.time() + 120), patch.object(
+                ToolExecutor, "_execute", side_effect=AssertionError("超时后不能发起新的请求")):
+            result = await self.context(second, unit.FixedPlanner([]))
+        self.assertIn("短事务", result.context_text)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "tool_wall_clock_budget_exhausted")
+
     async def test_large_read_persists_reference_and_recovers_without_write_fence(self):
+        import hashlib
+
         from app.services.chat_tool_runtime import invocation_snapshot
+        from app.services.langgraph_store import transaction_store
+        from app.services.tools import runtime_codec as codec
 
         rid, claim, _ = self.fixture()
         process = multiprocessing.get_context("spawn").Process(target=crash_child,
@@ -213,6 +287,14 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
             self.assertEqual((step["status"], step["attempts"]), ("succeeded", 1))
             length = db.scalar(text("SELECT max(length(blob)) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'"))
             self.assertLess(length, 8192)
+            # 现有 Store 项可能只有来源内的身份。按原格式回放同一个 Task 回执。
+            original_format = codec.loads(saved.content_json)
+            original_format.pop("access")
+            payload = codec.dumps(original_format)
+            with transaction_store(db) as store:
+                store.put(saved.item.namespace, saved.id, {**saved.item.value, "payload": payload,
+                    "digest": hashlib.sha256(payload.encode()).hexdigest()}, index=False)
+            db.commit()
         second = self.expire_and_claim(rid)
         with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("不能重做已提交的大结果调用")):
             result = await self.context(second, unit.FixedPlanner([]))
