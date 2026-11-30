@@ -202,7 +202,7 @@ class PilotRunner:
                 'runtime_stats': json.loads(metric.stats_json or '{}') if metric else {},
             }
 
-    def request_chat(self, case, file_ids, conversation_id, knowledge=None):
+    def request_chat(self, case, file_ids, conversation_id, knowledge=None, *, pause_on_tool_wait=False):
         query = case['query']
         for name, file_id in file_ids.items():
             query = query.replace('${file:' + name + '}', file_id)
@@ -214,7 +214,7 @@ class PilotRunner:
             'web_search_enabled': True, 'tool_run_mode': case['mode'],
             'knowledge_base_ids': [knowledge['id']] if knowledge else [], 'client_request_id': str(uuid4())}
         admission_retries = 0
-        run_id = None
+        run_id, wait_cursor = None, None
         for attempt in range(4):
             try:
                 with chat_stream(self.client, '/api/chat/runs', json=payload) as response:
@@ -228,6 +228,10 @@ class PilotRunner:
                             usage_count, final_usage = usage_count + 1, event
                         elif event.get('type') not in {'answer_delta', 'reasoning_delta'}:
                             stream_events.append(event)
+                        if pause_on_tool_wait and event.get("type") == "run_status" and event.get("status") == "waiting_tool":
+                            # 先让浏览器处理审批，再从暂停事件继续读同一个 Run。
+                            wait_cursor = event["event_id"]
+                            break
                 break
             except httpx.HTTPStatusError as exc:
                 http_status = exc.response.status_code
@@ -250,12 +254,35 @@ class PilotRunner:
         row.update(run_id=run_id, stream_events=stream_events, provider_usage_events=usage_count, final_provider_usage=final_usage,
                    error_type=error_type, knowledge_target=knowledge, http_status=http_status,
                    admission_retries=admission_retries)
+        if wait_cursor is not None:
+            row["wait_cursor"] = wait_cursor
         row['final_answer_input_tokens'] = row['runtime_stats'].get('provider_input_tokens')
         row['final_answer_output_tokens'] = row['runtime_stats'].get('provider_output_tokens')
         return row
 
+    def resume_chat_subscription(self, row, conversation_id):
+        """审批后复用同一 Run 的 SSE 游标，避免重复创建 Chat 或重复收集历史事件。"""
+        cursor = row.get("wait_cursor")
+        if cursor is None:
+            return
+        deadline = time.monotonic() + self.timeout
+        path = f"/api/chat/runs/{row['run_id']}/events"
+        with self.client.stream("GET", path, params={"after": cursor}, headers={"Accept": "text/event-stream"}) as response:
+            response.raise_for_status()
+            for event in iter_sse_events(response.iter_lines()):
+                if time.monotonic() > deadline:
+                    raise RuntimeError("审批后的 Chat 超过等待上限")
+                if event.get("type") == "provider_usage":
+                    row["provider_usage_events"] += 1
+                    row["final_provider_usage"] = event
+                elif event.get("type") not in {"answer_delta", "reasoning_delta"}:
+                    row["stream_events"].append(event)
+        row.update(self.chat_snapshot(conversation_id))
+        row["final_answer_input_tokens"] = row["runtime_stats"].get("provider_input_tokens")
+        row["final_answer_output_tokens"] = row["runtime_stats"].get("provider_output_tokens")
+
     def run_chat(self, case, project_id, file_ids, conversation_id, knowledge):
-        row = self.request_chat(case, file_ids, conversation_id, knowledge)
+        row = self.request_chat(case, file_ids, conversation_id, knowledge, pause_on_tool_wait=True)
         expected, calls = case['expected'], row['calls']
         row['trace'] = inspect_trace(row['events'], calls, expected.get('required_tool_groups', []),
                                      expected.get('forbidden_tool_keys', []))
@@ -292,7 +319,7 @@ class PilotRunner:
         query = (f"{case['query']}\n读取这些授权资料：{files}。"
                  f"生成可下载文件 {case['id']}.{suffix}，正文列出每份来源的文件名及 file_id。"
                  "不要联网，不要保存到工作区。")
-        row = self.request_chat({**case, 'query': query, 'mode': 'auto'}, file_ids, conversation_id)
+        row = self.request_chat({**case, 'query': query, 'mode': 'auto'}, file_ids, conversation_id, pause_on_tool_wait=True)
         run_id = row.get('run_id')
         if run_id:
             self.task_ids[case['id']] = run_id
@@ -378,18 +405,28 @@ class PilotRunner:
                     row['task_snapshot'] = json_response(self.client.get('/api/chat/runs/' + row['run_id']))
                 except Exception as snapshot_error:
                     row['snapshot_error_type'] = type(snapshot_error).__name__
+        finally:
+            if project_id and row.get('status') != 'passed':
+                # 失败题的测试 Run 若仍在等待审批，先释放该题的额度再运行下一题。
+                try:
+                    self.cancel_active_chats(project_id)
+                except Exception as cleanup_error:
+                    row['cancel_error_type'] = type(cleanup_error).__name__
         row['elapsed_ms'] = round((time.monotonic() - started) * 1000, 1)
         return row
+
+    def cancel_active_chats(self, project_id):
+        with SessionLocal() as db:
+            runs = list(db.scalars(select(ChatRun.id).join(Conversation, Conversation.id == ChatRun.conversation_id)
+                .where(Conversation.project_id == project_id, ChatRun.user_id == self.user_id,
+                       ChatRun.status.not_in(TERMINAL))))
+        for run_id in runs:
+            json_response(self.client.post(f'/api/chat/runs/{run_id}/cancel'))
 
     def cleanup(self):
         """只清理执行器创建的项目；先结束活跃任务，再按外键顺序释放临时资料。"""
         for project_id in self.projects:
-            with SessionLocal() as db:
-                runs = list(db.scalars(select(ChatRun.id).join(Conversation, Conversation.id == ChatRun.conversation_id)
-                    .where(Conversation.project_id == project_id, ChatRun.user_id == self.user_id,
-                           ChatRun.status.not_in(TERMINAL))))
-            for run_id in runs:
-                json_response(self.client.post(f'/api/chat/runs/{run_id}/cancel'))
+            self.cancel_active_chats(project_id)
             with SessionLocal() as db:
                 project = db.scalar(select(Project).where(Project.id == project_id, Project.user_id == self.user_id))
                 if not project or not project.name.startswith('agent-pilot-'):

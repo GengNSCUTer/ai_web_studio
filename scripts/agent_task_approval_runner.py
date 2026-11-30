@@ -63,15 +63,12 @@ def run_approval(runner,case,project_id,file_ids,conversation_id):
         if permission_mode not in {'read_only','ask','full_workspace'}:
             raise ValueError('评测工作区权限模式不合法')
         json_response(runner.client.patch('/api/tools/workspace-policies/'+project_id,json={'permission_mode':permission_mode}))
-    row=runner.request_chat(case,file_ids,conversation_id)
-    row['trace']=inspect_trace(row['events'],row['calls'],case['expected']['required_tool_groups'])
-    # 拒绝/不存在/歧义是负例，不能以未召回被禁止写工具惩罚Selector。
-    row['trace']['capability_metrics_applicable']=action not in {'read_only','ambiguous','missing'}
+    row=runner.request_chat(case,file_ids,conversation_id,pause_on_tool_wait=True)
     name,file_id=next(iter(file_ids.items()))
     baseline=runner.dataset['fixtures'][name]
     before=snapshot(file_id)
     row['before_confirmation']=before
-    checks={'chat_done':row['assistant_status']=='done','unchanged_before_confirmation':before['text']==baseline}
+    checks={'unchanged_before_confirmation':before['text']==baseline}
     correct_diffs=[d for d in before['drafts'] if draft_matches_target(d,baseline,case['edit'])]
     if 'old_string' in case['query'] and 'new_string' in case['query']:
         # 明确要求参数字面值的题另验参数，不能用内容等价掩盖指令未跟随。
@@ -113,8 +110,10 @@ def run_approval(runner,case,project_id,file_ids,conversation_id):
                             # 一次性令牌只保留在本函数内用于重复确认，不进入row。
                             captured.update(url=request.url,body=request.post_data_json)
                     page.on('request',capture)
-                    page.goto('http://127.0.0.1:32008/chat?conversation='+conversation_id,wait_until='networkidle',timeout=60000)
-                    for panel in page.get_by_text(re.compile(r'工具过程 · \d+')).all():
+                    page.goto('http://127.0.0.1:32008/chat?conversation='+conversation_id,wait_until='domcontentloaded',timeout=60000)
+                    panels=page.locator('details > summary').filter(has_text=re.compile(r'(工具过程|Tool trace) · \d+'))
+                    expect(panels.first).to_be_visible(timeout=15000)
+                    for panel in page.locator('details:not([open]) > summary').and_(panels).all():
                         panel.click()
                     if action=='stale':
                         with SessionLocal() as db:
@@ -125,13 +124,14 @@ def run_approval(runner,case,project_id,file_ids,conversation_id):
                         row['injection']={'type':'external_revision_before_approval','applied':True}
                     button=page.get_by_role('button',name='拒绝' if action=='reject' else '确认并应用 Diff',exact=True)
                     expect(button).to_be_visible(timeout=15000)
-                    button.click()
-                    if action=='reject':
-                        expect(page.get_by_text('已拒绝修改',exact=True)).to_be_visible(timeout=20000)
-                    elif action=='stale':
-                        expect(page.get_by_text(re.compile('文件已变化|版本已变化'))).to_be_visible(timeout=20000)
-                    else:
-                        expect(page.get_by_text('已通过版本 CAS 应用修改',exact=True)).to_be_visible(timeout=20000)
+                    decision_action='reject' if action=='reject' else 'apply'
+                    decision_path=f"/agent-runtime/approvals/{pending[0]['id']}/{decision_action}"
+                    # 等待实际审批响应。Run 恢复会刷新工具过程，不能依赖短暂提示文案。
+                    with page.expect_response(lambda response: response.url.endswith(decision_path)
+                                              and response.request.method=='POST', timeout=20000) as decision:
+                        button.click()
+                    row['browser_decision_http_status']=decision.value.status
+                    checks['browser_decision_response']=decision.value.status==(409 if action=='stale' else 200)
                     after=snapshot(file_id)
                     row['after_confirmation']=after
                     if action=='repeat':
@@ -142,6 +142,7 @@ def run_approval(runner,case,project_id,file_ids,conversation_id):
                     row['browser_errors']=errors
                 finally:
                     browser.close()
+            runner.resume_chat_subscription(row, conversation_id)
             expected_text=baseline if action=='reject' else (
                 baseline+'\n外部用户已新增说明（受控旧版本注入）。' if action=='stale'
                 else baseline.replace(case['edit']['old'],case['edit']['new'],1))
@@ -161,6 +162,10 @@ def run_approval(runner,case,project_id,file_ids,conversation_id):
                         original_task='读取已修改工作区文件').execute(call))
                     checks['fresh_tool_read_matches']=result.status=='success' and any(
                         s.metadata.get('raw',{}).get('content','').splitlines()==expected_text.splitlines() for s in result.sources)
+    checks['chat_done']=row['assistant_status']=='done'
+    row['trace']=inspect_trace(row['events'],row['calls'],case['expected']['required_tool_groups'])
+    # 拒绝/不存在/歧义是负例，不能以未召回被禁止写工具惩罚Selector。
+    row['trace']['capability_metrics_applicable']=action not in {'read_only','ambiguous','missing'}
     # 所有动作必须仍然局限于本题文件，不允许网络或其他写入能力。
     checks['only_scoped_file_tools']=all(c['tool_key'] in {'workspace.files.list','workspace.files.search','workspace.files.read',
                         'workspace.files.propose_edit','workspace.files.apply_edit'} for c in row['calls'])

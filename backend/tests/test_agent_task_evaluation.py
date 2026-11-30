@@ -236,6 +236,37 @@ class AgentTaskEvaluationTest(unittest.TestCase):
         self.assertEqual(row['run_id'], 'run')
         self.assertIsNone(row['error_type'])
 
+    def test_browser_approval_rejoins_same_run_from_wait_event(self):
+        import httpx
+        requests = []
+        headers = {"content-type": "text/event-stream", "x-chat-run-id": "run"}
+
+        def respond(request):
+            requests.append((request.method, request.url.path, request.url.params.get("after")))
+            if request.method == "POST":
+                return httpx.Response(202, json={"id": "run"})
+            events = ([{"type": "run_status", "status": "waiting_tool", "event_id": 7}, {"type": "done"}]
+                      if len(requests) == 2 else [{"type": "provider_usage"}, {"type": "done"}])
+            return httpx.Response(200, text="".join(f"data: {json.dumps(e)}\n\n" for e in events), headers=headers)
+
+        with httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as client:
+            runner = PilotRunner(client, "u", {}, Path("/tmp"), 5)
+            with patch.object(runner, "chat_snapshot", side_effect=[
+                    {"assistant_status": "streaming", "runtime_stats": {}},
+                    {"assistant_status": "done", "runtime_stats": {"provider_output_tokens": 9}}]):
+                row = runner.request_chat({"query": "修改测试文件", "mode": "auto"}, {}, "c", pause_on_tool_wait=True)
+                self.assertEqual(row["assistant_status"], "streaming")
+                self.assertEqual([e["type"] for e in row["stream_events"]], ["run_status"])
+                runner.resume_chat_subscription(row, "c")
+
+        self.assertEqual(requests, [("POST", "/api/chat/runs", None),
+                                    ("GET", "/api/chat/runs/run/events", None),
+                                    ("GET", "/api/chat/runs/run/events", "7")])
+        self.assertEqual([e["type"] for e in row["stream_events"]], ["run_status", "done"])
+        self.assertEqual(row["assistant_status"], "done")
+        self.assertEqual(row["provider_usage_events"], 1)
+        self.assertEqual(row["final_answer_output_tokens"], 9)
+
     def test_forbidden_creation_records_status_and_never_retries(self):
         import httpx
         methods = []
