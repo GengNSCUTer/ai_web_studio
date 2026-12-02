@@ -1,12 +1,12 @@
 [
   {
     "plugin_key": "knowledge.organize", "version": "1.0.0", "name": "知识整理",
-    "description": "搜索并阅读工作区资料，整理主题、证据和待补充内容；可将授权文件副本交给隔离 Python 脚本生成资料清单。",
+    "description": "搜索并阅读工作区资料，整理主题、证据和待补充内容。",
     "skills": ["workspace.document-review"],
     "permissions": ["workspace.read", "sandbox.python.confirm"],
     "examples": ["整理工作区论文的主题和证据", "对选定资料生成文件与字数清单"],
-    "artifact_types": ["markdown", "json"], "dependencies": ["tabulate==0.9.0"], "domains": [],
-    "scripts": ["document_inventory"],
+    "artifact_types": ["markdown", "json"], "dependencies": [], "domains": [],
+    "scripts": [],
     "source": "AI Web Studio / 仓库审核", "review_status": "approved", "compatibility": "plugin-v1"
   },
   {
@@ -35,5 +35,113 @@
     "examples": ["根据资料起草说明，确认后保存为 Word"], "artifact_types": ["markdown", "docx"],
     "dependencies": [], "domains": [], "scripts": [],
     "source": "AI Web Studio / 仓库审核", "review_status": "approved", "compatibility": "plugin-v1"
+  },
+  {
+    "plugin_key": "analysis.pdf-brief",
+    "version": "1.0.0",
+    "name": "PDF 研究简报",
+    "description": "读取工作区 PDF 原件并附页码整理研究简报。",
+    "skills": [
+      "analysis.pdf-brief"
+    ],
+    "permissions": [
+      "执行 Python 前逐次确认",
+      "只读取本次已授权副本"
+    ],
+    "examples": [
+      "整理上传论文并列出关键发现和页码。"
+    ],
+    "artifact_types": [
+      "pptx",
+      "xlsx",
+      "pdf",
+      "png"
+    ],
+    "dependencies": [],
+    "domains": [],
+    "scripts": [],
+    "source": "AI Web Studio",
+    "review_status": "approved",
+    "compatibility": "plugin-v1"
+  },
+  {
+    "plugin_key": "analysis.spreadsheet",
+    "version": "1.0.0",
+    "name": "表格分析与图表",
+    "description": "计算 CSV/XLSX 指标，输出可复核的图表和表格。",
+    "skills": [
+      "analysis.spreadsheet"
+    ],
+    "permissions": [
+      "执行 Python 前逐次确认",
+      "只读取本次已授权副本"
+    ],
+    "examples": [
+      "分析上传销量表并生成趋势图和统计工作簿。"
+    ],
+    "artifact_types": [
+      "pptx",
+      "xlsx",
+      "pdf",
+      "png"
+    ],
+    "dependencies": [],
+    "domains": [],
+    "scripts": [],
+    "source": "AI Web Studio",
+    "review_status": "approved",
+    "compatibility": "plugin-v1"
+  },
+  {
+    "plugin_key": "delivery.office",
+    "version": "1.0.0",
+    "name": "办公文档与演示交付",
+    "description": "生成可下载 Word、PowerPoint、Excel、PDF 或 PNG。",
+    "skills": [
+      "delivery.office"
+    ],
+    "permissions": [
+      "执行 Python 前逐次确认",
+      "只读取本次已授权副本"
+    ],
+    "examples": [
+      "把上传的材料整理成一份可下载的 PPTX。"
+    ],
+    "artifact_types": [
+      "pptx",
+      "xlsx",
+      "pdf",
+      "png"
+    ],
+    "dependencies": [],
+    "domains": [],
+    "scripts": [],
+    "source": "AI Web Studio",
+    "review_status": "approved",
+    "compatibility": "plugin-v1"
+  },
+  {
+    "plugin_key": "research.cross-source",
+    "version": "1.0.0",
+    "name": "跨来源查证",
+    "description": "结合网页、技术文档、GitHub 或飞书中的已授权来源交叉核对。",
+    "skills": [
+      "research.cross-source"
+    ],
+    "permissions": [
+      "按当前工作区与凭据授权使用工具"
+    ],
+    "examples": [
+      "对照官方文档和 GitHub PR 查证行为，并给出引用。"
+    ],
+    "artifact_types": [
+      "markdown"
+    ],
+    "dependencies": [],
+    "domains": [],
+    "scripts": [],
+    "source": "AI Web Studio",
+    "review_status": "approved",
+    "compatibility": "plugin-v1"
   }
 ]

@@ -45,6 +45,10 @@ class ToolCatalog:
             )
             if project_id:
                 self._apply_workspace_tool_settings(db=db, project_id=project_id)
+            from app.services.sandbox_service import sandbox_availability
+            sandbox = self._definitions.get("sandbox.python.execute")
+            if sandbox and sandbox.enabled_by_default and not sandbox_availability(db)["available"]:
+                sandbox.enabled_by_default = False
             disabled_providers = {row.provider_key for row in ToolConfigRepository(db).list_credentials(user_id)
                                   if not row.is_enabled}
             for definition in self._definitions.values():

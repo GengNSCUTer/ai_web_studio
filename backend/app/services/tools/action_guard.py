@@ -9,6 +9,9 @@ from urllib.parse import unquote
 INTENT_PATTERNS = {
     "web_search": r"联网|上网|网页|网上|互联网|外部网站|官网|搜索|最新|新闻|公开资料|\b(?:web|internet|online|search|latest|official)\b",
     "web_fetch": r"https?://|网页|网站|官网|联网|\b(?:web|website|fetch|url|online)\b",
+    "github_read": r"github|\bissue\b|pull request|提交记录|\bpr\b",
+    "sandbox": r"python|脚本|沙箱|统计|计算|清洗|聚合|去重|csv|xlsx|pptx|pdf|图表|幻灯片|演示文稿|表格|数据分析|代码执行|执行结果",
+    "feishu_document": r"飞书|lark|feishu",
     "documentation": r"官方文档|技术文档|context7|API|SQLAlchemy|FastAPI|React|httpx|pgvector|\b(?:docs|documentation|framework)\b",
     "weather": r"天气|温度|气温|多少度|下雨|降雨|预报|\b(?:weather|temperature|rain|forecast)\b",
     "map_route": r"路线|导航|驾车|开车|步行|地铁|公交|耗时|多久到|怎么去|路上|沿途|\b(?:route|drive|driving|walking|transit|directions)\b",
@@ -118,7 +121,7 @@ class ToolActionGuard:
 
     @staticmethod
     def is_network_tool(definition):
-        return definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox"}
+        return definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox", "skill_resource"}
 
     def check(self, definition, arguments):
         network = self.is_network_tool(definition)
@@ -142,7 +145,7 @@ class ToolActionGuard:
                     r'不要(?:创建|执行|生成).{0,8}(?:代码|任务|脚本)|只查询|仅查询', self.scope.original_task):
                 return GuardDecision(False, 'original_task_forbids_new_code')
             if definition.tool_key == 'sandbox.python.execute' and (not self.scope or not re.search(
-                    r'python|脚本|沙箱|统计|计算|清洗|聚合|去重|csv|数据分析|代码执行', self.scope.original_task, re.I)):
+                    INTENT_PATTERNS['sandbox'], self.scope.original_task, re.I)):
                 return GuardDecision(False, 'code_execution_outside_original_task')
             return GuardDecision(True, "local_action")
         scope = self.scope
@@ -151,7 +154,7 @@ class ToolActionGuard:
         task = scope.original_task
         explicit = definition.tool_key in scope.confirmed_tool_keys
         category = definition.category
-        if category in {"web_search", "web_fetch", "documentation"} and NO_WEB.search(task):
+        if category in {"web_search", "web_fetch", "documentation", "github_read", "feishu_document"} and NO_WEB.search(task):
             return GuardDecision(False, "original_task_forbids_web")
         if not explicit:
             pattern = INTENT_PATTERNS.get(category)

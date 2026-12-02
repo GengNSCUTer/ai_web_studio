@@ -11,7 +11,7 @@ type Publication = {
   is_author: boolean;
   description: string;
   review_reason: string | null;
-  manifest: { instructions: string; output_contract: string; tool_keys: string[] };
+  manifest: { instructions: string; output_contract: string; tool_keys: string[]; optional_tool_keys?: string[]; bundle_paths?: string[] };
 };
 type Submissions = { can_review: boolean; submissions: Publication[] };
 type Manifest = {
@@ -41,6 +41,7 @@ export function PluginMarketPanel({ api, busy, buttonClass, act, reloadCatalog }
   const [draft, setDraft] = useState<Manifest>(INITIAL);
   const [tools, setTools] = useState("");
   const [data, setData] = useState<Submissions | null>(null);
+  const [resources, setResources] = useState<Record<string, string>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const prefix = "/plugins/market/submissions";
   const reload = async () => setData(await api<Submissions>(prefix));
@@ -54,6 +55,25 @@ export function PluginMarketPanel({ api, busy, buttonClass, act, reloadCatalog }
     if (event.currentTarget.open && !data && !busy) void act(reload);
   }}>
     <summary className="cursor-pointer font-semibold">导入私有插件或提交公开发行</summary>
+    <form className="mt-4 flex flex-wrap items-end gap-3" onSubmit={(event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const payload = new FormData(form);
+      void act(async () => {
+        const file = payload.get("bundle");
+        if (!(file instanceof File) || !file.size || file.size > 256 * 1024) throw new Error("请选择不超过 256 KiB 的 SKILL.md 或 ZIP。");
+        await api("/plugins/market/skills/import", "POST", payload);
+        form.reset();
+        await reload();
+      });
+    }}>
+      <label>Skill 包<input name="bundle" type="file" accept=".md,.zip" required className={FIELD} /></label>
+      <label>审核版本<input name="version" defaultValue="1.0.0" maxLength={32} required className={FIELD} /></label>
+      <label>发布范围<select name="visibility" className={FIELD} defaultValue="private">
+        <option value="private">审核后仅自己安装</option><option value="public">审核后公开</option>
+      </select></label>
+      <button disabled={busy} className={buttonClass}>提交 Skill 包审核</button>
+    </form>
     <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={(event) => {
       event.preventDefault();
       void act(async () => {
@@ -97,6 +117,22 @@ export function PluginMarketPanel({ api, busy, buttonClass, act, reloadCatalog }
       {data?.submissions.map((item) => <article key={item.id} className="rounded-lg border border-[var(--hairline)] p-3 text-sm">
         <p>{item.name} · v{item.version} · {STATUS[item.status] ?? item.status}</p>
         <p className="mt-1 text-xs">{item.description}</p>
+        {item.manifest.bundle_paths?.length ? <details className="mt-2"><summary>审查包内资源和脚本</summary>
+          <p className="mt-2 text-xs">可选工具：{item.manifest.optional_tool_keys?.join("、") || "无"}</p>
+          {item.manifest.bundle_paths.map((path) => {
+            const key = `${item.id}/${path}`;
+            const url = `${prefix}/${item.id}/resource?path=${encodeURIComponent(path)}`;
+            return /\.(png|pdf|docx|pptx|xlsx)$/i.test(path)
+              ? <a key={path} className="block underline" href={`/api/backend${url}`} download>{path}</a>
+              : <details key={path} className="mt-2" onToggle={(event) => {
+                if (!event.currentTarget.open || key in resources || busy) return;
+                void act(async () => {
+                  const result = await api<{ content: string }>(url);
+                  setResources((previous) => ({ ...previous, [key]: result.content }));
+                });
+              }}><summary>{path}</summary><pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{resources[key]}</pre></details>;
+          })}
+        </details> : null}
         {item.review_reason ? <p className="mt-1 text-xs">{item.review_reason}</p> : null}
         {!item.is_author && data.can_review ? <details className="mt-2 text-xs">
           <summary>待审工具与说明</summary>

@@ -1,21 +1,136 @@
 [
   {
-    "tool_key": "sandbox.python.execute", "provider": "sandbox", "category": "sandbox",
+    "tool_key": "sandbox.python.execute",
+    "provider": "sandbox",
+    "category": "sandbox",
     "display_name": "通用Python隔离计算",
-    "description": "对明确的数据统计、清洗、计算或脚本需求提交Python3.12标准库代码。只创建待用户批准的任务，不立即运行；用户在插件中心批准后由独立Worker执行。无需注册具体业务脚本。运行离线/单进程，只读授权副本，不能Shell、联网、安装依赖、覆盖原文件。代码可使用input_dir读取file_id.txt、print输出、emit_artifact(name,content)发布md/txt/json/csv。必须先用文件工具取得真实file_id。不能声称提交或等待批准等于计算完成。",
-    "when_to_use": ["用户明确要求Python、脚本、数据统计清洗或确定性计算"],
-    "when_not_to_use": ["简单闲聊或无需工具的回答", "联网、Shell、安装包、修改原文件"],
-    "input_schema": {"type":"object","additionalProperties":false,"properties":{"code":{"type":"string","minLength":1,"maxLength":65536},"file_ids":{"type":"array","items":{"type":"string","maxLength":36},"maxItems":12}},"required":["code"]},
-    "output_schema": {}, "adapter_type": "sandbox", "adapter": {"type":"sandbox","auth_type":"none"},
-    "source_type":"sandbox", "risk_level":"medium", "read_only":false, "enabled_by_default":true
+    "description": "使用 OpenSandbox 运行 Python，支持 PDF、CSV、XLSX 分析和 Word、PPTX、XLSX、PNG、PDF 输出；等待用户批准后才执行。",
+    "when_to_use": [
+      "任务需要代码、计算、图表、文件转换或执行启用的审核脚本。用 /work/in 读取按 01-文件名 编号的授权原件副本；用 /work/out 生成最终文件。镜像预装 pypdf、openpyxl、python-docx、python-pptx、matplotlib 和 reportlab。"
+    ],
+    "when_not_to_use": [
+      "简单闲聊或无需工具的回答",
+      "联网、Shell、安装包、修改原文件"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "file_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "maxItems": 12
+        },
+        "skill_key": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "script_path": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "code"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "skill_key"
+                ]
+              },
+              {
+                "required": [
+                  "script_path"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "skill_key",
+            "script_path"
+          ],
+          "not": {
+            "required": [
+              "code"
+            ]
+          }
+        }
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "medium",
+    "read_only": false,
+    "enabled_by_default": true
   },
   {
-    "tool_key":"sandbox.jobs.get", "provider":"sandbox", "category":"sandbox", "display_name":"沙箱任务结果查询",
-    "description":"查询当前用户和工作区内已有沙箱任务的状态、标准输出及产物摘录。job_id必须来自真实任务或用户提供；不是执行或批准接口。只有succeeded才有完成结果，其他状态不得声称业务完成。",
-    "when_to_use":["用户询问已有沙箱任务进度或计算结果"],"when_not_to_use":["猜测任务ID","替用户批准代码"],
-    "input_schema":{"type":"object","additionalProperties":false,"properties":{"job_id":{"type":"string","minLength":1,"maxLength":36}},"required":["job_id"]},
-    "output_schema":{},"adapter_type":"sandbox","adapter":{"type":"sandbox","auth_type":"none"},"source_type":"sandbox","risk_level":"low","read_only":true,"enabled_by_default":true,
-    "quality_contract":{"min_sources":1,"enum_paths":{"/sources/0/metadata/status":["succeeded"]}}
+    "tool_key": "sandbox.jobs.get",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "沙箱任务结果查询",
+    "description": "查询当前用户和工作区内已有沙箱任务的状态、标准输出及产物摘录。job_id必须来自真实任务或用户提供；不是执行或批准接口。只有succeeded才有完成结果，其他状态不得声称业务完成。",
+    "when_to_use": [
+      "用户询问已有沙箱任务进度或计算结果"
+    ],
+    "when_not_to_use": [
+      "猜测任务ID",
+      "替用户批准代码"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "stdout_offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "job_id"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true,
+    "quality_contract": {
+      "min_sources": 1,
+      "enum_paths": {
+        "/sources/0/metadata/status": [
+          "succeeded"
+        ]
+      }
+    }
   },
   {
     "tool_key": "web.exa.search", "provider": "exa", "category": "web_search",
@@ -1206,5 +1321,256 @@
     "risk_level": "high",
     "enabled_by_default": true,
     "read_only": false
+  },
+  {
+    "tool_key": "skills.resources.read",
+    "provider": "skills",
+    "category": "skill_resource",
+    "display_name": "读取 Skill 参考文件",
+    "description": "读取当前工作区启用的审核 Skill 的 references 或 assets 文本。",
+    "when_to_use": [
+      "读取当前工作区启用的审核 Skill 的 references 或 assets 文本。"
+    ],
+    "when_not_to_use": [
+      "用户没有授权该操作或所需连接未配置时。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "skill_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "skill_key",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {},
+    "adapter_type": "skill_resource",
+    "adapter": {
+      "auth_type": "none"
+    },
+    "source_type": "local_manifest",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "github.repository.read",
+    "provider": "github",
+    "category": "github_read",
+    "display_name": "GitHub 仓库文件",
+    "description": "从用户指定的 GitHub 仓库读取一条路径或目录。",
+    "when_to_use": [
+      "从用户指定的 GitHub 仓库读取一条路径或目录。"
+    ],
+    "when_not_to_use": [
+      "用户没有授权该操作或所需连接未配置时。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "owner",
+        "repo",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {},
+    "adapter_type": "mcp_http",
+    "adapter": {
+      "endpoint_template": "https://api.githubcopilot.com/mcp/readonly/",
+      "auth_type": "bearer",
+      "mcp_tool_name": "get_file_contents"
+    },
+    "source_type": "mcp",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "github.issue.read",
+    "provider": "github",
+    "category": "github_read",
+    "display_name": "GitHub Issue",
+    "description": "根据仓库和编号读取 Issue 正文。",
+    "when_to_use": [
+      "根据仓库和编号读取 Issue 正文。"
+    ],
+    "when_not_to_use": [
+      "用户没有授权该操作或所需连接未配置时。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "issue_number": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "owner",
+        "repo",
+        "issue_number"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {},
+    "adapter_type": "mcp_http",
+    "adapter": {
+      "endpoint_template": "https://api.githubcopilot.com/mcp/readonly/",
+      "auth_type": "bearer",
+      "mcp_tool_name": "issue_read",
+      "fixed_arguments": {
+        "method": "get"
+      }
+    },
+    "source_type": "mcp",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "github.pull_request.read",
+    "provider": "github",
+    "category": "github_read",
+    "display_name": "GitHub PR",
+    "description": "根据仓库和编号读取 PR 正文与状态。",
+    "when_to_use": [
+      "根据仓库和编号读取 PR 正文与状态。"
+    ],
+    "when_not_to_use": [
+      "用户没有授权该操作或所需连接未配置时。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "repo": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "pullNumber": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "owner",
+        "repo",
+        "pullNumber"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {},
+    "adapter_type": "mcp_http",
+    "adapter": {
+      "endpoint_template": "https://api.githubcopilot.com/mcp/readonly/",
+      "auth_type": "bearer",
+      "mcp_tool_name": "pull_request_read",
+      "fixed_arguments": {
+        "method": "get"
+      }
+    },
+    "source_type": "mcp",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "feishu.docx.read",
+    "provider": "feishu",
+    "category": "feishu_document",
+    "display_name": "飞书文档正文",
+    "description": "以用户的飞书只读凭据分页读取用户指定的 Docx。",
+    "when_to_use": [
+      "以用户的飞书只读凭据分页读取用户指定的 Docx。"
+    ],
+    "when_not_to_use": [
+      "用户没有授权该操作或所需连接未配置时。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "document": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "page_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "document"
+      ],
+      "additionalProperties": false
+    },
+    "output_schema": {},
+    "adapter_type": "feishu_docx",
+    "adapter": {
+      "auth_type": "bearer"
+    },
+    "source_type": "local_manifest",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true
   }
 ]

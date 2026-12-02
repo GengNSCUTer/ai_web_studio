@@ -43,7 +43,7 @@ def wait_states(db, run, refs, now):
                     state = "expired"
             else:
                 state = "unavailable"
-            ready = state in {"succeeded", "failed", "cancelled", "unavailable", "expired", "awaiting_dependency_approval"}
+            ready = state in {"succeeded", "failed", "cancelled", "unavailable", "expired"}
         states.append({**ref, "status": state, "ready": ready})
     return states
 

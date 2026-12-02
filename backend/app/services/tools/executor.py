@@ -225,7 +225,7 @@ class ToolExecutor:
                     'reason': '已准备代码，请用户打开预览批准；尚未执行。'}))
                 source = ExternalSource(source_type='sandbox_approval', provider='sandbox',
                     title='Python执行等待批准', display_text=f"任务 {preview['id']} 等待用户批准，代码尚未执行。",
-                    metadata={'job_id': preview['id'], 'tool_key': call.tool_key})
+                    metadata={'job_id': preview['id'], 'tool_key': call.tool_key, 'status': 'awaiting_approval'})
                 return ToolCallResult(call=call, status='confirmation_required', sources=[source],
                     elapsed_ms=0, result_semantics='approval_draft', quality_status='valid', retryable=False), events
             if call.tool_key == "workspace.files.apply_edit" and self.db and self.user_id:

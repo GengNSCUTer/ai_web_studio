@@ -61,7 +61,9 @@ class SandboxJob(Base):
     release_id: Mapped[str] = mapped_column(String(36))
     script_key: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="awaiting_approval", index=True)
-    execution_backend: Mapped[str] = mapped_column(String(16), default="docker", index=True)
+    execution_backend: Mapped[str] = mapped_column(String(16), default="opensandbox", index=True)
+    remote_sandbox_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    remote_command_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     plan_json: Mapped[str] = mapped_column(Text)
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(String(256), nullable=True)
@@ -76,6 +78,7 @@ class SandboxWorkerState(Base):
     owner: Mapped[str] = mapped_column(String(128), primary_key=True)
     status: Mapped[str] = mapped_column(String(24))
     detail: Mapped[str] = mapped_column(String(256))
+    runtime_policy_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

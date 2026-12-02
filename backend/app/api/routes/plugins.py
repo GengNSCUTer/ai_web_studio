@@ -1,8 +1,9 @@
 """审核插件中心与沙箱授权接口；不提供用户自助发布或执行审核按钮。"""
 
-from uuid import NAMESPACE_URL, uuid5
+from base64 import b64decode
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, File, Form
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -10,14 +11,16 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db
 from app.models.plugin import PluginSubmission, SandboxJob
 from app.models.user import User
-from app.schemas.plugins import PluginManifestCreate, PluginReviewUpdate, PluginInstallConfirm, ProjectPluginUpdate, SandboxConfirm, SandboxPreviewCreate, SandboxCodePreviewCreate, SubmissionCreate
+from app.schemas.plugins import PluginManifestCreate, PluginReviewUpdate, PluginInstallConfirm, ProjectPluginUpdate, SandboxConfirm, SandboxCodePreviewCreate, SubmissionCreate
 from app.services.plugin_market import PluginMarket, PluginMarketError
 from app.services.plugin_service import PluginError, PluginService
 from app.services.skill_catalog import SkillCatalogError
+from app.services.skill_bundle import MAX_BUNDLE_BYTES, SkillBundleError
 from app.services.sandbox_policy import SandboxPolicyError
 from app.services.sandbox_service import SandboxService, sandbox_availability
-from app.schemas.document_delivery import DocumentDraftCreate
-from app.services.document_delivery_service import DocumentDeliveryService, DocumentDeliveryError
+from app.services.document_delivery_service import DocumentDeliveryError
+from app.services.workspace_artifact_delivery import store_workspace_artifact
+from app.core.config import settings
 
 router = APIRouter(prefix="/plugins", tags=["plugins"])
 
@@ -25,7 +28,7 @@ router = APIRouter(prefix="/plugins", tags=["plugins"])
 def guarded(db, action):
     try:
         return action()
-    except (PluginError, PluginMarketError, SandboxPolicyError, DocumentDeliveryError, SkillCatalogError) as exc:
+    except (PluginError, PluginMarketError, SandboxPolicyError, DocumentDeliveryError, SkillCatalogError, SkillBundleError) as exc:
         db.rollback()
         raise HTTPException(400, str(exc)) from exc
     except IntegrityError as exc:
@@ -35,7 +38,7 @@ def guarded(db, action):
 
 @router.get("")
 def list_plugins(project_id: str | None = None, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return guarded(db, lambda: {"plugins": PluginService(db).list(user.id, project_id), "sandbox": sandbox_availability(db)})
+    return guarded(db, lambda: {"plugins": PluginService(db).list(user.id, project_id), "sandbox": sandbox_status(db, user)})
 
 
 @router.post("/submissions", status_code=201)
@@ -63,6 +66,24 @@ def market_submit(payload: PluginManifestCreate, db: Session = Depends(get_db), 
     return guarded(db, lambda: PluginMarket(db).submit(user.id, payload))
 
 
+@router.post("/market/skills/import", status_code=201)
+def import_skill(bundle: UploadFile = File(...), version: str = Form(...), visibility: str = Form(...),
+                 db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    data = bundle.file.read(MAX_BUNDLE_BYTES + 1)
+    return guarded(db, lambda: PluginMarket(db).submit_bundle(user.id, bundle.filename, data,
+                                                               version=version, visibility=visibility))
+
+
+@router.get("/market/submissions/{release_id}/resource")
+def read_review_resource(release_id: str, path: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    value = guarded(db, lambda: PluginMarket(db).review_resource(user.id, release_id, path))
+    if isinstance(value, str):
+        return {"content": value}
+    return Response(b64decode(value["base64"], validate=True), media_type="application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.rsplit('/', 1)[-1])}",
+                 "X-Content-Type-Options": "nosniff"})
+
+
 @router.post("/market/submissions/{release_id}/review")
 def market_review(release_id: str, payload: PluginReviewUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return guarded(db, lambda: PluginMarket(db).review(user.id, release_id, payload))
@@ -70,17 +91,12 @@ def market_review(release_id: str, payload: PluginReviewUpdate, db: Session = De
 
 @router.get("/sandbox/status")
 def sandbox_status(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return sandbox_availability(db)
+    return {key: value for key, value in sandbox_availability(db).items() if key != "policy"}
 
 
 @router.post('/sandbox/{job_id}/cancel')
 def cancel_sandbox(job_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return guarded(db, lambda: SandboxService(db).cancel(user.id, job_id))
-
-
-@router.post("/sandbox/preview", status_code=201)
-def sandbox_preview(payload: SandboxPreviewCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return guarded(db, lambda: SandboxService(db).preview(user.id, payload))
 
 
 @router.post('/sandbox/python/preview', status_code=201)
@@ -111,25 +127,26 @@ def sandbox_job(job_id: str, db: Session = Depends(get_db), user: User = Depends
     return guarded(db, lambda: service.public(service.get(user.id, job_id)))
 
 
+@router.get("/sandbox/jobs/{job_id}/artifacts/{artifact_index}")
+def download_sandbox_artifact(job_id: str, artifact_index: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    service = SandboxService(db)
+    name, mime, data = guarded(db, lambda: service.artifact(service.get(user.id, job_id), artifact_index))
+    return Response(data, media_type=mime, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+                                                  "X-Content-Type-Options": "nosniff"})
+
+
 @router.post("/sandbox/jobs/{job_id}/artifacts/{artifact_index}/save", status_code=201)
 def save_artifact(job_id: str, artifact_index: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     def save():
         service = SandboxService(db)
         row = service.get(user.id, job_id, lock=True)
-        service.authorize(row)
-        if row.status != "succeeded" or not row.result_json:
-            raise PluginError("仅可导入已完成且经过检查的产物。")
-        import json
-        artifacts = json.loads(row.result_json).get("artifacts", [])
-        if artifact_index < 0 or artifact_index >= len(artifacts):
-            raise PluginError("产物不存在。")
-        artifact = artifacts[artifact_index]
-        if len(artifact["content"]) > 500_000 or not artifact["content"].strip():
-            raise PluginError("产物为空或超出单份草稿 500,000 字符限制，请分段整理。")
-        file_id = str(uuid5(NAMESPACE_URL, f"ai-web-studio:sandbox-artifact:{row.id}:{artifact_index}"))
-        return DocumentDeliveryService(db).create_draft(user_id=user.id, project_id=row.project_id, file_id=file_id,
-            payload=DocumentDraftCreate(file_name=artifact["name"], content=artifact["content"], format="markdown",
-                source_references=[f"sandbox-job:{row.id}", *[f"project-file:{f['id']}" for f in json.loads(row.plan_json)["files"]]]))
+        service._project_policy(user.id, row.project_id)
+        name, mime, data = service.artifact(row, artifact_index)
+        exported = store_workspace_artifact(db, upload_dir=settings.upload_dir, user_id=user.id,
+            project_id=row.project_id, delivery_id=f"sandbox:{row.id}:{artifact_index}", file_name=name,
+            mime_type=mime, text=data.decode("utf-8") if mime.startswith("text/") else None, data=data)
+        db.commit()
+        return {"file_id": exported.id, "file_name": exported.file_name}
     return guarded(db, save)
 
 

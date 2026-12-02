@@ -40,7 +40,8 @@ def restore_business_receipt(db, run, call, receipt):
             return None
         from app.services.sandbox_service import SandboxService
         try:
-            SandboxService(db).authorize(job)
+            if job.status not in {"failed", "cancelled"}:
+                SandboxService(db).authorize(job)
         except ValueError:
             return None
         payload = {**metadata, "job_id": job.id, "status": job.status}

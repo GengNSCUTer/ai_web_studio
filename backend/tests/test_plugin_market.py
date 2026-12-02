@@ -1,6 +1,10 @@
 """验证公开审核、撤回后的执行权限和私有导入作用域。"""
 
+from dataclasses import asdict
+from io import BytesIO
+import json
 import os
+from zipfile import ZipFile
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +13,7 @@ from app.models.tool_config import McpServer, McpTool
 from app.schemas.plugins import PluginManifestCreate, PluginReviewUpdate, SandboxCodePreviewCreate
 from app.services.plugin_market import PluginMarket, PluginMarketError
 from app.services.runtime_lease import utcnow
+from app.services.sandbox_policy import SandboxLimits
 from app.services.sandbox_service import SandboxService
 from app.services.skill_catalog import SkillCatalog, SkillCatalogError
 from backend.tests import test_plugin_center as fixture
@@ -84,18 +89,36 @@ class PluginMarketTest(unittest.TestCase):
             self.db.commit()
             self.assertFalse(market.capabilities_current("u", row))
 
-    def test_new_plan_prefers_ready_docker_and_keeps_original_backend(self):
-        self.db.add(SandboxWorkerState(owner="bwrap", status="ready", detail="bubblewrap/seccomp; python-stdlib",
-            heartbeat_at=utcnow()))
+    def test_bundle_requires_independent_review_then_binds_python_script(self):
+        bundle = BytesIO()
+        with ZipFile(bundle, "w") as archive:
+            archive.writestr("audit-skill/SKILL.md", "---\nname: audit-skill\ndescription: 整理已授权的资料\n---\n按当前任务分析。")
+            archive.writestr("audit-skill/references/read.md", "证据来源")
+            archive.writestr("audit-skill/scripts/run.py", "print(123)")
+        market = PluginMarket(self.db)
+        entry = market.submit_bundle("u", "audit-skill.zip", bundle.getvalue(), version="1.0.0", visibility="private")
+        key = entry["plugin_key"]
+        self.assertEqual(entry["status"], "pending_review")
+        self.assertIsNone(market.active("u", key))
+        self.db.add(SandboxWorkerState(owner="worker", status="ready", detail="opensandbox",
+            runtime_policy_json=json.dumps({"image": "image", "limits": asdict(SandboxLimits.configured())}), heartbeat_at=utcnow()))
         self.db.commit()
-        service = SandboxService(self.db)
-        payload = SandboxCodePreviewCreate(project_id="p", code="print(2+3)")
-        old = service.preview_code("u", payload)
-        self.db.add(SandboxWorkerState(owner="docker", status="ready", detail="rootless/seccomp; python-stdlib",
-            heartbeat_at=utcnow()))
-        self.db.commit()
-        new = service.preview_code("u", payload)
-        self.assertEqual(old["runtime"]["backend"], "bubblewrap")
-        self.assertEqual(new["runtime"]["backend"], "docker")
-        self.assertEqual(service.confirm("u", old["id"])["runtime"]["backend"], "bubblewrap")
-        self.assertEqual(service.confirm("u", new["id"])["status"], "queued")
+        with patch.dict(os.environ, {"AIWS_PLUGIN_REVIEWERS": "other"}):
+            market.review("other", entry["id"], PluginReviewUpdate(decision="approve", reason="已核对脚本"))
+            self.assertIsNone(market.active("other", key))
+            self.plugins.install("u", key)
+            self.plugins.enable("u", key, "p", True)
+            self.assertIn("skills.resources.read", self.skill_context(key).allowed_tool_keys)
+            service = SandboxService(self.db)
+            job = service.preview_code("u", SandboxCodePreviewCreate(project_id="p", skill_key=key, script_path="scripts/run.py"))
+            self.assertEqual(job["code"], "print(123)")
+            market.review("other", entry["id"], PluginReviewUpdate(decision="revoke", reason="撤回版本"))
+            with self.assertRaisesRegex(ValueError, "撤回"):
+                service.confirm("u", job["id"])
+
+    def test_bundle_rejects_zip_traversal(self):
+        bundle = BytesIO()
+        with ZipFile(bundle, "w") as archive:
+            archive.writestr("../SKILL.md", "---\nname: audit-skill\ndescription: Sample\n---\ntext")
+        with self.assertRaisesRegex(ValueError, "非法路径"):
+            PluginMarket(self.db).submit_bundle("u", "bad.zip", bundle.getvalue(), version="1", visibility="private")

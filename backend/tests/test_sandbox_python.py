@@ -1,111 +1,101 @@
-"""不同代码共用执行器，验证真实隔离与批准边界，不只检查HTTP格式。"""
-
-import asyncio
+"""验证工具审批、容器回执恢复及二进制交付。"""
+from dataclasses import replace
+from datetime import timedelta
+from io import BytesIO
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
+from zipfile import ZipFile
 
-from app.schemas.plugins import SandboxCodePreviewCreate
-from app.services.plugin_service import PluginError
-from app.services.sandbox_service import SandboxService
-from app.services.sandbox_policy import SandboxPolicyError, validate_code
-from pydantic import ValidationError
+from sqlalchemy.orm import sessionmaker
+
 from app.models.plugin import SandboxJob
-from app.models.tool_config import WorkspaceAgentPolicy
-from app.services.tools.catalog import ToolCatalog
-from app.services.tools.executor import ToolExecutor
-from app.services.tools.schemas import PlannedToolCall
-from app.services.tools.providers.sandbox_python import SandboxPythonProvider
+from app.schemas.plugins import SandboxCodePreviewCreate
+from app.services.runtime_lease import utcnow
+from app.services.sandbox_policy import SandboxPolicyError
+from app.services.sandbox_service import SandboxService, artifact_type
 from backend.tests import test_plugin_center as fixtures
-from sandbox.bwrap_runner import BubblewrapSandbox
-from sandbox.runner import SandboxUnavailable
+from sandbox.opensandbox_runtime import OpenSandboxRuntime
+from scripts.run_sandbox_worker import SandboxWorker
 
 
-class PythonAuthorizationTest(unittest.TestCase):
+class SandboxWorkerTest(unittest.TestCase):
     setUp = fixtures.PluginCenterTest.setUp
     tearDown = fixtures.PluginCenterTest.tearDown
-    def create_code(self, **values):
-        return SandboxService(self.db).preview_code('u', SandboxCodePreviewCreate(
-            **{'project_id': 'p', 'code': 'print(42)', **values}))
+    preview = fixtures.PluginCenterTest.preview
 
-    def test_code_requires_confirmation_and_cannot_be_replaced(self):
-        preview = self.create_code(file_ids=['f'])
-        self.assertEqual(preview['status'], 'awaiting_approval')
-        row = self.db.get(SandboxJob, preview['id'])
-        self.assertEqual(json.loads(row.plan_json)['code'], 'print(42)')
-        with patch('app.services.sandbox_service.sandbox_availability', return_value={
-                'available': True, 'backend': 'bubblewrap', 'python_available': True}):
-            self.assertEqual(SandboxService(self.db).confirm('u', row.id)['status'], 'queued')
-            self.assertEqual(SandboxService(self.db).confirm('u', row.id)['id'], row.id)
-        with self.assertRaises(PluginError):
-            SandboxService(self.db).confirm('other', row.id)
-        call = PlannedToolCall(call_id='lookup', tool_key='sandbox.jobs.get', provider='sandbox',
-            category='sandbox', display_name='结果', arguments={'job_id': row.id}, confidence=1, reason='test')
-        with self.assertRaises(PluginError):
-            asyncio.run(SandboxPythonProvider(db=self.db, user_id='u', project_id='q').run(call))
+    def queue(self):
+        preview = self.preview()
+        SandboxService(self.db).confirm("u", preview["id"])
+        return preview["id"]
 
-    def test_no_runtime_readonly_and_foreign_input_refused(self):
-        for values in ({'project_id': 'x'}, {'file_ids': ['missing']}):
-            with self.assertRaises(PluginError): self.create_code(**values)
-        with self.assertRaises(SandboxPolicyError): self.create_code(code='x\x00')
-        with self.assertRaises(ValidationError): self.create_code(code=chr(0xD800))
-        with self.assertRaises(SandboxPolicyError): validate_code(chr(0xD800))
-        preview = self.create_code()
-        with patch('app.services.sandbox_service.sandbox_availability', return_value={
-                'available': True, 'backend': 'bubblewrap', 'python_available': False}):
-            with self.assertRaisesRegex(PluginError, '未就绪'):
-                SandboxService(self.db).confirm('u', preview['id'])
-        self.db.add(WorkspaceAgentPolicy(project_id='p', permission_mode='read_only'))
+    def worker(self):
+        from app.core.config import settings
+        configuration = patch("scripts.run_sandbox_worker.settings", replace(settings, upload_dir=str(self.root)))
+        configuration.start()
+        self.addCleanup(configuration.stop)
+        return SandboxWorker(MagicMock(image="reviewed-image"), sessions=sessionmaker(self.engine))
+
+    def test_recovered_claim_reuses_remote_command_and_never_uploads_again(self):
+        job_id = self.queue()
+        a = self.worker()
+        claim = a.claim()
+        self.assertEqual(claim[0], job_id)
+        self.assertEqual(claim[3][0][0], "01-note.md")
+        a.extend(job_id, claim[1], ("sandbox-1", "command-1"))
+        self.db.expire_all()
+        self.db.get(SandboxJob, job_id).lease_expires_at = utcnow() - timedelta(seconds=1)
         self.db.commit()
-        with self.assertRaises(PluginError): self.create_code()
-        with self.assertRaises(PluginError): SandboxService(self.db).confirm('u', preview['id'])
+        b = self.worker()
+        recovered = b.claim()
+        self.assertEqual(recovered[3:], ([], "sandbox-1", "command-1"))
+        b.finish(job_id, recovered[1], {"stdout": "done", "artifacts": [("result.csv", b"n\n42\n")]})
+        self.db.expire_all()
+        row = self.db.get(SandboxJob, job_id)
+        self.assertEqual(row.status, "succeeded")
+        self.assertNotIn("n\n42", row.result_json)
+        self.assertEqual(SandboxService(self.db).artifact(row, 0), ("result.csv", "text/csv", b"n\n42\n"))
 
-    def test_executor_only_prepares_and_checks_original_intent(self):
-        executor = ToolExecutor(db=self.db, user_id='u', project_id='p', catalog=ToolCatalog(),
-            original_task='请用Python统计这组数字')
-        call = PlannedToolCall(call_id='code1', tool_key='sandbox.python.execute', provider='sandbox',
-            category='sandbox', display_name='Python', arguments={'code': 'print(42)'}, confidence=1, reason='test')
-        result, events = asyncio.run(executor.execute(call))
-        self.assertEqual(result.status, 'confirmation_required')
-        event = next(e for e in events if e.type == 'sandbox_confirmation_required')
-        self.assertEqual(self.db.get(SandboxJob, event.payload['job_id']).status, 'awaiting_approval')
-        executor.action_guard.scope = __import__('app.services.tools.action_guard',fromlist=['ActionScope']).ActionScope('你好')
-        result, _ = asyncio.run(executor.execute(call))
-        self.assertNotEqual(result.status, 'success')
+    def test_unknown_dispatch_is_failed_after_lease_expiry(self):
+        job_id = self.queue()
+        self.worker().claim()
+        self.db.expire_all()
+        self.db.get(SandboxJob, job_id).lease_expires_at = utcnow() - timedelta(seconds=1)
+        self.db.commit()
+        self.assertIsNone(self.worker().claim())
+        self.db.expire_all()
+        self.assertEqual(self.db.get(SandboxJob, job_id).status, "failed")
+
+    def test_artifact_format_and_approval_input(self):
+        with self.assertRaises(SandboxPolicyError):
+            artifact_type("a.xlsx", b"text")
+        with self.assertRaises(SandboxPolicyError):
+            artifact_type("../secret.txt", b"text")
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as file:
+            file.writestr("[Content_Types].xml", "")
+            file.writestr("xl/workbook.xml", "")
+        self.assertIn("spreadsheetml", artifact_type("数据.xlsx", buffer.getvalue()))
+        with self.assertRaises(ValueError):
+            SandboxCodePreviewCreate(project_id="p", code="print(1)", skill_key="skill", script_path="scripts/run.py")
 
 
-class PythonRealRuntimeTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.runtime = BubblewrapSandbox()
-        try: cls.runtime.code_preflight()
-        except (SandboxUnavailable, OSError) as exc:
-            raise unittest.SkipTest('缺少独立Python3.12或namespace条件') from exc
-
-    def execute(self, code, files=None):
-        return self.runtime.execute({'script':'python_stdlib','code':code,'files':files or []})
-
-    def test_multiple_businesses_use_same_runtime(self):
-        cases = [
-            ('import statistics;print(statistics.mean([2,4,6]))', '4'),
-            ('import json;print(json.dumps(sorted(set([3,1,3]))))', '[1, 3]'),
-            ('import csv,io;print(sum(int(r["n"]) for r in csv.DictReader(io.StringIO("n\\n2\\n5\\n"))))','7'),
-            ('from collections import Counter;print(Counter(["好","差","好"])["好"])','2'),
-            ('from decimal import Decimal;print(Decimal("0.1")+Decimal("0.2"))','0.3'),
-            ('type Number = int\nprint("python312")','python312'),
-            ('emit_artifact("report.md", "# 通用报告\\n统计完成");print("done")','done'),
-        ]
-        for code, expected in cases:
-            with self.subTest(code=code): self.assertIn(expected, self.execute(code)['stdout'])
-
-    def test_authorized_input_and_artifact(self):
-        code = 'text=next(input_dir.glob("*.txt")).read_text();emit_artifact("result.txt",text.upper())'
-        result = self.execute(code, [{'id':'f1','name':'a.txt','text':'hello'}])
-        self.assertEqual(result['artifacts'][0]['content'], 'HELLO')
-
-    def test_os_denies_operations_not_business_names(self):
-        for code in ('if :', 'import socket;socket.socket()', 'import os;os.fork()',
-                     'import os;os.execv("/bin/sh",["sh"])', 'open("/input/x","w")',
-                     'open("/home/secret")', 'x=bytearray(512*1024*1024)'):
-            with self.subTest(code=code), self.assertRaises(SandboxUnavailable): self.execute(code)
-        with self.assertRaises(SandboxUnavailable): self.execute('while True: print("x"*10000)')
+class RuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_native_receipt_recovery_uses_connect_without_creating_or_executing(self):
+        runtime = OpenSandboxRuntime.__new__(OpenSandboxRuntime)
+        runtime.config = None
+        runtime._collect = AsyncMock(return_value={"stdout": "done", "artifacts": []})
+        sandbox = MagicMock()
+        sandbox.close = AsyncMock()
+        sandbox.commands.get_command_status = AsyncMock(return_value=MagicMock(running=False, exit_code=0, error=None))
+        sandbox.commands.run = AsyncMock(return_value=MagicMock(exit_code=0, error=None))
+        save_ref = AsyncMock()
+        with patch("sandbox.opensandbox_runtime.Sandbox.connect", AsyncMock(return_value=sandbox)), \
+             patch("sandbox.opensandbox_runtime.Sandbox.create", AsyncMock()) as create:
+            result = await runtime.execute(job_id="job", plan={"limits": {"seconds": 3}}, files=[],
+                remote_id="remote", command_id="cmd", save_ref=save_ref)
+        self.assertEqual(result["stdout"], "done")
+        create.assert_not_awaited()
+        save_ref.assert_not_awaited()
+        sandbox.commands.get_command_status.assert_awaited_once_with("cmd")
+        self.assertEqual(sandbox.commands.run.await_args.args[0][-1], "collect")

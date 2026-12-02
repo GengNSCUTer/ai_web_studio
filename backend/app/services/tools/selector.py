@@ -8,7 +8,7 @@ from app.services.tools.catalog import ToolCatalog
 from app.services.tools.schemas import ToolDefinition
 from app.services.tools.semantic_retrieval import ToolSemanticRetriever
 from app.services.tools.file_edit_intent import edit_requested, preview_requested, approval_requested
-from app.services.tools.action_guard import ARTIFACT_OUTPUT, NO_EXTERNAL_TOOLS, NO_TOOLS
+from app.services.tools.action_guard import ARTIFACT_OUTPUT, INTENT_PATTERNS, NO_EXTERNAL_TOOLS, NO_TOOLS
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,10 @@ class ToolCandidateSelector:
         "map_geo": re.compile(r"(经纬度|坐标|地理编码|行政区|区划|地址解析)"),
         "workspace_file": re.compile(r"(工作区|项目文件|文件|文档|资料|附件|报告|代码|读取|查找|修改|编辑|替换|重构|diff)"),
         "agent_artifact": re.compile(r"导出|下载|docx|markdown|产物|历史.{0,8}(?:报告|草稿|结果)|之前.{0,8}(?:报告|草稿)|artifact", re.I),
-        'sandbox': re.compile(r'python|沙箱|脚本|统计|计算|清洗|聚合|去重|csv|数据分析|执行结果', re.I),
+        "sandbox": re.compile(INTENT_PATTERNS["sandbox"], re.I),
+        "github_read": re.compile(INTENT_PATTERNS["github_read"], re.I),
+        "feishu_document": re.compile(INTENT_PATTERNS["feishu_document"], re.I),
+        "skill_resource": re.compile(r"Skill (?:资源|参考资料)|SKILL\.md|references/|assets/", re.I),
     }
 
     def __init__(self, catalog: ToolCatalog | None = None, *, max_candidates: int | None = None,
@@ -83,10 +86,12 @@ class ToolCandidateSelector:
         """两路召回共用前置范围，语义排名不能复活被排除的工具。"""
         return [tool for tool in self.catalog.list_definitions()
             if tool.enabled_by_default and (allowed_tool_keys is None or tool.tool_key in allowed_tool_keys)
-            and not (tool.category in {'web_search', 'web_fetch', 'documentation'}
+            and not (tool.category in {'web_search', 'web_fetch', 'documentation', 'github_read', 'feishu_document'}
                      and (self.WEB_EXCLUSION_PATTERN.search(query) or self.EXTERNAL_TOOL_EXCLUSION_PATTERN.search(query)))
             and not (self.EXTERNAL_TOOL_EXCLUSION_PATTERN.search(query)
-                     and tool.adapter_type not in {'workspace_file', 'agent_artifact', 'sandbox'})
+                     and tool.adapter_type not in {'workspace_file', 'agent_artifact', 'sandbox', 'skill_resource'})
+            and not (allowed_tool_keys is None and tool.category in {'github_read', 'feishu_document', 'skill_resource'}
+                     and not self.CATEGORY_PATTERNS[tool.category].search(query))
             and not (tool.category == 'workspace_file' and self.FILE_EXCLUSION_PATTERN.search(query))
             and not (preview_requested(query) and not tool.read_only)
             and not ((not tool.read_only or tool.quality_contract.get('semantic_profile') in {'approval_draft', 'file_revision'})

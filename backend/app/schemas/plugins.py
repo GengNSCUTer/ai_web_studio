@@ -1,7 +1,7 @@
 """客户端只能选择服务器审核的包，不能上传审核状态或任意执行命令。"""
 
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from urllib.parse import urlsplit
 
 
@@ -32,16 +32,6 @@ class SubmissionCreate(BaseModel):
         return value
 
 
-class SandboxPreviewCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    project_id: str = Field(min_length=1, max_length=36)
-    plugin_key: str = Field(max_length=128)
-    script_key: str = Field(max_length=64)
-    file_ids: list[str] = Field(min_length=1, max_length=12)
-    domains: list[str] = Field(default_factory=list, max_length=8)
-    dependencies: list[str] = Field(default_factory=list, max_length=12)
-
-
 class SandboxConfirm(BaseModel):
     model_config = ConfigDict(extra="forbid")
     approved: Literal[True]
@@ -51,8 +41,16 @@ class SandboxCodePreviewCreate(BaseModel):
     """通用Python按本次代码授权，不接受shell、路径或客户端资源配置。"""
     model_config = ConfigDict(extra='forbid')
     project_id: str = Field(min_length=1, max_length=36)
-    code: str = Field(min_length=1, max_length=65536)
+    code: str | None = Field(default=None, min_length=1, max_length=65536)
+    skill_key: str | None = Field(default=None, min_length=1, max_length=128)
+    script_path: str | None = Field(default=None, min_length=1, max_length=64)
     file_ids: list[str] = Field(default_factory=list, max_length=12)
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if (self.code is not None) == bool(self.skill_key and self.script_path) or bool(self.skill_key) != bool(self.script_path):
+            raise ValueError("只能提供 Python 正文或一个已审核的 Skill 脚本引用。")
+        return self
 
 
 class PluginManifestCreate(BaseModel):

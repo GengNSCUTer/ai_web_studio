@@ -622,6 +622,23 @@ async def test_tool_credential(
             sources = await TavilySearchProvider().query("AI news", api_key=credential.api_key)
         elif provider_key == "amap":
             sources = await AmapToolProvider().query_weather("广州天气", api_key=credential.api_key)
+        elif provider_key == "github":
+            from app.services.tools.mcp_client import McpHttpClient
+            client = McpHttpClient(endpoint="https://api.githubcopilot.com/mcp/readonly/", initialize_version="2025-06-18", extra_headers={
+                "Authorization": f"Bearer {credential.api_key}", "X-MCP-Readonly": "true"})
+            tools = {tool.name for tool in await client.list_tools()}
+            if not {"get_file_contents", "issue_read", "pull_request_read"}.issubset(tools):
+                raise RuntimeError("GitHub 只读目录未提供所需接口。")
+            sources = tools
+        elif provider_key == "feishu":
+            import httpx
+            async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as client:
+                response = await client.get("https://open.feishu.cn/open-apis/authen/v1/user_info", headers={
+                    "Authorization": f"Bearer {credential.api_key}"})
+                response.raise_for_status()
+                if response.json().get("code") != 0:
+                    raise RuntimeError("飞书用户访问令牌无效。")
+            sources = ["飞书用户令牌"]
         elif provider_key in {"exa", "context7"}:
             from app.services.tools.adapters import ToolAdapterRunner
             from app.services.tools.quality import evaluate_tool_result_quality

@@ -1,6 +1,6 @@
 # 单机部署与运行检查
 
-当前迁移头为 `20261130_05`。先停止新请求，让旧 Worker 排空已领取的聊天与后台 Run，并处理等待审批。备份数据库与私有上传目录。迁移保留历史结果 ID 后删除 `agent_steps` 和 `agent_artifacts`，回退需恢复升级前备份。新版 Agent Worker 负责回收私有聊天导出。可先盘点升级前的孤儿文件，命令见 [261 LangGraph 原生工具状态与结果存储](../docs/261_LangGraph原生工具状态与结果存储_2026-11-30.md)。若从 `20261129_03` 以前升级，还需收口历史文档任务及待确认保存。按[升级流程](#升级)停写、备份和显式迁移。旧任务仍需恢复时迁移会拒绝执行。统一工具调用、Planner 回执和后台恢复边界见[260 统一工具调用协议与权限恢复](../docs/260_统一工具调用协议与权限恢复_2026-11-30.md)。
+当前迁移头为 `20261202_01`，引入 OpenSandbox 执行回执。沙箱切换见 [沙箱部署手册](SANDBOX.md)。`20261130_05` 引入 LangGraph 持久化结果生命周期。先停止新请求，让旧 Worker 排空已领取的聊天与后台 Run，并处理等待审批。备份数据库与私有上传目录。迁移保留历史结果 ID 后删除 `agent_steps` 和 `agent_artifacts`，回退需恢复升级前备份。新版 Agent Worker 负责回收私有聊天导出。可先盘点升级前的孤儿文件，命令见 [261 LangGraph 原生工具状态与结果存储](../docs/261_LangGraph原生工具状态与结果存储_2026-11-30.md)。若从 `20261129_03` 以前升级，还需收口历史文档任务及待确认保存。按[升级流程](#升级)停写、备份和显式迁移。旧任务仍需恢复时迁移会拒绝执行。统一工具调用、Planner 回执和后台恢复边界见[260 统一工具调用协议与权限恢复](../docs/260_统一工具调用协议与权限恢复_2026-11-30.md)。
 
 `20261127_04` 提供长期记忆抽取断点和精确事实冲突索引。`MEMORY_CONFLICT_SHADOW_ENABLED` 默认关闭，开启后在关系分析时采集检索候选数量、交集和耗时。详见 [249](../docs/249_长期记忆分片抽取与冲突复核_2026-11-27.md)。
 
@@ -107,7 +107,7 @@ ORDER BY application_name, state;
 
 ## 主机重启后的恢复
 
-2026-11-29，本机通过用户级 `aiws-postgres.service` 托管原 PostgreSQL 18 数据目录，仍监听 `127.0.0.1:35433`。`aiws.service` 依赖该数据库单元，再由 Supervisor 启动 API、前端、Worker 和复用原 AOF 目录的 Redis。两个单元已启用，用户 linger 已启用。单元文件在 `/home/ligengnan/.config/systemd/user/`，避免系统在 `/disk2` 尚未就绪时无法读取服务定义。`sandbox-worker` 仍按原部署以 Bubblewrap 模式手动启动。
+2026-11-29，本机通过用户级 `aiws-postgres.service` 托管原 PostgreSQL 18 数据目录，仍监听 `127.0.0.1:35433`。`aiws.service` 依赖该数据库单元，再由 Supervisor 启动 API、前端、Worker 和复用原 AOF 目录的 Redis。两个单元已启用，用户 linger 已启用。单元文件在 `/home/ligengnan/.config/systemd/user/`，避免系统在 `/disk2` 尚未就绪时无法读取服务定义。旧 Supervisor 实例曾以 Bubblewrap 模式手动启动 `sandbox-worker`。升级后沿用同一角色名并按 [沙箱部署手册](SANDBOX.md) 接入 OpenSandbox。
 
 日常用 `systemctl --user status aiws-postgres.service aiws.service` 查看两个单元，用 `bash deploy/run_services.sh ctl status` 查看各角色。服务恢复后运行 `deploy/check_services.py` 检查 API、前端转发和后台心跳。
 

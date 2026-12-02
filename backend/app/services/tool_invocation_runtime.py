@@ -293,16 +293,20 @@ class ToolInvocationRuntime:
                 if (not job or (job.user_id, job.project_id) != (chat.user_id, chat.project_id)
                         or job.status != source.metadata.get("status")):
                     raise InvocationRuntimeError("artifact_scope_changed", "沙箱任务权限或状态已变化。")
+                if job.status not in {"failed", "cancelled"}:
+                    try:
+                        SandboxService(db).authorize(job)
+                    except (ValueError, OSError) as exc:
+                        raise InvocationRuntimeError("artifact_scope_changed", "沙箱授权或输入资料已变化。") from exc
+            if source.source_type == "skill_resource":
+                from app.services.plugin_service import PluginService
+
                 try:
-                    SandboxService(db).authorize(job)
-                except ValueError as exc:
-                    raise InvocationRuntimeError("artifact_scope_changed", "沙箱授权或输入资料已变化。") from exc
-                for snapshot in json.loads(job.plan_json).get("files", ()):
-                    file = db.get(ProjectFile, snapshot["id"], populate_existing=True)
-                    if (not file or (file.user_id, file.project_id) != (chat.user_id, chat.project_id)
-                            or file.parsed_text != snapshot["text"] or file.file_name != snapshot["name"]
-                            or WorkspaceFileToolProvider.is_sensitive_file_name(file.file_name)):
-                        raise InvocationRuntimeError("artifact_scope_changed", "沙箱输入资料已变化。")
+                    installation, _ = PluginService(db).require_enabled(chat.user_id, source.metadata["skill_key"], chat.project_id)
+                except (ValueError, KeyError) as exc:
+                    raise InvocationRuntimeError("artifact_scope_changed", "Skill 资源权限已变化。") from exc
+                if installation.release_id != source.metadata.get("release_id"):
+                    raise InvocationRuntimeError("artifact_scope_changed", "Skill 资源版本已变化。")
             if source.provider == "agent_runtime" and source.source_type in {"agent_artifact_read", "agent_artifact_list", "agent_artifact_file"}:
                 raw = source.metadata.get("raw") or {}
                 refs = raw.get("artifacts", ()) if source.source_type == "agent_artifact_list" else [source.metadata]

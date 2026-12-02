@@ -32,8 +32,6 @@ class PluginService:
                 raise PluginError("插件目录包含未审核或不兼容版本。")
             if not set(item["skills"]).issubset(self.skills._definitions):
                 raise PluginError("插件引用了未审核 Skill。")
-            from app.services.sandbox_policy import script_digest
-            item["script_snapshots"] = {key: script_digest(key) for key in item.get("scripts", [])}
 
     def check_project(self, user_id: str, project_id: str):
         if not ProjectRepository(self.db).get_by_user(project_id, user_id):
@@ -98,10 +96,6 @@ class PluginService:
                 UserSkillInstallation.user_id == user_id, UserSkillInstallation.skill_key == skill_key))
             if not row or row.manifest_digest != snapshot["digest"]:
                 missing.append(f"skill_version:{skill_key}")
-        from app.services.sandbox_policy import script_digest
-        for script_key, digest in definition.get("script_snapshots", {}).items():
-            if script_digest(script_key) != digest:
-                missing.append(f"script_version:{script_key}")
         # 版本号无法防止同版本权限被替换；安装确认必须对应刚预览的完整审核内容。
         revision = self.revision(offered) if offered else ""
         return {"plugin_key": key, "version": definition["version"], "catalog_revision": revision, "permissions": definition["permissions"],

@@ -1,190 +1,244 @@
-"""Web 只负责授权与状态，不导入容器执行器，不访问 Docker socket。"""
+"""授权、版本固定和产物交付。Web 不接触容器控制接口。"""
 
-from datetime import datetime, timedelta, timezone
+from base64 import b64decode
+from datetime import timedelta
+from hashlib import sha256
+from io import BytesIO
 import json
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
-from sqlalchemy import select, func
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
 
+from app.core.config import settings
 from app.models.plugin import SandboxJob, SandboxWorkerState
 from app.models.project_file import ProjectFile
-from app.models.user import User
 from app.models.tool_config import WorkspaceAgentPolicy
-from app.schemas.plugins import SandboxPreviewCreate, SandboxCodePreviewCreate
+from app.models.user import User
+from app.services.chat_agent_wait import wake_chat_agent
+from app.services.file_parser_service import owned_upload_path
 from app.services.plugin_service import PluginError, PluginService
-from app.services.sandbox_policy import LIMITS, SCRIPTS, normalize_domain, validate_requirement, script_digest, validate_code
+from app.services.runtime_lease import aware, utcnow
+from app.services.sandbox_policy import MIME_TYPES, SandboxPolicyError, artifact_name, validate_code
+from app.services.workspace_artifact_delivery import private_export_path
+
+BACKEND = "opensandbox"
+TERMINAL = {"succeeded", "failed", "cancelled"}
 
 
-def sandbox_availability(db: Session, *, backend=None, python=False):
-    recent = datetime.now(timezone.utc) - timedelta(seconds=30)
-    states = db.scalars(select(SandboxWorkerState).where(
-        SandboxWorkerState.heartbeat_at >= recent, SandboxWorkerState.status == "ready")
-        .order_by(SandboxWorkerState.heartbeat_at.desc())).all()
-    for selected in (backend,) if backend else ("docker", "bubblewrap"):
-        prefix = "rootless/" if selected == "docker" else "bubblewrap/"
-        for state in states:
-            if state.detail.startswith(prefix) and (not python or "python-stdlib" in state.detail):
-                return {"available": True, "backend": selected,
-                        "python_available": "python-stdlib" in state.detail, "reason": None}
-    return {"available": False, "backend": backend or ("bubblewrap" if python else "docker"),
-            "python_available": False, "reason": "该执行后端暂未就绪，需要符合隔离要求的 Worker。"}
+def sandbox_availability(db):
+    state = db.scalar(select(SandboxWorkerState).where(
+        SandboxWorkerState.heartbeat_at >= utcnow() - timedelta(seconds=30), SandboxWorkerState.status == "ready",
+        SandboxWorkerState.detail == BACKEND, SandboxWorkerState.runtime_policy_json.is_not(None))
+        .order_by(SandboxWorkerState.heartbeat_at.desc()).limit(1))
+    policy = json.loads(state.runtime_policy_json) if state else {}
+    return {"available": bool(policy), "backend": BACKEND, "python_available": bool(policy),
+            "policy": policy, "reason": None if policy else "OpenSandbox Worker 未就绪。"}
+
+
+
+def artifact_type(name, data):
+    suffix = Path(artifact_name(name)).suffix.lower()
+    if suffix in {".docx", ".pptx", ".xlsx"}:
+        expected = {".docx": "word/document.xml", ".pptx": "ppt/presentation.xml", ".xlsx": "xl/workbook.xml"}[suffix]
+        try:
+            with ZipFile(BytesIO(data)) as archive:
+                files = archive.infolist()
+                if (len(files) > 10_000 or sum(item.file_size for item in files) > 128 * 1024 * 1024
+                        or not {expected, "[Content_Types].xml"}.issubset(archive.namelist())
+                        or any("vbaproject" in item.filename.lower() for item in files)):
+                    raise SandboxPolicyError("Office 产物结构或大小不符合要求。")
+        except BadZipFile as exc:
+            raise SandboxPolicyError("Office 产物格式无效。") from exc
+    elif suffix == ".pdf":
+        if not data.startswith(b"%PDF-") or b"%%EOF" not in data[-1024:]:
+            raise SandboxPolicyError("PDF 产物格式无效。")
+    elif suffix == ".png":
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
+            raise SandboxPolicyError("PNG 产物格式无效。")
+    else:
+        try:
+            result = data.decode("utf-8")
+            if "\x00" in result:
+                raise ValueError("NUL")
+            if suffix == ".json":
+                json.loads(result)
+        except (UnicodeError, ValueError) as exc:
+            raise SandboxPolicyError("文本产物格式无效。") from exc
+    return MIME_TYPES[suffix]
 
 
 class SandboxService:
-    def __init__(self, db: Session):
+    def __init__(self, db):
         self.db = db
         self.plugins = PluginService(db)
 
-    def preview_code(self, user_id: str, payload: SandboxCodePreviewCreate):
+    def _file(self, user_id, project_id, file_id, limit):
+        from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
+
+        row = self.db.get(ProjectFile, file_id, populate_existing=True)
+        if not row or (row.user_id, row.project_id) != (user_id, project_id):
+            raise PluginError("授权文件不属于当前工作区或已被移除。")
+        if WorkspaceFileToolProvider.is_sensitive_file_name(row.file_name):
+            raise PluginError("敏感文件不能交给沙箱执行。")
+        root = Path(settings.upload_dir).resolve()
+        path = owned_upload_path(user_id, root / row.storage_key)
+        if not path:
+            candidate = root / row.storage_key
+            if (candidate.resolve() != candidate or candidate.parent != root / user_id / "project_documents" / project_id
+                    or not candidate.is_file()):
+                raise PluginError("授权文件原件不可用。")
+            path = candidate
+        if limit < 0:
+            raise PluginError("输入文件超过沙箱预算。")
+        with path.open("rb") as source:
+            data = source.read(limit + 1)
+        if len(data) > limit:
+            raise PluginError("输入文件超过沙箱预算。")
+        return {"id": row.id, "name": artifact_name(row.file_name), "bytes": len(data), "digest": sha256(data).hexdigest(),
+                "revision": sha256((row.parsed_text or "").encode("utf-8")).hexdigest()}, data
+
+    def _project_policy(self, user_id, project_id):
+        self.plugins.check_project(user_id, project_id)
+        policy = self.db.get(WorkspaceAgentPolicy, project_id, populate_existing=True)
+        if policy and policy.permission_mode == "read_only":
+            raise PluginError("当前工作区只读，不能授权隔离代码执行。")
+
+    def _script(self, user_id, project_id, plugin_key, script_path):
+        installation, manifest = self.plugins.require_enabled(user_id, plugin_key, project_id)
+        publication = self.plugins.publication(user_id, manifest)
+        files = json.loads(publication.manifest_json).get("bundle", {}) if publication else {}
+        code = files.get(script_path) if script_path.startswith("scripts/") and script_path.endswith(".py") else None
+        if not code:
+            raise PluginError("找不到当前已审核、已启用版本中的 Python 脚本。")
+        return installation.release_id, validate_code(code), files
+
+    def preview_code(self, user_id, payload):
         from app.services.tools.business_receipt import link_business_receipt, lock_business_receipt
-        step = lock_business_receipt(self.db, "sandbox.python.execute")
+        receipt = lock_business_receipt(self.db, "sandbox.python.execute")
         self.db.scalar(select(User).where(User.id == user_id).with_for_update())
-        self.plugins.check_project(user_id, payload.project_id)
-        policy = self.db.get(WorkspaceAgentPolicy, payload.project_id)
-        if policy and policy.permission_mode == 'read_only':
-            raise PluginError('当前项目只读，不能授权通用代码执行。')
+        self._project_policy(user_id, payload.project_id)
+        runtime = sandbox_availability(self.db)
+        if not runtime["available"]:
+            raise PluginError(runtime["reason"])
         count = self.db.scalar(select(func.count()).select_from(SandboxJob).where(
-            SandboxJob.user_id == user_id, SandboxJob.created_at >= datetime.now(timezone.utc)-timedelta(hours=1)))
+            SandboxJob.user_id == user_id, SandboxJob.created_at >= utcnow() - timedelta(hours=1)))
         if count >= 20:
-            raise PluginError('每小时最多创建20个执行预览。')
-        code = validate_code(payload.code)
-        files = self._authorized_files(user_id, payload.project_id, payload.file_ids)
-        # 固定本次代码及授权副本；确认接口不接收可替换的代码或参数。
-        backend = sandbox_availability(self.db, python=True)["backend"]
-        plan = {'script': 'python_stdlib', 'code': code, 'files': files, 'domains': [],
-                'dependencies': [], 'wheel_lock': [], 'backend': backend, 'limits': LIMITS}
-        row = SandboxJob(user_id=user_id, project_id=payload.project_id,
-            plugin_key='builtin.python', release_id='builtin', script_key='python_stdlib',
-            plan_json=json.dumps(plan, ensure_ascii=False), status='awaiting_approval', execution_backend=backend)
+            raise PluginError("每小时最多创建 20 个执行预览。")
+        bundle = {}
+        if payload.skill_key:
+            release, code, bundle = self._script(user_id, payload.project_id, payload.skill_key, payload.script_path)
+        else:
+            release, code = "builtin", validate_code(payload.code)
+        policy = runtime["policy"]
+        limits = policy["limits"]
+        files, remaining = [], limits["input_bytes"]
+        for value in bundle.values():
+            remaining -= len(value.encode("utf-8")) if isinstance(value, str) else len(b64decode(value["base64"], validate=True))
+        if remaining < 0:
+            raise PluginError("Skill 包超过沙箱输入预算。")
+        for file_id in dict.fromkeys(payload.file_ids):
+            item, _ = self._file(user_id, payload.project_id, file_id, remaining)
+            files.append(item)
+            remaining -= item["bytes"]
+        plan = {"code": code, "files": files, "limits": limits, "image": policy["image"]}
+        row = SandboxJob(user_id=user_id, project_id=payload.project_id, plugin_key=payload.skill_key or "builtin.python",
+            release_id=release, script_key=payload.script_path or "python", plan_json=json.dumps(plan, ensure_ascii=False),
+            status="awaiting_approval", execution_backend=BACKEND)
         self.db.add(row)
         self.db.flush()
-        link_business_receipt(step, "sandbox", row.id)
+        link_business_receipt(receipt, "sandbox", row.id)
         self.db.commit()
         return self.public(row)
 
-    def _authorized_files(self, user_id, project_id, file_ids):
-        files = []
-        total = 0
-        for file_id in dict.fromkeys(file_ids):
-            item = self.db.get(ProjectFile, file_id)
-            if not item or item.user_id != user_id or item.project_id != project_id:
-                raise PluginError('授权文件不属于当前工作区。')
-            text = item.parsed_text or ''
-            size = len(text.encode('utf-8'))
-            if not size:
-                raise PluginError('只能提供已有正文的资料副本。')
-            total += size
-            files.append({'id': item.id, 'name': item.file_name, 'bytes': size, 'text': text})
-        if total > LIMITS['input_bytes']:
-            raise PluginError('输入超过8MiB。')
-        return files
+    def authorize(self, row, *, copy_inputs=False):
+        self._project_policy(row.user_id, row.project_id)
+        if row.execution_backend != BACKEND:
+            raise PluginError("该任务来自已退役的沙箱，请重新预览授权。")
+        plan = json.loads(row.plan_json)
+        bundle = {}
+        if row.plugin_key != "builtin.python":
+            release, code, bundle = self._script(row.user_id, row.project_id, row.plugin_key, row.script_key)
+            if release != row.release_id or code != plan["code"]:
+                raise PluginError("Skill 版本已变化，请重新预览授权。")
+        copies, remaining = [], plan["limits"]["input_bytes"]
+        for i, snapshot in enumerate(plan["files"], 1):
+            current, data = self._file(row.user_id, row.project_id, snapshot["id"], remaining)
+            if snapshot != current:
+                raise PluginError("授权文件内容或版本已变化，请重新预览。")
+            remaining -= current["bytes"]
+            if copy_inputs:
+                copies.append((f"{i:02d}-{current['name']}", data))
+        if copy_inputs:
+            for path, value in bundle.items():
+                data = value.encode("utf-8") if isinstance(value, str) else b64decode(value["base64"], validate=True)
+                remaining -= len(data)
+                if remaining < 0:
+                    raise PluginError("授权资料和 Skill 包合计超过输入预算。")
+                copies.append((f"skill/{path}", data))
+        return copies
 
-    def authorize(self, row):
-        """领取、确认和写回使用同一权限判定；代码执行不伪装成插件安装。"""
-        if row.script_key == 'python_stdlib':
-            self.plugins.check_project(row.user_id, row.project_id)
-            policy = self.db.get(WorkspaceAgentPolicy, row.project_id)
-            if policy and policy.permission_mode == 'read_only':
-                raise PluginError('项目已变为只读，执行授权失效。')
-            plan = json.loads(row.plan_json)
-            if row.plugin_key != 'builtin.python' or plan.get('script') != 'python_stdlib':
-                raise PluginError('通用任务类型不匹配。')
-            validate_code(plan.get('code', ''))
-            return
-        installation, manifest = self.plugins.require_enabled(row.user_id, row.plugin_key, row.project_id)
-        if installation.release_id != row.release_id or row.script_key not in manifest['scripts']:
-            raise PluginError('插件版本或权限已变化，请重新预览。')
-
-    def preview(self, user_id: str, payload: SandboxPreviewCreate):
-        self.db.scalar(select(User).where(User.id == user_id).with_for_update())
-        pending = self.db.scalar(select(func.count()).select_from(SandboxJob).where(
-            SandboxJob.user_id == user_id, SandboxJob.created_at >= datetime.now(timezone.utc) - timedelta(hours=1)))
-        if pending >= 20:
-            raise PluginError("每小时最多创建 20 个脚本授权预览，请稍后再试。")
-        installation, manifest = self.plugins.require_enabled(user_id, payload.plugin_key, payload.project_id)
-        script = SCRIPTS.get(payload.script_key)
-        if not script or payload.script_key not in manifest.get("scripts", []):
-            raise PluginError("脚本未在当前已审核插件版本中发布。")
-        domains = sorted({normalize_domain(value) for value in payload.domains})
-        dependencies = sorted({validate_requirement(value) for value in payload.dependencies})
-        if not set(domains).issubset(script["domains"]) or not set(dependencies).issubset(script["dependencies"]):
-            raise PluginError("新增联网域名或依赖必须先审核插件版本，不能静默扩权。")
-        files = self._authorized_files(user_id, payload.project_id, payload.file_ids)
-        # 数据副本在授权预览时固定，Worker 不能读取后来新增的其他工作区内容。
-        plan = {"files": files, "domains": domains, "dependencies": dependencies,
-                "limits": LIMITS, "script": payload.script_key, "script_digest": script_digest(payload.script_key), "wheel_lock": []}
-        plan['backend'] = sandbox_availability(self.db, backend='docker' if domains or dependencies else None)['backend']
-        row = SandboxJob(user_id=user_id, project_id=payload.project_id, plugin_key=payload.plugin_key,
-                         release_id=installation.release_id, script_key=payload.script_key,
-                         status="awaiting_approval", plan_json=json.dumps(plan, ensure_ascii=False),
-                         execution_backend=plan["backend"])
-        self.db.add(row)
-        self.db.commit()
-        return self.public(row)
-
-    def get(self, user_id: str, job_id: str, *, lock=False):
-        statement = select(SandboxJob).where(SandboxJob.id == job_id, SandboxJob.user_id == user_id)
-        row = self.db.scalar(statement.with_for_update() if lock else statement)
-        if not row or row.user_id != user_id:
+    def get(self, user_id, job_id, *, lock=False):
+        query = select(SandboxJob).where(SandboxJob.id == job_id, SandboxJob.user_id == user_id)
+        row = self.db.scalar(query.with_for_update() if lock else query)
+        if not row:
             raise PluginError("任务不存在。")
         self.plugins.check_project(user_id, row.project_id)
         return row
 
-    def confirm(self, user_id: str, job_id: str):
-        row = self.db.scalar(select(SandboxJob).where(
-            SandboxJob.id == job_id, SandboxJob.user_id == user_id).with_for_update())
-        if not row:
-            raise PluginError("任务不存在。")
-        self.authorize(row)
-        if row.status not in {"awaiting_approval", "awaiting_dependency_approval"}:
+    def confirm(self, user_id, job_id):
+        row = self.get(user_id, job_id, lock=True)
+        if row.status != "awaiting_approval":
             return self.public(row)
-        created = row.created_at.replace(tzinfo=row.created_at.tzinfo or timezone.utc)
-        if datetime.now(timezone.utc) - created > timedelta(minutes=10):
+        if utcnow() - aware(row.created_at) > timedelta(minutes=10):
             raise PluginError("授权预览已过期。")
-        plan = json.loads(row.plan_json)
-        runtime = sandbox_availability(self.db, backend=row.execution_backend, python=row.script_key == "python_stdlib")
+        self.authorize(row)
+        runtime = sandbox_availability(self.db)
         if not runtime["available"]:
             raise PluginError(runtime["reason"])
-        if row.script_key == 'python_stdlib' and not runtime.get('python_available'):
-            raise PluginError('通用Python3.12运行时未就绪，不能执行。')
-        if plan.get('backend','docker')!=runtime.get('backend','docker'):
-            raise PluginError('隔离执行后端已变化，请重新预览确认。')
-        if runtime.get('backend')=='bubblewrap' and (plan['domains'] or plan['dependencies']):
-            raise PluginError('当前Bubblewrap仅支持离线、无动态依赖任务，请重新预览。')
-        if row.script_key != 'python_stdlib' and plan.get("script_digest") != script_digest(row.script_key):
-            raise PluginError("预览后审核脚本已变化，请重新预览。")
-        row.status = "resolving_queued" if plan["dependencies"] and not plan.get("wheel_lock") else "queued"
+        plan = json.loads(row.plan_json)
+        if any(plan[key] != runtime["policy"][key] for key in ("image", "limits")):
+            raise PluginError("沙箱镜像或资源配置已变化，请重新预览授权。")
+        row.status = "queued"
         self.db.commit()
         return self.public(row)
 
     def cancel(self, user_id, job_id):
-        row=self.db.scalar(select(SandboxJob).where(SandboxJob.id==job_id,SandboxJob.user_id==user_id).with_for_update())
-        if not row:
-            raise PluginError('任务不存在。')
-        self.plugins.check_project(user_id,row.project_id)
-        if row.status not in {'succeeded','failed','cancelled'}:
-            row.status='cancelled'
-            row.lease_version+=1
-            row.error='用户取消；不导入迟到产物。'
-            from app.services.chat_agent_wait import wake_chat_agent
+        row = self.get(user_id, job_id, lock=True)
+        if row.status not in TERMINAL:
+            row.status, row.error = "cancelled", "用户取消，迟到产物不予交付。"
+            row.lease_version += 1
             wake_chat_agent(self.db, user_id, "sandbox", row.id)
             self.db.commit()
         return self.public(row)
 
-    def public(self, row: SandboxJob):
+    def public(self, row):
         plan = json.loads(row.plan_json)
-        runtime = sandbox_availability(self.db, backend=row.execution_backend, python=row.script_key == "python_stdlib")
-        if row.script_key == 'python_stdlib' and not runtime.get('python_available'):
-            runtime = {**runtime, 'available': False, 'reason': '通用Python3.12运行时未就绪，不能执行。'}
-        limits=({**LIMITS,'pids':1,'disk_bytes':0,'output_bytes':1024*1024,
-                 'memory_limit_kind':'address_space','cpu_seconds':45} if plan.get('backend')=='bubblewrap' else LIMITS)
-        return {"id": row.id, "project_id": row.project_id, "plugin_key": row.plugin_key,
-                "script_key": row.script_key, "status": row.status, "error": row.error,
-                'code': plan.get('code'),
-                "files": [{k: f[k] for k in ("id", "name", "bytes")} for f in plan["files"]],
-                "domains": plan["domains"], "dependencies": plan["dependencies"],
-                "install_domains": ["pypi.org", "files.pythonhosted.org"] if plan["dependencies"] else [],
-                "wheel_lock": plan.get("wheel_lock", []), "limits": limits,
-                "runtime": runtime,
-                "result": json.loads(row.result_json) if row.result_json else None,
-                "notice": "仅执行上述授权副本；结果先隔离检查，不覆盖工作区。隔离不代表任意恶意代码安全保证。"}
+        result = json.loads(row.result_json) if row.result_json else None
+        if result:
+            result["artifacts"] = [
+                {**{key: item[key] for key in ("name", "bytes", "mime_type") if key in item},
+                 "download_url": f"/api/backend/plugins/sandbox/jobs/{row.id}/artifacts/{index}"}
+                for index, item in enumerate(result.get("artifacts", []))]
+        return {"id": row.id, "project_id": row.project_id, "plugin_key": row.plugin_key, "script_key": row.script_key,
+                "status": row.status, "error": row.error, "code": plan.get("code"), "limits": plan.get("limits", {}),
+                "files": [{key: item[key] for key in ("id", "name", "bytes")} for item in plan.get("files", [])],
+                "runtime": {key: value for key, value in sandbox_availability(self.db).items() if key != "policy"}, "result": result,
+                "notice": "输入为批准的文件副本。下载直接交付，保存到工作区单独确认。"}
+
+    def artifact(self, row, index):
+        artifacts = json.loads(row.result_json or "{}").get("artifacts", [])
+        if row.status != "succeeded" or not 0 <= index < len(artifacts):
+            raise PluginError("已完成产物不存在。")
+        item = artifacts[index]
+        if "storage_key" not in item:
+            return item["name"], "text/plain", item["content"].encode("utf-8")
+        self.authorize(row)
+        stored = private_export_path(settings.upload_dir, item["storage_key"])
+        if not stored.is_file() or (stored.parts[-4], stored.parts[-2]) != (row.user_id, row.id):
+            raise PluginError("隔离文件引用已失效。")
+        with stored.open("rb") as file:
+            data = file.read(item["bytes"] + 1)
+        if len(data) != item["bytes"] or sha256(data).hexdigest() != item["digest"]:
+            raise PluginError("隔离文件完整性校验失败。")
+        return item["name"], item["mime_type"], data

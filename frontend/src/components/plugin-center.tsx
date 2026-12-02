@@ -11,14 +11,16 @@ type Plugin = { plugin_key: string; version: string; name: string; description: 
   source: string; review_status: string; compatibility: string; is_installed: boolean;
   installed_version: string | null; installed_release_id: string | null; is_project_enabled: boolean; update_available: boolean; preflight: Preflight; publication_kind?: string };
 export type PluginCenterData = { plugins: Plugin[]; sandbox: { available: boolean; reason: string | null; backend?: string; python_available?: boolean } };
-export type ScriptJob = { id: string; project_id: string; code?: string | null; status: string; error: string | null; domains: string[]; install_domains: string[]; dependencies: string[];
+export type ScriptJob = { id: string; project_id: string; code?: string | null; status: string; error: string | null;
   files: { id: string; name: string; bytes: number }[]; limits: Record<string, string | number>;
-  wheel_lock: { requirement: string; sha256: string }[]; runtime: { available: boolean; reason: string | null };
-  notice: string; result: { stdout?: string; artifacts: { name: string; content: string }[] } | null };
+  runtime: { available: boolean; reason: string | null }; notice: string;
+  result: { stdout?: string; artifacts: { name: string; bytes?: number; download_url: string }[] } | null };
 
 async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const response = await fetch(`/api/backend${path}`, { method, headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body) });
+  const form = body instanceof FormData;
+  const response = await fetch(`/api/backend${path}`, { method,
+    headers: form ? undefined : { "Content-Type": "application/json" },
+    body: form ? body : body === undefined ? undefined : JSON.stringify(body) });
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
     throw new Error(typeof result.detail === "string" ? result.detail : `请求失败：${response.status}`);
@@ -38,8 +40,9 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
   const [files, setFiles] = useState<{ id: string; file_name: string; parsed_text: string | null }[]>([]);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [job, setJob] = useState<ScriptJob | null>(initialJob);
-  const [code, setCode] = useState('import statistics\nvalues = [12, 8, 20, 16]\nprint("平均值：", statistics.mean(values))\nemit_artifact("result.json", __import__("json").dumps({"mean": statistics.mean(values)}))');
-  const [useTabulate, setUseTabulate] = useState(false);
+  const [code, setCode] = useState('from pathlib import Path\nimport json, statistics\nmean = statistics.mean([12, 8, 20, 16])\nprint("平均值：", mean)\nPath("/work/out/result.json").write_text(json.dumps({"mean": mean}))');
+  const [selectedScript, setSelectedScript] = useState("");
+  const [saveIndex, setSaveIndex] = useState<number | null>(null);
   const [submission, setSubmission] = useState({ name: "", kind: "skill", source_url: "" });
 
   async function act(action: () => Promise<void>) {
@@ -53,11 +56,13 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
     setData(result);
   }
   async function changeProject(id: string) {
-    setProjectId(id); setFiles([]); setSelectedFiles([]); setJob(null); setPreview(null);
+    setProjectId(id); setFiles([]); setSelectedFiles([]); setJob(null); setPreview(null); setSelectedScript(""); setSaveIndex(null);
     await reload(id);
     if (id) setFiles(await api(`/projects/${id}/files`));
   }
-  const organize = data?.plugins.find((p) => p.plugin_key === "knowledge.organize");
+  const scripts = data?.plugins.filter((plugin) => plugin.is_project_enabled && plugin.review_status === "approved")
+    .flatMap((plugin) => plugin.scripts.map((path) => ({ path, skill: plugin.plugin_key, name: plugin.name }))) ?? [];
+  const script = scripts[Number(selectedScript) - 1];
 
   return <main className="min-h-screen bg-[var(--page-bg)] px-4 py-8 text-[var(--ink-strong)] sm:px-8">
     <div className="mx-auto max-w-6xl space-y-6">
@@ -112,46 +117,46 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
         })}>确认安装审核版本</button><button className={BUTTON} onClick={() => setPreview(null)}>取消</button></div>
       </section> : null}
       <section className="rounded-2xl border border-[var(--hairline)] p-5">
-        <h2 className="font-semibold">通用 Python 沙箱</h2>
-        <p className="mt-2 text-sm">在同一个隔离环境运行不同代码，支持标准库计算、CSV / JSON 处理和文本产物；使用授权文件副本，离线运行，输出经校验后可保存为新草稿。</p>
-        <p className="mt-2 text-xs">{data?.sandbox.python_available ? `Python 3.12 已就绪 · ${data.sandbox.backend === "docker" ? "Docker" : "Bubblewrap"}` : "通用运行时未就绪，不能执行"}</p>
-        <label className="mt-3 block text-sm">本次 Python 代码<textarea aria-label="本次 Python 代码" value={code} disabled={busy} maxLength={65536} onChange={(e) => { setCode(e.target.value); setJob(null); }} className="mt-2 min-h-48 w-full rounded-lg border p-3 font-mono text-xs" /></label>
-        <p className="mt-2 text-xs">使用 input_dir 读取下方勾选资料副本（文件名为文件ID.txt）；/input/manifest.json包含名称映射。用 print 输出、<code>{'emit_artifact("result.csv", 文本)'}</code> 发布产物。不得自行联网或安装依赖。</p>
-        <button className={`${BUTTON} mt-3`} disabled={busy || !projectId || !code.trim() || !data?.sandbox.python_available} onClick={() => void act(async () => {
-          setJob(await api("/plugins/sandbox/python/preview", "POST", { project_id: projectId, code, file_ids: selectedFiles }));
-        })}>预览通用 Python 授权</button>
-      </section>
-      <section className="rounded-2xl border border-[var(--hairline)] p-5">
-        <h2 className="font-semibold">隔离 Python 脚本：资料清单</h2>
-        <p className="mt-2 text-sm">{data?.sandbox.available ? "独立 Worker 就绪" : data?.sandbox.reason || "运行环境状态未知"}</p>
-        {data?.sandbox.backend === "bubblewrap" ? <p className="mt-2 text-xs">Bubblewrap：离线、单进程；通用代码需本次授权，不安装额外依赖。</p> : null}
-        <p className="mt-2 text-xs text-[var(--ink-muted)]">只传入勾选文件的正文副本，生成 JSON / Markdown 清单；不覆盖原文件。容器不等于任意恶意代码安全保证。</p>
-        <div className="mt-3 max-h-48 space-y-2 overflow-auto">{files.filter((f) => Boolean(f.parsed_text)).map((f) => <label key={f.id} className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={selectedFiles.includes(f.id)} disabled={busy} onChange={(e) => { setJob(null); setSelectedFiles((old) => e.target.checked ? [...old, f.id] : old.filter((id) => id !== f.id)); }} />{f.file_name}
+        <h2 className="font-semibold">OpenSandbox · Python 隔离执行</h2>
+        <p className="mt-2 text-sm">{data?.sandbox.available ? "隔离执行 Worker 就绪" : data?.sandbox.reason || "运行环境状态未知"}</p>
+        {scripts.length ? <label className="mt-3 block text-sm">代码来源
+          <select value={selectedScript} disabled={busy} onChange={(event) => { setSelectedScript(event.target.value); setJob(null); }} className="ml-2 rounded-lg border p-2">
+            <option value="">编写 Python 代码</option>
+            {scripts.map((entry, index) => <option key={`${entry.skill}/${entry.path}`} value={index + 1}>{entry.name} / {entry.path}</option>)}
+          </select></label> : null}
+        {!script ? <label className="mt-3 block text-sm">本次 Python 代码<textarea aria-label="本次 Python 代码" value={code} disabled={busy} maxLength={65536} onChange={(event) => { setCode(event.target.value); setJob(null); }} className="mt-2 min-h-48 w-full rounded-lg border p-3 font-mono text-xs" /></label> : null}
+        <p className="mt-2 text-xs">从 /work/in 读取编号后的授权原件副本，将 PDF、PPTX、XLSX、PNG 或文本产物写到 /work/out。</p>
+        <div className="mt-3 max-h-48 space-y-2 overflow-auto">{files.map((file) => <label key={file.id} className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={selectedFiles.includes(file.id)} disabled={busy} onChange={(event) => {
+            setJob(null);
+            setSelectedFiles((old) => event.target.checked ? [...old, file.id] : old.filter((id) => id !== file.id));
+          }} />{file.file_name}
         </label>)}</div>
-        <label className="mt-3 flex items-center gap-2 text-xs"><input type="checkbox" disabled={data?.sandbox.backend === "bubblewrap"} checked={data?.sandbox.backend === "bubblewrap" ? false : useTabulate} onChange={(e) => { setUseTabulate(e.target.checked); setJob(null); }} />可选：安装审核依赖 tabulate==0.9.0，生成表格清单（先解析完整依赖，再二次确认）。</label>
-        <button className={`${BUTTON} mt-3`} disabled={busy || !projectId || !organize?.is_project_enabled || !selectedFiles.length} onClick={() => void act(async () => {
-          setJob(await api("/plugins/sandbox/preview", "POST", { project_id: projectId, plugin_key: "knowledge.organize", script_key: "document_inventory", file_ids: selectedFiles, domains: [], dependencies: useTabulate && data?.sandbox.backend !== "bubblewrap" ? ["tabulate==0.9.0"] : [] }));
-        })}>预览本次脚本授权</button>
+        <button className={`${BUTTON} mt-3`} disabled={busy || !projectId || (!script && !code.trim()) || !data?.sandbox.available} onClick={() => void act(async () => {
+          setSaveIndex(null);
+          setJob(await api("/plugins/sandbox/python/preview", "POST", { project_id: projectId, file_ids: selectedFiles,
+            ...(script ? { skill_key: script.skill, script_path: script.path } : { code }) }));
+        })}>预览本次执行授权</button>
         {job ? <div className="mt-4 space-y-2 rounded-xl bg-[var(--soft-bg)] p-4 text-sm">
-          <p>任务状态：{job.status}</p><p>授权副本：{job.files.map((f) => f.name).join("、")}</p>
-          {job.code ? <details open><summary>待执行代码（确认后不能替换）</summary><pre className="max-h-72 overflow-auto whitespace-pre-wrap text-xs">{job.code}</pre></details> : null}
+          <p>任务状态：{job.status}</p><p>授权副本：{job.files.map((file) => file.name).join("、") || "无"}</p>
+          {job.code ? <details open><summary>待执行代码</summary><pre className="max-h-72 overflow-auto whitespace-pre-wrap text-xs">{job.code}</pre></details> : null}
           {job.result?.stdout ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{job.result.stdout}</pre> : null}
-          <p>本次域名：{job.domains.join("、") || "不联网"}；依赖：{job.dependencies.join("、") || "无"}</p>
-          <p>安装阶段域名：{job.install_domains.join("、") || "不联网"}（不传入资料）</p>
-          {job.wheel_lock.map((x) => <p className="break-all text-xs" key={x.requirement}>完整依赖：{x.requirement} · {x.sha256}</p>)}
           <p className="text-xs">{job.notice}</p>{job.error ? <p role="alert">{job.error}</p> : null}
-          <div className="flex flex-wrap gap-2"><button className={BUTTON} disabled={busy || !job.runtime.available || !["awaiting_approval", "awaiting_dependency_approval"].includes(job.status)} onClick={() => void act(async () => setJob(await api(`/plugins/sandbox/${job.id}/confirm`, "POST", { approved: true })))}>
-            {job.status === "awaiting_dependency_approval" ? "确认完整依赖并执行" : "批准本次隔离执行"}</button>
+          <div className="flex flex-wrap gap-2">
+            <button className={BUTTON} disabled={busy || !job.runtime.available || job.status !== "awaiting_approval"} onClick={() => void act(async () => setJob(await api(`/plugins/sandbox/${job.id}/confirm`, "POST", { approved: true })))}>批准本次隔离执行</button>
             <button className={BUTTON} disabled={busy} onClick={() => void act(async () => setJob(await api(`/plugins/sandbox/jobs/${job.id}`)))}>刷新任务</button>
-            <button className={BUTTON} disabled={busy || ["succeeded", "failed", "cancelled"].includes(job.status)} onClick={() => void act(async () => setJob(await api(`/plugins/sandbox/${job.id}/cancel`, "POST")))}>取消任务</button></div>
-          {!job.runtime.available ? <p className="text-amber-800">{job.runtime.reason}</p> : null}
-          {job.result?.artifacts.map((a, index) => <details key={a.name}><summary>{a.name}</summary><pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{a.content}</pre>
-            <button className={BUTTON} disabled={busy} onClick={() => void act(async () => {
-              const result = await api<{ download_url: string }>(`/plugins/sandbox/jobs/${job.id}/artifacts/${index}/save`, "POST");
-              window.open(result.download_url.replace(/^\/api\//, "/api/backend/"), "_blank", "noreferrer");
-              setNotice("已创建新的工作区草稿，原文件未被覆盖。");
-            })}>确认保存为工作区草稿并下载</button></details>)}
+            <button className={BUTTON} disabled={busy || ["succeeded", "failed", "cancelled"].includes(job.status)} onClick={() => void act(async () => setJob(await api(`/plugins/sandbox/${job.id}/cancel`, "POST")))}>取消任务</button>
+          </div>
+          {job.result?.artifacts.map((artifact, index) => <div key={artifact.name} className="flex flex-wrap items-center gap-3">
+            <a href={artifact.download_url} className="underline" download>下载 {artifact.name}</a>
+            {index === saveIndex ? <>
+              <button className={BUTTON} disabled={busy} onClick={() => void act(async () => {
+                await api(`/plugins/sandbox/jobs/${job.id}/artifacts/${index}/save`, "POST");
+                setSaveIndex(null); setNotice(`已保存 ${artifact.name} 到当前工作区。`);
+              })}>确认保存</button>
+              <button className={BUTTON} disabled={busy} onClick={() => setSaveIndex(null)}>取消保存</button>
+            </> : <button className={BUTTON} disabled={busy} onClick={() => setSaveIndex(index)}>保存到工作区</button>}
+          </div>)}
         </div> : null}
       </section>
       <PluginMarketPanel api={api} busy={busy} buttonClass={BUTTON} act={act} reloadCatalog={reload} />

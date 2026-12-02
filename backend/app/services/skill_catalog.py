@@ -107,6 +107,7 @@ class SkillCatalog:
         "completion_contract",
     }
     MAX_INSTRUCTION_CHARS = 2_000
+    MAX_IMPORTED_INSTRUCTION_CHARS = 24_000
     MAX_OUTPUT_CONTRACT_CHARS = 1_500
     MAX_TOOL_KEYS = 16
     SKILL_KEY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{1,127}$")
@@ -504,7 +505,7 @@ class SkillCatalog:
             raise SkillCatalogError("Skill manifest 的 key 或工具集合非法。")
         if len(required) + len(optional) > self.MAX_TOOL_KEYS:
             raise SkillCatalogError("Skill manifest 声明的 Tool 数量超过上限。")
-        if sum(map(len, instructions)) > self.MAX_INSTRUCTION_CHARS:
+        if sum(map(len, instructions)) > (self.MAX_IMPORTED_INSTRUCTION_CHARS if market_kind else self.MAX_INSTRUCTION_CHARS):
             raise SkillCatalogError("Skill instructions 超过长度上限。")
         if sum(map(len, output_contract)) > self.MAX_OUTPUT_CONTRACT_CHARS:
             raise SkillCatalogError("Skill output_contract 超过长度上限。")

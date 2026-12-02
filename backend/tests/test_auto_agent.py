@@ -1,6 +1,7 @@
 """验证自适应真正根据结果继续，以及已提交的副作用跨调用 ID 恢复。"""
 
 import asyncio
+from dataclasses import asdict
 import json
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from sqlalchemy import func, select
 from app.models.agent_runtime import AgentApproval, FileRevision
 from app.models.chat_run import ChatRun
 from app.models.message import Message
-from app.models.plugin import SandboxJob
+from app.models.plugin import SandboxJob, SandboxWorkerState
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceAgentPolicy
 from app.services.agent_runtime_service import AgentRuntimeService
@@ -19,6 +20,7 @@ from app.services.chat_run_service import ChatLeaseLost
 from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, current_tool_persistence
 from app.services.external_context_service import ExternalContextService
 from app.services.runtime_lease import utcnow
+from app.services.sandbox_policy import SandboxLimits
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.agent_planning import _messages
 from app.services.tools.executor import ToolExecutor
@@ -56,6 +58,12 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
     snapshot = recovery.ChatToolRecoveryTest.snapshot
     fixture = recovery.ChatToolRecoveryTest.fixture
     expire_and_claim = recovery.ChatToolRecoveryTest.expire_and_claim
+
+    def mock_sandbox_worker_ready(self):
+        with self.sessions() as db:
+            db.add(SandboxWorkerState(owner="test-worker", status="ready", detail="opensandbox", heartbeat_at=utcnow(),
+                runtime_policy_json=json.dumps({"image": "test-image", "limits": asdict(SandboxLimits.configured())})))
+            db.commit()
 
     async def run_agent(self, persistence, model, task):
         token = current_tool_persistence.set(persistence)
@@ -164,6 +172,7 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(persistence.attempts_used(), 0)
 
     async def test_wait_releases_slot_and_model_uses_sandbox_outcome_after_same_run_resumes(self):
+        self.mock_sandbox_worker_ready()
         rid, claim, persistence = self.fixture()
         task = "请用 Python 沙箱计算 3 加 4，然后查询并告诉我沙箱结果。"
         model = ScriptedModel(plan_call("sandbox.python.execute", {"code": "print(3+4)"}, "code"))
@@ -259,6 +268,7 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([entry.attempts for entry in entries], [1, 0])
 
     async def test_repeated_sandbox_confirmation_recovers_committed_job(self):
+        self.mock_sandbox_worker_ready()
         await self.assert_reuses_receipt_after_worker_loss("sandbox.python.execute", {"code": "print(7)"}, "用 Python 计算")
         with self.sessions() as db:
             self.assertEqual(db.scalar(select(func.count()).select_from(SandboxJob)), 1)

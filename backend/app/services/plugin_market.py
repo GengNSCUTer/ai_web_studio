@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 
 from sqlalchemy import Select, and_, or_, select
 
@@ -9,11 +10,14 @@ from app.models.plugin import PluginInstallation, PluginPublication, PluginRelea
 from app.models.tool_config import McpServer, McpTool
 from app.models.user import User
 from app.services.runtime_lease import utcnow
+from app.services.skill_bundle import load_skill_bundle
 from app.services.tools.action_guard import SECRET
 from app.services.tools.catalog import ToolCatalog
 
 PUBLIC_TOOLS = frozenset({"workspace.files.list", "workspace.files.search", "workspace.files.read",
-                          "workspace.files.inspect_csv", "agent.artifacts.list", "agent.artifacts.read"})
+                          "workspace.files.inspect_csv", "agent.artifacts.list", "agent.artifacts.read",
+                          "web.exa.search", "web.exa.fetch", "web.tavily.search", "docs.context7.resolve", "docs.context7.query",
+                          "github.repository.read", "github.issue.read", "github.pull_request.read", "feishu.docx.read"})
 ACTIVE_RELEASES = ("approved", "private_ready")
 
 
@@ -55,15 +59,41 @@ class PluginMarket:
         elif (payload.visibility == "public" and not set(keys).issubset(PUBLIC_TOOLS)) or (
                 payload.visibility == "private" and keys):
             raise PluginMarketError("私有 Skill 仅导入编排说明，公开 Skill 只能申请目录允许的只读工具。")
-        key = f"market.{user_id.replace('-', '')}.{payload.slug}"
+        return self._submit(user_id, {**payload.model_dump(), "tool_keys": keys, "mcp_reviews": reviews})
+
+    def submit_bundle(self, user_id, name, content, *, version, visibility):
+        slug, description, instructions, tools, entries = load_skill_bundle(name, content)
+        if visibility not in {"public", "private"} or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,31}", version):
+            raise PluginMarketError("Skill 版本或可见范围无效。")
+        if len(tools) > 16 or not set(tools).issubset(PUBLIC_TOOLS | {"sandbox.python.execute", "sandbox.jobs.get", "skills.resources.read"}):
+            raise PluginMarketError("Skill 声明了当前市场不允许的工具。")
+        if len(instructions) > 23_000 or any(len(entries[path].encode("utf-8")) > 65_536 for path in entries if path.startswith("scripts/")):
+            raise PluginMarketError("Skill 说明或单个 Python 脚本超过可用预算，请拆分资源。")
+        if any(SECRET.search(value) for value in (description, instructions, *entries.values()) if isinstance(value, str)):
+            raise PluginMarketError("Skill 内容可能含有凭据，请先移除。")
+        scripts = sorted(key for key in entries if key.startswith("scripts/"))
+        optional = set()
+        if scripts:
+            optional.update({"sandbox.python.execute", "sandbox.jobs.get"})
+        if entries:
+            optional.add("skills.resources.read")
+        if len(set(tools) | optional) > 16:
+            raise PluginMarketError("Skill 所需与可选工具合计最多 16 个。")
+        return self._submit(user_id, {"slug": slug, "name": slug, "version": version, "kind": "skill",
+            "visibility": visibility, "description": description, "instructions": instructions,
+            "output_contract": "完成用户指定的交付，并据实说明工具结果。", "tool_keys": tools,
+            "bundle": entries, "optional_tool_keys": sorted(optional.difference(tools))}, review_required=True)
+
+    def _submit(self, user_id, payload, *, review_required=False):
+        key = f"market.{user_id.replace('-', '')}.{payload['slug']}"
         self.db.scalar(select(User.id).where(User.id == user_id).with_for_update())
         existing_visibility = self.db.scalar(select(PluginPublication.visibility).where(PluginPublication.plugin_key == key).limit(1))
-        if existing_visibility and existing_visibility != payload.visibility:
+        if existing_visibility and existing_visibility != payload["visibility"]:
             raise PluginMarketError("同一插件的新版须保持可见范围，更改范围请使用新的标识。")
-        row = PluginPublication(user_id=user_id, plugin_key=key, version=payload.version, visibility=payload.visibility,
-            status="pending_review" if payload.visibility == "public" else "private_ready",
-            manifest_json=json.dumps({**payload.model_dump(), "tool_keys": keys, "mcp_reviews": reviews}, ensure_ascii=False),
-            published_at=utcnow() if payload.visibility == "private" else None)
+        ready = payload["visibility"] == "private" and not review_required
+        row = PluginPublication(user_id=user_id, plugin_key=key, version=payload["version"], visibility=payload["visibility"],
+            status="private_ready" if ready else "pending_review", manifest_json=json.dumps(payload, ensure_ascii=False),
+            published_at=utcnow() if ready else None)
         self.db.add(row)
         self.db.commit()
         return self.public(row, include_manifest=True)
@@ -75,8 +105,8 @@ class PluginMarket:
         if not row:
             raise PluginMarketError("发行版本不存在。")
         owner_revoke = row.user_id == user_id and payload.decision == "revoke"
-        if not owner_revoke and (not self.can_review(user_id) or row.user_id == user_id or row.visibility != "public"):
-            raise PluginMarketError("只有独立审核员可以审核公开发行，作者可撤回自己的版本。")
+        if not owner_revoke and (not self.can_review(user_id) or row.user_id == user_id or (row.visibility != "public" and "bundle" not in json.loads(row.manifest_json))):
+            raise PluginMarketError("只有独立审核员可以审核，作者可撤回自己的版本。")
         states = {"approve": ("pending_review",), "reject": ("pending_review",),
                   "revoke": (*ACTIVE_RELEASES, "pending_review")}
         if row.status not in states[payload.decision]:
@@ -92,6 +122,9 @@ class PluginMarket:
     def public(row, *, include_manifest=False):
         payload = json.loads(row.manifest_json)
         payload.pop("mcp_reviews", None)
+        bundle = payload.pop("bundle", None)
+        if bundle is not None:
+            payload["bundle_paths"] = sorted(bundle)
         return {"id": row.id, "plugin_key": row.plugin_key, "version": row.version, "visibility": row.visibility,
                 "status": row.status, "name": payload["name"], "kind": payload["kind"], "description": payload["description"],
                 "review_reason": row.review_reason, **({"manifest": payload} if include_manifest else {})}
@@ -99,15 +132,24 @@ class PluginMarket:
     def submissions(self, user_id):
         review = self.can_review(user_id)
         query = select(PluginPublication).where(or_(PluginPublication.user_id == user_id,
-            and_(PluginPublication.visibility == "public", PluginPublication.status.in_(("pending_review", "approved"))) if review else False))
+            PluginPublication.status.in_(("pending_review", "approved")) if review else False))
         return {"can_review": review, "submissions": [{**self.public(row, include_manifest=True), "is_author": row.user_id == user_id}
             for row in self.db.scalars(query.order_by(PluginPublication.created_at.desc()).limit(100))]}
+
+    def review_resource(self, user_id, release_id, path):
+        row = self.db.get(PluginPublication, release_id)
+        if not row or (row.user_id != user_id and not self.can_review(user_id)):
+            raise PluginMarketError("无权访问 Skill 审核资源。")
+        value = json.loads(row.manifest_json).get("bundle", {}).get(path)
+        if value is None:
+            raise PluginMarketError("Skill 审核资源不存在。")
+        return value
 
     @staticmethod
     def _available_query(user_id) -> Select:
         return select(PluginPublication).where(or_(
             and_(PluginPublication.status == "approved", PluginPublication.visibility == "public"),
-            and_(PluginPublication.status == "private_ready", PluginPublication.user_id == user_id)))
+            and_(PluginPublication.status.in_(("private_ready", "approved")), PluginPublication.user_id == user_id)))
 
     def active(self, user_id, key, release_id=None):
         query = self._available_query(user_id).where(PluginPublication.plugin_key == key)
@@ -126,22 +168,30 @@ class PluginMarket:
     @staticmethod
     def definition(row):
         payload = json.loads(row.manifest_json)
-        keys = payload["tool_keys"]
+        keys = [*payload["tool_keys"], *payload.get("optional_tool_keys", [])]
+        scripts = sorted(key for key in payload.get("bundle", {}) if key.startswith("scripts/"))
         return {"plugin_key": row.plugin_key, "version": row.version, "name": payload["name"],
             "description": payload["description"], "skills": [row.plugin_key], "publication_id": row.id,
             "publication_kind": row.status, "source": "私有导入" if row.visibility == "private" else "审核发行",
             "review_status": "approved", "compatibility": "plugin-v1", "dependencies": [], "domains": [],
-            "scripts": [], "examples": [], "artifact_types": [], "tool_keys": keys,
+            "scripts": scripts, "examples": [], "artifact_types": [], "tool_keys": keys,
             "permissions": ["调用当前账户已审核的只读 MCP"] if payload["kind"] == "mcp" else
-                ["读取获授权的工作区资料"] if keys else ["应用声明式方法和输出格式"]}
+                (["读取获授权的工作区资料"] if keys else ["应用声明式方法和输出格式"])
+                + (["逐次批准后执行已审核的 Python 脚本"] if scripts else [])}
 
     @staticmethod
     def skill_record(row):
         payload = json.loads(row.manifest_json)
+        bundle = sorted(payload.get("bundle", {}))
+        instructions = [payload["instructions"] or "按当前用户原始目标执行。"]
+        if bundle:
+            instructions.append(f"Skill 标识 {row.plugin_key}。审核包提供 {len(bundle)} 个资源。使用 skills.resources.read 用 path=@list 查询目录，按路径读取 references/assets；仅在用户任务需要时调用 sandbox.python.execute，传本 Skill 标识和已审核脚本路径。")
+            if len("、".join(bundle)) <= 750:
+                instructions.append("资源路径：" + "、".join(bundle))
         return {"skill_key": row.plugin_key, "version": row.version, "display_name": payload["name"],
             "description": payload["description"], "requires_project": True, "requires_tool_execution": bool(payload["tool_keys"]),
-            "required_tool_keys": payload["tool_keys"], "optional_tool_keys": [],
-            "instructions": [payload["instructions"] or "按当前用户原始目标执行。"],
+            "required_tool_keys": payload["tool_keys"], "optional_tool_keys": payload.get("optional_tool_keys", []),
+            "instructions": instructions,
             "output_contract": [payload["output_contract"]], "source_kind": "market_private" if row.visibility == "private" else "market_reviewed"}
 
     def capabilities_current(self, user_id, row):

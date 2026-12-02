@@ -1,0 +1,19 @@
+# 独立执行 VM 使用。Worker 或控制面发起的连接允许返回流量。
+table inet aiws_sandbox {
+    chain input {
+        type filter hook input priority -30; policy accept;
+        iifname "docker0" ct state established,related accept
+        iifname "docker0" counter drop
+    }
+    chain forward {
+        type filter hook forward priority -30; policy accept;
+        iifname "docker0" ct state established,related accept
+        iifname "docker0" counter drop
+    }
+}
+
+table bridge aiws_sandbox_bridge {
+    chain forward {
+        type filter hook forward priority -30; policy drop;
+    }
+}

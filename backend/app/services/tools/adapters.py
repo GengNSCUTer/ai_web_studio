@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -10,6 +11,7 @@ from app.services.tools.mcp_security import McpEndpointPolicyError, enforce_mcp_
 from app.services.tools.public_research import validate_public_lookup_arguments
 from app.services.tools.providers.amap import AmapResponseError, AmapToolProvider
 from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
+from app.services.tools.providers.feishu_docs import read_feishu_docx
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.tools.result_mappers import extract_mcp_payload, map_mcp_result
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolDefinition, ToolExecutionFeedbackError, redact_sensitive_arguments
@@ -38,6 +40,14 @@ class ToolAdapterRunner:
             if not self.sandbox_provider:
                 raise ValueError('沙箱上下文缺失。')
             return await self.sandbox_provider.run(call)
+        if definition.adapter_type == "feishu_docx":
+            if not api_key:
+                raise ToolExecutionFeedbackError("请配置飞书用户访问令牌。")
+            return await read_feishu_docx(call, api_key)
+        if definition.adapter_type == "skill_resource":
+            if not self.sandbox_provider:
+                raise ToolExecutionFeedbackError("Skill 资源需要工作区上下文。")
+            return self.sandbox_provider.read_skill_resource(call)
         if definition.adapter_type == "mcp_http":
             if definition.adapter.get("live_weather_rest") is True and call.arguments.get("mode", "live") == "live":
                 return await self._run_live_weather(definition=definition, call=call, api_key=api_key)
@@ -111,7 +121,12 @@ class ToolAdapterRunner:
                     await enforce_mcp_endpoint_target_policy(url, allow_private=False)
                 except McpEndpointPolicyError:
                     raise ToolExecutionFeedbackError("网页读取目标未通过公开地址检查。") from None
-        client = McpHttpClient(endpoint=endpoint, extra_headers=self._mcp_auth_headers(auth_type=auth_type, api_key=api_key))
+        headers = self._mcp_auth_headers(auth_type=auth_type, api_key=api_key)
+        github = definition.provider == "github" and endpoint == "https://api.githubcopilot.com/mcp/readonly/"
+        if github:
+            headers["X-MCP-Readonly"] = "true"
+        client = McpHttpClient(endpoint=endpoint, extra_headers=headers,
+                               **({"initialize_version": "2025-06-18"} if github else {}))
         arguments = await self._normalize_raw_amap_arguments(client=client, mcp_tool_name=mcp_tool_name, arguments=arguments)
 
         response = await client.call_tool(
@@ -132,6 +147,21 @@ class ToolAdapterRunner:
             canonical_mapper=definition.adapter.get("canonical_mapper"),
             request_arguments=arguments,
         )
+        if github:
+            def part(name):
+                return quote(str(arguments[name]), safe="")
+
+            repo = f"https://github.com/{part('owner')}/{part('repo')}"
+            if mcp_tool_name == "issue_read":
+                url = f"{repo}/issues/{part('issue_number')}"
+            elif mcp_tool_name == "pull_request_read":
+                url = f"{repo}/pull/{part('pullNumber')}"
+            else:
+                branch = str(arguments.get("ref") or "HEAD").removeprefix("refs/heads/").removeprefix("refs/tags/")
+                path = quote(str(arguments["path"]).strip("/"), safe="/")
+                url = f"{repo}/blob/{quote(branch, safe='')}/{path}" if path else repo
+            for source in sources:
+                source.url = url
         return sources, {
             "adapter_type": "mcp_http",
             "mcp_tool_name": mcp_tool_name,

@@ -1,0 +1,29 @@
+# OpenSandbox 1.3.0，要求 Docker 在独立执行 VM。
+[server]
+host = "127.0.0.1"
+port = 8080
+api_key = "REPLACE_WITH_WORKER_ONLY_KEY"
+
+[runtime]
+type = "docker"
+execd_image = "ghcr.io/opensandbox-group/opensandbox/execd@sha256:REPLACE_WITH_EXEC_D_DIGEST"
+
+[secure_runtime]
+type = "gvisor"
+docker_runtime = "runsc"
+
+[storage]
+# 必须是专用空目录；空 allowlist 在上游意味着不限制挂载。
+allowed_host_paths = ["/var/empty/aiws-opensandbox"]
+
+[docker]
+network_mode = "bridge"
+publish_host = "10.20.0.2"
+port_range_min = 40000
+port_range_max = 40199
+drop_capabilities = ["AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG"]
+no_new_privileges = true
+pids_limit = 96
+
+[ingress]
+mode = "direct"

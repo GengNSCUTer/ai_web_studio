@@ -1,3 +1,5 @@
+import json
+
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -7,6 +9,8 @@ from app.models.message import Message
 from app.models.project_file import ProjectFile
 from app.models.prompt_template import PromptTemplate
 from app.models.project import Project
+from app.models.plugin import SandboxJob
+from app.services.workspace_artifact_delivery import reserve_export_cleanup
 
 
 class ProjectRepository:
@@ -52,6 +56,11 @@ class ProjectRepository:
             .where(KnowledgeDocument.project_id == project.id)
             .values(project_id=None)
         )
+        for result in self.db.scalars(select(SandboxJob.result_json).where(
+                SandboxJob.project_id == project.id, SandboxJob.result_json.is_not(None)).with_for_update()):
+            for item in json.loads(result).get("artifacts", []):
+                if storage_key := item.get("storage_key"):
+                    reserve_export_cleanup(self.db, storage_key)
         self.db.delete(project)
         self.db.commit()
 

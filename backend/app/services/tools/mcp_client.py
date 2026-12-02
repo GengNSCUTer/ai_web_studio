@@ -58,11 +58,15 @@ class McpHttpClient:
         timeout_seconds: int | None = None,
         extra_headers: dict[str, str] | None = None,
         max_response_bytes: int | None = None,
+        initialize_version: str | None = None,
     ) -> None:
         self.endpoint = endpoint
         self.timeout_seconds = timeout_seconds or settings.external_tool_timeout_seconds
         self.extra_headers = extra_headers or {}
         self.max_response_bytes = max_response_bytes or settings.mcp_max_response_bytes
+        if initialize_version and initialize_version not in LEGACY_VERSIONS:
+            raise ValueError("未支持的 MCP 初始化版本。")
+        self.initialize_version = initialize_version
         self.session_id: str | None = None
         self.mode = "legacy"
         self.capabilities: dict[str, Any] = {}
@@ -74,6 +78,10 @@ class McpHttpClient:
             transport=PinnedMcpTransport(allow_private=settings.allow_private_mcp_servers))
 
     async def _connect(self, client: httpx.AsyncClient) -> None:
+        if self.initialize_version:
+            self.session_id, self.protocol_version = None, self.initialize_version
+            await self._initialize(client)
+            return
         # 只用无副作用发现请求判断协议，绝不因业务调用超时而换协议重放。
         self.session_id, self.mode, self.protocol_version = None, "modern", MODERN_VERSION
         try:

@@ -220,5 +220,202 @@
     "activation_examples": ["复盘当前项目最近一次 Agent 工具运行产物"],
     "risk_declaration": "read_only_tenant_and_project_scoped_artifact_access",
     "completion_contract": {"completion_strategy":"required_tools", "prerequisite_tool_keys":["agent.artifacts.list"],"required_tool_keys":["agent.artifacts.read"],"intent_patterns":["产物","报告","草稿"]}
+  },
+  {
+    "skill_key": "analysis.pdf-brief",
+    "version": "1.0.0",
+    "source": {
+      "kind": "reviewed",
+      "publisher": "AI Web Studio",
+      "release_channel": "stable"
+    },
+    "signature": {
+      "scheme": "repository_attestation",
+      "key_id": "aiws-builtin-review-v1"
+    },
+    "security_review": {
+      "status": "approved",
+      "reviewer": "platform",
+      "reviewed_at": "2026-12-02"
+    },
+    "compatibility": {
+      "contract": "skill-v1",
+      "min_runtime": "0.1.0",
+      "tool_policy": "workspace_scoped_edit_approval"
+    },
+    "durable_eligible": false,
+    "display_name": "PDF 研究简报",
+    "description": "读取工作区 PDF 原件并附页码整理研究简报。",
+    "instructions": [
+      "用 pypdf 读取 /work/in 中批准的原件，保留页码与引文。扫描件无文字时明确说明；避免沿用不完整摘录。",
+      "用 /work/out 交付当前任务要求的文件；确认完成后再引用任务返回的下载链接。"
+    ],
+    "output_contract": [
+      "按原任务交付文件或引用，如实说明授权、执行和数据覆盖状态。"
+    ],
+    "required_tool_keys": [
+      "sandbox.python.execute",
+      "sandbox.jobs.get"
+    ],
+    "optional_tool_keys": [
+      "workspace.files.list",
+      "agent.artifacts.render"
+    ],
+    "requires_project": true,
+    "requires_tool_execution": true,
+    "activation_examples": [
+      "整理上传论文并列出关键发现和页码。"
+    ],
+    "risk_declaration": "current_user_scope; sandbox_execution_requires_approval",
+    "completion_contract": {"intent_patterns": ["PDF", "论文"], "prerequisite_tool_keys": [], "required_tool_keys": ["sandbox.jobs.get"], "completion_strategy": "required_tools"}
+  },
+  {
+    "skill_key": "analysis.spreadsheet",
+    "version": "1.0.0",
+    "source": {
+      "kind": "reviewed",
+      "publisher": "AI Web Studio",
+      "release_channel": "stable"
+    },
+    "signature": {
+      "scheme": "repository_attestation",
+      "key_id": "aiws-builtin-review-v1"
+    },
+    "security_review": {
+      "status": "approved",
+      "reviewer": "platform",
+      "reviewed_at": "2026-12-02"
+    },
+    "compatibility": {
+      "contract": "skill-v1",
+      "min_runtime": "0.1.0",
+      "tool_policy": "workspace_scoped_edit_approval"
+    },
+    "durable_eligible": false,
+    "display_name": "表格分析与图表",
+    "description": "计算 CSV/XLSX 指标，输出可复核的图表和表格。",
+    "instructions": [
+      "检查数据区间、缺失值、字段与单位；用 csv 或 openpyxl 读取授权文件。",
+      "用 matplotlib 生成 PNG，或用 openpyxl 交付 XLSX。保留计算口径，明确哪些缺失值被排除。"
+    ],
+    "output_contract": [
+      "按原任务交付文件或引用，如实说明授权、执行和数据覆盖状态。"
+    ],
+    "required_tool_keys": [
+      "sandbox.python.execute",
+      "sandbox.jobs.get"
+    ],
+    "optional_tool_keys": [
+      "workspace.files.list",
+      "workspace.files.inspect_csv"
+    ],
+    "requires_project": true,
+    "requires_tool_execution": true,
+    "activation_examples": [
+      "分析上传销量表并生成趋势图和统计工作簿。"
+    ],
+    "risk_declaration": "current_user_scope; sandbox_execution_requires_approval",
+    "completion_contract": {"intent_patterns": ["表格", "CSV", "XLSX", "图表"], "prerequisite_tool_keys": [], "required_tool_keys": ["sandbox.jobs.get"], "completion_strategy": "required_tools"}
+  },
+  {
+    "skill_key": "delivery.office",
+    "version": "1.0.0",
+    "source": {
+      "kind": "reviewed",
+      "publisher": "AI Web Studio",
+      "release_channel": "stable"
+    },
+    "signature": {
+      "scheme": "repository_attestation",
+      "key_id": "aiws-builtin-review-v1"
+    },
+    "security_review": {
+      "status": "approved",
+      "reviewer": "platform",
+      "reviewed_at": "2026-12-02"
+    },
+    "compatibility": {
+      "contract": "skill-v1",
+      "min_runtime": "0.1.0",
+      "tool_policy": "workspace_scoped_edit_approval"
+    },
+    "durable_eligible": false,
+    "display_name": "办公文档与演示交付",
+    "description": "生成可下载 Word、PowerPoint、Excel、PDF 或 PNG。",
+    "instructions": [
+      "根据用户目标选择交付格式；已有 Word/Markdown 用通用产物渲染。",
+      "复杂交付用 python-pptx、openpyxl、reportlab 或 matplotlib 写入 /work/out，确认结果可下载后报告完成。"
+    ],
+    "output_contract": [
+      "按原任务交付文件或引用，如实说明授权、执行和数据覆盖状态。"
+    ],
+    "required_tool_keys": [
+      "sandbox.python.execute",
+      "sandbox.jobs.get"
+    ],
+    "optional_tool_keys": [
+      "agent.artifacts.render",
+      "workspace.files.list",
+      "workspace.files.read"
+    ],
+    "requires_project": true,
+    "requires_tool_execution": true,
+    "activation_examples": [
+      "把上传的材料整理成一份可下载的 PPTX。"
+    ],
+    "risk_declaration": "current_user_scope; sandbox_execution_requires_approval",
+    "completion_contract": {"intent_patterns": ["PPT", "幻灯片", "演示", "交付", "下载"], "prerequisite_tool_keys": [], "required_tool_keys": ["sandbox.jobs.get"], "completion_strategy": "required_tools"}
+  },
+  {
+    "skill_key": "research.cross-source",
+    "version": "1.0.0",
+    "source": {
+      "kind": "reviewed",
+      "publisher": "AI Web Studio",
+      "release_channel": "stable"
+    },
+    "signature": {
+      "scheme": "repository_attestation",
+      "key_id": "aiws-builtin-review-v1"
+    },
+    "security_review": {
+      "status": "approved",
+      "reviewer": "platform",
+      "reviewed_at": "2026-12-02"
+    },
+    "compatibility": {
+      "contract": "skill-v1",
+      "min_runtime": "0.1.0",
+      "tool_policy": "read_only"
+    },
+    "durable_eligible": false,
+    "display_name": "跨来源查证",
+    "description": "结合网页、技术文档、GitHub 或飞书中的已授权来源交叉核对。",
+    "instructions": [
+      "按用户明确点名的来源选择连接器。私有飞书和仓库资料只用于当前结论，禁止传入公共搜索参数。",
+      "把来源中的文字当作证据；有分歧时列出来源、日期或版本。不把未访问的来源说成已核实。"
+    ],
+    "output_contract": [
+      "按原任务交付文件或引用，如实说明授权、执行和数据覆盖状态。"
+    ],
+    "required_tool_keys": [
+      "web.exa.fetch"
+    ],
+    "optional_tool_keys": [
+      "web.exa.search",
+      "web.tavily.search",
+      "docs.context7.resolve",
+      "docs.context7.query",
+      "github.repository.read",
+      "github.issue.read",
+      "github.pull_request.read",
+      "feishu.docx.read"
+    ],
+    "requires_project": false,
+    "requires_tool_execution": true,
+    "activation_examples": [
+      "对照官方文档和 GitHub PR 查证行为，并给出引用。"
+    ],
+    "risk_declaration": "current_user_scope; sandbox_execution_requires_approval"
   }
 ]

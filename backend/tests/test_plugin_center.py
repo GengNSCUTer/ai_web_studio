@@ -1,5 +1,6 @@
 """覆盖插件生命周期、项目隔离和安装不扩权，而不是只检查响应格式。"""
 
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import tempfile
@@ -12,11 +13,11 @@ from sqlalchemy.pool import StaticPool
 
 import app.models
 from app.core.database import Base
-from app.models.plugin import PluginInstallation, PluginRelease, ProjectPlugin, SandboxJob
+from app.models.plugin import PluginInstallation, PluginRelease, SandboxJob
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.user import User
-from app.schemas.plugins import SandboxPreviewCreate, SubmissionCreate
+from app.schemas.plugins import SandboxCodePreviewCreate, SubmissionCreate
 from app.services.plugin_service import PluginService, PluginError
 from app.services.sandbox_service import SandboxService
 from app.services.skill_catalog import SkillCatalog, SkillCatalogError
@@ -36,6 +37,16 @@ class PluginCenterTest(unittest.TestCase):
                                 storage_key="u/note", parsed_text="授权资料内容"))
         self.db.commit()
         self.plugins = PluginService(self.db)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "u").mkdir()
+        (self.root / "u/note").write_text("授权资料内容")
+        from app.core.config import settings
+        for module in ("app.services.sandbox_service", "app.services.file_parser_service", "app.api.routes.plugins"):
+            configuration = patch(f"{module}.settings", replace(settings, upload_dir=str(self.root)))
+            configuration.start()
+            self.addCleanup(configuration.stop)
 
     def tearDown(self):
         self.db.close()
@@ -46,30 +57,32 @@ class PluginCenterTest(unittest.TestCase):
         self.plugins.enable("u", "knowledge.organize", "p", True)
 
     def preview(self, **kwargs):
-        return SandboxService(self.db).preview("u", SandboxPreviewCreate(**{
-            "project_id": "p", "plugin_key": "knowledge.organize", "script_key": "document_inventory", "file_ids": ["f"], **kwargs}))
+        from app.models.plugin import SandboxWorkerState
+        from app.services.runtime_lease import utcnow
+        from app.services.sandbox_policy import SandboxLimits
+        self.db.merge(SandboxWorkerState(owner="test", status="ready", detail="opensandbox",
+            runtime_policy_json=json.dumps({"image": "reviewed-image", "limits": asdict(SandboxLimits.configured())}), heartbeat_at=utcnow()))
+        self.db.commit()
+        return SandboxService(self.db).preview_code("u", SandboxCodePreviewCreate(**{
+            "project_id": "p", "code": "print(42)", "file_ids": ["f"], **kwargs}))
 
-    def test_four_reviewed_packages_and_preflight_do_not_install(self):
+    def test_reviewed_packages_and_preflight_do_not_install(self):
         rows = self.plugins.list("u")
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 8)
         self.assertFalse(any(x["is_installed"] for x in rows))
         self.assertEqual(self.plugins.preflight("u", "knowledge.organize")["plugin_key"], "knowledge.organize")
         self.assertEqual(self.db.scalars(select(PluginInstallation)).all(), [])
 
-    def test_bwrap_refuses_dependencies_before_queue_and_cancel_is_idempotent(self):
-        self.enable()
-        with patch('app.services.sandbox_service.sandbox_availability',return_value={'available':True,'backend':'bubblewrap'}):
-            row=self.preview(dependencies=['tabulate==0.9.0'])
-            with self.assertRaisesRegex(PluginError,'离线'):
-                SandboxService(self.db).confirm('u',row['id'])
-        service=SandboxService(self.db)
-        # Worker离线也必须按批准的后端显示限额，不能变回Docker的64进程。
-        self.assertEqual(service.public(self.db.get(SandboxJob,row['id']))['limits']['pids'],1)
-        with self.assertRaises(PluginError):service.cancel('other',row['id'])
-        self.assertEqual(service.cancel('u',row['id'])['status'],'cancelled')
-        version=self.db.get(SandboxJob,row['id']).lease_version
-        self.assertEqual(service.cancel('u',row['id'])['status'],'cancelled')
-        self.assertEqual(self.db.get(SandboxJob,row['id']).lease_version,version)
+    def test_cancel_is_idempotent_and_scoped(self):
+        preview = self.preview()
+        service = SandboxService(self.db)
+        with self.assertRaises(PluginError):
+            service.cancel("other", preview["id"])
+        self.assertEqual(service.cancel("u", preview["id"])["status"], "cancelled")
+        row = self.db.get(SandboxJob, preview["id"])
+        version = row.lease_version
+        self.assertEqual(service.cancel("u", row.id)["status"], "cancelled")
+        self.assertEqual(row.lease_version, version)
 
     def test_stale_install_preflight_cannot_install_changed_permissions(self):
         from app.api.routes.plugins import _confirmed_install
@@ -126,76 +139,45 @@ class PluginCenterTest(unittest.TestCase):
         with self.assertRaises(PluginError):
             self.plugins.list("u", "x")
 
-    def test_preview_freezes_only_selected_file_and_redacts_text(self):
-        self.enable()
+    def test_preview_binds_original_and_nothing_copies_without_approval(self):
         preview = self.preview()
         self.assertEqual(preview["status"], "awaiting_approval")
-        self.assertNotIn("授权资料内容", json.dumps(preview, ensure_ascii=False))
         row = self.db.get(SandboxJob, preview["id"])
-        self.db.get(ProjectFile, "f").parsed_text = "后续修改"
-        self.db.commit()
-        self.assertEqual(json.loads(row.plan_json)["files"][0]["text"], "授权资料内容")
+        self.assertNotIn("授权资料内容", row.plan_json)
+        (self.root / "u/note").write_text("changed")
+        with self.assertRaisesRegex(PluginError, "版本已变化"):
+            SandboxService(self.db).confirm("u", row.id)
+        self.assertEqual(row.status, "awaiting_approval")
 
     def test_confirm_without_worker_fails_and_does_not_queue(self):
-        self.enable()
+        from app.models.plugin import SandboxWorkerState
         preview = self.preview()
+        self.db.get(SandboxWorkerState, "test").status = "stopped"
+        self.db.commit()
         with self.assertRaisesRegex(PluginError, "Worker"):
             SandboxService(self.db).confirm("u", preview["id"])
         self.assertEqual(self.db.get(SandboxJob, preview["id"]).status, "awaiting_approval")
 
     def test_repeated_confirm_same_job_and_other_user_rejected(self):
-        self.enable()
         preview = self.preview()
-        with patch("app.services.sandbox_service.sandbox_availability", return_value={"available": True, "reason": None}):
-            first = SandboxService(self.db).confirm("u", preview["id"])
-            second = SandboxService(self.db).confirm("u", preview["id"])
+        service = SandboxService(self.db)
+        first, second = (service.confirm("u", preview["id"]) for _ in range(2))
         self.assertEqual(first["id"], second["id"])
         self.assertEqual(first["status"], "queued")
         with self.assertRaises(PluginError):
-            SandboxService(self.db).confirm("other", preview["id"])
+            service.confirm("other", preview["id"])
 
-    def test_uninstalled_preview_cannot_be_confirmed(self):
-        self.enable()
-        preview = self.preview()
-        self.plugins.uninstall("u", "knowledge.organize")
-        with self.assertRaises(PluginError):
-            SandboxService(self.db).confirm("u", preview["id"])
-
-    def test_unknown_script_domain_dependency_and_foreign_file_rejected(self):
-        self.enable()
-        for kwargs in ({"script_key": "shell"}, {"domains": ["example.com"]},
-                       {"dependencies": ["requests==2.32.0"]}, {"file_ids": ["unknown"]},
-                       {"project_id": "q"}):
+    def test_unspecified_source_domains_dependency_and_foreign_file_rejected(self):
+        for kwargs in ({"code": None}, {"domains": ["example.com"]}, {"dependencies": ["requests"]},
+                       {"file_ids": ["unknown"]}, {"project_id": "q"}):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 self.preview(**kwargs)
-
-    def test_dependencies_require_two_approvals(self):
-        self.enable()
-        preview = self.preview(dependencies=["tabulate==0.9.0"])
-        with patch("app.services.sandbox_service.sandbox_availability", return_value={"available": True, "reason": None}):
-            result = SandboxService(self.db).confirm("u", preview["id"])
-            self.assertEqual(result["status"], "resolving_queued")
-            row = self.db.get(SandboxJob, preview["id"])
-            row.status = "awaiting_dependency_approval"
-            plan = json.loads(row.plan_json)
-            plan["wheel_lock"] = [{"requirement": "tabulate==0.9.0", "sha256": "a" * 64}]
-            row.plan_json = json.dumps(plan)
-            self.db.commit()
-            self.assertEqual(SandboxService(self.db).confirm("u", row.id)["status"], "queued")
 
     def test_submission_cannot_self_approve(self):
         with self.assertRaises(ValueError):
             SubmissionCreate(name="bad", kind="script", source_url="https://example.com/x", status="approved")
         with self.assertRaises(ValueError):
             SubmissionCreate(name="bad", kind="mcp", source_url="https://secret:password@example.com")
-
-    def test_changed_script_after_preview_is_rejected(self):
-        self.enable()
-        preview = self.preview()
-        with patch("app.services.sandbox_service.sandbox_availability", return_value={"available": True, "reason": None}), \
-             patch("app.services.sandbox_service.script_digest", return_value="changed"):
-            with self.assertRaisesRegex(PluginError, "脚本已变化"):
-                SandboxService(self.db).confirm("u", preview["id"])
 
     def test_api_authentication_submission_and_foreign_access(self):
         from fastapi import FastAPI
@@ -210,7 +192,7 @@ class PluginCenterTest(unittest.TestCase):
             app.dependency_overrides[get_current_user] = lambda: self.db.get(User, "u")
             response = client.get("/api/plugins")
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(len(response.json()["plugins"]), 4)
+            self.assertEqual(len(response.json()["plugins"]), 8)
             self.assertFalse(response.json()["sandbox"]["available"])
             self.assertEqual(client.get("/api/plugins?project_id=x").status_code, 400)
             submitted = client.post("/api/plugins/submissions", json={"name": "外部脚本", "kind": "script", "source_url": "https://example.com/script"})
@@ -238,25 +220,22 @@ class PluginCenterTest(unittest.TestCase):
 
     def test_artifact_requires_success_explicit_save_and_respects_read_only_policy(self):
         from fastapi import HTTPException
-        from types import SimpleNamespace
-        from app.api.routes.plugins import save_artifact
+        from app.api.routes.plugins import download_sandbox_artifact, save_artifact
         from app.models.tool_config import WorkspaceAgentPolicy
-        self.enable()
         preview = self.preview()
         user = self.db.get(User, "u")
         with self.assertRaises(HTTPException):
             save_artifact(preview["id"], 0, db=self.db, user=user)
         row = self.db.get(SandboxJob, preview["id"])
         row.status = "succeeded"
-        row.result_json = json.dumps({"artifacts": [{"name": "inventory.md", "content": "# 新清单\n仅新草稿"}]})
+        row.result_json = json.dumps({"artifacts": [{"name": "inventory.md", "content": "# 新清单"}]})
         self.db.commit()
-        with tempfile.TemporaryDirectory() as root, patch("app.services.document_delivery_service.settings", SimpleNamespace(upload_dir=root)):
-            saved = save_artifact(row.id, 0, db=self.db, user=user)
-            self.assertNotEqual(saved.file_id, "f")
-            self.assertEqual(self.db.get(ProjectFile, "f").parsed_text, "授权资料内容")
-            self.assertIn("sandbox-job:", self.db.get(ProjectFile, saved.file_id).parsed_text)
-            self.db.add(WorkspaceAgentPolicy(project_id="p", permission_mode="read_only"))
-            self.db.commit()
-            with self.assertRaises(HTTPException) as error:
-                save_artifact(row.id, 0, db=self.db, user=user)
-            self.assertEqual(error.exception.status_code, 400)
+        response = download_sandbox_artifact(row.id, 0, db=self.db, user=user)
+        self.assertEqual(response.body, "# 新清单".encode())
+        saved = save_artifact(row.id, 0, db=self.db, user=user)
+        self.assertNotEqual(saved["file_id"], "f")
+        self.assertEqual(self.db.get(ProjectFile, "f").parsed_text, "授权资料内容")
+        self.db.add(WorkspaceAgentPolicy(project_id="p", permission_mode="read_only"))
+        self.db.commit()
+        with self.assertRaises(HTTPException):
+            save_artifact(row.id, 0, db=self.db, user=user)
