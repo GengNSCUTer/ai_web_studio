@@ -81,6 +81,32 @@ class SandboxWorkerTest(unittest.TestCase):
 
 
 class RuntimeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_full_manifest_with_long_unicode_paths_can_reuse_unchanged_snapshots(self):
+        runtime = OpenSandboxRuntime.__new__(OpenSandboxRuntime)
+        directory = "/".join(["𠀀" * 58] * 4)
+        baseline = {f"{directory}{index:03}": "a" * 64 for index in range(256)}
+        data = json.dumps({"workspace": [{"name": name, "size": 1, "digest": digest}
+            for name, digest in baseline.items()], "out": []}, ensure_ascii=False).encode()
+        self.assertGreater(len(data), 256 * 1024)
+        sandbox = MagicMock()
+        sandbox.files.write_files = AsyncMock()
+
+        async def stream(path):
+            if path.endswith("manifest.json"):
+                yield data
+            else:
+                self.assertTrue(path.endswith("stdout"))
+                yield b""
+
+        async def read(path):
+            return stream(path)
+
+        sandbox.files.read_bytes_stream = AsyncMock(side_effect=read)
+        options = {"input_bytes": 256, "artifact_bytes": 256, "output_bytes": 256}
+        receipt = await runtime._collect_session(sandbox, options, baseline, include_workspace=True)
+        self.assertEqual(receipt["workspace"], dict.fromkeys(baseline))
+        self.assertEqual(sandbox.files.read_bytes_stream.await_count, 2)
+
     async def test_native_receipt_recovery_uses_connect_without_creating_or_executing(self):
         runtime = OpenSandboxRuntime.__new__(OpenSandboxRuntime)
         runtime.config = None

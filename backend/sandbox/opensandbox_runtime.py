@@ -23,6 +23,9 @@ from opensandbox.models.sandboxes import SandboxFilter
 from app.services.sandbox_policy import SandboxPolicyError, artifact_name, workspace_path
 from sandbox.browser_relay import relay
 
+# 含 256 个最长 UTF-8 路径、大小和摘要的完整清单。
+WORKSPACE_MANIFEST_BYTES = 512 * 1024
+
 
 class SandboxTransport(httpx.AsyncHTTPTransport):
     def __init__(self, *, host, control_port, data_ports):
@@ -157,7 +160,7 @@ class OpenSandboxRuntime:
                 previous = None
                 if session_id and remote_id and sandbox.id == remote_id:
                     try:
-                        cached = await self._read(sandbox.files, ".aiws-workspace-state", 262144, root="/work")
+                        cached = await self._read(sandbox.files, ".aiws-workspace-state", WORKSPACE_MANIFEST_BYTES, root="/work")
                         recorded = json.loads(cached)
                         previous = recorded if isinstance(recorded, dict) else None
                     except (SandboxApiException, ValueError):
@@ -166,7 +169,7 @@ class OpenSandboxRuntime:
                 changed = [name for name, digest in workspace.items() if (previous or {}).get(name) != digest]
                 removed = sorted(set(previous or {}) - workspace.keys())
                 payload = await load_workspace(changed) if changed else {}
-                await sandbox.files.write_files([WriteEntry(path="/work/.aiws-input-manifest", data=json.dumps(workspace), mode=444)])
+                await sandbox.files.write_files([WriteEntry(path="/work/.aiws-input-manifest", data=json.dumps(workspace, ensure_ascii=False), mode=444)])
                 await self._stage_session(sandbox, plan, files, payload, removed, task_workspace=bool(session_id))
                 await self._session_helper(sandbox, "stage")
                 action, uid = "execute", 10001
@@ -265,7 +268,7 @@ class OpenSandboxRuntime:
 
     async def _collect_session(self, sandbox, limits, baseline, *, include_workspace):
         root = "/work/.aiws-snapshot"
-        manifest = json.loads(await self._read(sandbox.files, "manifest.json", 262144, root=root))
+        manifest = json.loads(await self._read(sandbox.files, "manifest.json", WORKSPACE_MANIFEST_BYTES, root=root))
         groups, workspace_state = {}, {}
         for group, remaining, count, validate in (("workspace", limits["input_bytes"], 256, workspace_path),
                 ("out", limits["artifact_bytes"], 16, artifact_name)):
@@ -293,7 +296,7 @@ class OpenSandboxRuntime:
                 remaining -= size
             groups[group] = result
         if include_workspace:
-            await sandbox.files.write_files([WriteEntry(path="/work/.aiws-workspace-state", data=json.dumps(workspace_state), mode=444)])
+            await sandbox.files.write_files([WriteEntry(path="/work/.aiws-workspace-state", data=json.dumps(workspace_state, ensure_ascii=False), mode=444)])
         stdout = (await self._read(sandbox.files, "stdout", limits["output_bytes"], root=root)).decode("utf-8", errors="replace")
         return {"stdout": stdout, "artifacts": list(groups["out"].items()), "workspace": groups["workspace"]}
 
