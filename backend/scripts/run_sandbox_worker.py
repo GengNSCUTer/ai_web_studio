@@ -4,10 +4,11 @@ import asyncio
 from contextlib import aclosing, suppress
 from dataclasses import asdict
 from datetime import timedelta
-from hashlib import sha256
 import json
 import logging
 import signal
+import shutil
+from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import and_, delete, func, or_, select
@@ -21,7 +22,8 @@ from app.services.runtime_lease import aware, utcnow
 from app.services.resource_quota_service import quota_lock
 from app.services.sandbox_policy import SandboxLimits, SandboxPolicyError, SandboxSessionLimits
 from app.services.sandbox_service import BACKEND, TERMINAL, SandboxService, artifact_type
-from app.services.workspace_artifact_delivery import confirm_export_cleanup_reservation, private_file_key, reserve_export_cleanup, write_private_file
+from app.services.workspace_artifact_delivery import (binary_fingerprint, confirm_export_cleanup_reservation,
+    private_file_key, release_staging_cleanup, reserve_export_cleanup, write_private_file)
 from sandbox.opensandbox_runtime import OpenSandboxRuntime
 
 logger = logging.getLogger(__name__)
@@ -52,7 +54,9 @@ class SandboxWorker:
             if db.scalar(select(func.count()).select_from(running).where(active)) >= self.capacity.workers:
                 return None
             user_count = select(func.count()).select_from(running).where(active, running.user_id == SandboxJob.user_id).correlate(SandboxJob).scalar_subquery()
-            session_busy = select(running.id).where(active, running.session_id == SandboxJob.session_id).correlate(SandboxJob).exists()
+            session_busy = select(running.id).where(running.status == "running", running.id != SandboxJob.id,
+                running.session_id == SandboxJob.session_id,
+                or_(SandboxJob.status == "queued", running.lease_expires_at >= now)).correlate(SandboxJob).exists()
             row = db.scalar(select(SandboxJob).where(SandboxJob.execution_backend == BACKEND,
                 user_count < self.capacity.per_user, ~session_busy,
                 or_(SandboxJob.status == "queued", and_(SandboxJob.status == "running", SandboxJob.lease_expires_at < now)))
@@ -69,6 +73,10 @@ class SandboxWorker:
                 copies = service.authorize(row, copy_inputs=not row.remote_sandbox_id)
                 if row.session_id:
                     session = service.workspace.lock(row.user_id, row.session_id)
+                    if db.scalar(select(SandboxJob.id).where(SandboxJob.session_id == session.id,
+                            SandboxJob.id != row.id, SandboxJob.status == "running",
+                            or_(row.status == "queued", SandboxJob.lease_expires_at >= utcnow())).limit(1)):
+                        return None
                     plan["session"] = {"id": session.id, "remaining": int((aware(session.expires_at) - now).total_seconds()),
                                        "workspace": service.workspace.manifest(session),
                                        "recovering": bool(row.remote_sandbox_id)}
@@ -76,7 +84,6 @@ class SandboxWorker:
                     if plan.get("browser"):
                         plan["session"]["user_id"] = row.user_id
                 if row.status == "queued":
-                    plan["unified_execution"] = True
                     if row.session_id:
                         plan["authorized_inputs"] = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")}
                             for item in json.loads(session.authorization_json)["files"]]
@@ -88,6 +95,7 @@ class SandboxWorker:
                 wake_chat_agent(db, row.user_id, "sandbox", row.id)
                 db.commit()
                 return None
+            now = utcnow()
             row.status, row.lease_owner = "running", self.owner
             row.lease_version += 1
             row.lease_expires_at = now + timedelta(seconds=30)
@@ -103,7 +111,7 @@ class SandboxWorker:
         row = db.scalar(select(SandboxJob).where(SandboxJob.id == job_id, SandboxJob.status == "running",
             SandboxJob.lease_version == version, SandboxJob.lease_owner == self.owner,
             SandboxJob.lease_expires_at > utcnow()).with_for_update())
-        if not row:
+        if not row or aware(row.lease_expires_at) <= utcnow():
             raise LeaseLost()
         return row
 
@@ -139,8 +147,9 @@ class SandboxWorker:
                     key = private_file_key(parts, str(index), name)
                     mime = artifact_type(name, data)
                     reserve_export_cleanup(db, key)
-                    objects.append(({"name": name, "bytes": len(data), "mime_type": mime,
-                                     "storage_key": key, "digest": sha256(data).hexdigest()}, data))
+                    size, digest = binary_fingerprint(data)
+                    objects.append(({"name": name, "bytes": size, "mime_type": mime,
+                                     "storage_key": key, "digest": digest}, data))
                 db.commit()
                 row = self.locked(db, job_id, version)
                 SandboxService(db).authorize(row)
@@ -187,23 +196,36 @@ class SandboxWorker:
         async def load_workspace(paths):
             return await asyncio.to_thread(self.load_workspace, job_id, version, paths)
 
-        inputs = dict(job_id=job_id, plan=plan, files=files, remote_id=remote_id, command_id=command_id,
-                      save_ref=save_ref, check_deadline=lambda: asyncio.to_thread(self.command_seconds, job_id, version))
         session = plan.pop("session", None)
-        credentials = await asyncio.to_thread(self.browser_credentials, session["user_id"], plan["browser"]["hosts"]) if plan.get("browser") else None
-        if session:
-            inputs.update(workspace=session["workspace"], session_id=session["id"], remaining=session["remaining"],
-                          recovering=session["recovering"], load_workspace=load_workspace, validate_job=validate_job,
-                          browser_credentials=credentials)
-        execution = asyncio.create_task(asyncio.wait_for(self.runtime.execute(**inputs),
-            timeout=max(0, (deadline - utcnow()).total_seconds()) + 30))
+        scratch_key = private_file_key(("_sandbox_staging", job_id, self.owner), str(version), "staging.dir")
+        staging = Path(settings.upload_dir).resolve() / scratch_key
+
+        async def execute():
+            inputs = dict(job_id=job_id, plan=plan, files=files, remote_id=remote_id, command_id=command_id,
+                          save_ref=save_ref, check_deadline=lambda: asyncio.to_thread(self.command_seconds, job_id, version),
+                          validate_job=validate_job, staging=staging)
+            if session:
+                inputs.update(workspace=session["workspace"], session_id=session["id"], remaining=session["remaining"],
+                              recovering=session["recovering"], load_workspace=load_workspace)
+            if plan.get("browser"):
+                try:
+                    inputs["browser_credentials"] = await asyncio.to_thread(self.browser_credentials,
+                        session["user_id"], plan["browser"]["hosts"])
+                except Exception as exc:
+                    raise SandboxPolicyError("浏览器凭据无法读取，请检查当前工作区的连接设置。") from exc
+            await asyncio.to_thread(self.prepare_staging, job_id, version, scratch_key, deadline)
+            return await self.runtime.execute(**inputs)
+
+        execution = asyncio.create_task(asyncio.wait_for(execute(), timeout=max(0, (deadline - utcnow()).total_seconds()) + 30))
         renewal = asyncio.create_task(renew())
+        publishing = None
         discard_remote = False
         try:
             await asyncio.wait((execution, renewal), return_when=asyncio.FIRST_COMPLETED)
             if renewal.done():
                 renewal.result()
-            await asyncio.to_thread(self.finish, job_id, version, execution.result())
+            publishing = asyncio.create_task(asyncio.to_thread(self.finish, job_id, version, execution.result()))
+            await asyncio.shield(publishing)
         except LeaseLost:
             discard_remote = True
         except Exception as exc:
@@ -216,6 +238,13 @@ class SandboxWorker:
             for task in (execution, renewal):
                 task.cancel()
             await asyncio.gather(execution, renewal, return_exceptions=True)
+            if publishing is not None:
+                await asyncio.gather(publishing, return_exceptions=True)
+            if staging.is_dir():
+                try:
+                    await asyncio.to_thread(self.clear_staging, scratch_key, staging)
+                except Exception as exc:
+                    logger.warning("沙箱暂存目录等待回收 (%s)", type(exc).__name__)
             if discard_remote:
                 target = await asyncio.to_thread(self.failed_remote, job_id, version)
                 if target:
@@ -223,6 +252,26 @@ class SandboxWorker:
                         await self.runtime.stop(target)
                     except Exception as exc:
                         logger.warning("失败任务的容器等待回收 (%s)", type(exc).__name__)
+
+    def prepare_staging(self, job_id, version, key, deadline):
+        root = Path(settings.upload_dir).resolve()
+        path = root / key
+        with self.sessions() as db:
+            self.locked(db, job_id, version)
+            reserve_export_cleanup(db, key, available_at=deadline + timedelta(minutes=5))
+            db.commit()
+        if path.resolve() != path:
+            raise SandboxPolicyError("沙箱暂存目录不合法。")
+        path.mkdir(mode=0o700, parents=True)
+
+    def clear_staging(self, key, path):
+        shutil.rmtree(path)
+        with suppress(OSError):
+            path.parent.rmdir()
+            path.parents[1].rmdir()
+        with self.sessions() as db:
+            release_staging_cleanup(db, key)
+            db.commit()
 
     def command_seconds(self, job_id, version):
         with self.sessions() as db:
@@ -235,7 +284,7 @@ class SandboxWorker:
             workspace = SandboxService(db).workspace
             session = workspace.lock(row.user_id, row.session_id, lock=False)
             entries = workspace.entries(session)
-            return {path: workspace.file_data(session, entries[path]) for path in (entries if paths is None else paths)}
+            return {path: workspace.file_path(session, entries[path]) for path in (entries if paths is None else paths)}
 
     def failed_remote(self, job_id, version):
         with self.sessions() as db:
@@ -327,7 +376,10 @@ class SandboxWorker:
                 for job in tuple(jobs):
                     if job.done():
                         jobs.remove(job)
-                        job.result()
+                        try:
+                            job.result()
+                        except Exception as exc:
+                            logger.warning("沙箱任务暂未收口，等待租约接管 (%s)", type(exc).__name__)
                 ready = len(jobs) < self.capacity.workers and await asyncio.to_thread(self.ready)
                 claim = await asyncio.to_thread(self.claim) if ready else None
                 if claim:

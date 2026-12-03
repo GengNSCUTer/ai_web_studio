@@ -185,6 +185,7 @@ export type FileRevision = {
   project_file_id: string;
   revision_number: number;
   content_hash: string;
+  binary_restorable: boolean;
   created_by: string;
   source_run_id: string | null;
   source_step_id: string | null;

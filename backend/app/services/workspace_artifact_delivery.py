@@ -2,14 +2,29 @@
 
 import os
 from functools import lru_cache
+from hashlib import file_digest, sha256
 from pathlib import Path
 import re
+import shutil
 from tempfile import NamedTemporaryFile
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import create_engine, select, text
 
 from app.models.project_file import ProjectFile
+
+
+def binary_fingerprint(data):
+    if isinstance(data, Path):
+        with data.open("rb") as source:
+            digest = file_digest(source, "sha256").hexdigest()
+            return source.tell(), digest
+    return len(data), sha256(data).hexdigest()
+
+
+def read_utf8_file(path):
+    with path.open(encoding="utf-8", newline="") as source:
+        return source.read()
 
 
 def store_workspace_artifact(db, *, upload_dir, delivery_id, user_id, project_id, file_name, mime_type, text, data):
@@ -21,7 +36,7 @@ def store_workspace_artifact(db, *, upload_dir, delivery_id, user_id, project_id
         return existing
     key = publish_private_file(db, upload_dir, (user_id, "project_documents", project_id), file_name, data)
     item = ProjectFile(id=file_id, project_id=project_id, user_id=user_id, kind="generated_document",
-        file_name=file_name, mime_type=mime_type, file_size=len(data), parsed_text=text,
+        file_name=file_name, mime_type=mime_type, file_size=data.stat().st_size if isinstance(data, Path) else len(data), parsed_text=text,
         storage_key=key)
     db.add(item)
     db.flush()
@@ -80,7 +95,11 @@ def write_private_file(upload_dir, parts, file_id, file_name, data, *, recoverab
         temp = Path(handle.name)
     try:
         with handle:
-            handle.write(data)
+            if isinstance(data, Path):
+                with data.open("rb") as source:
+                    shutil.copyfileobj(source, handle, length=128 * 1024)
+            else:
+                handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp, target)
@@ -120,10 +139,16 @@ def read_private_export(upload_dir, user_id, chat_id, storage_key):
     return data
 
 
-def reserve_export_cleanup(db, key):
+def reserve_export_cleanup(db, key, *, available_at=None):
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("""INSERT INTO aiws_graph.export_cleanup(storage_key,available_at)
-            VALUES (:key,now()+interval '5 minutes') ON CONFLICT (storage_key) DO NOTHING"""), {"key": key})
+            VALUES (:key,coalesce(:available_at,now()+interval '5 minutes')) ON CONFLICT (storage_key) DO NOTHING"""),
+            {"key": key, "available_at": available_at})
+
+
+def release_staging_cleanup(db, key):
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("DELETE FROM aiws_graph.export_cleanup WHERE storage_key=:key"), {"key": key})
 
 
 def confirm_export_cleanup_reservation(db, key):
@@ -148,10 +173,15 @@ def cleanup_private_exports(db, upload_dir, *, limit=32):
             path = None
         try:
             if path:
-                path.unlink(missing_ok=True)
+                if Path(key).parts[0] == "_sandbox_staging" and path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
                 path.with_name(f".{path.name}.tmp").unlink(missing_ok=True)
                 try:
                     path.parent.rmdir()
+                    if Path(key).parts[0] == "_sandbox_staging":
+                        path.parents[1].rmdir()
                 except OSError:
                     pass
         except OSError:
@@ -165,22 +195,27 @@ def cleanup_private_exports(db, upload_dir, *, limit=32):
 
 
 def _cleanup_path(db, upload_dir, key):
+    from app.models.agent_runtime import FileRevision
     from app.models.knowledge import KnowledgeDocument
     from app.models.plugin import SandboxWorkspaceFile
 
     parts = Path(key).parts
     sandbox_copy = len(parts) == 4 and parts[0] == "_sandbox_workspace"
-    if sandbox_copy or len(parts) == 4 and parts[1] == "project_documents":
+    staging = len(parts) == 4 and parts[0] == "_sandbox_staging"
+    if sandbox_copy or staging or len(parts) == 4 and parts[1] == "project_documents":
         filename = parts[-1]
         if not re.fullmatch(r"artifact-[a-zA-Z0-9_-]+\.[a-z0-9]+", filename) or private_file_key(parts[:-1],
                 Path(filename).stem.removeprefix("artifact-"), filename) != key:
             return None
-        if sandbox_copy:
+        if staging:
+            references = ()
+        elif sandbox_copy:
             references = (select(SandboxWorkspaceFile.storage_key).where(
                 SandboxWorkspaceFile.session_id == parts[2], SandboxWorkspaceFile.storage_key == key),)
         else:
             references = tuple(select(model.storage_key).where(model.user_id == parts[0], model.storage_key == key)
                                for model in (ProjectFile, KnowledgeDocument))
+            references += (select(FileRevision.binary_storage_key).where(FileRevision.binary_storage_key == key),)
         if any(db.scalar(query.limit(1)) for query in references):
             return None
         root = Path(upload_dir).resolve()

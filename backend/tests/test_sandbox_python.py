@@ -2,6 +2,9 @@
 from dataclasses import replace
 from datetime import timedelta
 from io import BytesIO
+from hashlib import sha256
+from tempfile import TemporaryDirectory
+from pathlib import Path
 import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -54,7 +57,8 @@ class SandboxWorkerTest(unittest.TestCase):
         row = self.db.get(SandboxJob, job_id)
         self.assertEqual(row.status, "succeeded")
         self.assertNotIn("n\n42", row.result_json)
-        self.assertEqual(SandboxService(self.db).artifact(row, 0), ("result.csv", "text/csv", b"n\n42\n"))
+        name, mime, path = SandboxService(self.db).artifact(row, 0)
+        self.assertEqual((name, mime, path.read_bytes()), ("result.csv", "text/csv", b"n\n42\n"))
 
     def test_unknown_dispatch_is_failed_after_lease_expiry(self):
         job_id = self.queue()
@@ -80,6 +84,30 @@ class SandboxWorkerTest(unittest.TestCase):
             SandboxCodePreviewCreate(project_id="p", code="print(1)", skill_key="skill", script_path="scripts/run.py")
 
 
+class SandboxWorkerCredentialTest(unittest.IsolatedAsyncioTestCase):
+    setUp = fixtures.PluginCenterTest.setUp
+    tearDown = fixtures.PluginCenterTest.tearDown
+    preview = fixtures.PluginCenterTest.preview
+    worker = SandboxWorkerTest.worker
+
+    async def test_invalid_browser_credential_closes_the_job_without_native_dispatch(self):
+        service = SandboxService(self.db)
+        job = service.confirm("u", self.preview(task_session=True)["id"])
+        worker = self.worker()
+        original = worker.claim()
+        job_id, version, plan, files, remote, command = original
+        plan["browser"] = {"hosts": ["example.test"]}
+        plan["session"]["user_id"] = "u"
+        worker.runtime.execute = AsyncMock()
+        with patch.object(worker, "browser_credentials", side_effect=RuntimeError("敏感底层错误")):
+            await worker.run_job((job_id, version, plan, files, remote, command))
+        worker.runtime.execute.assert_not_called()
+        row = self.db.get(SandboxJob, job["id"], populate_existing=True)
+        self.assertEqual(row.status, "failed")
+        self.assertIn("浏览器凭据无法读取", row.error)
+        self.assertNotIn("敏感底层错误", row.error)
+
+
 class RuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_full_manifest_with_long_unicode_paths_can_reuse_unchanged_snapshots(self):
         runtime = OpenSandboxRuntime.__new__(OpenSandboxRuntime)
@@ -103,14 +131,36 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
 
         sandbox.files.read_bytes_stream = AsyncMock(side_effect=read)
         options = {"input_bytes": 256, "artifact_bytes": 256, "output_bytes": 256}
-        receipt = await runtime._collect_session(sandbox, options, baseline, include_workspace=True)
+        receipt = await runtime._collect_session(sandbox, options, baseline, include_workspace=True, staging=None)
         self.assertEqual(receipt["workspace"], dict.fromkeys(baseline))
         self.assertEqual(sandbox.files.read_bytes_stream.await_count, 2)
+
+    async def test_payload_streams_to_disk_and_rejects_overflow_or_digest_mismatch(self):
+        files = MagicMock()
+        chunks = [b"first", b"second"]
+
+        async def stream():
+            for chunk in chunks:
+                yield chunk
+
+        async def read(_):
+            return stream()
+
+        files.read_bytes_stream = AsyncMock(side_effect=read)
+        with TemporaryDirectory() as root:
+            path = Path(root) / "received"
+            data = b"".join(chunks)
+            await OpenSandboxRuntime._receive_file(files, "/remote", path, len(data), sha256(data).hexdigest())
+            self.assertEqual(path.read_bytes(), data)
+            with self.assertRaisesRegex(SandboxPolicyError, "超过"):
+                await OpenSandboxRuntime._receive_file(files, "/remote", path.with_suffix(".long"), 4, "a" * 64)
+            with self.assertRaisesRegex(SandboxPolicyError, "摘要"):
+                await OpenSandboxRuntime._receive_file(files, "/remote", path.with_suffix(".digest"), len(data), "a" * 64)
 
     async def test_native_receipt_recovery_uses_connect_without_creating_or_executing(self):
         runtime = OpenSandboxRuntime.__new__(OpenSandboxRuntime)
         runtime.config = None
-        runtime._collect = AsyncMock(return_value={"stdout": "done", "artifacts": []})
+        runtime._collect_session = AsyncMock(return_value={"stdout": "done", "artifacts": []})
         sandbox = MagicMock()
         sandbox.close = AsyncMock()
         sandbox.commands.get_command_status = AsyncMock(return_value=MagicMock(running=False, exit_code=0, error=None))

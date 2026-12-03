@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -74,9 +74,8 @@ class SandboxWorkspaceFile(Base):
     session_id: Mapped[str] = mapped_column(ForeignKey("sandbox_sessions.id", ondelete="CASCADE"), primary_key=True)
     path: Mapped[str] = mapped_column(String(240), primary_key=True)
     digest: Mapped[str] = mapped_column(String(64))
-    data: Mapped[bytes | None] = mapped_column(LargeBinary)
-    storage_key: Mapped[str | None] = mapped_column(Text)
-    size_bytes: Mapped[int | None] = mapped_column(Integer)
+    storage_key: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(Integer)
 
 
 class SandboxJob(Base):

@@ -4,6 +4,8 @@
 
 ## 当前先读
 
+流式传输、正式文件历史恢复和旧协议移除见 [264 OpenSandbox 流式文件与版本恢复](264_OpenSandbox流式文件与版本恢复_2026-12-03.md)。
+
 正式文件版本、差异同步和 Kernel 回收见 [263 OpenSandbox 文件版本与执行恢复](263_OpenSandbox文件版本与执行恢复_2026-12-03.md)。
 
 沙箱任务授权、持久工作副本、独立镜像与 GitHub Skill 导入见 [262 Sandbox 任务会话与 Skill 运行环境](262_Sandbox任务会话与Skill运行环境_2026-12-03.md)。

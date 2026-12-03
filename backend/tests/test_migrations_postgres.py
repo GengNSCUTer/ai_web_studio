@@ -415,10 +415,47 @@ class MigrationPostgresTest(unittest.TestCase):
         self.engine = create_engine(source.set(database=self.name))
 
     def tearDown(self):
+        from app.services.workspace_artifact_delivery import _reservation_engine
+
+        _reservation_engine(self.engine.url).dispose()
         self.engine.dispose()
         with self.admin.connect() as c:
             c.execute(text(f'drop database "{self.name}" with (force)'))
         self.admin.dispose()
+
+    def test_open_sandbox_migration_drains_old_commands_and_moves_live_snapshots(self):
+        from dataclasses import replace
+        from hashlib import sha256
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from app.core import config
+
+        upgrade_database(self.engine, target="20261203_02")
+        with self.engine.begin() as c:
+            c.execute(text("insert into users(id,email) values ('owner','sandbox@example.test')"))
+            c.execute(text("insert into projects(id,user_id,name) values ('p','owner','工作区')"))
+            c.execute(text("""insert into sandbox_sessions(id,user_id,project_id,authorization_json,last_used_at,expires_at,workspace_version)
+                values ('live','owner','p','{}',now(),now()+interval '1 hour',1),
+                ('ended','owner','p','{}',now(),now()-interval '1 hour',0)"""))
+            data = b"draft"
+            for session in ("live", "ended"):
+                c.execute(text("""insert into sandbox_workspace_files(session_id,path,digest,data)
+                    values (:session,'draft.md',:digest,:data)"""),
+                    {"session": session, "digest": sha256(data).hexdigest(), "data": data})
+            c.execute(text("""insert into sandbox_jobs(id,user_id,project_id,plugin_key,release_id,script_key,status,execution_backend,
+                plan_json,lease_version) values ('old','owner','p','builtin.python','builtin','python','running','opensandbox','{}',1)"""))
+        with TemporaryDirectory() as root, patch.object(config, "settings", replace(config.settings, upload_dir=root)):
+            with self.assertRaisesRegex(RuntimeError, "旧沙箱命令仍在运行"):
+                upgrade_database(self.engine)
+            with self.engine.begin() as c:
+                c.execute(text("update sandbox_jobs set status='succeeded' where id='old'"))
+            upgrade_database(self.engine)
+            with self.engine.connect() as c:
+                key, size = c.execute(text("select storage_key,size_bytes from sandbox_workspace_files")).one()
+                self.assertEqual(size, len(data))
+                self.assertEqual((Path(root) / key).read_bytes(), data)
+                self.assertNotIn("data", {col["name"] for col in inspect(c).get_columns("sandbox_workspace_files")})
 
     def test_fresh_upgrade_and_repeat_preserves_rows(self):
         upgrade_database(self.engine)

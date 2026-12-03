@@ -3,7 +3,8 @@
 from base64 import b64decode
 from datetime import timedelta
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, TextIOWrapper
+from os import SEEK_END
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,7 +24,7 @@ from app.services.plugin_service import PluginError, PluginService
 from app.services.runtime_lease import aware, utcnow
 from app.services.sandbox_policy import MIME_TYPES, SandboxPolicyError, artifact_name, browser_url, validate_code
 from app.services.sandbox_workspace import SandboxWorkspace
-from app.services.workspace_artifact_delivery import private_export_path
+from app.services.workspace_artifact_delivery import binary_fingerprint, private_export_path
 
 BACKEND = "opensandbox"
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -43,10 +44,16 @@ def sandbox_availability(db):
 
 def artifact_type(name, data, *, replace_original=False):
     suffix = Path(artifact_name(name)).suffix.lower()
+    with data.open("rb") if isinstance(data, Path) else BytesIO(data) as source:
+        _check_artifact_content(source, suffix, replace_original=replace_original)
+    return MIME_TYPES[suffix]
+
+
+def _check_artifact_content(source, suffix, *, replace_original):
     if suffix in {".docx", ".pptx", ".xlsx"}:
         expected = {".docx": "word/document.xml", ".pptx": "ppt/presentation.xml", ".xlsx": "xl/workbook.xml"}[suffix]
         try:
-            with ZipFile(BytesIO(data)) as archive:
+            with ZipFile(source) as archive:
                 files = archive.infolist()
                 if (len(files) > 10_000 or sum(item.file_size for item in files) > 128 * 1024 * 1024
                         or not {expected, "[Content_Types].xml"}.issubset(archive.namelist())
@@ -64,22 +71,24 @@ def artifact_type(name, data, *, replace_original=False):
                                     raise SandboxPolicyError("Office 覆盖文件含外链资源。")
         except (BadZipFile, ElementTree.ParseError) as exc:
             raise SandboxPolicyError("Office 产物格式无效。") from exc
-    elif suffix == ".pdf":
-        if not data.startswith(b"%PDF-") or b"%%EOF" not in data[-1024:]:
+    elif suffix in {".pdf", ".png"}:
+        header = source.read(8)
+        end = source.seek(0, SEEK_END)
+        source.seek(max(0, end - 1024))
+        tail = source.read(1024)
+        if suffix == ".pdf" and (not header.startswith(b"%PDF-") or b"%%EOF" not in tail):
             raise SandboxPolicyError("PDF 产物格式无效。")
-    elif suffix == ".png":
-        if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
+        if suffix == ".png" and (header != b"\x89PNG\r\n\x1a\n" or not tail.endswith(b"IEND\xaeB`\x82")):
             raise SandboxPolicyError("PNG 产物格式无效。")
     else:
         try:
-            result = data.decode("utf-8")
-            if "\x00" in result:
-                raise ValueError("NUL")
-            if suffix == ".json":
-                json.loads(result)
+            with TextIOWrapper(source, encoding="utf-8") as text:
+                if suffix == ".json":
+                    json.load(text)
+                elif any("\x00" in block for block in iter(lambda: text.read(64 * 1024), "")):
+                    raise ValueError("NUL")
         except (UnicodeError, ValueError) as exc:
             raise SandboxPolicyError("文本产物格式无效。") from exc
-    return MIME_TYPES[suffix]
 
 
 class SandboxService:
@@ -106,17 +115,15 @@ class SandboxService:
             path = candidate
         if limit < 0:
             raise PluginError("输入文件超过沙箱预算。")
-        data, digest, size = bytearray() if load else None, sha256(), 0
+        digest, size = sha256(), 0
         with path.open("rb") as source:
             while chunk := source.read(64 * 1024):
                 size += len(chunk)
                 if size > limit:
                     raise PluginError("输入文件超过沙箱预算。")
                 digest.update(chunk)
-                if data is not None:
-                    data.extend(chunk)
         return {"id": row.id, "name": artifact_name(row.file_name), "bytes": size, "digest": digest.hexdigest(),
-                "revision": sha256((row.parsed_text or "").encode("utf-8")).hexdigest()}, bytes(data) if data is not None else None
+                "revision": sha256((row.parsed_text or "").encode("utf-8")).hexdigest()}, path if load else None
 
     def _project_policy(self, user_id, project_id):
         self.plugins.check_project(user_id, project_id)
@@ -361,8 +368,6 @@ class SandboxService:
         stored = private_export_path(settings.upload_dir, item["storage_key"])
         if not stored.is_file() or (stored.parts[-4], stored.parts[-2]) != (row.user_id, row.id):
             raise PluginError("隔离文件引用已失效。")
-        with stored.open("rb") as file:
-            data = file.read(item["bytes"] + 1)
-        if len(data) != item["bytes"] or sha256(data).hexdigest() != item["digest"]:
+        if binary_fingerprint(stored) != (item["bytes"], item["digest"]):
             raise PluginError("隔离文件完整性校验失败。")
-        return item["name"], item["mime_type"], data
+        return item["name"], item["mime_type"], stored

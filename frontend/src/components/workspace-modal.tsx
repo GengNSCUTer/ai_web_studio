@@ -32,6 +32,9 @@ type WorkspaceText = {
   workspaceFileEmpty: string;
   workspaceFileVersions: string;
   workspaceNoRevisions: string;
+  workspaceRestorePreview: string;
+  workspaceRestoreConfirm: string;
+  workspaceRestoreDone: string;
   deleteWorkspace: string;
   cancel: string;
   saveWorkspace: string;
@@ -71,6 +74,7 @@ type WorkspaceModalProps = {
   onSubmit: () => void | Promise<void>;
   onAddProjectFiles: (files: FileList | null) => void | Promise<void>;
   onDeleteProjectFile: (fileId: string) => void | Promise<void>;
+  onProjectFileRestored: () => void | Promise<void>;
 };
 
 function formatBytes(value: number) {
@@ -104,14 +108,58 @@ export function WorkspaceModal({
   onSubmit,
   onAddProjectFiles,
   onDeleteProjectFile,
+  onProjectFileRestored,
 }: WorkspaceModalProps) {
   const [revisionFileId, setRevisionFileId] = useState<string | null>(null);
   const [revisions, setRevisions] = useState<FileRevision[]>([]);
   const [revisionError, setRevisionError] = useState<string | null>(null);
   const [isLoadingRevisions, setIsLoadingRevisions] = useState(false);
   const revisionRequestId = useRef(0);
+  const [restore, setRestore] = useState<{ revisionId: string; approval_id: string; diff_text: string } | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreStatus, setRestoreStatus] = useState<string | null>(null);
+
+  async function previewRestore(fileId: string, revisionId: string) {
+    setRestore(null);
+    setRestoreStatus(null);
+    setRestoreBusy(true);
+    try {
+      const proposal = await requestJson<{ approval_id: string; diff_text: string }>(
+        `/api/backend/agent-runtime/files/${fileId}/revisions/${revisionId}/restore`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
+      setRestore({ revisionId, ...proposal });
+    } catch (error) {
+      setRestoreStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
+  async function confirmRestore(fileId: string) {
+    if (!restore) return;
+    setRestoreBusy(true);
+    setRestoreStatus(null);
+    try {
+      const approval = `/api/backend/agent-runtime/approvals/${restore.approval_id}`;
+      const { approval_token, state_version } = await requestJson<{ approval_token: string; state_version: number | null }>(
+        `${approval}/challenge`, { method: "POST" },
+      );
+      await requestJson(`${approval}/apply`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approval_token, expected_state_version: state_version }) });
+      setRestore(null);
+      setRestoreStatus(text.workspaceRestoreDone);
+      await Promise.allSettled([loadRevisionHistory(fileId), onProjectFileRestored()]);
+    } catch (error) {
+      setRestoreStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
 
   async function showRevisionHistory(fileId: string) {
+    setRestore(null);
+    setRestoreStatus(null);
     if (revisionFileId === fileId) {
       revisionRequestId.current += 1;
       setRevisionFileId(null);
@@ -119,6 +167,10 @@ export function WorkspaceModal({
       return;
     }
     setRevisionFileId(fileId);
+    await loadRevisionHistory(fileId);
+  }
+
+  async function loadRevisionHistory(fileId: string) {
     setIsLoadingRevisions(true);
     setRevisionError(null);
     const requestId = revisionRequestId.current + 1;
@@ -314,6 +366,7 @@ export function WorkspaceModal({
                             <div className="flex shrink-0 gap-2">
                               <button
                                 type="button"
+                                disabled={restoreBusy}
                                 onClick={() => void showRevisionHistory(file.id)}
                                 className="rounded-full border border-[var(--control-border)] px-3 py-1 text-xs text-[var(--ink-soft)]"
                               >
@@ -350,10 +403,25 @@ export function WorkspaceModal({
                                       <span className="text-[var(--ink-muted)]">
                                         {new Date(revision.created_at).toLocaleString()}
                                       </span>
+                                      {revision.binary_restorable && revision.id !== revisions[0]?.id ? (
+                                        <button type="button" disabled={restoreBusy}
+                                          className="rounded-md border border-[var(--control-border)] px-2 py-1"
+                                          onClick={() => void previewRestore(file.id, revision.id)}>
+                                          {text.workspaceRestorePreview} v{revision.revision_number}
+                                        </button>
+                                      ) : null}
+                                      {restore?.revisionId === revision.id ? (
+                                        <div className="w-full space-y-2">
+                                          <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{restore.diff_text}</pre>
+                                          <button type="button" className="primary-action rounded-md px-2 py-1" disabled={restoreBusy}
+                                            onClick={() => void confirmRestore(file.id)}>{text.workspaceRestoreConfirm}</button>
+                                        </div>
+                                      ) : null}
                                     </li>
                                   ))}
                                 </ol>
                               )}
+                              {restoreStatus ? <p role="status" className="mt-2 break-all text-xs">{restoreStatus}</p> : null}
                             </div>
                           ) : null}
                         </div>

@@ -17,9 +17,10 @@ from app.models.tool_config import WorkspaceAgentPolicy
 from app.services.plugin_service import PluginError
 from app.services.resource_quota_service import quota_lock
 from app.services.runtime_lease import aware, utcnow
-from app.services.sandbox_policy import SandboxSessionLimits, workspace_path
-from app.services.workspace_artifact_delivery import publish_private_file, store_workspace_artifact
-from app.services.workspace_file_provenance import ensure_current_revision, record_file_revision
+from app.services.sandbox_policy import SandboxPolicyError, SandboxSessionLimits, workspace_path
+from app.services.workspace_artifact_delivery import binary_fingerprint, publish_private_file, read_utf8_file, store_workspace_artifact
+from app.services.workspace_file_provenance import (ensure_current_revision, is_versioned_binary, record_file_revision,
+    retain_binary_revision)
 
 
 class SandboxWorkspace:
@@ -81,11 +82,12 @@ class SandboxWorkspace:
             revision = ensure_current_revision(db=self.db, project_file=file).id
             if file.parsed_text is not None and file.mime_type in {"text/plain", "text/markdown", "text/csv", "application/json"}:
                 data = file.parsed_text.encode("utf-8")
-            remaining -= len(data)
+            size, digest = (snapshot["bytes"], snapshot["digest"]) if isinstance(data, Path) else binary_fingerprint(data)
+            remaining -= size
             if remaining < 0:
                 raise PluginError("工作副本超过输入预算。")
             path = workspace_path(f"{index:02}-{snapshot['name']}")
-            scope["files"].append({**snapshot, "path": path, "revision_id": revision, "workspace_digest": sha256(data).hexdigest()})
+            scope["files"].append({**snapshot, "path": path, "revision_id": revision, "workspace_digest": digest})
             files[path] = data
         row.authorization_json = json.dumps(scope, ensure_ascii=False)
         self.replace(row, files, plan["limits"]["input_bytes"], advance=False)
@@ -96,24 +98,14 @@ class SandboxWorkspace:
         return {item.path: item for item in self.db.scalars(select(SandboxWorkspaceFile)
             .where(SandboxWorkspaceFile.session_id == row.id).order_by(SandboxWorkspaceFile.path))}
 
-    def file_data(self, row, entry):
-        if entry.storage_key is None:
-            data = entry.data  # 升级前的快照在首次使用时转存。
-        else:
-            root = Path(settings.upload_dir).resolve()
-            path = root / entry.storage_key
-            if path.resolve() != path or path.parent != root / "_sandbox_workspace" / row.user_id / row.id:
-                raise PluginError("沙箱文件路径无效。")
-            with path.open("rb") as handle:
-                data = handle.read(entry.size_bytes + 1)
-            if len(data) != entry.size_bytes:
-                raise PluginError("沙箱文件字节数已变化。")
-        if data is None or sha256(data).hexdigest() != entry.digest:
+    def file_path(self, row, entry):
+        root = Path(settings.upload_dir).resolve()
+        path = root / entry.storage_key
+        if path.resolve() != path or path.parent != root / "_sandbox_workspace" / row.user_id / row.id:
+            raise PluginError("沙箱文件路径无效。")
+        if not path.is_file() or binary_fingerprint(path) != (entry.size_bytes, entry.digest):
             raise PluginError("沙箱文件内容校验失败。")
-        return data
-
-    def files(self, row):
-        return {path: self.file_data(row, item) for path, item in self.entries(row).items()}
+        return path
 
     def manifest(self, row):
         return {path: item.digest for path, item in self.entries(row).items()}
@@ -132,7 +124,7 @@ class SandboxWorkspace:
         entry = self.db.get(SandboxWorkspaceFile, (row.id, workspace_path(path)))
         if entry is None:
             raise PluginError("沙箱工作区文件不存在。")
-        value = _text(self.file_data(row, entry))
+        value = _text(self.file_path(row, entry).read_bytes())
         if value is None:
             raise PluginError("此接口读取 UTF-8 文件。可通过隔离命令处理二进制文件。")
         page = value[offset:offset + 6000]
@@ -141,9 +133,9 @@ class SandboxWorkspace:
 
     def replace(self, row, files, limit, *, advance=True):
         previous = self.entries(row)
-        sizes = {path: len(data) if data is not None else previous[path].size_bytes or len(previous[path].data or b"")
-                 for path, data in files.items()}
-        if len(files) > 256 or sum(sizes.values()) > limit:
+        fingerprints = {path: binary_fingerprint(data) if data is not None else (previous[path].size_bytes, previous[path].digest)
+                        for path, data in files.items()}
+        if len(files) > 256 or sum(size for size, _ in fingerprints.values()) > limit:
             raise PluginError("沙箱工作区超过文件数量或字节限额。")
         for path in files:
             workspace_path(path)
@@ -152,19 +144,15 @@ class SandboxWorkspace:
         changed = False
         for path, candidate in files.items():
             old = previous.pop(path, None)
-            if candidate is None and old.storage_key:
+            size, digest = fingerprints[path]
+            if old and old.digest == digest:
                 continue
-            data = self.file_data(row, old) if candidate is None else candidate
-            digest = sha256(data).hexdigest()
-            if old and old.storage_key and old.digest == digest:
-                continue
-            key = publish_private_file(self.db, settings.upload_dir, ("_sandbox_workspace", row.user_id, row.id), "content.bin", data)
+            key = publish_private_file(self.db, settings.upload_dir, ("_sandbox_workspace", row.user_id, row.id), "content.bin", candidate)
             if old is None:
                 old = SandboxWorkspaceFile(session_id=row.id, path=path)
                 self.db.add(old)
-
-            changed |= old.digest != digest
-            old.digest, old.storage_key, old.size_bytes, old.data = digest, key, len(data), None
+            changed = True
+            old.digest, old.storage_key, old.size_bytes = digest, key, size
         for item in previous.values():
             self.db.delete(item)
         if advance and (changed or previous):
@@ -182,7 +170,7 @@ class SandboxWorkspace:
             del files[path]
         elif payload.operation == "patch":
             entry = self.db.get(SandboxWorkspaceFile, (row.id, path))
-            old = _text(self.file_data(row, entry)) if entry else None
+            old = _text(self.file_path(row, entry).read_bytes()) if entry else None
             if old is None or old.count(payload.old_text) != 1:
                 raise PluginError("旧文本必须在当前 UTF-8 文件里恰好出现一次。")
             files[path] = old.replace(payload.old_text, payload.content, 1).encode("utf-8")
@@ -203,47 +191,54 @@ class SandboxWorkspace:
             SandboxJob.status.in_(("queued", "running"))).limit(1)):
             raise PluginError("该会话有未完成的命令，请等待任务完成。")
 
-    def changes(self, row, scope, files, *, diff=False):
-        base = {item["path"]: item for item in scope["files"]}
-        changes = []
-        for path in sorted(base.keys() | files.keys()):
-            item, data = base.get(path), files.get(path)
-            if item and data is not None and sha256(data).hexdigest() == item["workspace_digest"]:
-                continue
-            operation = "create" if item is None else "delete" if data is None else "modify"
-            allowed = "/" not in path if item is None else operation == "delete" or bool(data is not None)
-            if operation != "delete" and allowed:
-                try:
-                    from app.services.sandbox_service import artifact_type
+    def changes(self, row, scope, *, diff=False):
+        from app.services.sandbox_service import artifact_type
 
-                    artifact_type(item["name"] if item else path, data, replace_original=bool(item))
-                except ValueError:
+        base = {item["path"]: item for item in scope["files"]}
+        entries = self.entries(row)
+        for path in sorted(base.keys() | entries.keys()):
+            item, entry = base.get(path), entries.get(path)
+            if item and entry and entry.digest == item["workspace_digest"]:
+                continue
+            operation = "create" if item is None else "delete" if entry is None else "modify"
+            allowed = item is not None or "/" not in path
+            name = item["name"] if item else path
+            data = mime = None
+            if entry is not None and allowed:
+                try:
+                    data = self.file_path(row, entry)
+                    mime = artifact_type(name, data, replace_original=bool(item))
+                except SandboxPolicyError:
                     allowed = False
-            change = {"path": path, "operation": operation, "committable": allowed, "bytes": len(data) if data is not None else 0}
+            change = {"path": path, "operation": operation, "committable": allowed, "bytes": entry.size_bytes if entry else 0}
             if item:
                 change["file_id"] = item["id"]
                 change["before_sha256"] = item["workspace_digest"]
-            if data is not None:
-                change["after_sha256"] = sha256(data).hexdigest()
-            if diff:
-                baseline = self.db.get(FileRevision, item["revision_id"]) if item and item["revision_id"] else None
-                updated = _text(data)
-                if updated is not None or (operation == "delete" and baseline):
-                    before = baseline.parsed_text if baseline else ""
-                    if len(before) + len(updated or "") > 100_000:
-                        change["diff"] = "文件较长，差异仅显示首尾内容。\n" + _excerpt_diff(before, updated or "", path)
-                    else:
-                        change["diff"] = "".join(unified_diff(before.splitlines(keepends=True), (updated or "").splitlines(keepends=True),
-                            fromfile=f"a/{path}", tofile=f"b/{path}"))[:8000]
-            changes.append(change)
-        return changes
+            if entry is not None:
+                change["after_sha256"] = entry.digest
+            if diff and allowed and (operation == "delete" or not is_versioned_binary(name)):
+                baseline = self.db.get(FileRevision, item["revision_id"]) if item else None
+                before = baseline.parsed_text if baseline else ""
+                if data and data.stat().st_size > 100_000:
+                    with data.open("rb") as source:
+                        first = source.read(7_200).decode("utf-8", errors="ignore")[:1800]
+                        source.seek(-7_200, 2)
+                        last = source.read(7_200).decode("utf-8", errors="ignore")[-1800:]
+                    updated = f"{first}\n…\n{last}"
+                    change["diff"] = "文件较长，差异仅显示首尾内容。\n" + _excerpt_diff(before, updated, path)
+                else:
+                    updated = read_utf8_file(data) if data else ""
+                    change["diff"] = "".join(unified_diff(before.splitlines(keepends=True), updated.splitlines(keepends=True),
+                        fromfile=f"a/{path}", tofile=f"b/{path}"))[:8000] if len(before) <= 100_000 else (
+                        "文件较长，差异仅显示首尾内容。\n" + _excerpt_diff(before, updated, path))
+            yield change, data, mime
 
     def preview(self, row):
         if row.revoked_at:
             raise PluginError("沙箱任务授权已撤销。")
         scope = self.authorize_inputs(row)
         return {"session_id": row.id, "version": row.workspace_version, "status": "preview",
-                "changes": self.changes(row, scope, self.files(row), diff=True)}
+                "changes": [change for change, _, _ in self.changes(row, scope, diff=True)]}
 
     def commit(self, row, version):
         if row.committed_version is not None and row.committed_version == version:
@@ -261,11 +256,9 @@ class SandboxWorkspace:
         for item in sorted(scope["files"], key=lambda value: value["id"]):
             self.db.get(ProjectFile, item["id"], with_for_update=True, populate_existing=True)
         self.authorize_inputs(row)
-        files = self.files(row)
-        changes = self.changes(row, scope, files)
-        if not changes or any(not item["committable"] for item in changes):
+        changes = list(self.changes(row, scope))
+        if not changes or any(not change["committable"] for change, _, _ in changes):
             raise PluginError("没有可提交的变更，或变更包含不支持覆盖的二进制文件或新文件类型。")
-        from app.services.sandbox_service import artifact_type
         from app.services.file_parser_service import FileParserService
         from app.models.agent_runtime import AgentRun, AgentRunAuditEvent
         from app.services.tools.credentials import ToolCredentialResolver
@@ -279,7 +272,7 @@ class SandboxWorkspace:
         self.db.flush()
         baselines = {item["path"]: item for item in scope["files"]}
         audit = []
-        for change in changes:
+        for change, data, mime in changes:
             path, operation = change["path"], change["operation"]
             baseline = baselines.get(path)
             if operation == "delete":
@@ -287,10 +280,10 @@ class SandboxWorkspace:
                 del baselines[path]
                 audit.append({"type": "sandbox_file_deleted", "file_id": change["file_id"], "digest": baseline["digest"]})
                 continue
-            data = files[path]
             name = baseline["name"] if baseline else path
-            mime = artifact_type(name, data, replace_original=bool(baseline))
-            updated = _text(data) if mime.startswith("text/") or mime == "application/json" else None
+            binary = is_versioned_binary(name)
+            updated = read_utf8_file(data) if not binary else None
+            size, digest = change["bytes"], change["after_sha256"]
             if operation == "create":
                 file = store_workspace_artifact(self.db, upload_dir=settings.upload_dir,
                     delivery_id=f"sandbox-session:{row.id}:{version}:{path}", user_id=row.user_id, project_id=row.project_id,
@@ -299,22 +292,26 @@ class SandboxWorkspace:
             else:
                 file = self.db.get(ProjectFile, change["file_id"])
                 base = ensure_current_revision(db=self.db, project_file=file)
+                if binary:
+                    retain_binary_revision(self.db, file, base, fingerprint=(baseline["bytes"], baseline["digest"]),
+                                           upload_dir=settings.upload_dir)
                 file.storage_key = publish_private_file(self.db, settings.upload_dir,
                     (row.user_id, "project_documents", row.project_id), name, data)
-            if updated is None and Path(name).suffix.lower() in {".docx", ".pptx", ".pdf", ".xlsx"}:
+            if binary and Path(name).suffix.lower() != ".png":
                 updated = FileParserService().parse_file(Path(settings.upload_dir).resolve() / file.storage_key)
-            file.mime_type, file.file_size = mime, len(data)
-            digest = sha256(data).hexdigest()
+            file.mime_type, file.file_size = mime, size
             if base is None:
                 file.parsed_text = updated
                 revision = ensure_current_revision(db=self.db, project_file=file)
-                revision.binary_digest = digest
                 revision.source_run_id = event_run.id
+                if binary:
+                    revision.binary_digest, revision.binary_storage_key, revision.binary_size = digest, file.storage_key, size
             else:
-                revision = record_file_revision(self.db, file, updated, base=base,
-                    created_by="sandbox_approved_edit", binary_digest=digest, source_run_id=event_run.id)
+                revision = record_file_revision(self.db, file, updated, base=base, created_by="sandbox_approved_edit",
+                    binary_digest=digest if binary else None, binary_storage_key=file.storage_key if binary else None,
+                    binary_size=size if binary else None, source_run_id=event_run.id)
             self.db.flush()
-            baselines[path] = {"id": file.id, "name": name, "bytes": len(data), "digest": digest,
+            baselines[path] = {"id": file.id, "name": name, "bytes": size, "digest": digest,
                 "path": path, "revision": sha256((updated or "").encode()).hexdigest(),
                 "revision_id": revision.id, "workspace_digest": digest}
             audit.append({"type": f"sandbox_file_{operation}", "file_id": file.id, "revision_id": revision.id, "digest": digest})

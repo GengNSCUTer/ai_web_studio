@@ -1,6 +1,8 @@
 """校验真实 PostgreSQL Store 的归属清理、文件回收和分页。"""
 
 from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from hashlib import sha256
 import json
 import os
@@ -14,12 +16,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 from app.core.migrations import upgrade_database
-from app.models.agent_runtime import AgentRun
+from app.models.agent_runtime import AgentRun, FileRevision
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.knowledge import KnowledgeBase, KnowledgeDocument
 from app.models.message import Message
-from app.models.plugin import SandboxSession, SandboxWorkspaceFile
+from app.models.plugin import SandboxJob, SandboxSession, SandboxWorkspaceFile
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.user import User
@@ -109,6 +111,74 @@ class AgentStoreLifecyclePostgresTest(unittest.TestCase):
             db.commit()
             self.assertEqual(cleanup_private_exports(db, self.uploads), 1)
         self.assertFalse((self.uploads / item.storage_key).exists())
+
+    def test_expired_sandbox_worker_cannot_steal_next_command_or_reap_live_container(self):
+        from app.schemas.plugins import SandboxCodePreviewCreate
+        from app.services.sandbox_service import SandboxService
+        from scripts.run_sandbox_worker import LeaseLost, SandboxWorker
+
+        policy = SimpleNamespace(image="reviewed-image")
+        old, new, another = [SandboxWorker(policy, sessions=self.sessions) for _ in range(3)]
+        old.heartbeat("ready")
+        with self.sessions() as db:
+            service = SandboxService(db)
+            first = service.preview_code("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass", task_session=True))
+            first = service.confirm("owner", first["id"])
+            second = service.preview_code("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass",
+                session_id=first["session_id"]))
+        claim = old.claim()
+        old.extend(claim[0], claim[1], ("old-container", "old-command"))
+        with self.sessions.begin() as db:
+            db.get(SandboxJob, claim[0]).lease_expires_at = utcnow() - timedelta(seconds=1)
+        gate = Barrier(2)
+
+        def compete(worker):
+            gate.wait()
+            return worker, worker.claim()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(compete, (new, another)))
+        [(winner, recovered)] = [(worker, result) for worker, result in outcomes if result is not None]
+        self.assertEqual((recovered[0], recovered[-1]), (first["id"], "old-command"))
+        self.assertFalse(old.should_stop("old-container", first["id"], first["session_id"]))
+        with self.assertRaises(LeaseLost):
+            old.finish(claim[0], claim[1], error="stale")
+        winner.finish(recovered[0], recovered[1], {"stdout": "", "artifacts": [], "workspace": {}})
+        next_claim = winner.claim()
+        self.assertEqual((next_claim[0], next_claim[4]), (second["id"], "old-container"))
+        winner.extend(next_claim[0], next_claim[1], ("old-container", "next-command"))
+        with self.sessions() as db:
+            SandboxService(db).cancel("owner", second["id"])
+        self.assertTrue(old.should_stop("old-container", first["id"], first["session_id"]))
+        with self.sessions() as db:
+            SandboxService(db).preview_code("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass", session_id=first["session_id"]))
+        replacement = winner.claim()
+        self.assertIsNone(replacement[4])
+        winner.extend(replacement[0], replacement[1], ("replacement-container", "new-command"))
+        self.assertEqual(winner.failed_remote(next_claim[0], next_claim[1]), "old-container")
+        self.assertFalse(old.should_stop("replacement-container", replacement[0], first["session_id"]))
+
+    def test_binary_revision_retains_old_managed_body_until_project_delete(self):
+        with self.sessions.begin() as db:
+            file = store_workspace_artifact(db, upload_dir=self.uploads, delivery_id="versioned",
+                user_id="owner", project_id="test-project", file_name="sample.pdf", mime_type="application/pdf",
+                text=None, data=b"older")
+            old_key = file.storage_key
+            db.add(FileRevision(project_file_id=file.id, revision_number=1, content_hash=sha256(b"").hexdigest(),
+                parsed_text="", binary_storage_key=old_key, binary_digest=sha256(b"older").hexdigest(), binary_size=5))
+            file.storage_key = publish_private_file(db, self.uploads, ("owner", "project_documents", "test-project"),
+                                                   file.file_name, b"newer")
+        with self.sessions() as db:
+            db.execute(text("UPDATE aiws_graph.export_cleanup SET available_at=now()"))
+            db.commit()
+            self.assertEqual(cleanup_private_exports(db, self.uploads), 1)
+            self.assertEqual((self.uploads / old_key).read_bytes(), b"older")
+            repo = ProjectRepository(db)
+            repo.delete(repo.get_by_user("test-project", "owner"))
+            db.execute(text("UPDATE aiws_graph.export_cleanup SET available_at=now()"))
+            db.commit()
+            self.assertEqual(cleanup_private_exports(db, self.uploads), 2)
+        self.assertFalse((self.uploads / old_key).exists())
 
     def test_project_deletion_cascades_to_private_sandbox_files(self):
         with self.sessions.begin() as db:

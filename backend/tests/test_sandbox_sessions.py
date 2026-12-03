@@ -16,6 +16,7 @@ from app.models.plugin import SandboxJob, SandboxSession
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceToolSetting
 from app.schemas.plugins import SandboxCodePreviewCreate, SandboxSessionOperation
+from app.services.agent_runtime_service import AgentRuntimeService
 from app.services.plugin_service import PluginError
 from app.services.runtime_lease import utcnow
 from app.services.sandbox_policy import SandboxPolicyError, browser_url
@@ -56,7 +57,7 @@ class SandboxSessionTest(unittest.TestCase):
         self.assertEqual(claim[0], second['id'])
         self.assertEqual(claim[4], 'remote')
         self.assertEqual(claim[2]['session']['workspace'], {'new.md': sha256(b'one').hexdigest()})
-        self.assertEqual(worker.load_workspace(claim[0], claim[1]), {'new.md': b'one'})
+        self.assertEqual(worker.load_workspace(claim[0], claim[1])['new.md'].read_bytes(), b'one')
         service.workspace.revoke(service.workspace.lock('u', session_id))
         with self.assertRaises(ValueError):
             worker.finish(claim[0], claim[1], {'stdout': '', 'artifacts': [], 'workspace': {}})
@@ -74,7 +75,7 @@ class SandboxSessionTest(unittest.TestCase):
         self.assertTrue(worker.should_stop('gone', first['id'], row.id))
         self.db.refresh(row)
         self.assertIsNone(row.remote_id)
-        self.assertEqual(service.workspace.files(row), {'draft.md': b'one'})
+        self.assertEqual(service.workspace.file_path(row, service.workspace.entries(row)['draft.md']).read_bytes(), b'one')
 
     def test_commit_uses_revision_compare_and_preserves_new_download_bytes(self):
         from app.core.config import settings
@@ -134,7 +135,8 @@ class SandboxSessionTest(unittest.TestCase):
         file = self.db.get(ProjectFile, 'f')
         file.file_name = 'report.xlsx'
         file.parsed_text = 'Original'
-        (self.root / 'u/note').write_bytes(workbook('Original'))
+        original = workbook('Original')
+        (self.root / 'u/note').write_bytes(original)
         self.db.commit()
         service = SandboxService(self.db)
         first = service.confirm('u', self.preview(task_session=True)['id'])
@@ -151,6 +153,33 @@ class SandboxSessionTest(unittest.TestCase):
         revision = self.db.scalar(select(FileRevision).where(FileRevision.project_file_id == 'f')
             .order_by(FileRevision.revision_number.desc()).limit(1))
         self.assertEqual(revision.binary_digest, sha256(new).hexdigest())
+        history = AgentRuntimeService(self.db)
+        current, previous = history.list_file_revisions(file_id='f', user_id='u')
+        self.assertEqual((self.root / previous.binary_storage_key).read_bytes(), original)
+        self.assertEqual(current.binary_size, len(new))
+        proposal = history.propose_file_restore(file_id='f', revision_id=previous.id, user_id='u')
+        self.assertIn('历史原件 SHA-256', proposal.diff_text)
+        self.assertEqual((self.root / file.storage_key).read_bytes(), new)
+        token = history.issue_approval_challenge(approval_id=proposal.approval_id, user_id='u')
+        history.apply_approved_file_edit(approval_id=proposal.approval_id, user_id='u', approval_token=token)
+        self.assertEqual((self.root / file.storage_key).read_bytes(), original)
+        latest = history.list_file_revisions(file_id='f', user_id='u')[0]
+        self.assertEqual(latest.binary_storage_key, previous.binary_storage_key)
+        self.assertEqual(latest.revision_number, 3)
+
+    def test_diff_and_commit_do_not_read_unchanged_workspace_files(self):
+        service, first = self.start()
+        service.cancel('u', first['id'])
+        workspace = service.workspace
+        row = workspace.lock('u', first['session_id'])
+        workspace.replace(row, {'01-note.md': None, 'extra.md': b'new'}, 100_000)
+        self.db.commit()
+        with patch.object(workspace, 'file_path', wraps=workspace.file_path) as read:
+            diff = workspace.preview(row)
+            self.assertEqual([call.args[1].path for call in read.call_args_list], ['extra.md'])
+            read.reset_mock()
+            workspace.commit(row, diff['version'])
+            self.assertEqual([call.args[1].path for call in read.call_args_list], ['extra.md'])
 
 
 class SkillImportTest(unittest.IsolatedAsyncioTestCase):

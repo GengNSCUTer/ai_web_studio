@@ -2,8 +2,10 @@
 
 from base64 import b64decode
 from urllib.parse import quote
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, File, Form
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -20,7 +22,8 @@ from app.services.skill_bundle import MAX_BUNDLE_BYTES, SkillBundleError
 from app.services.sandbox_policy import SandboxPolicyError
 from app.services.sandbox_service import SandboxService, sandbox_availability
 from app.services.document_delivery_service import DocumentDeliveryError
-from app.services.workspace_artifact_delivery import store_workspace_artifact
+from app.services.file_parser_service import DocumentParseError, DocumentParseLimitExceeded
+from app.services.workspace_artifact_delivery import read_utf8_file, store_workspace_artifact
 from app.core.config import settings
 
 router = APIRouter(prefix="/plugins", tags=["plugins"])
@@ -29,7 +32,11 @@ router = APIRouter(prefix="/plugins", tags=["plugins"])
 def guarded(db, action):
     try:
         return action()
-    except (PluginError, PluginMarketError, SandboxPolicyError, DocumentDeliveryError, SkillCatalogError, SkillBundleError) as exc:
+    except DocumentParseLimitExceeded as exc:
+        db.rollback()
+        raise HTTPException(413, str(exc)) from exc
+    except (PluginError, PluginMarketError, SandboxPolicyError, DocumentDeliveryError, DocumentParseError,
+            SkillCatalogError, SkillBundleError) as exc:
         db.rollback()
         raise HTTPException(400, str(exc)) from exc
     except IntegrityError as exc:
@@ -187,8 +194,10 @@ def sandbox_job(job_id: str, db: Session = Depends(get_db), user: User = Depends
 def download_sandbox_artifact(job_id: str, artifact_index: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     service = SandboxService(db)
     name, mime, data = guarded(db, lambda: service.artifact(service.get(user.id, job_id), artifact_index))
-    return Response(data, media_type=mime, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
-                                                  "X-Content-Type-Options": "nosniff"})
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if isinstance(data, Path):
+        return FileResponse(data, media_type=mime, filename=name, headers=headers)
+    return Response(data, media_type=mime, headers={**headers, "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
 
 @router.post("/sandbox/jobs/{job_id}/artifacts/{artifact_index}/save", status_code=201)
@@ -200,7 +209,8 @@ def save_artifact(job_id: str, artifact_index: int, db: Session = Depends(get_db
         name, mime, data = service.artifact(row, artifact_index)
         exported = store_workspace_artifact(db, upload_dir=settings.upload_dir, user_id=user.id,
             project_id=row.project_id, delivery_id=f"sandbox:{row.id}:{artifact_index}", file_name=name,
-            mime_type=mime, text=data.decode("utf-8") if mime.startswith("text/") else None, data=data)
+            mime_type=mime, text=(read_utf8_file(data) if isinstance(data, Path) else data.decode("utf-8"))
+            if mime.startswith("text/") else None, data=data)
         db.commit()
         return {"file_id": exported.id, "file_name": exported.file_name}
     return guarded(db, save)

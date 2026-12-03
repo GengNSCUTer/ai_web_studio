@@ -205,6 +205,7 @@ class FileRevisionResponse(BaseModel):
     project_file_id: str
     revision_number: int
     content_hash: str
+    binary_restorable: bool = False
     created_by: str
     source_run_id: str | None = None
     source_step_id: str | None = None

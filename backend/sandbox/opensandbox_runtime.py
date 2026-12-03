@@ -128,7 +128,7 @@ class OpenSandboxRuntime:
 
     async def execute(self, *, job_id, plan, files, remote_id, command_id, save_ref, session_id=None,
                       remaining=None, workspace=None, load_workspace=None, recovering=False, validate_job=None,
-                      browser_credentials=None, check_deadline=None):
+                      browser_credentials=None, check_deadline=None, staging=None):
         limits = plan["limits"]
         sandbox = None
         workspace = workspace or {}
@@ -145,14 +145,6 @@ class OpenSandboxRuntime:
                     timeout=timedelta(seconds=max(1, remaining if remaining is not None else limits["seconds"] + 240)),
                     metadata={"aiws.namespace": self.namespace, "aiws.job": job_id,
                               **({"aiws.session": session_id} if session_id else {})})
-            if recovering and session_id is None and not plan.get("unified_execution"):
-                # 旧镜像已经派发的单次命令仍按原目录取回，恢复期间绝不重新提交。
-                await self._wait_command(sandbox, command_id)
-                call = await sandbox.commands.run(["/usr/local/bin/python", "/opt/aiws/entry.py", "collect"],
-                    opts=RunCommandOpts(uid=10000, gid=10000, timeout=timedelta(seconds=20)))
-                if call.exit_code != 0 or call.error:
-                    raise SandboxPolicyError("历史隔离产物收集失败。")
-                return await self._collect(sandbox, limits)
             if not recovering:
                 await save_ref(sandbox.id, None)
                 helper = Path(__file__).with_name("session_entry.py").read_bytes()
@@ -180,6 +172,10 @@ class OpenSandboxRuntime:
                     await sandbox.files.write_files([WriteEntry(path="/work/.aiws-kernel.py", data=helper, mode=444)])
                     if (await self._session_helper(sandbox, "kernel")).text.strip() == "created":
                         await sandbox.files.write_files([WriteEntry(path="/work/.aiws-kernel-created", data="created", mode=444)])
+                if validate_job:
+                    await validate_job()
+                if check_deadline and await check_deadline() <= 0:
+                    raise SandboxPolicyError("隔离命令在派发前已超过截止时间。")
                 call = await self._session_helper(sandbox, action, timeout=limits["seconds"], background=True, uid=uid)
                 if not call.id:
                     raise SandboxPolicyError("无法确认隔离命令已派发。")
@@ -207,11 +203,8 @@ class OpenSandboxRuntime:
                     except SandboxApiException:
                         pass
                     raise SandboxPolicyError("隔离命令超时，容器将被销毁以停止 Kernel 和子进程。") from exc
-            if recovering and not plan.get("unified_execution"):
-                helper = Path(__file__).with_name("session_entry.py").read_bytes()
-                await sandbox.files.write_files([WriteEntry(path="/work/.aiws-session.py", data=helper, mode=444)])
             await self._session_helper(sandbox, "collect")
-            result = await self._collect_session(sandbox, limits, workspace, include_workspace=bool(session_id))
+            result = await self._collect_session(sandbox, limits, workspace, include_workspace=bool(session_id), staging=staging)
             if plan.get("kernel_mode"):
                 marker = await self._read(sandbox.files, ".aiws-kernel-created", 16, root="/work")
                 result["kernel_state"] = "restarted" if plan["kernel_mode"] == "restart" else "new" if marker else "reused"
@@ -263,10 +256,14 @@ class OpenSandboxRuntime:
         if directories:
             await sandbox.files.create_directories([WriteEntry(path=path, mode=755) for path in sorted(directories)])
         for name, data in entries:
-            await sandbox.files.write_files([WriteEntry(path=f"{root}/{name}", data=data,
-                mode=644 if name.startswith("workspace/") else 444)])
+            mode = 644 if name.startswith("workspace/") else 444
+            if isinstance(data, Path):
+                with data.open("rb") as content:
+                    await sandbox.files.write_files([WriteEntry(path=f"{root}/{name}", data=content, mode=mode)])
+            else:
+                await sandbox.files.write_files([WriteEntry(path=f"{root}/{name}", data=data, mode=mode)])
 
-    async def _collect_session(self, sandbox, limits, baseline, *, include_workspace):
+    async def _collect_session(self, sandbox, limits, baseline, *, include_workspace, staging):
         root = "/work/.aiws-snapshot"
         manifest = json.loads(await self._read(sandbox.files, "manifest.json", WORKSPACE_MANIFEST_BYTES, root=root))
         groups, workspace_state = {}, {}
@@ -289,10 +286,12 @@ class OpenSandboxRuntime:
                         result[name] = None
                         remaining -= size
                         continue
-                data = await self._read(sandbox.files, f"{group}-{index}", size, root=root)
-                if len(data) != size or digest and sha256(data).hexdigest() != digest:
-                    raise SandboxPolicyError("隔离文件大小发生变化。")
-                result[name] = data
+                if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                    raise SandboxPolicyError("隔离文件摘要无效。")
+                remote_name = f"{group}-{index}"
+                path = staging / remote_name
+                await self._receive_file(sandbox.files, f"{root}/{remote_name}", path, size, digest)
+                result[name] = path
                 remaining -= size
             groups[group] = result
         if include_workspace:
@@ -310,20 +309,17 @@ class OpenSandboxRuntime:
                 buffer.extend(chunk)
         return bytes(buffer)
 
-    async def _collect(self, sandbox, limits):
-        manifest = json.loads(await self._read(sandbox.files, "manifest.json", 32_768))
-        if not isinstance(manifest, list) or len(manifest) > 16:
-            raise SandboxPolicyError("隔离产物清单无效。")
-        artifacts, names, remaining = [], set(), limits["artifact_bytes"]
-        for index, item in enumerate(manifest):
-            name, size = artifact_name(item["name"]), item["size"]
-            if name in names or type(size) is not int or not 0 < size <= remaining:
-                raise SandboxPolicyError("隔离产物清单包含重复或超限文件。")
-            data = await self._read(sandbox.files, str(index), size)
-            if len(data) != size:
-                raise SandboxPolicyError("隔离产物大小在传输中发生变化。")
-            artifacts.append((name, data))
-            names.add(name)
-            remaining -= size
-        stdout = (await self._read(sandbox.files, "stdout", limits["output_bytes"])).decode("utf-8", errors="replace")
-        return {"stdout": stdout, "artifacts": artifacts}
+    @staticmethod
+    async def _receive_file(files, source, target, size, digest):
+        checksum = sha256()
+        written = 0
+        with target.open("xb") as handle:
+            async with aclosing(await files.read_bytes_stream(source)) as chunks:
+                async for chunk in chunks:
+                    written += len(chunk)
+                    if written > size:
+                        raise SandboxPolicyError("隔离文件超过清单字节数。")
+                    checksum.update(chunk)
+                    handle.write(chunk)
+        if written != size or checksum.hexdigest() != digest:
+            raise SandboxPolicyError("隔离文件大小或摘要在传输中发生变化。")

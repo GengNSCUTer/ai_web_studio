@@ -87,6 +87,9 @@ const APP_TEXT = {
     workspaceFileEmpty: "当前工作区还没有文件。",
     workspaceFileVersions: "版本",
     workspaceNoRevisions: "暂无修订记录",
+    workspaceRestorePreview: "预览恢复",
+    workspaceRestoreConfirm: "确认恢复此版本",
+    workspaceRestoreDone: "已恢复并保存为新版本",
     workspaceFileAddFailed: "工作区文件添加失败：",
     workspaceFileDeleteFailed: "工作区文件删除失败：",
     workspaceConversationCount: "会话数",
@@ -310,6 +313,9 @@ const APP_TEXT = {
     workspaceFileEmpty: "No files in this workspace yet.",
     workspaceFileVersions: "Versions",
     workspaceNoRevisions: "No revisions yet",
+    workspaceRestorePreview: "Preview restore",
+    workspaceRestoreConfirm: "Confirm version restore",
+    workspaceRestoreDone: "Restored and saved as a new version",
     workspaceFileAddFailed: "Add workspace file failed: ",
     workspaceFileDeleteFailed: "Delete workspace file failed: ",
     workspaceConversationCount: "Conversations",
@@ -1449,6 +1455,7 @@ export function ChatApp({
           />
 
           <WorkspaceModal
+            key={workspaceModalMode === "edit" ? activeProject?.id : workspaceModalMode}
             mode={workspaceModalMode}
             text={text}
             projects={projects}
@@ -1469,6 +1476,7 @@ export function ChatApp({
             }
             onAddProjectFiles={handleAddProjectFiles}
             onDeleteProjectFile={handleDeleteProjectFile}
+            onProjectFileRestored={async () => { if (activeProject) await loadProjectDetails(activeProject.id); }}
           />
 
           <ConversationShareModal

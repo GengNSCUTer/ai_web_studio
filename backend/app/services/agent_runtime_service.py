@@ -26,7 +26,8 @@ from app.models.message import Message
 from app.models.project_file import ProjectFile
 from app.services.chat_agent_wait import wake_chat_agent
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
-from app.services.workspace_file_provenance import content_hash, ensure_current_revision
+from app.services.workspace_file_provenance import (content_hash, ensure_current_revision, is_versioned_binary,
+    record_file_revision, retain_binary_revision, verify_binary_revision)
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.credentials import ToolCredentialResolver
 from app.services.tools.schemas import tool_execution_snapshot
@@ -91,21 +92,14 @@ class AgentRuntimeService:
         old_string: str,
         new_string: str,
         expected_revision_id: str | None,
+        binary_restore=None,
     ) -> str:
-        payload = json.dumps(
-            {
-                "user_id": user_id,
-                "project_id": project_id,
-                "tool_key": "workspace.files.apply_edit",
-                "file_id": file_id,
-                "old_string": old_string,
-                "new_string": new_string,
-                "expected_revision_id": expected_revision_id,
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        arguments = {"user_id": user_id, "project_id": project_id, "tool_key": "workspace.files.apply_edit",
+            "file_id": file_id, "old_string": old_string, "new_string": new_string,
+            "expected_revision_id": expected_revision_id}
+        if binary_restore is not None:
+            arguments["binary_restore"] = binary_restore
+        payload = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return cls._hash_text(payload)
 
     def propose_file_edit(
@@ -123,6 +117,7 @@ class AgentRuntimeService:
         replace_entire_content: bool = False,
         expected_revision_id: str | None = None,
         expected_content_hash: str | None = None,
+        restore_revision_id: str | None = None,
     ) -> FileEditProposal:
         if not project_id:
             raise AgentRuntimeError("project_required", "文件写入必须关联当前工作区。")
@@ -164,6 +159,11 @@ class AgentRuntimeService:
         if expected_revision_id and expected_revision_id != base_revision.id:
             raise AgentRuntimeError("file_revision_conflict", "文件版本已变化，请重新读取并生成 Diff。")
         original = project_file.parsed_text or ""
+        restore, binary_restore = None, None
+        if restore_revision_id:
+            restore, binary_restore = self._binary_restore(project_file, base_revision, restore_revision_id)
+            if base_revision.binary_digest == restore.binary_digest:
+                raise AgentRuntimeError("already_current_revision", "该历史版本已经是文件当前原件。")
         if replace_entire_content:
             updated = new_string
         else:
@@ -179,7 +179,7 @@ class AgentRuntimeService:
             file_id=file_id,
             old_string=old_string,
             new_string=new_string,
-            expected_revision_id=expected_revision_id,
+            expected_revision_id=expected_revision_id, binary_restore=binary_restore,
         )
         # call_id 由 Planner 生成，跨请求重试时可能变化，不能作为幂等主键。
         # 参数哈希 + 当前基线内容哈希把“同一版本上的同一修改”稳定绑定在一起；
@@ -205,6 +205,9 @@ class AgentRuntimeService:
                 n=3,
             )
         )
+        if restore:
+            diff_text = (f"恢复二进制文件到 v{restore.revision_number}\n"
+                         f"原件 SHA-256 {base_revision.binary_digest}\n历史原件 SHA-256 {restore.binary_digest}\n\n{diff_text}")
         if len(diff_text) > self.MAX_DIFF_CHARS:
             diff_text = diff_text[: self.MAX_DIFF_CHARS].rstrip() + "\n[Diff 已截断；应用时仍校验完整内容哈希]"
         expires_at = utcnow() + timedelta(minutes=30)
@@ -232,6 +235,7 @@ class AgentRuntimeService:
             expected_revision_id=expected_revision_id,
             project_file_id=file_id,
             base_revision_id=base_revision.id,
+            restore_revision_id=restore_revision_id,
             base_content_hash=base_revision.content_hash,
             old_string=old_string,
             new_string=new_string,
@@ -424,10 +428,6 @@ class AgentRuntimeService:
             raise AgentRuntimeError("file_scope_changed", "文件范围或敏感级别已变化，拒绝应用提案。")
         if approval.arguments_hash != draft.arguments_hash:
             raise AgentRuntimeError("arguments_changed", "审批参数哈希不一致，拒绝写入。")
-        if self._arguments_hash(user_id=user_id, project_id=run.project_id, file_id=draft.project_file_id,
-                old_string=draft.old_string, new_string=draft.new_string,
-                expected_revision_id=draft.expected_revision_id) != approval.arguments_hash:
-            raise AgentRuntimeError("arguments_changed", "提案原始参数已变化，拒绝写入。")
         current = project_file.parsed_text or ""
         latest_revision = self.db.scalar(select(FileRevision.id).where(FileRevision.project_file_id == project_file.id)
             .order_by(FileRevision.revision_number.desc()).limit(1))
@@ -440,7 +440,17 @@ class AgentRuntimeService:
             wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
             self.db.commit()
             raise AgentRuntimeError("file_revision_conflict", "文件已变化，请重新读取并生成 Diff。")
-        if draft.old_string:
+        restore, binary_restore = None, None
+        if draft.restore_revision_id:
+            restore, binary_restore = self._binary_restore(project_file, self.db.get(FileRevision, latest_revision),
+                                                           draft.restore_revision_id)
+        if self._arguments_hash(user_id=user_id, project_id=run.project_id, file_id=draft.project_file_id,
+                old_string=draft.old_string, new_string=draft.new_string,
+                expected_revision_id=draft.expected_revision_id, binary_restore=binary_restore) != approval.arguments_hash:
+            raise AgentRuntimeError("arguments_changed", "提案原始参数已变化，拒绝写入。")
+        if restore:
+            updated = restore.parsed_text
+        elif draft.old_string:
             if current.count(draft.old_string) != 1:
                 raise AgentRuntimeError("edit_no_longer_unique", "old_string 已不再唯一，拒绝写入。")
             updated = current.replace(draft.old_string, draft.new_string, 1)
@@ -451,11 +461,14 @@ class AgentRuntimeService:
         if self._hash_text(updated) != draft.proposed_content_hash:
             raise AgentRuntimeError("proposed_hash_mismatch", "提案内容哈希不一致，拒绝写入。")
 
-        from app.services.workspace_file_provenance import record_file_revision
-
+        if restore:
+            project_file.storage_key, project_file.file_size = restore.binary_storage_key, restore.binary_size
         revision = record_file_revision(self.db, project_file, updated,
-            created_by="agent_trusted_workspace_edit" if approval.decision_mode == "full_workspace_policy" else "agent_approved_edit",
-            source_run_id=run.id, source_step_id=draft.step_id)
+            created_by=("binary_revision_restore" if restore else "agent_trusted_workspace_edit"
+                        if approval.decision_mode == "full_workspace_policy" else "agent_approved_edit"),
+            binary_digest=restore.binary_digest if restore else None,
+            binary_storage_key=restore.binary_storage_key if restore else None,
+            binary_size=restore.binary_size if restore else None, source_run_id=run.id, source_step_id=draft.step_id)
         revision_number = revision.revision_number
         draft.status = "applied"
         draft.applied_at = utcnow()
@@ -553,7 +566,8 @@ class AgentRuntimeService:
         if not project_file.project_id:
             raise AgentRuntimeError("project_required", "恢复历史版本必须关联当前工作区。")
         current = project_file.parsed_text or ""
-        if self._hash_text(current) == revision.content_hash:
+        binary = is_versioned_binary(project_file.file_name)
+        if not binary and self._hash_text(current) == revision.content_hash:
             raise AgentRuntimeError("already_current_revision", "该历史版本已经是文件当前内容。")
         # 恢复是一次完整内容替换，但依然走审批 token、完整内容哈希和基线 CAS。
         return self.propose_file_edit(
@@ -567,7 +581,20 @@ class AgentRuntimeService:
             conversation_id=conversation_id,
             assistant_message_id=assistant_message_id,
             replace_entire_content=True,
+            restore_revision_id=revision.id if binary else None,
         )
+
+    def _binary_restore(self, file, base, restore_id):
+        target = self.db.get(FileRevision, restore_id)
+        if not target or not is_versioned_binary(file.file_name):
+            raise AgentRuntimeError("file_not_found", "工作区文件或历史版本不存在。")
+        try:
+            verify_binary_revision(file, target)
+            retain_binary_revision(self.db, file, base)
+        except (ValueError, OSError) as exc:
+            raise AgentRuntimeError("binary_revision_unavailable", str(exc) if isinstance(exc, ValueError)
+                                    else "历史版本原件无法读取。") from exc
+        return target, {"id": target.id, "base_digest": base.binary_digest, "digest": target.binary_digest}
 
     def _validate_context_scope(
         self,

@@ -22,25 +22,19 @@ AI Web Studio 只运行一套沙箱执行协议。Web 负责授权、原文件�
 
 正式实例已验证审核账号密码登录、批准其他作者的 Skill，以及普通账号审核和作者自审均被拒绝。
 
-## 升级和验收
-
-1. 先用测试数据验收 VM 上的命令、PDF 或表格文件输入、PPTX/XLSX 下载、取消以及退出后的回收。验证出网拒绝和发起方必须为管理面，记录后再切换。
-2. 确认项目的原 Supervisor、API、前端和数据库状态。暂停旧沙箱接单，等待在跑任务完成，按部署手册备份 PostgreSQL 和私有上传目录。
-3. 应用 `20261202_01`。该迁移保留已终态任务和原有下载数据，旧运行时非终态任务变为失败，理由为需要重新预览并确认。Agent Worker 轮询等待状态时自动收口关联的 Chat。
-4. 通过 `bash deploy/run_services.sh ctl reread` 和 `ctl update` 加载新 Worker 命令，启动现有 `sandbox-worker`，重启需加载代码的应用角色。正式启用后在托管服务环境设置 `AIWS_MANAGE_SANDBOX=true`，以便开机运行。检查 `GET /api/plugins/sandbox/status` 和 `/plugins` 的实际授权、下载与保存。遇到异常先停止该 Worker，已排队的任务保留审批边界。
-
-## 执行与恢复
-
-`/plugins` 和 `sandbox.python.execute` 使用同一预览/确认接口。当前项目中的授权原件以 `/work/in/01-文件名` 形式提供，已审核的 Skill 脚本可访问 `/work/skill/` 的同版本资源。将文件输出到 `/work/out`，日志写标准输出。支持 Markdown、文本、JSON、CSV、PNG、PDF、DOCX、PPTX 和 XLSX。下载不会修改工作区，保存是单独的确认操作。
-
-Worker 持久化容器与命令的 ID。接管者能核对已有命令结果时只收集产物，派发状态不明时要求重新授权。成功文件以引用保存在数据库，正文在私有存储。任务终态及租约失效后回收远端容器，TTL 是独立的回收保障。项目删除会登记私有产物清理。
-
 ## 任务级会话升级
 
-先按原流程备份数据库和私有文件，再迁移到 `20261203_02`。升级后重启原 Supervisor 托管的 API、Agent Worker 和 Sandbox Worker。前端完成构建后重启原 `frontend`。核对 Worker 就绪，验收同会话两步执行、取消、撤销、回收恢复与单独确认提交。
+1. 确认现有 Supervisor、API、前端及 PostgreSQL 状态。在隔离环境核对代表性命令、PPTX/XLSX 下载、取消、Worker 接管和容器隔离。为所有要启用的运行档位准备固定摘要。
+2. 暂停新任务入口，保持旧 Worker 运行到在跑任务结束。停止原 `sandbox-worker`，按同一恢复点备份 PostgreSQL 和整个 `UPLOAD_DIR`。迁移在旧协议仍有运行记录时会拒绝切换。
+3. 在与应用一致的环境和上传目录下执行 `python -m scripts.migrate_database upgrade --backup-dir <备份目录>` 及 `python -m scripts.migrate_database check`，确认版本 `20261203_03`。迁移会转存还有效的旧快照并核验摘要，清理过期快照和旧正文列。
+4. 通过 `bash deploy/run_services.sh ctl` 更新原有 Worker、API、Agent Worker 与前端。Worker 专用配置设置 `AIWS_MANAGE_SANDBOX=true`，确保开机加载原 Worker。核对健康接口、`/plugins`、同会话多步与提交、取消和版本恢复。回退使用步骤 2 的数据库与私有文件备份。
 
-`backend/sandbox/Dockerfile` 提供 `office`、`data`、`coding`、`browser` target。按需在隔离 Docker 环境加载通过验收的镜像，再用对应的 `AIWS_OPENSANDBOX_IMAGE_*` 固定摘要。Office 是默认档位。Browser 需要另外配置精确域名和可选域名凭据映射。网页获取由 Worker 中继，VM 继续阻断容器直接出网。
+## 执行与文件恢复
 
-任务授权会话有全局和账号容量，同一会话的命令串行，空闲仅释放容器。会话超时或撤销也清理工作副本。项目内可以通过 `GET /api/plugins/sandbox/metrics?project_id=...` 查看近 24 小时任务状态和最早排队时长。参数见 `sandbox-worker.env.example`，完整行为见 [262 Sandbox 任务会话与 Skill 运行环境](../docs/262_Sandbox任务会话与Skill运行环境_2026-12-03.md)。
+`/plugins` 与 `sandbox.python.execute` 走同一审批及执行协议。授权原件映射到 `/work/in/`，任务会话在 `/work/workspace` 编辑，审核包位于 `/work/skill/`，将交付文件写入 `/work/out`。下载直接交付，保存到工作区另行确认。一次性任务和任务会话共用 OpenSandbox 容器、命令、文件与收集接口。
 
-升级前先备份 PostgreSQL 和私有上传目录，两者用同一个恢复点。新镜像移除旧一次性脚本，等待已派发的旧任务结束后再更换其镜像。工作副本继续使用 `UPLOAD_DIR`，其中 `_sandbox_workspace` 仅由授权会话读取。保存正式文件后可继续原会话。超时、取消及未知执行状态会回收容器，下一步恢复已保存的工作副本。见 [263 OpenSandbox 文件版本与执行恢复](../docs/263_OpenSandbox文件版本与执行恢复_2026-12-03.md)。
+Worker 保存容器 ID、命令 ID、租约和绝对截止时间。接管时核对原命令，派发状态不明会结束当前任务并要求重新授权。取消、超时和内存失败时回收对应容器，之后从最近成功的工作副本恢复。空闲回收释放容器，用户可以继续原会话。会话超时、撤销或所属项目删除会登记快照清理。
+
+下行正文分块写到 `UPLOAD_DIR/_sandbox_staging`，完成后通过原子写入交付。工作副本正文位于 `UPLOAD_DIR/_sandbox_workspace`，元数据在 PostgreSQL。正式提交读取变化文件并更新会话基线。已保存正文的二进制历史版本可以在工作区版本面板预览、审批和恢复。
+
+`backend/sandbox/Dockerfile` 提供 `office`、`data`、`coding` 和 `browser` 档位。Office 是默认档位。Browser 使用精确域名及可选凭据映射，由 Worker 中继请求。项目维度监控见 `GET /api/plugins/sandbox/metrics?project_id=...`。运行配置见 `sandbox-worker.env.example`，实现与验收见 [264 OpenSandbox 流式文件与版本恢复](../docs/264_OpenSandbox流式文件与版本恢复_2026-12-03.md)。
