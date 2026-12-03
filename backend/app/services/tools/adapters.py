@@ -36,10 +36,12 @@ class ToolAdapterRunner:
         call: PlannedToolCall,
         api_key: str | None,
     ) -> tuple[list[ExternalSource], dict[str, Any]]:
-        if definition.adapter_type == 'sandbox' and call.tool_key == 'sandbox.jobs.get':
+        if definition.adapter_type == 'sandbox':
             if not self.sandbox_provider:
                 raise ValueError('沙箱上下文缺失。')
-            return await self.sandbox_provider.run(call)
+            if call.tool_key == 'sandbox.jobs.get':
+                return await self.sandbox_provider.run(call)
+            return self.sandbox_provider.workspace_action(call)
         if definition.adapter_type == "feishu_docx":
             if not api_key:
                 raise ToolExecutionFeedbackError("请配置飞书用户访问令牌。")

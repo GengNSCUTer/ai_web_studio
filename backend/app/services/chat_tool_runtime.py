@@ -141,6 +141,21 @@ class ChatToolPersistence:
             from app.services.tools.schemas import PlannedToolCall
             sources = []
             for state in states:
+                if state["kind"] == "sandbox" and state["status"] == "succeeded":
+                    from app.models.plugin import SandboxJob
+                    from app.services.sandbox_service import SandboxService
+
+                    job = db.get(SandboxJob, state["id"], populate_existing=True)
+                    if job and job.session_id:
+                        try:
+                            SandboxService(db).authorize(job)
+                        except (ValueError, OSError):
+                            continue
+                        sources.append(ExternalSource("sandbox_result", "sandbox", "沙箱步骤已完成",
+                            f"任务 {job.id} 已完成。调用 sandbox.jobs.get 获取结果。可继续使用 session_id={job.session_id}。",
+                            metadata={"job_id": job.id, "status": job.status, "session_id": job.session_id,
+                                      "tool_key": "sandbox.jobs.get"}))
+                    continue
                 if state["kind"] != "approval" or state["status"] != "consumed":
                     continue
                 step = next((item for item in operations(chat) if item.call_id == f"{round_index}:{state['call_id']}"), None)
@@ -635,6 +650,8 @@ class ChatToolPersistence:
         """普通读取直接返回原生 Task 结果，副作用仍使用业务回执。"""
         definition = expected.catalog.get_or_none(call.tool_key)
         if definition and InvocationRecoveryPolicy.for_tool(definition).allows_unknown_result_retry:
+            if definition.adapter_type == "sandbox":
+                execute.__self__.adapter_runner.sandbox_provider.run_id = self.claim.run_id
             return await self._native_read(execute, call, definition, round_index, prior_sources)
         token = _task_artifact.set(None)
         catalog_token = _expected_catalog.set(expected.catalog)

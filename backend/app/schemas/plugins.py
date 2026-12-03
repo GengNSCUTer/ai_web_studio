@@ -43,13 +43,72 @@ class SandboxCodePreviewCreate(BaseModel):
     project_id: str = Field(min_length=1, max_length=36)
     code: str | None = Field(default=None, min_length=1, max_length=65536)
     skill_key: str | None = Field(default=None, min_length=1, max_length=128)
-    script_path: str | None = Field(default=None, min_length=1, max_length=64)
+    script_path: str | None = Field(default=None, min_length=1, max_length=240)
     file_ids: list[str] = Field(default_factory=list, max_length=12)
+    session_id: str | None = Field(default=None, max_length=36)
+    task_session: bool = False
+    runtime: Literal["office", "data", "coding", "browser"] | None = None
+    kernel_mode: Literal["execute", "restart"] | None = None
 
     @model_validator(mode="after")
     def one_source(self):
         if (self.code is not None) == bool(self.skill_key and self.script_path) or bool(self.skill_key) != bool(self.script_path):
             raise ValueError("只能提供 Python 正文或一个已审核的 Skill 脚本引用。")
+        if self.session_id and (self.task_session or self.file_ids or self.runtime):
+            raise ValueError("继续任务时沿用已确认的文件范围和运行环境。")
+        if self.kernel_mode and (not self.session_id or self.skill_key):
+            raise ValueError("Python Kernel 只在已授权的任务会话中执行用户代码。")
+        return self
+
+
+class SandboxSessionOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(min_length=1, max_length=36)
+    operation: Literal["write", "patch", "delete"]
+    path: str = Field(min_length=1, max_length=240)
+    content: str = Field(default="", max_length=262144)
+    old_text: str | None = Field(default=None, min_length=1, max_length=262144)
+
+    @model_validator(mode="after")
+    def check_arguments(self):
+        if bool(self.old_text) != (self.operation == "patch") or self.operation == "delete" and self.content:
+            raise ValueError("局部修改须提供唯一旧文本，删除操作只接受路径。")
+        if "\x00" in self.content or self.old_text and "\x00" in self.old_text:
+            raise ValueError("文本文件不支持空字符。")
+        return self
+
+
+class SandboxWorkspaceConfirm(SandboxConfirm):
+    version: int = Field(ge=0)
+
+
+class SandboxBrowserAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["fill", "click"]
+    selector: str = Field(min_length=1, max_length=300)
+    value: str = Field(default="", max_length=4000)
+
+
+class SandboxBrowserPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(min_length=1, max_length=36)
+    url: str = Field(min_length=1, max_length=4000)
+    actions: list[SandboxBrowserAction] = Field(default_factory=list, max_length=8)
+    screenshot: bool = False
+    download: str | None = Field(default=None, max_length=160)
+    submit_url: str | None = Field(default=None, max_length=4000)
+    submit_fields: dict[str, str] = Field(default_factory=dict, max_length=16)
+
+    @model_validator(mode="after")
+    def check_submission(self):
+        from app.services.tools.action_guard import SECRET
+
+        if (self.submit_fields and not self.submit_url or self.submit_url and not self.actions
+                or self.download and (self.screenshot or self.actions or self.submit_url)
+                or SECRET.search(self.url) or (self.submit_url and SECRET.search(self.submit_url))
+                or any(len(key) > 120 or len(value) > 4000 or SECRET.search(f"{key}={value}") for key, value in self.submit_fields.items())
+                or any(SECRET.search(action.value) for action in self.actions)):
+            raise ValueError("下载、页面交互和表单提交请求的参数不匹配，或含有凭据。")
         return self
 
 
@@ -72,3 +131,12 @@ class PluginReviewUpdate(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
     decision: Literal["approve", "reject", "revoke"]
     reason: str = Field(min_length=1, max_length=500)
+
+
+class GithubSkillImport(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    repository: str = Field(max_length=300)
+    directory: str = Field(default="", max_length=240)
+    ref: str = Field(default="", max_length=120)
+    version: str = Field(pattern="^[a-zA-Z0-9][a-zA-Z0-9.+-]{0,31}$")
+    visibility: Literal["private", "public"]

@@ -34,3 +34,11 @@ AI Web Studio 只运行一套沙箱执行协议。Web 负责授权、原文件�
 `/plugins` 和 `sandbox.python.execute` 使用同一预览/确认接口。当前项目中的授权原件以 `/work/in/01-文件名` 形式提供，已审核的 Skill 脚本可访问 `/work/skill/` 的同版本资源。将文件输出到 `/work/out`，日志写标准输出。支持 Markdown、文本、JSON、CSV、PNG、PDF、DOCX、PPTX 和 XLSX。下载不会修改工作区，保存是单独的确认操作。
 
 Worker 持久化容器与命令的 ID。接管者能核对已有命令结果时只收集产物，派发状态不明时要求重新授权。成功文件以引用保存在数据库，正文在私有存储。任务终态及租约失效后回收远端容器，TTL 是独立的回收保障。项目删除会登记私有产物清理。
+
+## 任务级会话升级
+
+先按原流程备份数据库和私有文件，再迁移到 `20261203_01`。升级后重启原 Supervisor 托管的 API、Agent Worker 和 Sandbox Worker。前端完成构建后重启原 `frontend`。核对 Worker 就绪，验收同会话两步执行、取消、撤销、回收恢复与单独确认提交。
+
+`backend/sandbox/Dockerfile` 提供 `office`、`data`、`coding`、`browser` target。按需在隔离 Docker 环境加载通过验收的镜像，再用对应的 `AIWS_OPENSANDBOX_IMAGE_*` 固定摘要。Office 是默认档位。Browser 需要另外配置精确域名和可选域名凭据映射。网页获取由 Worker 中继，VM 继续阻断容器直接出网。
+
+任务授权会话有全局和账号容量，同一会话的命令串行，空闲仅释放容器。会话超时或撤销也清理工作副本。项目内可以通过 `GET /api/plugins/sandbox/metrics?project_id=...` 查看近 24 小时任务状态和最早排队时长。参数见 `sandbox-worker.env.example`，完整行为见 [262 Sandbox 任务会话与 Skill 运行环境](../docs/262_Sandbox任务会话与Skill运行环境_2026-12-03.md)。

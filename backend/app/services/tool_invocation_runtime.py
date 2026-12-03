@@ -280,6 +280,17 @@ class ToolInvocationRuntime:
 
         checked_files = set()
         for source in sources:
+            if source.source_type == "sandbox_workspace" and source.provider == "sandbox":
+                from app.services.sandbox_service import SandboxService
+
+                workspace = SandboxService(db).workspace
+                try:
+                    session = workspace.lock(chat.user_id, source.metadata["session_id"], task_id=chat.id, for_tool=True, lock=False)
+                    if session.project_id != chat.project_id or source.metadata.get("version") not in (None, session.workspace_version):
+                        raise ValueError("沙箱文件已变化")
+                    workspace.authorize_inputs(session)
+                except (KeyError, ValueError, OSError) as exc:
+                    raise InvocationRuntimeError("artifact_scope_changed", "沙箱授权或文件版本已变化。") from exc
             approval_id = source.metadata.get("approval_id")
             if approval_id and not source.metadata.get("applied"):
                 approval = db.get(AgentApproval, approval_id, populate_existing=True)

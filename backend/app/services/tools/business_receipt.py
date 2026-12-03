@@ -34,6 +34,23 @@ def restore_business_receipt(db, run, call, receipt):
         return None
     kind, reference = receipt.get("kind"), receipt.get("id")
     metadata = {"call_id": call.call_id, "tool_key": call.tool_key}
+    if kind in {"sandbox_workspace", "sandbox_cancel"}:
+        from app.services.sandbox_service import SandboxService
+
+        service = SandboxService(db)
+        try:
+            job = service.get(run.user_id, reference) if kind == "sandbox_cancel" else None
+            row = service.workspace.lock(run.user_id, job.session_id if job else reference, task_id=run.id, for_tool=True, lock=False)
+            if row.project_id != run.project_id:
+                return None
+            service.workspace.authorize_inputs(row)
+        except (ValueError, OSError):
+            return None
+        metadata.update(session_id=row.id, version=row.workspace_version)
+        if job:
+            metadata.update(job_id=job.id, status=job.status)
+        source = ExternalSource("sandbox_workspace", "sandbox", "沙箱操作回执", "已记录此前的沙箱操作。", metadata=metadata)
+        return ToolCallResult(call, "success", [source], 0, quality_status="valid", retryable=False), []
     if kind == "sandbox":
         job = db.get(SandboxJob, reference, populate_existing=True)
         if not job or (job.user_id, job.project_id) != (run.user_id, run.project_id):
@@ -45,6 +62,8 @@ def restore_business_receipt(db, run, call, receipt):
         except ValueError:
             return None
         payload = {**metadata, "job_id": job.id, "status": job.status}
+        if job.session_id:
+            payload["session_id"] = job.session_id
         source = ExternalSource("sandbox_approval", "sandbox", "隔离执行任务",
                                 f"任务 {job.id} 状态为 {job.status}。", metadata=payload)
         # 已执行的产物必须通过沙箱查询接口读取，不能把 Job 已登记当成任务产出。

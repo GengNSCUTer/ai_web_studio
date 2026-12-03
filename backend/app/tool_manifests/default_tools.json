@@ -4,7 +4,7 @@
     "provider": "sandbox",
     "category": "sandbox",
     "display_name": "通用Python隔离计算",
-    "description": "使用 OpenSandbox 运行 Python，支持 PDF、CSV、XLSX 分析和 Word、PPTX、XLSX、PNG、PDF 输出；等待用户批准后才执行。",
+    "description": "使用 OpenSandbox 运行 Python，支持 PDF、CSV、XLSX 分析和 Word、PPTX、XLSX、PNG、PDF 输出；首次等待用户授权。多步骤任务可设 task_session=true。使用返回的 session_id 执行后续步骤，并在 /work/workspace 保留文件。",
     "when_to_use": [
       "任务需要代码、计算、图表、文件转换或执行启用的审核脚本。用 /work/in 读取按 01-文件名 编号的授权原件副本；用 /work/out 生成最终文件。镜像预装 pypdf、openpyxl、python-docx、python-pptx、matplotlib 和 reportlab。"
     ],
@@ -21,6 +21,10 @@
           "minLength": 1,
           "maxLength": 65536
         },
+        "session_id": {"type": "string", "maxLength": 36},
+        "kernel_mode": {"type": "string", "enum": ["execute", "restart"]},
+        "task_session": {"type": "boolean"},
+        "runtime": {"type": "string", "enum": ["office", "data", "coding", "browser"]},
         "file_ids": {
           "type": "array",
           "items": {
@@ -35,7 +39,7 @@
         },
         "script_path": {
           "type": "string",
-          "maxLength": 64
+          "maxLength": 240
         }
       },
       "oneOf": [
@@ -69,6 +73,466 @@
             ]
           }
         }
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "medium",
+    "read_only": false,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.execute",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "执行受控命令",
+    "description": "在离线沙箱的可写工作区以非 root 身份运行已部署程序。使用参数数组，查询 job_id 获取结果。",
+    "when_to_use": [
+      "当前任务已经批准并返回 session_id。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "program": {
+          "type": "string",
+          "enum": [
+            "python",
+            "node",
+            "go",
+            "git"
+          ]
+        },
+        "arguments": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        }
+      },
+      "required": [
+        "session_id",
+        "program",
+        "arguments"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "medium",
+    "read_only": false,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.files.list",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "列出沙箱文件",
+    "description": "列出该任务最近一次成功执行后保存的工作副本。",
+    "when_to_use": [
+      "当前任务已经批准并返回 session_id。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.files.read",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "读取沙箱文件",
+    "description": "按字符位置读取最近保存的 UTF-8 工作副本。",
+    "when_to_use": [
+      "当前任务已经批准并返回 session_id。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "session_id",
+        "path"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.files.write",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "写入沙箱工作副本",
+    "description": "在本次授权时间内创建或替换 UTF-8 工作副本。",
+    "when_to_use": [
+      "当前任务已经批准并返回 session_id。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 262144
+        }
+      },
+      "required": [
+        "session_id",
+        "path",
+        "content"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "medium",
+    "read_only": false,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.files.patch",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "精确编辑沙箱工作副本",
+    "description": "当 old_text 恰好出现一次时，以 content 替换。",
+    "when_to_use": [
+      "当前任务已经批准并返回 session_id。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "old_text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 262144
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 262144
+        }
+      },
+      "required": [
+        "session_id",
+        "path",
+        "old_text",
+        "content"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "medium",
+    "read_only": false,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.files.delete",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "删除沙箱工作副本",
+    "description": "从本次授权的临时工作区删除文件。",
+    "when_to_use": [
+      "当前任务已经批准并返回 session_id。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        }
+      },
+      "required": [
+        "session_id",
+        "path"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "medium",
+    "read_only": false,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.jobs.cancel",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "取消沙箱命令",
+    "description": "用户要求取消时，取消当前已授权任务内的待执行或执行中命令。",
+    "when_to_use": [
+      "当前任务已经批准并返回 session_id。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        }
+      },
+      "required": [
+        "job_id"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "medium",
+    "read_only": false,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.workspace.commit",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "预览提交工作区变更",
+    "description": "生成工作副本与正式项目基线的 Diff，并提供独立确认页面。此工具只生成预览。",
+    "when_to_use": [
+      "当前任务已经批准并返回 session_id。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "low",
+    "read_only": true,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.browser.run",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "受控浏览器",
+    "description": "Browser 会话中打开已授权 HTTPS 网站、截图、下载或填表。本次请求单独确认。",
+    "when_to_use": [
+      "当前任务有经过批准的对应运行环境。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "screenshot": {
+          "type": "boolean"
+        },
+        "download": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "enum": [
+                  "fill",
+                  "click"
+                ]
+              },
+              "selector": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "selector"
+            ]
+          }
+        },
+        "submit_url": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "submit_fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "session_id",
+        "url"
+      ]
+    },
+    "output_schema": {},
+    "adapter_type": "sandbox",
+    "adapter": {
+      "type": "sandbox",
+      "auth_type": "none"
+    },
+    "source_type": "sandbox",
+    "risk_level": "medium",
+    "read_only": false,
+    "enabled_by_default": true
+  },
+  {
+    "tool_key": "sandbox.mcp.call",
+    "provider": "sandbox",
+    "category": "sandbox",
+    "display_name": "隔离 stdio MCP",
+    "description": "通过当前已审核 Skill 的 Coding 会话调用其声明的 stdio 工具。执行待用户确认。",
+    "when_to_use": [
+      "当前任务有经过批准的对应运行环境。"
+    ],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "tool": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "arguments": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "session_id",
+        "tool",
+        "arguments"
       ]
     },
     "output_schema": {},

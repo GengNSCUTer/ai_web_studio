@@ -10,14 +10,16 @@ import logging
 import signal
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.orm import aliased
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.plugin import SandboxJob, SandboxWorkerState
+from app.models.plugin import SandboxJob, SandboxSession, SandboxWorkerState, SandboxWorkspaceFile
 from app.services.chat_agent_wait import wake_chat_agent
 from app.services.runtime_lease import aware, utcnow
-from app.services.sandbox_policy import SandboxLimits, SandboxPolicyError
+from app.services.resource_quota_service import quota_lock
+from app.services.sandbox_policy import SandboxLimits, SandboxPolicyError, SandboxSessionLimits
 from app.services.sandbox_service import BACKEND, TERMINAL, SandboxService, artifact_type
 from app.services.workspace_artifact_delivery import confirm_export_cleanup_reservation, private_file_key, reserve_export_cleanup, write_private_file
 from sandbox.opensandbox_runtime import OpenSandboxRuntime
@@ -34,22 +36,45 @@ class SandboxWorker:
         self.runtime, self.sessions = runtime, sessions
         self.owner = f"sandbox-{uuid4()}"
         self.policy = {"image": runtime.image, "limits": asdict(SandboxLimits.configured())}
+        self.capacity = SandboxSessionLimits.configured()
+        self.policy["session_limits"] = asdict(self.capacity)
+        if isinstance(images := getattr(runtime, "images", None), dict):
+            self.policy["images"] = images
+        if isinstance(hosts := getattr(runtime, "browser_hosts", None), list):
+            self.policy["browser_hosts"] = hosts
 
     def claim(self):
         with self.sessions() as db:
             now = utcnow()
+            quota_lock(db, "__sandbox_claim__")
+            running = aliased(SandboxJob)
+            active = and_(running.status == "running", running.lease_expires_at >= now)
+            if db.scalar(select(func.count()).select_from(running).where(active)) >= self.capacity.workers:
+                return None
+            user_count = select(func.count()).select_from(running).where(active, running.user_id == SandboxJob.user_id).correlate(SandboxJob).scalar_subquery()
+            session_busy = select(running.id).where(active, running.session_id == SandboxJob.session_id).correlate(SandboxJob).exists()
             row = db.scalar(select(SandboxJob).where(SandboxJob.execution_backend == BACKEND,
+                user_count < self.capacity.per_user, ~session_busy,
                 or_(SandboxJob.status == "queued", and_(SandboxJob.status == "running", SandboxJob.lease_expires_at < now)))
-                .order_by(SandboxJob.created_at).with_for_update(skip_locked=True).limit(1))
+                .order_by((SandboxJob.status != "running"), SandboxJob.created_at).with_for_update(skip_locked=True).limit(1))
             if not row:
                 return None
             try:
                 if row.status == "running" and not (row.remote_sandbox_id and row.remote_command_id):
                     raise SandboxPolicyError("上次命令派发状态未知，请重新预览授权。")
                 plan = json.loads(row.plan_json)
-                if any(plan[key] != self.policy[key] for key in self.policy):
+                if not SandboxService.matches_policy(plan, self.policy):
                     raise SandboxPolicyError("沙箱镜像或资源配置已变化，请重新预览授权。")
-                copies = SandboxService(db).authorize(row, copy_inputs=not row.remote_sandbox_id)
+                service = SandboxService(db)
+                copies = service.authorize(row, copy_inputs=not row.remote_sandbox_id)
+                if row.session_id:
+                    session = service.workspace.lock(row.user_id, row.session_id)
+                    plan["session"] = {"id": session.id, "remaining": int((aware(session.expires_at) - now).total_seconds()),
+                                       "workspace": service.workspace.files(session) if not row.remote_sandbox_id else {},
+                                       "recovering": bool(row.remote_sandbox_id)}
+                    session.last_used_at = now
+                    if plan.get("browser"):
+                        plan["session"]["user_id"] = row.user_id
             except (ValueError, OSError) as exc:
                 row.status, row.error = "failed", str(exc)[:256] if isinstance(exc, ValueError) else "授权原件不可用。"
                 row.lease_version += 1
@@ -59,7 +84,8 @@ class SandboxWorker:
             row.status, row.lease_owner = "running", self.owner
             row.lease_version += 1
             row.lease_expires_at = now + timedelta(seconds=30)
-            claim = (row.id, row.lease_version, plan, copies, row.remote_sandbox_id, row.remote_command_id)
+            remote = row.remote_sandbox_id or (session.remote_id if row.session_id else None)
+            claim = (row.id, row.lease_version, plan, copies, remote, row.remote_command_id)
             db.commit()
             return claim
 
@@ -77,6 +103,13 @@ class SandboxWorker:
             row.lease_expires_at = utcnow() + timedelta(seconds=30)
             if reference:
                 row.remote_sandbox_id, row.remote_command_id = reference
+            if row.session_id:
+                try:
+                    session = SandboxService(db).workspace.lock(row.user_id, row.session_id)
+                except ValueError as exc:
+                    raise SandboxPolicyError("沙箱会话授权已失效。") from exc
+                if reference:
+                    session.remote_id = reference[0]
             db.commit()
 
     def finish(self, job_id, version, result=None, error=None):
@@ -98,7 +131,19 @@ class SandboxWorker:
                 for index, (item, data) in enumerate(objects):
                     confirm_export_cleanup_reservation(db, item["storage_key"])
                     write_private_file(settings.upload_dir, parts, str(index), item["name"], data, recoverable=True)
-                row.result_json = json.dumps({"stdout": result["stdout"], "artifacts": [item for item, _ in objects]}, ensure_ascii=False)
+                metadata = {"stdout": result["stdout"], "artifacts": [item for item, _ in objects]}
+                if "kernel_state" in result:
+                    metadata["kernel_state"] = result["kernel_state"]
+                if row.session_id:
+                    workspace = SandboxService(db).workspace
+                    session = workspace.lock(row.user_id, row.session_id)
+                    workspace.replace(session, result["workspace"], json.loads(row.plan_json)["limits"]["input_bytes"])
+                    metadata.update(session_id=session.id, workspace_version=session.workspace_version)
+                row.result_json = json.dumps(metadata, ensure_ascii=False)
+            elif row.session_id:
+                session = db.get(SandboxSession, row.session_id, with_for_update=True)
+                if session and session.remote_id == row.remote_sandbox_id:
+                    session.remote_id = None
             row.status, row.error = ("failed", error) if error else ("succeeded", None)
             wake_chat_agent(db, row.user_id, "sandbox", row.id)
             db.commit()
@@ -114,8 +159,21 @@ class SandboxWorker:
                 await asyncio.sleep(3)
                 await asyncio.to_thread(self.extend, job_id, version)
 
-        execution = asyncio.create_task(asyncio.wait_for(self.runtime.execute(job_id=job_id, plan=plan, files=files,
-            remote_id=remote_id, command_id=command_id, save_ref=save_ref), timeout=plan["limits"]["seconds"] + 100))
+        async def validate_job():
+            await asyncio.to_thread(self.extend, job_id, version)
+
+        inputs = dict(job_id=job_id, plan=plan, files=files, remote_id=remote_id, command_id=command_id, save_ref=save_ref)
+        session = plan.pop("session", None)
+        if session:
+            credentials = None
+            if plan.get("browser"):
+                credentials = await asyncio.to_thread(self.browser_credentials, session["user_id"], plan["browser"]["hosts"])
+            command = self.runtime.execute_session(**inputs, workspace=session["workspace"], session_id=session["id"],
+                remaining=session["remaining"], recovering=session["recovering"], validate_job=validate_job,
+                browser_credentials=credentials)
+        else:
+            command = self.runtime.execute(**inputs)
+        execution = asyncio.create_task(asyncio.wait_for(command, timeout=plan["limits"]["seconds"] + 100))
         renewal = asyncio.create_task(renew())
         try:
             await asyncio.wait((execution, renewal), return_when=asyncio.FIRST_COMPLETED)
@@ -134,18 +192,51 @@ class SandboxWorker:
                 task.cancel()
             await asyncio.gather(execution, renewal, return_exceptions=True)
 
+    def browser_credentials(self, user_id, hosts):
+        from app.services.tools.credentials import ToolCredentialResolver
+
+        with self.sessions() as db:
+            resolver = ToolCredentialResolver(db, allow_env_fallback=False)
+            return {host: resolver.resolve(user_id=user_id, provider_key=self.runtime.browser_providers[host]).api_key
+                    for host in hosts if host in self.runtime.browser_providers}
+
     async def cleanup(self):
+        await asyncio.to_thread(self.expire_sessions)
         async for page in self.runtime.list():
             for sandbox in page:
                 reference = (sandbox.metadata or {}).get("aiws.job")
-                with self.sessions() as db:
-                    row = db.get(SandboxJob, reference) if reference else None
-                    expired = not row or row.status in TERMINAL
-                if expired and reference:
+                session_id = (sandbox.metadata or {}).get("aiws.session")
+                if reference and await asyncio.to_thread(self.should_stop, sandbox.id, reference, session_id):
                     try:
                         await self.runtime.stop(sandbox.id)
                     except Exception as exc:
                         logger.warning("隔离容器回收等待重试 (%s)", type(exc).__name__)
+
+    def expire_sessions(self):
+        with self.sessions() as db:
+            db.execute(delete(SandboxWorkspaceFile).where(SandboxWorkspaceFile.session_id.in_(select(SandboxSession.id)
+                .where(or_(SandboxSession.expires_at <= utcnow(), SandboxSession.revoked_at.is_not(None))))))
+            db.commit()
+
+    def should_stop(self, remote_id, job_id, session_id):
+        with self.sessions() as db:
+            if not session_id:
+                row = db.get(SandboxJob, job_id)
+                return not row or row.status in TERMINAL
+            session = db.get(SandboxSession, session_id, with_for_update=True)
+            now = utcnow()
+            if not session or session.revoked_at or aware(session.expires_at) <= now:
+                return True
+            if session.remote_id != remote_id:
+                creator = db.get(SandboxJob, job_id)
+                return not creator or creator.status != "running" or bool(creator.remote_sandbox_id)
+            if db.scalar(select(SandboxJob.id).where(SandboxJob.session_id == session_id, SandboxJob.status == "running").limit(1)):
+                return False
+            if aware(session.last_used_at) + timedelta(seconds=self.capacity.idle_seconds) > now:
+                return False
+            session.remote_id = None
+            db.commit()
+            return True
 
     def heartbeat(self, status):
         with self.sessions() as db:
@@ -176,29 +267,30 @@ class SandboxWorker:
                 await asyncio.sleep(5)
 
         health = asyncio.create_task(maintain())
+        jobs = set()
         try:
             while not stop.is_set():
-                with self.sessions() as db:
-                    row = db.get(SandboxWorkerState, self.owner)
-                    ready = row and row.status == "ready" and utcnow() - aware(row.heartbeat_at) < timedelta(seconds=30)
+                for job in tuple(jobs):
+                    if job.done():
+                        jobs.remove(job)
+                        job.result()
+                ready = len(jobs) < self.capacity.workers and await asyncio.to_thread(self.ready)
                 claim = await asyncio.to_thread(self.claim) if ready else None
                 if claim:
-                    task = asyncio.create_task(self.run_job(claim))
-                    stopping = asyncio.create_task(stop.wait())
-                    try:
-                        await asyncio.wait((task, stopping), return_when=asyncio.FIRST_COMPLETED)
-                        if task.done():
-                            task.result()
-                    finally:
-                        for pending in (task, stopping):
-                            pending.cancel()
-                        await asyncio.gather(task, stopping, return_exceptions=True)
+                    jobs.add(asyncio.create_task(self.run_job(claim)))
                 else:
                     await asyncio.sleep(1)
         finally:
             health.cancel()
-            await asyncio.gather(health, return_exceptions=True)
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(health, *jobs, return_exceptions=True)
             await asyncio.to_thread(self.heartbeat, "stopped")
+
+    def ready(self):
+        with self.sessions() as db:
+            row = db.get(SandboxWorkerState, self.owner)
+            return row and row.status == "ready" and utcnow() - aware(row.heartbeat_at) < timedelta(seconds=30)
 
 
 async def main():

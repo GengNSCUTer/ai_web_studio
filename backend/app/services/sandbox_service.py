@@ -6,6 +6,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 
 from sqlalchemy import func, select
@@ -19,7 +20,8 @@ from app.services.chat_agent_wait import wake_chat_agent
 from app.services.file_parser_service import owned_upload_path
 from app.services.plugin_service import PluginError, PluginService
 from app.services.runtime_lease import aware, utcnow
-from app.services.sandbox_policy import MIME_TYPES, SandboxPolicyError, artifact_name, validate_code
+from app.services.sandbox_policy import MIME_TYPES, SandboxPolicyError, artifact_name, browser_url, validate_code
+from app.services.sandbox_workspace import SandboxWorkspace
 from app.services.workspace_artifact_delivery import private_export_path
 
 BACKEND = "opensandbox"
@@ -33,6 +35,7 @@ def sandbox_availability(db):
         .order_by(SandboxWorkerState.heartbeat_at.desc()).limit(1))
     policy = json.loads(state.runtime_policy_json) if state else {}
     return {"available": bool(policy), "backend": BACKEND, "python_available": bool(policy),
+            "runtimes": list(policy.get("images", {"office": None})) if policy else [],
             "policy": policy, "reason": None if policy else "OpenSandbox Worker 未就绪。"}
 
 
@@ -72,8 +75,9 @@ class SandboxService:
     def __init__(self, db):
         self.db = db
         self.plugins = PluginService(db)
+        self.workspace = SandboxWorkspace(self)
 
-    def _file(self, user_id, project_id, file_id, limit):
+    def _file(self, user_id, project_id, file_id, limit, *, load=True):
         from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 
         row = self.db.get(ProjectFile, file_id, populate_existing=True)
@@ -91,12 +95,17 @@ class SandboxService:
             path = candidate
         if limit < 0:
             raise PluginError("输入文件超过沙箱预算。")
+        data, digest, size = bytearray() if load else None, sha256(), 0
         with path.open("rb") as source:
-            data = source.read(limit + 1)
-        if len(data) > limit:
-            raise PluginError("输入文件超过沙箱预算。")
-        return {"id": row.id, "name": artifact_name(row.file_name), "bytes": len(data), "digest": sha256(data).hexdigest(),
-                "revision": sha256((row.parsed_text or "").encode("utf-8")).hexdigest()}, data
+            while chunk := source.read(64 * 1024):
+                size += len(chunk)
+                if size > limit:
+                    raise PluginError("输入文件超过沙箱预算。")
+                digest.update(chunk)
+                if data is not None:
+                    data.extend(chunk)
+        return {"id": row.id, "name": artifact_name(row.file_name), "bytes": size, "digest": digest.hexdigest(),
+                "revision": sha256((row.parsed_text or "").encode("utf-8")).hexdigest()}, bytes(data) if data is not None else None
 
     def _project_policy(self, user_id, project_id):
         self.plugins.check_project(user_id, project_id)
@@ -111,11 +120,14 @@ class SandboxService:
         code = files.get(script_path) if script_path.startswith("scripts/") and script_path.endswith(".py") else None
         if not code:
             raise PluginError("找不到当前已审核、已启用版本中的 Python 脚本。")
-        return installation.release_id, validate_code(code), files
+        runtime = json.loads(publication.manifest_json).get("skill_metadata", {}).get("runtime", "office")
+        return installation.release_id, validate_code(code), files, runtime
 
-    def preview_code(self, user_id, payload):
-        from app.services.tools.business_receipt import link_business_receipt, lock_business_receipt
-        receipt = lock_business_receipt(self.db, "sandbox.python.execute")
+    def preview_code(self, user_id, payload, *, tool_key="sandbox.python.execute", invocation=None, browser=None, mcp=None):
+        from app.services.tools.business_receipt import current_business_invocation, link_business_receipt, lock_business_receipt
+        receipt = lock_business_receipt(self.db, tool_key)
+        business = current_business_invocation.get()
+        task_id = business[0].claim.run_id if business else None
         self.db.scalar(select(User).where(User.id == user_id).with_for_update())
         self._project_policy(user_id, payload.project_id)
         runtime = sandbox_availability(self.db)
@@ -125,12 +137,38 @@ class SandboxService:
             SandboxJob.user_id == user_id, SandboxJob.created_at >= utcnow() - timedelta(hours=1)))
         if count >= 20:
             raise PluginError("每小时最多创建 20 个执行预览。")
-        bundle = {}
+        bundle, session, scope = {}, None, None
         if payload.skill_key:
-            release, code, bundle = self._script(user_id, payload.project_id, payload.skill_key, payload.script_path)
+            release, code, bundle, skill_runtime = self._script(user_id, payload.project_id, payload.skill_key, payload.script_path)
         else:
             release, code = "builtin", validate_code(payload.code)
         policy = runtime["policy"]
+        runtime_name = payload.runtime or (skill_runtime if payload.skill_key else "office")
+        if payload.skill_key and runtime_name != skill_runtime:
+            raise PluginError("任务选择的运行环境与已审核 Skill 不一致。")
+        if payload.session_id:
+            session = self.workspace.lock(user_id, payload.session_id, task_id=task_id, for_tool=bool(business))
+            if session.project_id != payload.project_id:
+                raise PluginError("沙箱会话不属于当前工作区。")
+            scope = self.workspace.authorize_inputs(session)
+            runtime_name = scope["runtime"]
+            requested = {"key": payload.skill_key, "release": release} if payload.skill_key else None
+            if requested and requested != scope["skill"]:
+                raise PluginError("任务授权只允许已确认的 Skill 版本。")
+        if browser:
+            if not session or runtime_name != "browser":
+                raise PluginError("浏览器操作需要已授权的 Browser 会话。")
+            hosts = policy.get("browser_hosts", [])
+            browser_url(browser["url"], hosts)
+            if browser.get("submit_url"):
+                browser_url(browser["submit_url"], hosts)
+            if browser.get("download"):
+                artifact_name(browser["download"])
+            browser["hosts"] = sorted({urlsplit(browser[key]).hostname
+                                       for key in ("url", "submit_url") if browser.get(key)})
+        image = policy.get("images", {"office": policy["image"]}).get(runtime_name)
+        if not image:
+            raise PluginError("所选运行环境未部署。")
         limits = policy["limits"]
         files, remaining = [], limits["input_bytes"]
         for value in bundle.values():
@@ -138,13 +176,30 @@ class SandboxService:
         if remaining < 0:
             raise PluginError("Skill 包超过沙箱输入预算。")
         for file_id in dict.fromkeys(payload.file_ids):
-            item, _ = self._file(user_id, payload.project_id, file_id, remaining)
+            item, _ = self._file(user_id, payload.project_id, file_id, remaining, load=False)
             files.append(item)
             remaining -= item["bytes"]
-        plan = {"code": code, "files": files, "limits": limits, "image": policy["image"]}
+        if scope and (scope["image"] != image or scope["limits"] != limits):
+            raise PluginError("运行环境配置已变化，请重新发起授权。")
+        plan = {"code": code, "files": files, "limits": limits, "image": image, "runtime": runtime_name}
+        if payload.script_path:
+            plan["script_path"] = payload.script_path
+        if payload.task_session:
+            plan.update(task_session=True, task_id=task_id)
+        if invocation:
+            plan["invocation"] = invocation
+        if payload.kernel_mode:
+            plan["kernel_mode"] = payload.kernel_mode
+        if browser:
+            plan["browser"] = browser
+        if mcp:
+            if not session or runtime_name != "coding":
+                raise PluginError("stdio MCP 需要固定到已审核 Skill 的 Coding 会话。")
+            plan["mcp"] = mcp
         row = SandboxJob(user_id=user_id, project_id=payload.project_id, plugin_key=payload.skill_key or "builtin.python",
             release_id=release, script_key=payload.script_path or "python", plan_json=json.dumps(plan, ensure_ascii=False),
-            status="awaiting_approval", execution_backend=BACKEND)
+            status="queued" if session and not (browser or mcp) else "awaiting_approval", execution_backend=BACKEND,
+            session_id=session.id if session else None)
         self.db.add(row)
         self.db.flush()
         link_business_receipt(receipt, "sandbox", row.id)
@@ -156,14 +211,25 @@ class SandboxService:
         if row.execution_backend != BACKEND:
             raise PluginError("该任务来自已退役的沙箱，请重新预览授权。")
         plan = json.loads(row.plan_json)
+        snapshots = plan["files"]
+        if row.session_id:
+            session = self.workspace.lock(row.user_id, row.session_id, historical=row.status == "succeeded",
+                                          revoked=row.status == "succeeded", lock=False)
+            if row.status != "succeeded" or session.committed_version is None:
+                scope = self.workspace.authorize_inputs(session)
+                snapshots = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")} for item in scope["files"]]
+            if row.status == "succeeded" and session.revoked_at and session.committed_version is None:
+                raise PluginError("沙箱任务授权已撤销。")
         bundle = {}
         if row.plugin_key != "builtin.python":
-            release, code, bundle = self._script(row.user_id, row.project_id, row.plugin_key, row.script_key)
+            release, code, bundle, _ = self._script(row.user_id, row.project_id, row.plugin_key, row.script_key)
             if release != row.release_id or code != plan["code"]:
                 raise PluginError("Skill 版本已变化，请重新预览授权。")
         copies, remaining = [], plan["limits"]["input_bytes"]
-        for i, snapshot in enumerate(plan["files"], 1):
-            current, data = self._file(row.user_id, row.project_id, snapshot["id"], remaining)
+        for i, snapshot in enumerate(snapshots, 1):
+            if row.session_id and not copy_inputs:
+                break
+            current, data = self._file(row.user_id, row.project_id, snapshot["id"], remaining, load=copy_inputs)
             if snapshot != current:
                 raise PluginError("授权文件内容或版本已变化，请重新预览。")
             remaining -= current["bytes"]
@@ -186,6 +252,16 @@ class SandboxService:
         self.plugins.check_project(user_id, row.project_id)
         return row
 
+    def metrics(self, user_id, project_id):
+        self.plugins.check_project(user_id, project_id)
+        rows = self.db.execute(select(SandboxJob.status, func.count(), func.min(SandboxJob.created_at))
+            .where(SandboxJob.user_id == user_id, SandboxJob.project_id == project_id,
+                   SandboxJob.created_at >= utcnow() - timedelta(hours=24)).group_by(SandboxJob.status)).all()
+        queue = next((aware(created) for status, _, created in rows if status == "queued"), None)
+        return {"recent_jobs": {status: count for status, count, _ in rows},
+                "oldest_queued_seconds": max(0, (utcnow() - queue).total_seconds()) if queue else None,
+                "runtime_ready": sandbox_availability(self.db)["available"]}
+
     def confirm(self, user_id, job_id):
         row = self.get(user_id, job_id, lock=True)
         if row.status != "awaiting_approval":
@@ -197,17 +273,32 @@ class SandboxService:
         if not runtime["available"]:
             raise PluginError(runtime["reason"])
         plan = json.loads(row.plan_json)
-        if any(plan[key] != runtime["policy"][key] for key in ("image", "limits")):
+        if not self.matches_policy(plan, runtime["policy"]):
             raise PluginError("沙箱镜像或资源配置已变化，请重新预览授权。")
+        if plan.get("task_session"):
+            self.db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+            self.workspace.create(row, plan, runtime["policy"])
         row.status = "queued"
         self.db.commit()
         return self.public(row)
+
+    @staticmethod
+    def matches_policy(plan, policy):
+        return (plan["image"] == policy.get("images", {"office": policy["image"]}).get(plan.get("runtime", "office"))
+                and plan["limits"] == policy["limits"]
+                and set(plan.get("browser", {}).get("hosts", ())).issubset(policy.get("browser_hosts", ())))
 
     def cancel(self, user_id, job_id):
         row = self.get(user_id, job_id, lock=True)
         if row.status not in TERMINAL:
             row.status, row.error = "cancelled", "用户取消，迟到产物不予交付。"
             row.lease_version += 1
+            if row.session_id and row.remote_sandbox_id:
+                from app.models.plugin import SandboxSession
+
+                session = self.db.get(SandboxSession, row.session_id, with_for_update=True, populate_existing=True)
+                if session and session.remote_id == row.remote_sandbox_id:
+                    session.remote_id = None
             wake_chat_agent(self.db, user_id, "sandbox", row.id)
             self.db.commit()
         return self.public(row)
@@ -221,7 +312,10 @@ class SandboxService:
                  "download_url": f"/api/backend/plugins/sandbox/jobs/{row.id}/artifacts/{index}"}
                 for index, item in enumerate(result.get("artifacts", []))]
         return {"id": row.id, "project_id": row.project_id, "plugin_key": row.plugin_key, "script_key": row.script_key,
-                "status": row.status, "error": row.error, "code": plan.get("code"), "limits": plan.get("limits", {}),
+                "session_id": row.session_id, "task_session": bool(plan.get("task_session")), "runtime_name": plan.get("runtime", "office"),
+                "status": row.status, "error": row.error, "code": (json.dumps(plan["browser"], ensure_ascii=False, indent=2)
+                    if plan.get("browser") else json.dumps(plan["mcp"], ensure_ascii=False, indent=2) if plan.get("mcp") else plan.get("code")),
+                "limits": plan.get("limits", {}),
                 "files": [{key: item[key] for key in ("id", "name", "bytes")} for item in plan.get("files", [])],
                 "runtime": {key: value for key, value in sandbox_availability(self.db).items() if key != "policy"}, "result": result,
                 "notice": "输入为批准的文件副本。下载直接交付，保存到工作区单独确认。"}

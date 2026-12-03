@@ -7,11 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, Fil
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_current_user, get_db
 from app.models.plugin import PluginSubmission, SandboxJob
 from app.models.user import User
-from app.schemas.plugins import PluginManifestCreate, PluginReviewUpdate, PluginInstallConfirm, ProjectPluginUpdate, SandboxConfirm, SandboxCodePreviewCreate, SubmissionCreate
+from app.schemas.plugins import GithubSkillImport, PluginManifestCreate, PluginReviewUpdate, PluginInstallConfirm, ProjectPluginUpdate, SandboxConfirm, SandboxCodePreviewCreate, SandboxSessionOperation, SandboxWorkspaceConfirm, SubmissionCreate
 from app.services.plugin_market import PluginMarket, PluginMarketError
 from app.services.plugin_service import PluginError, PluginService
 from app.services.skill_catalog import SkillCatalogError
@@ -74,6 +75,25 @@ def import_skill(bundle: UploadFile = File(...), version: str = Form(...), visib
                                                                version=version, visibility=visibility))
 
 
+@router.post("/market/skills/github", status_code=201)
+async def import_github_skill(payload: GithubSkillImport, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.core.database import SessionLocal
+    from app.services.skill_github import fetch_github_skill
+
+    user_id = user.id
+    db.rollback()
+    try:
+        data, source = await fetch_github_skill(payload.repository, payload.directory, payload.ref)
+    except SkillBundleError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    def submit():
+        with SessionLocal() as session:
+            return guarded(session, lambda: PluginMarket(session).submit_bundle(user_id, "SKILL.zip", data, version=payload.version,
+                visibility=payload.visibility, source=source))
+
+    return await run_in_threadpool(submit)
+
+
 @router.get("/market/submissions/{release_id}/resource")
 def read_review_resource(release_id: str, path: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     value = guarded(db, lambda: PluginMarket(db).review_resource(user.id, release_id, path))
@@ -113,6 +133,42 @@ def sandbox_confirm(job_id: str, payload: SandboxConfirm, db: Session = Depends(
 def sandbox_jobs(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     service = SandboxService(db)
     return guarded(db, lambda: _jobs(service, user.id, project_id))
+
+
+@router.get("/sandbox/metrics")
+def sandbox_metrics(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return guarded(db, lambda: SandboxService(db).metrics(user.id, project_id))
+
+
+@router.get("/sandbox/sessions/{session_id}/changes")
+def sandbox_changes(session_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    workspace = SandboxService(db).workspace
+    return guarded(db, lambda: workspace.preview(workspace.lock(user.id, session_id, revoked=True)))
+
+
+@router.post("/sandbox/sessions/{session_id}/commit")
+def sandbox_workspace_commit(session_id: str, payload: SandboxWorkspaceConfirm,
+                             db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    workspace = SandboxService(db).workspace
+    return guarded(db, lambda: workspace.commit(workspace.lock(user.id, session_id, revoked=True), payload.version))
+
+
+@router.delete("/sandbox/sessions/{session_id}")
+def sandbox_revoke(session_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    workspace = SandboxService(db).workspace
+    return guarded(db, lambda: workspace.revoke(workspace.lock(user.id, session_id, historical=True, revoked=True)))
+
+
+@router.post("/sandbox/sessions/files")
+def sandbox_workspace_edit(payload: SandboxSessionOperation, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    workspace = SandboxService(db).workspace
+
+    def edit():
+        result = workspace.apply_operation(workspace.lock(user.id, payload.session_id), payload)
+        db.commit()
+        return result
+
+    return guarded(db, edit)
 
 
 def _jobs(service, user_id, project_id):

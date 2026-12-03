@@ -4,10 +4,61 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from urllib.parse import urlsplit
 
 
 class SandboxPolicyError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class SandboxSessionLimits:
+    workers: int
+    per_user: int
+    per_user_sessions: int
+    global_sessions: int
+    idle_seconds: int
+    lifetime_seconds: int
+
+    @classmethod
+    def configured(cls):
+        settings = cls(*(int(os.getenv(name, str(default))) for name, default in (
+            ("AIWS_SANDBOX_CONCURRENCY", 2), ("AIWS_SANDBOX_USER_CONCURRENCY", 1),
+            ("AIWS_SANDBOX_USER_SESSIONS", 3), ("AIWS_SANDBOX_GLOBAL_SESSIONS", 12), ("AIWS_SANDBOX_IDLE_SECONDS", 300),
+            ("AIWS_SANDBOX_SESSION_SECONDS", 3600),
+        )))
+        if not (1 <= settings.per_user <= settings.workers <= 16 and 1 <= settings.per_user_sessions <= min(16, settings.global_sessions)
+                and settings.workers <= settings.global_sessions <= 128
+                and 30 <= settings.idle_seconds <= settings.lifetime_seconds <= 86400):
+            raise SandboxPolicyError("沙箱会话资源设置无效。")
+        return settings
+
+
+def workspace_path(value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 240 or "\\" in value
+            or any(not part or part.startswith(".") or not re.fullmatch(r"[\w .()-]{1,100}", part)
+                   for part in value.split("/"))):
+        raise SandboxPolicyError("沙箱工作区需要可见文件的相对路径。")
+    return value
+
+
+def runtime_command(runtime, program, arguments):
+    allowed = {"python": "/usr/local/bin/python"}
+    if runtime == "coding":
+        allowed.update(node="/usr/local/bin/node", go="/usr/local/go/bin/go", git="/usr/bin/git")
+    if program not in allowed or not isinstance(arguments, list) or len(arguments) > 32 or any(
+            not isinstance(item, str) or len(item) > 2048 or "\x00" in item for item in arguments):
+        raise SandboxPolicyError("当前镜像不支持该命令或参数格式。")
+    return [allowed[program], *arguments]
+
+
+def browser_url(url, hosts):
+    if not isinstance(url, str) or len(url) > 4000 or any(ord(char) < 33 or char == "\\" for char in url):
+        raise SandboxPolicyError("浏览器仅允许白名单内的 HTTPS URL。")
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.netloc != parsed.hostname or parsed.hostname not in hosts:
+        raise SandboxPolicyError("浏览器仅允许白名单内的 HTTPS URL。")
+    return url
 
 
 @dataclass(frozen=True)

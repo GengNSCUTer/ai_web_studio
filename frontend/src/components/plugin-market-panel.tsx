@@ -11,7 +11,9 @@ type Publication = {
   is_author: boolean;
   description: string;
   review_reason: string | null;
-  manifest: { instructions: string; output_contract: string; tool_keys: string[]; optional_tool_keys?: string[]; bundle_paths?: string[] };
+  manifest: { instructions: string; output_contract: string; tool_keys: string[]; optional_tool_keys?: string[]; bundle_paths?: string[];
+    source?: { repository: string; directory: string; commit: string } | null;
+    skill_metadata?: { runtime: string; dependencies: string[]; review_flags: string[] } };
 };
 type Submissions = { can_review: boolean; submissions: Publication[] };
 type Manifest = {
@@ -61,7 +63,7 @@ export function PluginMarketPanel({ api, busy, buttonClass, act, reloadCatalog }
       const payload = new FormData(form);
       void act(async () => {
         const file = payload.get("bundle");
-        if (!(file instanceof File) || !file.size || file.size > 256 * 1024) throw new Error("请选择不超过 256 KiB 的 SKILL.md 或 ZIP。");
+        if (!(file instanceof File) || !file.size || file.size > 2 * 1024 * 1024) throw new Error("请选择不超过 2 MiB 的 SKILL.md 或 ZIP。");
         await api("/plugins/market/skills/import", "POST", payload);
         form.reset();
         await reload();
@@ -73,6 +75,23 @@ export function PluginMarketPanel({ api, busy, buttonClass, act, reloadCatalog }
         <option value="private">审核后仅自己安装</option><option value="public">审核后公开</option>
       </select></label>
       <button disabled={busy} className={buttonClass}>提交 Skill 包审核</button>
+    </form>
+    <form className="mt-4 flex flex-wrap items-end gap-3" onSubmit={(event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const payload = Object.fromEntries(new FormData(form));
+      void act(async () => {
+        await api("/plugins/market/skills/github", "POST", payload); form.reset(); await reload();
+      });
+    }}>
+      <label>GitHub 仓库<input name="repository" type="url" required maxLength={300} placeholder="https://github.com/owner/repo" className={FIELD} /></label>
+      <label>Skill 目录<input name="directory" maxLength={240} placeholder="例如 skills/example" className={FIELD} /></label>
+      <label>分支、标签或提交<input name="ref" maxLength={120} className={FIELD} /></label>
+      <label>发行版本<input name="version" defaultValue="1.0.0" maxLength={32} required className={FIELD} /></label>
+      <label>导入可见范围<select name="visibility" defaultValue="private" className={FIELD}>
+        <option value="private">审核后仅自己安装</option><option value="public">审核后公开</option>
+      </select></label>
+      <button disabled={busy} className={buttonClass}>从 GitHub 导入并送审</button>
     </form>
     <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={(event) => {
       event.preventDefault();
@@ -117,12 +136,18 @@ export function PluginMarketPanel({ api, busy, buttonClass, act, reloadCatalog }
       {data?.submissions.map((item) => <article key={item.id} className="rounded-lg border border-[var(--hairline)] p-3 text-sm">
         <p>{item.name} · v{item.version} · {STATUS[item.status] ?? item.status}</p>
         <p className="mt-1 text-xs">{item.description}</p>
+        {item.manifest.source ? <p className="mt-1 break-all text-xs">{item.manifest.source.repository} · {item.manifest.source.directory || "/"} · {item.manifest.source.commit}</p> : null}
+        {item.manifest.skill_metadata ? <p className="mt-1 text-xs">
+          镜像 {item.manifest.skill_metadata.runtime}
+          {item.manifest.skill_metadata.dependencies.length ? ` · 依赖 ${item.manifest.skill_metadata.dependencies.join("、")}` : ""}
+          {item.manifest.skill_metadata.review_flags.length ? ` · 待复核 ${item.manifest.skill_metadata.review_flags.join("、")}` : ""}
+        </p> : null}
         {item.manifest.bundle_paths?.length ? <details className="mt-2"><summary>审查包内资源和脚本</summary>
           <p className="mt-2 text-xs">可选工具：{item.manifest.optional_tool_keys?.join("、") || "无"}</p>
           {item.manifest.bundle_paths.map((path) => {
             const key = `${item.id}/${path}`;
             const url = `${prefix}/${item.id}/resource?path=${encodeURIComponent(path)}`;
-            return /\.(png|pdf|docx|pptx|xlsx)$/i.test(path)
+            return /\.(png|jpe?g|webp|pdf|docx|pptx|xlsx|parquet)$/i.test(path)
               ? <a key={path} className="block underline" href={`/api/backend${url}`} download>{path}</a>
               : <details key={path} className="mt-2" onToggle={(event) => {
                 if (!event.currentTarget.open || key in resources || busy) return;

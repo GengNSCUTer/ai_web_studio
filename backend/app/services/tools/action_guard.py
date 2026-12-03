@@ -10,7 +10,7 @@ INTENT_PATTERNS = {
     "web_search": r"联网|上网|网页|网上|互联网|外部网站|官网|搜索|最新|新闻|公开资料|\b(?:web|internet|online|search|latest|official)\b",
     "web_fetch": r"https?://|网页|网站|官网|联网|\b(?:web|website|fetch|url|online)\b",
     "github_read": r"github|\bissue\b|pull request|提交记录|\bpr\b",
-    "sandbox": r"python|脚本|沙箱|统计|计算|清洗|聚合|去重|csv|xlsx|pptx|pdf|图表|幻灯片|演示文稿|表格|数据分析|代码执行|执行结果",
+    "sandbox": r"python|脚本|沙箱|统计|计算|清洗|聚合|去重|csv|xlsx|pptx|pdf|图表|幻灯片|演示文稿|表格|数据分析|代码执行|执行结果|浏览器|浏览网页|网页截图|stdio|playwright",
     "feishu_document": r"飞书|lark|feishu",
     "documentation": r"官方文档|技术文档|context7|API|SQLAlchemy|FastAPI|React|httpx|pgvector|\b(?:docs|documentation|framework)\b",
     "weather": r"天气|温度|气温|多少度|下雨|降雨|预报|\b(?:weather|temperature|rain|forecast)\b",
@@ -134,6 +134,9 @@ class ToolActionGuard:
             if (self.scope.require_read_before_write or self.scope.confirmed_tool_keys) and NO_WEB.search(original):
                 return GuardDecision(False, "original_task_forbids_web")
         if not network:
+            if definition.tool_key == 'sandbox.browser.run' and (not self.scope or not self.scope.allow_external
+                    or NO_WEB.search(self.scope.original_task) or NO_EXTERNAL_TOOLS.search(self.scope.original_task)):
+                return GuardDecision(False, "original_task_forbids_external_tools")
             if definition.private_artifact_output:
                 from app.services.tools.file_edit_intent import preview_requested
 
@@ -141,10 +144,11 @@ class ToolActionGuard:
                         or NO_ARTIFACT_OUTPUT.search(self.scope.original_task)
                         or not ARTIFACT_OUTPUT.search(self.scope.original_task)):
                     return GuardDecision(False, "artifact_output_outside_original_task")
-            if definition.tool_key == 'sandbox.python.execute' and self.scope and re.search(
+            sandbox_writes = definition.adapter_type == 'sandbox' and (not definition.read_only or definition.tool_key == 'sandbox.workspace.commit')
+            if sandbox_writes and self.scope and re.search(
                     r'不要(?:创建|执行|生成).{0,8}(?:代码|任务|脚本)|只查询|仅查询', self.scope.original_task):
                 return GuardDecision(False, 'original_task_forbids_new_code')
-            if definition.tool_key == 'sandbox.python.execute' and (not self.scope or not re.search(
+            if sandbox_writes and (not self.scope or not re.search(
                     INTENT_PATTERNS['sandbox'], self.scope.original_task, re.I)):
                 return GuardDecision(False, 'code_execution_outside_original_task')
             return GuardDecision(True, "local_action")

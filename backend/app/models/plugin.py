@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -52,14 +52,40 @@ class PluginSubmission(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class SandboxSession(Base):
+    __tablename__ = "sandbox_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    task_id: Mapped[str | None] = mapped_column(String(36))
+    authorization_json: Mapped[str] = mapped_column(Text)
+    remote_id: Mapped[str | None] = mapped_column(String(128))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    workspace_version: Mapped[int] = mapped_column(Integer, default=0)
+    committed_version: Mapped[int | None] = mapped_column(Integer)
+
+
+class SandboxWorkspaceFile(Base):
+    __tablename__ = "sandbox_workspace_files"
+
+    session_id: Mapped[str] = mapped_column(ForeignKey("sandbox_sessions.id", ondelete="CASCADE"), primary_key=True)
+    path: Mapped[str] = mapped_column(String(240), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+
 class SandboxJob(Base):
     __tablename__ = "sandbox_jobs"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[str | None] = mapped_column(ForeignKey("sandbox_sessions.id", ondelete="SET NULL"), index=True)
     plugin_key: Mapped[str] = mapped_column(String(128))
     release_id: Mapped[str] = mapped_column(String(36))
-    script_key: Mapped[str] = mapped_column(String(64))
+    script_key: Mapped[str] = mapped_column(String(240))
     status: Mapped[str] = mapped_column(String(32), default="awaiting_approval", index=True)
     execution_backend: Mapped[str] = mapped_column(String(16), default="opensandbox", index=True)
     remote_sandbox_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

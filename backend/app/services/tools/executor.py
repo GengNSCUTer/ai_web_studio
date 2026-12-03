@@ -207,27 +207,38 @@ class ToolExecutor:
                 )
                 result, skipped_events = self._skipped(call, "当前工作区为只读模式，已阻止该工具。")
                 return result, [*events, *skipped_events]
-            if call.tool_key == 'sandbox.python.execute' and definition.adapter_type == 'sandbox':
+            if call.tool_key in {'sandbox.python.execute', 'sandbox.execute', 'sandbox.browser.run', 'sandbox.mcp.call'} and definition.adapter_type == 'sandbox':
                 # 只创建等待用户批准的任务；模型不能调用confirm接口替用户确认。
-                from app.services.plugin_service import PluginError
-                from app.services.sandbox_policy import SandboxPolicyError
                 try:
                     preview = SandboxPythonProvider(db=self.db, user_id=self.user_id,
-                        project_id=self.project_id).preview(call.arguments)
-                except (PluginError, SandboxPolicyError) as exc:
+                        project_id=self.project_id).preview(call.arguments, call.tool_key)
+                except ValueError as exc:
                     if self.db:
                         self.db.rollback()
                     result, skipped = self._skipped(call, str(exc))
                     return result, [*events, *skipped]
+                needs_approval = preview['status'] == 'awaiting_approval'
                 events.append(ToolTraceEvent(type='sandbox_confirmation_required', payload={
-                    'job_id': preview['id'], 'status': 'awaiting_approval',
+                    'job_id': preview['id'], 'status': preview['status'], 'session_id': preview['session_id'],
                     'tool_key': call.tool_key, 'call_id': call.call_id,
-                    'reason': '已准备代码，请用户打开预览批准；尚未执行。'}))
+                    'reason': '请打开预览批准后执行。' if needs_approval else '已按任务授权入队。'}))
                 source = ExternalSource(source_type='sandbox_approval', provider='sandbox',
-                    title='Python执行等待批准', display_text=f"任务 {preview['id']} 等待用户批准，代码尚未执行。",
-                    metadata={'job_id': preview['id'], 'tool_key': call.tool_key, 'status': 'awaiting_approval'})
+                    title='隔离执行任务', display_text=f"任务 {preview['id']} 状态为 {preview['status']}。",
+                    metadata={'job_id': preview['id'], 'tool_key': call.tool_key, 'status': preview['status'],
+                              'session_id': preview['session_id']})
                 return ToolCallResult(call=call, status='confirmation_required', sources=[source],
                     elapsed_ms=0, result_semantics='approval_draft', quality_status='valid', retryable=False), events
+            if definition.adapter_type == 'sandbox' and call.tool_key in {
+                    'sandbox.files.write', 'sandbox.files.patch', 'sandbox.files.delete', 'sandbox.jobs.cancel'}:
+                try:
+                    sources, _ = self.adapter_runner.sandbox_provider.workspace_action(call)
+                except ValueError as exc:
+                    if self.db:
+                        self.db.rollback()
+                    result, skipped = self._skipped(call, str(exc))
+                    return result, [*events, *skipped]
+                return ToolCallResult(call=call, status='success', sources=sources, elapsed_ms=0,
+                    quality_status='valid', retryable=False), events
             if call.tool_key == "workspace.files.apply_edit" and self.db and self.user_id:
                 await check_chat_execution()
                 read_hash = None

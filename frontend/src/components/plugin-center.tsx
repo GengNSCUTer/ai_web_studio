@@ -10,11 +10,13 @@ type Plugin = { plugin_key: string; version: string; name: string; description: 
   permissions: string[]; examples: string[]; artifact_types: string[]; scripts: string[]; tool_keys: string[];
   source: string; review_status: string; compatibility: string; is_installed: boolean;
   installed_version: string | null; installed_release_id: string | null; is_project_enabled: boolean; update_available: boolean; preflight: Preflight; publication_kind?: string };
-export type PluginCenterData = { plugins: Plugin[]; sandbox: { available: boolean; reason: string | null; backend?: string; python_available?: boolean } };
+export type PluginCenterData = { plugins: Plugin[]; sandbox: { available: boolean; reason: string | null; backend?: string; python_available?: boolean; runtimes?: string[] } };
 export type ScriptJob = { id: string; project_id: string; code?: string | null; status: string; error: string | null;
+  session_id?: string | null; task_session?: boolean; runtime_name?: string;
   files: { id: string; name: string; bytes: number }[]; limits: Record<string, string | number>;
   runtime: { available: boolean; reason: string | null }; notice: string;
-  result: { stdout?: string; artifacts: { name: string; bytes?: number; download_url: string }[] } | null };
+  result: { stdout?: string; kernel_state?: string; artifacts: { name: string; bytes?: number; download_url: string }[] } | null };
+type WorkspaceChanges = { version: number; status: string; changes: { path: string; operation: string; committable: boolean; diff?: string }[] };
 
 async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const form = body instanceof FormData;
@@ -30,7 +32,7 @@ async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> 
 
 const BUTTON = "rounded-xl border border-[var(--hairline)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40 hover:bg-[var(--soft-bg)]";
 
-export function PluginCenter({ initialData, projects, initialJob = null }: { initialData: PluginCenterData | null; projects: Project[]; initialJob?: ScriptJob | null }) {
+export function PluginCenter({ initialData, projects, initialJob = null, initialSession }: { initialData: PluginCenterData | null; projects: Project[]; initialJob?: ScriptJob | null; initialSession?: string }) {
   const [data, setData] = useState(initialData);
   const [projectId, setProjectId] = useState(initialJob?.project_id ?? "");
   const [busy, setBusy] = useState(false);
@@ -40,6 +42,11 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
   const [files, setFiles] = useState<{ id: string; file_name: string; parsed_text: string | null }[]>([]);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [job, setJob] = useState<ScriptJob | null>(initialJob);
+  const [sessionId, setSessionId] = useState(initialJob?.session_id ?? initialSession ?? "");
+  const [taskSession, setTaskSession] = useState(false);
+  const [runtime, setRuntime] = useState("office");
+  const [kernelMode, setKernelMode] = useState("");
+  const [changes, setChanges] = useState<WorkspaceChanges | null>(null);
   const [code, setCode] = useState('from pathlib import Path\nimport json, statistics\nmean = statistics.mean([12, 8, 20, 16])\nprint("平均值：", mean)\nPath("/work/out/result.json").write_text(json.dumps({"mean": mean}))');
   const [selectedScript, setSelectedScript] = useState("");
   const [saveIndex, setSaveIndex] = useState<number | null>(null);
@@ -57,6 +64,7 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
   }
   async function changeProject(id: string) {
     setProjectId(id); setFiles([]); setSelectedFiles([]); setJob(null); setPreview(null); setSelectedScript(""); setSaveIndex(null);
+    setSessionId(""); setChanges(null); setKernelMode("");
     await reload(id);
     if (id) setFiles(await api(`/projects/${id}/files`));
   }
@@ -117,7 +125,7 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
         })}>确认安装审核版本</button><button className={BUTTON} onClick={() => setPreview(null)}>取消</button></div>
       </section> : null}
       <section className="rounded-2xl border border-[var(--hairline)] p-5">
-        <h2 className="font-semibold">OpenSandbox · Python 隔离执行</h2>
+        <h2 className="font-semibold">OpenSandbox · 隔离工作区</h2>
         <p className="mt-2 text-sm">{data?.sandbox.available ? "隔离执行 Worker 就绪" : data?.sandbox.reason || "运行环境状态未知"}</p>
         {scripts.length ? <label className="mt-3 block text-sm">代码来源
           <select value={selectedScript} disabled={busy} onChange={(event) => { setSelectedScript(event.target.value); setJob(null); }} className="ml-2 rounded-lg border p-2">
@@ -126,24 +134,42 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
           </select></label> : null}
         {!script ? <label className="mt-3 block text-sm">本次 Python 代码<textarea aria-label="本次 Python 代码" value={code} disabled={busy} maxLength={65536} onChange={(event) => { setCode(event.target.value); setJob(null); }} className="mt-2 min-h-48 w-full rounded-lg border p-3 font-mono text-xs" /></label> : null}
         <p className="mt-2 text-xs">从 /work/in 读取编号后的授权原件副本，将 PDF、PPTX、XLSX、PNG 或文本产物写到 /work/out。</p>
+        {sessionId ? <p className="mt-2 text-sm">任务工作区已授权。后续步骤在 /work/workspace 继续编辑文件。</p> :
+          <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={taskSession} disabled={busy}
+            onChange={(event) => { setTaskSession(event.target.checked); setJob(null); }} />授权本次任务的后续隔离步骤</label>}
+        {!sessionId && !script && (data?.sandbox.runtimes?.length ?? 0) > 1 ? <label className="mt-2 block text-sm">运行环境
+          <select value={runtime} disabled={busy} onChange={(event) => { setRuntime(event.target.value); setJob(null); }} className="ml-2 rounded-lg border p-2">
+            {data?.sandbox.runtimes?.map((name) => <option value={name} key={name}>{name}</option>)}
+          </select></label> : null}
+        {sessionId && !script ? <label className="mt-2 block text-sm">Python 执行模式
+          <select value={kernelMode} disabled={busy} onChange={(event) => setKernelMode(event.target.value)} className="ml-2 rounded-lg border p-2">
+            <option value="">独立进程</option><option value="execute">继续 Python Kernel</option><option value="restart">重启 Python Kernel</option>
+          </select></label> : null}
         <div className="mt-3 max-h-48 space-y-2 overflow-auto">{files.map((file) => <label key={file.id} className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={selectedFiles.includes(file.id)} disabled={busy} onChange={(event) => {
+          <input type="checkbox" checked={selectedFiles.includes(file.id)} disabled={busy || !!sessionId} onChange={(event) => {
             setJob(null);
             setSelectedFiles((old) => event.target.checked ? [...old, file.id] : old.filter((id) => id !== file.id));
           }} />{file.file_name}
         </label>)}</div>
         <button className={`${BUTTON} mt-3`} disabled={busy || !projectId || (!script && !code.trim()) || !data?.sandbox.available} onClick={() => void act(async () => {
-          setSaveIndex(null);
-          setJob(await api("/plugins/sandbox/python/preview", "POST", { project_id: projectId, file_ids: selectedFiles,
-            ...(script ? { skill_key: script.skill, script_path: script.path } : { code }) }));
-        })}>预览本次执行授权</button>
+          setSaveIndex(null); setChanges(null);
+          setJob(await api("/plugins/sandbox/python/preview", "POST", { project_id: projectId,
+            ...(sessionId ? { session_id: sessionId } : { file_ids: selectedFiles, task_session: taskSession, ...(!script ? { runtime } : {}) }),
+            ...(script ? { skill_key: script.skill, script_path: script.path } : {
+              code: kernelMode === "restart" ? "pass" : code, ...(sessionId && kernelMode ? { kernel_mode: kernelMode } : {})
+            }) }));
+        })}>{sessionId ? "执行下一步" : "预览本次执行授权"}</button>
         {job ? <div className="mt-4 space-y-2 rounded-xl bg-[var(--soft-bg)] p-4 text-sm">
           <p>任务状态：{job.status}</p><p>授权副本：{job.files.map((file) => file.name).join("、") || "无"}</p>
           {job.code ? <details open><summary>待执行代码</summary><pre className="max-h-72 overflow-auto whitespace-pre-wrap text-xs">{job.code}</pre></details> : null}
           {job.result?.stdout ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{job.result.stdout}</pre> : null}
+          {job.result?.kernel_state ? <p className="text-xs">Python Kernel · {({ new: "新建", reused: "继续运行", restarted: "已重启" })[job.result.kernel_state]}</p> : null}
           <p className="text-xs">{job.notice}</p>{job.error ? <p role="alert">{job.error}</p> : null}
           <div className="flex flex-wrap gap-2">
-            <button className={BUTTON} disabled={busy || !job.runtime.available || job.status !== "awaiting_approval"} onClick={() => void act(async () => setJob(await api(`/plugins/sandbox/${job.id}/confirm`, "POST", { approved: true })))}>批准本次隔离执行</button>
+            <button className={BUTTON} disabled={busy || !job.runtime.available || job.status !== "awaiting_approval"} onClick={() => void act(async () => {
+              const confirmed = await api<ScriptJob>(`/plugins/sandbox/${job.id}/confirm`, "POST", { approved: true });
+              setJob(confirmed); if (confirmed.session_id) setSessionId(confirmed.session_id);
+            })}>{job.task_session ? "批准任务范围与本次执行" : "批准本次隔离执行"}</button>
             <button className={BUTTON} disabled={busy} onClick={() => void act(async () => setJob(await api(`/plugins/sandbox/jobs/${job.id}`)))}>刷新任务</button>
             <button className={BUTTON} disabled={busy || ["succeeded", "failed", "cancelled"].includes(job.status)} onClick={() => void act(async () => setJob(await api(`/plugins/sandbox/${job.id}/cancel`, "POST")))}>取消任务</button>
           </div>
@@ -157,6 +183,25 @@ export function PluginCenter({ initialData, projects, initialJob = null }: { ini
               <button className={BUTTON} disabled={busy} onClick={() => setSaveIndex(null)}>取消保存</button>
             </> : <button className={BUTTON} disabled={busy} onClick={() => setSaveIndex(index)}>保存到工作区</button>}
           </div>)}
+        </div> : null}
+        {sessionId ? <div className="mt-4 space-y-2">
+          <button className={BUTTON} disabled={busy} onClick={() => void act(async () => {
+            setChanges(await api(`/plugins/sandbox/sessions/${encodeURIComponent(sessionId)}/changes`));
+          })}>预览工作区变更</button>{" "}
+          <button className={BUTTON} disabled={busy} onClick={() => void act(async () => {
+            await api(`/plugins/sandbox/sessions/${encodeURIComponent(sessionId)}`, "DELETE");
+            setSessionId(""); setChanges(null); setNotice("已撤销任务授权并删除工作副本。");
+          })}>撤销沙箱授权</button>
+          {changes ? <div className="space-y-2 text-sm">
+            {changes.changes.map((change) => <details key={change.path} className="rounded-lg border p-2">
+              <summary>{({ create: "新增", modify: "修改", delete: "删除" })[change.operation] ?? change.operation} {change.path}{change.committable ? "" : " · 仅保留在沙箱"}</summary>
+              {change.diff ? <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap text-xs">{change.diff}</pre> : null}
+            </details>)}
+            {changes.status === "committed" ? <p>变更已提交。</p> : !changes.changes.length ? <p>当前没有文件变更。</p> :
+              <button className={BUTTON} disabled={busy || changes.changes.some((change) => !change.committable)} onClick={() => void act(async () => {
+                setChanges(await api(`/plugins/sandbox/sessions/${encodeURIComponent(sessionId)}/commit`, "POST", { approved: true, version: changes.version }));
+              })}>确认提交以上变更</button>}
+          </div> : null}
         </div> : null}
       </section>
       <PluginMarketPanel api={api} busy={busy} buttonClass={BUTTON} act={act} reloadCatalog={reload} />

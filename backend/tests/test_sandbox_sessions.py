@@ -1,0 +1,138 @@
+"""覆盖任务授权、工作副本版本、命令接管与 GitHub Skill 导入边界。"""
+
+from dataclasses import replace
+from datetime import timedelta
+from io import BytesIO
+from pathlib import Path
+import unittest
+from unittest.mock import AsyncMock, patch
+from zipfile import ZipFile
+
+from sqlalchemy import select
+
+from app.models.agent_runtime import FileRevision
+from app.models.plugin import SandboxJob, SandboxSession
+from app.models.project_file import ProjectFile
+from app.schemas.plugins import SandboxCodePreviewCreate, SandboxSessionOperation
+from app.services.plugin_service import PluginError
+from app.services.runtime_lease import utcnow
+from app.services.sandbox_policy import SandboxPolicyError, browser_url
+from app.services.sandbox_service import SandboxService
+from app.services.skill_bundle import SkillBundleError, load_skill_bundle
+from app.services.skill_github import fetch_github_skill
+from backend.tests import test_sandbox_python as fixtures
+
+
+class SandboxSessionTest(unittest.TestCase):
+    setUp = fixtures.SandboxWorkerTest.setUp
+    tearDown = fixtures.SandboxWorkerTest.tearDown
+    preview = fixtures.SandboxWorkerTest.preview
+    worker = fixtures.SandboxWorkerTest.worker
+
+    def start(self):
+        service = SandboxService(self.db)
+        file = self.db.get(ProjectFile, 'f')
+        file.mime_type = 'text/markdown'
+        self.db.commit()
+        preview = self.preview(task_session=True)
+        assert preview['session_id'] is None
+        result = service.confirm('u', preview['id'])
+        return service, result
+
+    def test_session_commands_reuse_remote_and_revocation_blocks_finishing(self):
+        service, first = self.start()
+        session_id = first['session_id']
+        second = service.preview_code('u', SandboxCodePreviewCreate(project_id='p', code='print(2)', session_id=session_id))
+        self.assertEqual(second['status'], 'queued')
+        worker = self.worker()
+        claim = worker.claim()
+        self.assertEqual(claim[0], first['id'])
+        self.assertIsNone(worker.claim())
+        worker.extend(claim[0], claim[1], ('remote', 'cmd'))
+        worker.finish(claim[0], claim[1], {'stdout': '', 'artifacts': [], 'workspace': {'new.md': b'one'}})
+        claim = worker.claim()
+        self.assertEqual(claim[0], second['id'])
+        self.assertEqual(claim[4], 'remote')
+        self.assertEqual(claim[2]['session']['workspace'], {'new.md': b'one'})
+        service.workspace.revoke(service.workspace.lock('u', session_id))
+        with self.assertRaises(ValueError):
+            worker.finish(claim[0], claim[1], {'stdout': '', 'artifacts': [], 'workspace': {}})
+        self.assertTrue(worker.should_stop('remote', first['id'], session_id))
+
+    def test_reaper_detaches_idle_container_and_keeps_snapshot(self):
+        service, first = self.start()
+        worker = self.worker()
+        claim = worker.claim()
+        worker.extend(claim[0], claim[1], ('gone', 'cmd'))
+        worker.finish(claim[0], claim[1], {'stdout': '', 'artifacts': [], 'workspace': {'draft.md': b'one'}})
+        row = self.db.get(SandboxSession, first['session_id'], populate_existing=True)
+        row.last_used_at = utcnow() - timedelta(seconds=worker.capacity.idle_seconds + 1)
+        self.db.commit()
+        self.assertTrue(worker.should_stop('gone', first['id'], row.id))
+        self.db.refresh(row)
+        self.assertIsNone(row.remote_id)
+        self.assertEqual(service.workspace.files(row), {'draft.md': b'one'})
+
+    def test_commit_uses_revision_compare_and_preserves_new_download_bytes(self):
+        from app.core.config import settings
+
+        service, first = self.start()
+        service.cancel('u', first['id'])
+        workspace = service.workspace
+        row = workspace.lock('u', first['session_id'])
+        item = SandboxSessionOperation(session_id=row.id, operation='patch', path='01-note.md', old_text='授权资料内容', content='更新文本')
+        version = workspace.apply_operation(row, item)['version']
+        self.db.commit()
+        self.assertIn('更新文本', workspace.preview(row)['changes'][0]['diff'])
+        with self.assertRaisesRegex(PluginError, 'Diff'):
+            workspace.commit(row, version - 1)
+        with patch('app.services.sandbox_workspace.settings', replace(settings, upload_dir=str(self.root))):
+            self.assertEqual(workspace.commit(row, version)['status'], 'committed')
+        file = self.db.get(ProjectFile, 'f')
+        self.assertEqual(file.parsed_text, '更新文本')
+        self.assertEqual((Path(self.root) / file.storage_key).read_text(), '更新文本')
+        self.assertEqual(len(list(self.db.scalars(select(FileRevision).where(FileRevision.project_file_id == 'f')))), 2)
+        self.assertEqual(workspace.commit(row, version)['status'], 'committed')
+
+    def test_changed_input_disables_capability_and_cross_user_access(self):
+        service, first = self.start()
+        row = service.workspace.lock('u', first['session_id'])
+        with self.assertRaises(PluginError):
+            service.workspace.lock('other', row.id)
+        with self.assertRaises(PluginError):
+            service.workspace.lock('u', row.id, task_id='unrelated', for_tool=True)
+        self.db.get(ProjectFile, 'f').parsed_text = '该文件已从其他入口修改'
+        self.db.commit()
+        with self.assertRaisesRegex(PluginError, '版本'):
+            service.workspace.preview(row)
+
+
+class SkillImportTest(unittest.IsolatedAsyncioTestCase):
+    async def test_github_import_pins_commit_and_uses_blob_sha(self):
+        import base64
+
+        data = b'---\nname: sample\ndescription: Test source\n---\nExplain the example.\n'
+        commit, blob = '1' * 40, '2' * 40
+        responses = [{'default_branch': 'main'}, {'sha': commit},
+                     [{'name': 'SKILL.md', 'type': 'file', 'size': len(data), 'sha': blob}],
+                     {'encoding': 'base64', 'content': base64.b64encode(data).decode()}]
+        with patch('app.services.skill_github._json', AsyncMock(side_effect=responses)) as call:
+            bundle, source = await fetch_github_skill('https://github.com/example/sample', 'skills/demo', '')
+        self.assertEqual(source['commit'], commit)
+        self.assertEqual(call.await_args_list[2].kwargs['params'], {'ref': commit})
+        self.assertEqual(load_skill_bundle('sample.zip', bundle)[0], 'sample')
+        with self.assertRaises(SkillBundleError):
+            await fetch_github_skill('https://github.com.example.net/example/sample', '', '')
+
+    async def test_script_discovery_and_review_flags(self):
+        output = BytesIO()
+        with ZipFile(output, 'w') as archive:
+            archive.writestr('sample/SKILL.md', '---\nname: sample\ndescription: Description\nmetadata:\n  runtime: coding\n  mcp-server: scripts/main.py\n  mcp-tools: example.read\n---\nExplain the example.\n')
+            archive.writestr('sample/scripts/main.py', 'import subprocess\n')
+            archive.writestr('sample/scripts/other.py', 'print(1)\n')
+        *_, files, metadata = load_skill_bundle('skill.zip', output.getvalue())
+        self.assertIn('scripts/other.py', files)
+        self.assertEqual(metadata['stdio_mcp']['tools'], ['example.read'])
+        self.assertEqual(metadata['review_flags'], ['subprocess'])
+        with self.assertRaises(SandboxPolicyError):
+            browser_url('https://example.com:8443', ['example.com'])
