@@ -1,6 +1,7 @@
 """校验真实 PostgreSQL Store 的归属清理、文件回收和分页。"""
 
 from datetime import timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.knowledge import KnowledgeBase, KnowledgeDocument
 from app.models.message import Message
+from app.models.plugin import SandboxSession, SandboxWorkspaceFile
 from app.models.project import Project
 from app.models.project_file import ProjectFile
 from app.models.user import User
@@ -107,6 +109,27 @@ class AgentStoreLifecyclePostgresTest(unittest.TestCase):
             db.commit()
             self.assertEqual(cleanup_private_exports(db, self.uploads), 1)
         self.assertFalse((self.uploads / item.storage_key).exists())
+
+    def test_project_deletion_cascades_to_private_sandbox_files(self):
+        with self.sessions.begin() as db:
+            sandbox = SandboxSession(user_id="owner", project_id="test-project", authorization_json="{}",
+                last_used_at=utcnow(), expires_at=utcnow() + timedelta(hours=1))
+            db.add(sandbox)
+            db.flush()
+            key = publish_private_file(db, self.uploads, ("_sandbox_workspace", "owner", sandbox.id),
+                                       "snapshot.bin", b"sample")
+            db.add(SandboxWorkspaceFile(session_id=sandbox.id, path="sample.md",
+                digest=sha256(b"sample").hexdigest(), storage_key=key, size_bytes=6))
+        self.assertTrue((self.uploads / key).exists())
+        with self.sessions() as db:
+            project_repo = ProjectRepository(db)
+            project_repo.delete(project_repo.get_by_user("test-project", "owner"))
+            self.assertIsNone(db.get(SandboxSession, sandbox.id))
+            self.assertIsNone(db.get(SandboxWorkspaceFile, (sandbox.id, "sample.md")))
+            db.execute(text("UPDATE aiws_graph.export_cleanup SET available_at=now()"))
+            db.commit()
+            self.assertEqual(cleanup_private_exports(db, self.uploads), 1)
+        self.assertFalse((self.uploads / key).exists())
 
     def test_project_conversation_and_run_deletion_cleanup_after_commit(self):
         with self.sessions.begin() as db:

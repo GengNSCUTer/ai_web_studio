@@ -175,8 +175,13 @@ def _cleanup_path(db, upload_dir, key):
         if not re.fullmatch(r"artifact-[a-zA-Z0-9_-]+\.[a-z0-9]+", filename) or private_file_key(parts[:-1],
                 Path(filename).stem.removeprefix("artifact-"), filename) != key:
             return None
-        references = (SandboxWorkspaceFile,) if sandbox_copy else (ProjectFile, KnowledgeDocument)
-        if any(db.scalar(select(model.storage_key).where(model.storage_key == key).limit(1)) for model in references):
+        if sandbox_copy:
+            references = (select(SandboxWorkspaceFile.storage_key).where(
+                SandboxWorkspaceFile.session_id == parts[2], SandboxWorkspaceFile.storage_key == key),)
+        else:
+            references = tuple(select(model.storage_key).where(model.user_id == parts[0], model.storage_key == key)
+                               for model in (ProjectFile, KnowledgeDocument))
+        if any(db.scalar(query.limit(1)) for query in references):
             return None
         root = Path(upload_dir).resolve()
         path = root / key
