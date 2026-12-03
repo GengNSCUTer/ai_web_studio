@@ -1,12 +1,13 @@
 """将已授权的文件产物交付为独立的工作区文件。"""
 
 import os
+from functools import lru_cache
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import text
+from sqlalchemy import create_engine, select, text
 
 from app.models.project_file import ProjectFile
 
@@ -18,13 +19,33 @@ def store_workspace_artifact(db, *, upload_dir, delivery_id, user_id, project_id
         if (existing.user_id, existing.project_id) != (user_id, project_id):
             raise ValueError("文件交付记录归属不一致。")
         return existing
-    key = write_private_file(upload_dir, (user_id, "project_documents", project_id), file_id, file_name, data)
+    key = publish_private_file(db, upload_dir, (user_id, "project_documents", project_id), file_name, data)
     item = ProjectFile(id=file_id, project_id=project_id, user_id=user_id, kind="generated_document",
         file_name=file_name, mime_type=mime_type, file_size=len(data), parsed_text=text,
         storage_key=key)
     db.add(item)
     db.flush()
     return item
+
+
+def publish_private_file(db, upload_dir, parts, name, data):
+    """在主事务失败或进程退出时，已有回收队列仍持有新文件的钥匙。"""
+    file_id = uuid4().hex
+    key = private_file_key(parts, file_id, name)
+    bind = db.get_bind()
+    if bind.dialect.name == "postgresql":
+        with _reservation_engine(bind.engine.url).begin() as connection:
+            connection.execute(text("""INSERT INTO aiws_graph.export_cleanup(storage_key,available_at)
+                VALUES (:key,now()+interval '5 minutes')"""), {"key": key})
+        confirm_export_cleanup_reservation(db, key)
+    write_private_file(upload_dir, parts, file_id, name, data, recoverable=True)
+    return key
+
+
+@lru_cache(maxsize=4)
+def _reservation_engine(url):
+    # 原业务连接仍持有版本锁，预约独立提交且不争用业务连接池。
+    return create_engine(url, pool_size=1, max_overflow=1, pool_pre_ping=True)
 
 
 def private_file_key(parts, file_id, file_name):
@@ -121,7 +142,7 @@ def cleanup_private_exports(db, upload_dir, *, limit=32):
         ORDER BY available_at,storage_key LIMIT :limit FOR UPDATE SKIP LOCKED"""), {"limit": limit}).scalars().all()
     for key in rows:
         try:
-            path = private_export_path(upload_dir, key, legacy_temp=Path(key).name.startswith(".artifact."))
+            path = _cleanup_path(db, upload_dir, key)
         except (RuntimeError, ValueError):
             # 不触碰非法路径，只移除无效回收请求。
             path = None
@@ -141,3 +162,23 @@ def cleanup_private_exports(db, upload_dir, *, limit=32):
             db.execute(text("DELETE FROM aiws_graph.export_cleanup WHERE storage_key=:key"), {"key": key})
     db.commit()
     return len(rows)
+
+
+def _cleanup_path(db, upload_dir, key):
+    from app.models.knowledge import KnowledgeDocument
+    from app.models.plugin import SandboxWorkspaceFile
+
+    parts = Path(key).parts
+    sandbox_copy = len(parts) == 4 and parts[0] == "_sandbox_workspace"
+    if sandbox_copy or len(parts) == 4 and parts[1] == "project_documents":
+        filename = parts[-1]
+        if not re.fullmatch(r"artifact-[a-zA-Z0-9_-]+\.[a-z0-9]+", filename) or private_file_key(parts[:-1],
+                Path(filename).stem.removeprefix("artifact-"), filename) != key:
+            return None
+        references = (SandboxWorkspaceFile,) if sandbox_copy else (ProjectFile, KnowledgeDocument)
+        if any(db.scalar(select(model.storage_key).where(model.storage_key == key).limit(1)) for model in references):
+            return None
+        root = Path(upload_dir).resolve()
+        path = root / key
+        return path if path.resolve() == path else None
+    return private_export_path(upload_dir, key, legacy_temp=Path(key).name.startswith(".artifact."))

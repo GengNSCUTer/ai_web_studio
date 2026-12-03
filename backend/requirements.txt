@@ -17,6 +17,7 @@ openai==2.11.0
 numpy==2.2.6
 pypdf==6.10.2
 python-docx==1.2.0
+openpyxl==3.1.5
 requests==2.33.1
 jsonschema==4.26.0
 redis==7.1.0

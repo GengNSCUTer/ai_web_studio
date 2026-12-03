@@ -37,6 +37,7 @@
           "type": "string",
           "maxLength": 128
         },
+        "script_arguments": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 2048}},
         "script_path": {
           "type": "string",
           "maxLength": 240

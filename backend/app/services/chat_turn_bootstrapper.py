@@ -12,6 +12,7 @@ from app.repositories.project_repo import ProjectRepository
 from app.schemas.conversation import ConversationCreate
 from app.schemas.message import ChatStreamRequest
 from app.services.conversation_service import ConversationService
+from app.services.file_parser_service import FileParserService
 from app.services.message_service import MessageService
 
 
@@ -44,8 +45,7 @@ def derive_title(title: str | None, content: str) -> str:
 
 def is_supported_text_file(attachment: object) -> bool:
     file_name = (getattr(attachment, "file_name", None) or "").strip().lower()
-    ext = Path(file_name).suffix.lstrip(".")
-    return ext in {"txt", "md", "markdown", "pdf", "docx"}
+    return Path(file_name).suffix in FileParserService.SUPPORTED_EXTENSIONS
 
 
 class ChatTurnBootstrapper:
@@ -86,7 +86,7 @@ class ChatTurnBootstrapper:
             )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"当前仅支持 txt、md、pdf 文档进入上下文，暂不支持：{unsupported_names}",
+                detail=f"当前仅支持 txt、md、pdf、docx、pptx、xlsx 文档进入上下文，暂不支持：{unsupported_names}",
             )
 
         attachments_missing_text = [

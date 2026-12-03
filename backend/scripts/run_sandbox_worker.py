@@ -70,20 +70,30 @@ class SandboxWorker:
                 if row.session_id:
                     session = service.workspace.lock(row.user_id, row.session_id)
                     plan["session"] = {"id": session.id, "remaining": int((aware(session.expires_at) - now).total_seconds()),
-                                       "workspace": service.workspace.files(session) if not row.remote_sandbox_id else {},
+                                       "workspace": service.workspace.manifest(session),
                                        "recovering": bool(row.remote_sandbox_id)}
                     session.last_used_at = now
                     if plan.get("browser"):
                         plan["session"]["user_id"] = row.user_id
+                if row.status == "queued":
+                    plan["unified_execution"] = True
+                    if row.session_id:
+                        plan["authorized_inputs"] = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")}
+                            for item in json.loads(session.authorization_json)["files"]]
+                    row.plan_json = json.dumps({key: value for key, value in plan.items() if key != "session"}, ensure_ascii=False)
             except (ValueError, OSError) as exc:
                 row.status, row.error = "failed", str(exc)[:256] if isinstance(exc, ValueError) else "授权原件不可用。"
                 row.lease_version += 1
+                self.detach_failed_session(db, row)
                 wake_chat_agent(db, row.user_id, "sandbox", row.id)
                 db.commit()
                 return None
             row.status, row.lease_owner = "running", self.owner
             row.lease_version += 1
             row.lease_expires_at = now + timedelta(seconds=30)
+            if not row.command_deadline_at:
+                row.command_deadline_at = now + timedelta(seconds=plan["limits"]["seconds"] + 45)
+            plan["deadline"] = aware(row.command_deadline_at)
             remote = row.remote_sandbox_id or (session.remote_id if row.session_id else None)
             claim = (row.id, row.lease_version, plan, copies, remote, row.remote_command_id)
             db.commit()
@@ -103,6 +113,9 @@ class SandboxWorker:
             row.lease_expires_at = utcnow() + timedelta(seconds=30)
             if reference:
                 row.remote_sandbox_id, row.remote_command_id = reference
+                if reference[1]:
+                    deadline = utcnow() + timedelta(seconds=json.loads(row.plan_json)["limits"]["seconds"])
+                    row.command_deadline_at = min(aware(row.command_deadline_at), deadline) if row.command_deadline_at else deadline
             if row.session_id:
                 try:
                     service = SandboxService(db)
@@ -144,15 +157,21 @@ class SandboxWorker:
                     metadata.update(session_id=session.id, workspace_version=session.workspace_version)
                 row.result_json = json.dumps(metadata, ensure_ascii=False)
             elif row.session_id:
-                session = db.get(SandboxSession, row.session_id, with_for_update=True)
-                if session and session.remote_id == row.remote_sandbox_id:
-                    session.remote_id = None
+                self.detach_failed_session(db, row)
             row.status, row.error = ("failed", error) if error else ("succeeded", None)
             wake_chat_agent(db, row.user_id, "sandbox", row.id)
             db.commit()
 
+    @staticmethod
+    def detach_failed_session(db, row):
+        if row.session_id and row.remote_sandbox_id:
+            session = db.get(SandboxSession, row.session_id, with_for_update=True, populate_existing=True)
+            if session and session.remote_id == row.remote_sandbox_id:
+                session.remote_id = None
+
     async def run_job(self, claim):
         job_id, version, plan, files, remote_id, command_id = claim
+        deadline = plan.pop("deadline")
 
         async def save_ref(sandbox_id, invocation):
             await asyncio.to_thread(self.extend, job_id, version, (sandbox_id, invocation))
@@ -165,27 +184,30 @@ class SandboxWorker:
         async def validate_job():
             await asyncio.to_thread(self.extend, job_id, version)
 
-        inputs = dict(job_id=job_id, plan=plan, files=files, remote_id=remote_id, command_id=command_id, save_ref=save_ref)
+        async def load_workspace(paths):
+            return await asyncio.to_thread(self.load_workspace, job_id, version, paths)
+
+        inputs = dict(job_id=job_id, plan=plan, files=files, remote_id=remote_id, command_id=command_id,
+                      save_ref=save_ref, check_deadline=lambda: asyncio.to_thread(self.command_seconds, job_id, version))
         session = plan.pop("session", None)
+        credentials = await asyncio.to_thread(self.browser_credentials, session["user_id"], plan["browser"]["hosts"]) if plan.get("browser") else None
         if session:
-            credentials = None
-            if plan.get("browser"):
-                credentials = await asyncio.to_thread(self.browser_credentials, session["user_id"], plan["browser"]["hosts"])
-            command = self.runtime.execute_session(**inputs, workspace=session["workspace"], session_id=session["id"],
-                remaining=session["remaining"], recovering=session["recovering"], validate_job=validate_job,
-                browser_credentials=credentials)
-        else:
-            command = self.runtime.execute(**inputs)
-        execution = asyncio.create_task(asyncio.wait_for(command, timeout=plan["limits"]["seconds"] + 100))
+            inputs.update(workspace=session["workspace"], session_id=session["id"], remaining=session["remaining"],
+                          recovering=session["recovering"], load_workspace=load_workspace, validate_job=validate_job,
+                          browser_credentials=credentials)
+        execution = asyncio.create_task(asyncio.wait_for(self.runtime.execute(**inputs),
+            timeout=max(0, (deadline - utcnow()).total_seconds()) + 30))
         renewal = asyncio.create_task(renew())
+        discard_remote = False
         try:
             await asyncio.wait((execution, renewal), return_when=asyncio.FIRST_COMPLETED)
             if renewal.done():
                 renewal.result()
             await asyncio.to_thread(self.finish, job_id, version, execution.result())
         except LeaseLost:
-            pass
+            discard_remote = True
         except Exception as exc:
+            discard_remote = True
             error = str(exc) if isinstance(exc, SandboxPolicyError) else "OpenSandbox 执行、授权或产物校验失败。"
             logger.warning("隔离任务 %s 失败 (%s)", job_id, type(exc).__name__)
             with suppress(LeaseLost):
@@ -194,6 +216,35 @@ class SandboxWorker:
             for task in (execution, renewal):
                 task.cancel()
             await asyncio.gather(execution, renewal, return_exceptions=True)
+            if discard_remote:
+                target = await asyncio.to_thread(self.failed_remote, job_id, version)
+                if target:
+                    try:
+                        await self.runtime.stop(target)
+                    except Exception as exc:
+                        logger.warning("失败任务的容器等待回收 (%s)", type(exc).__name__)
+
+    def command_seconds(self, job_id, version):
+        with self.sessions() as db:
+            row = self.locked(db, job_id, version)
+            return max(0, (aware(row.command_deadline_at) - utcnow()).total_seconds())
+
+    def load_workspace(self, job_id, version, paths=None):
+        with self.sessions() as db:
+            row = self.locked(db, job_id, version)
+            workspace = SandboxService(db).workspace
+            session = workspace.lock(row.user_id, row.session_id, lock=False)
+            entries = workspace.entries(session)
+            return {path: workspace.file_data(session, entries[path]) for path in (entries if paths is None else paths)}
+
+    def failed_remote(self, job_id, version):
+        with self.sessions() as db:
+            row = db.get(SandboxJob, job_id)
+            if row and row.status in {"failed", "cancelled"} and row.lease_version in {version, version + 1}:
+                session = db.get(SandboxSession, row.session_id) if row.session_id else None
+                if not session or session.remote_id != row.remote_sandbox_id:
+                    return row.remote_sandbox_id
+            return None
 
     def browser_credentials(self, user_id, hosts):
         from app.services.tools.credentials import ToolCredentialResolver

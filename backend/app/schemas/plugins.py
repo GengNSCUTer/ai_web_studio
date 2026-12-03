@@ -44,6 +44,7 @@ class SandboxCodePreviewCreate(BaseModel):
     code: str | None = Field(default=None, min_length=1, max_length=65536)
     skill_key: str | None = Field(default=None, min_length=1, max_length=128)
     script_path: str | None = Field(default=None, min_length=1, max_length=240)
+    script_arguments: list[str] = Field(default_factory=list, max_length=32)
     file_ids: list[str] = Field(default_factory=list, max_length=12)
     session_id: str | None = Field(default=None, max_length=36)
     task_session: bool = False
@@ -58,6 +59,10 @@ class SandboxCodePreviewCreate(BaseModel):
             raise ValueError("继续任务时沿用已确认的文件范围和运行环境。")
         if self.kernel_mode and (not self.session_id or self.skill_key):
             raise ValueError("Python Kernel 只在已授权的任务会话中执行用户代码。")
+        if (self.script_arguments and not self.script_path) or any(
+            len(arg) > 2048 or "\x00" in arg for arg in self.script_arguments
+        ):
+            raise ValueError("只有已审核的 Skill 脚本接受有限长度的参数数组。")
         return self
 
 

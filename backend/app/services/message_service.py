@@ -139,20 +139,23 @@ class MessageService:
         user_id: str,
         commit: bool = True,
     ) -> list[Attachment]:
-        # 上传文件必须位于当前用户目录下。storage_key 前缀校验是防止把别人的上传挂到自己的消息上。
+        # 解析真实路径后再检查归属，避免附件引用其他用户或私有沙箱目录。
         if not uploads:
             return []
         if not self.attachment_repo:
             raise RuntimeError("Attachment repository is required for attaching uploads")
 
         attachments: list[Attachment] = []
+        user_root = (Path(settings.upload_dir) / user_id).resolve()
         for item in uploads:
             storage_key = item.storage_key.strip()
             if not storage_key or not storage_key.startswith(f"{user_id}/"):
                 continue
 
             _, _, relative_name = storage_key.partition("/")
-            storage_path = Path(settings.upload_dir) / user_id / relative_name
+            storage_path = (user_root / relative_name).resolve()
+            if user_root not in storage_path.parents:
+                continue
             attachments.append(
                 Attachment(
                     message_id=message_id,

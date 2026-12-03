@@ -5,6 +5,7 @@ import { useMemo, useState, type FormEvent, type KeyboardEvent, type RefObject }
 
 import { ContextDiagnosticsPopover } from "@/components/context-diagnostics-popover";
 import {
+  ATTACHMENT_ACCEPT,
   attachmentKindLabel,
   buildAttachmentUrl,
   formatFileSize,
@@ -188,7 +189,7 @@ export function ChatComposer({
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/*,.txt,.md,.markdown,.pdf,.docx"
+        accept={ATTACHMENT_ACCEPT}
         className="hidden"
         onChange={(event) => void onUpload(event.target.files)}
       />
@@ -196,7 +197,7 @@ export function ChatComposer({
         ref={editFileInputRef}
         type="file"
         multiple
-        accept="image/*,.txt,.md,.markdown,.pdf,.docx"
+        accept={ATTACHMENT_ACCEPT}
         className="hidden"
         onChange={(event) => void onEditUpload(event.target.files)}
       />

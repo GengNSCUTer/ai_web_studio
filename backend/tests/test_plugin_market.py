@@ -69,6 +69,19 @@ class PluginMarketTest(unittest.TestCase):
         with self.assertRaises(PluginMarketError):
             market.submit("u", manifest(visibility="private", slug="extra-skill"))
 
+    def test_long_skill_instructions_are_reviewable_and_installed_as_a_resource(self):
+        market = PluginMarket(self.db)
+        instructions = ("长说明应保留在审核资源中。\n" * 2_000).strip()
+        content = f"---\nname: long-skill\ndescription: 使用分页读取说明\n---\n{instructions}".encode()
+        release = market.submit_bundle("u", "SKILL.md", content, version="1", visibility="private")
+        self.assertEqual(market.review_resource("u", release["id"], "SKILL.md"), instructions)
+        with patch.dict(os.environ, {"AIWS_PLUGIN_REVIEWERS": "other"}):
+            market.review("other", release["id"], PluginReviewUpdate(decision="approve", reason="已核对"))
+        key = release["plugin_key"]
+        self.plugins.install("u", key)
+        self.plugins.enable("u", key, "p", True)
+        self.assertIn("skills.resources.read", self.skill_context(key).allowed_tool_keys)
+
     def test_mcp_import_is_private_and_fails_on_configuration_change(self):
         server = McpServer(id="m", user_id="u", project_id="p", name="MCP", server_key="lookup", url="https://example.test/mcp")
         tool = McpTool(id="t", server_id="m", raw_name="read", tool_key="lookup.read", display_name="Read",

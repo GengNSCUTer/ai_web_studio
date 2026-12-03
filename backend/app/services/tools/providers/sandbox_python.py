@@ -60,7 +60,8 @@ class SandboxPythonProvider:
             mcp = {'server': script_path, 'tool': arguments['tool'], 'arguments': arguments['arguments']}
         return service.preview_code(self.user_id, SandboxCodePreviewCreate(
             project_id=self.project_id, code=code, skill_key=skill_key,
-            script_path=script_path, file_ids=arguments.get('file_ids', []), session_id=session_id,
+            script_path=script_path, script_arguments=arguments.get('script_arguments', []),
+            file_ids=arguments.get('file_ids', []), session_id=session_id,
             task_session=arguments.get('task_session', False), runtime=arguments.get('runtime'), kernel_mode=arguments.get('kernel_mode')),
             tool_key=tool_key, invocation=command, browser=browser, mcp=mcp)
 
@@ -119,7 +120,7 @@ class SandboxPythonProvider:
                                    metadata={"skill_key": key, "release_id": installation.release_id})], {}
         entry = bundle.get(path)
         if entry is None or not (path.startswith(("assets/", "references/")) or path in {
-                "LICENSE", "LICENSE.txt", "README.md", "requirements.txt", "pyproject.toml"}):
+                "SKILL.md", "LICENSE", "LICENSE.txt", "README.md", "requirements.txt", "pyproject.toml"}):
             raise PluginError("当前启用版本没有此 Skill 资源。")
         if not isinstance(entry, str):
             return [ExternalSource("skill_resource", "skills", path,

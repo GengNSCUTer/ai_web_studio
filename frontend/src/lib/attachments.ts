@@ -4,7 +4,9 @@ import type { UploadItem } from "@/lib/types";
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const SUPPORTED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
-export const SUPPORTED_FILE_EXTENSIONS = new Set([".txt", ".md", ".markdown", ".pdf", ".docx"]);
+export const SUPPORTED_FILE_EXTENSIONS = new Set([".txt", ".md", ".markdown", ".pdf", ".docx", ".pptx", ".xlsx"]);
+
+export const ATTACHMENT_ACCEPT = ["image/*", ...SUPPORTED_FILE_EXTENSIONS].join(",");
 
 export function formatFileSize(size: number) {
   if (size < 1024) {

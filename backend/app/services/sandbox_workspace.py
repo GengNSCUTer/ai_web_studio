@@ -3,9 +3,10 @@
 from datetime import timedelta
 from difflib import unified_diff
 from hashlib import sha256
+from pathlib import Path
 import json
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.models.agent_runtime import FileRevision
@@ -16,9 +17,9 @@ from app.models.tool_config import WorkspaceAgentPolicy
 from app.services.plugin_service import PluginError
 from app.services.resource_quota_service import quota_lock
 from app.services.runtime_lease import aware, utcnow
-from app.services.sandbox_policy import SandboxSessionLimits, artifact_name, workspace_path
-from app.services.workspace_artifact_delivery import store_workspace_artifact, write_private_file
-from app.services.workspace_file_provenance import content_hash, ensure_current_revision
+from app.services.sandbox_policy import SandboxSessionLimits, workspace_path
+from app.services.workspace_artifact_delivery import publish_private_file, store_workspace_artifact
+from app.services.workspace_file_provenance import ensure_current_revision, record_file_revision
 
 
 class SandboxWorkspace:
@@ -77,9 +78,8 @@ class SandboxWorkspace:
             current, data = self.service._file(job.user_id, job.project_id, snapshot["id"], remaining)
             if current != snapshot:
                 raise PluginError("授权输入发生变化，请重新预览。")
-            revision = None
+            revision = ensure_current_revision(db=self.db, project_file=file).id
             if file.parsed_text is not None and file.mime_type in {"text/plain", "text/markdown", "text/csv", "application/json"}:
-                revision = ensure_current_revision(db=self.db, project_file=file).id
                 data = file.parsed_text.encode("utf-8")
             remaining -= len(data)
             if remaining < 0:
@@ -92,9 +92,35 @@ class SandboxWorkspace:
         job.session_id = row.id
         return row
 
-    def files(self, row):
-        return {item.path: item.data for item in self.db.scalars(select(SandboxWorkspaceFile)
+    def entries(self, row):
+        return {item.path: item for item in self.db.scalars(select(SandboxWorkspaceFile)
             .where(SandboxWorkspaceFile.session_id == row.id).order_by(SandboxWorkspaceFile.path))}
+
+    def file_data(self, row, entry):
+        if entry.storage_key is None:
+            data = entry.data  # 升级前的快照在首次使用时转存。
+        else:
+            root = Path(settings.upload_dir).resolve()
+            path = root / entry.storage_key
+            if path.resolve() != path or path.parent != root / "_sandbox_workspace" / row.user_id / row.id:
+                raise PluginError("沙箱文件路径无效。")
+            with path.open("rb") as handle:
+                data = handle.read(entry.size_bytes + 1)
+            if len(data) != entry.size_bytes:
+                raise PluginError("沙箱文件字节数已变化。")
+        if data is None or sha256(data).hexdigest() != entry.digest:
+            raise PluginError("沙箱文件内容校验失败。")
+        return data
+
+    def files(self, row):
+        return {path: self.file_data(row, item) for path, item in self.entries(row).items()}
+
+    def manifest(self, row):
+        return {path: item.digest for path, item in self.entries(row).items()}
+
+    def discard(self, row):
+        for entry in self.entries(row).values():
+            self.db.delete(entry)
 
     def list_files(self, row):
         self.authorize_inputs(row)
@@ -106,7 +132,7 @@ class SandboxWorkspace:
         entry = self.db.get(SandboxWorkspaceFile, (row.id, workspace_path(path)))
         if entry is None:
             raise PluginError("沙箱工作区文件不存在。")
-        value = _text(entry.data)
+        value = _text(self.file_data(row, entry))
         if value is None:
             raise PluginError("此接口读取 UTF-8 文件。可通过隔离命令处理二进制文件。")
         page = value[offset:offset + 6000]
@@ -114,24 +140,31 @@ class SandboxWorkspace:
                 "version": row.workspace_version}
 
     def replace(self, row, files, limit, *, advance=True):
-        if len(files) > 256 or sum(map(len, files.values())) > limit:
+        previous = self.entries(row)
+        sizes = {path: len(data) if data is not None else previous[path].size_bytes or len(previous[path].data or b"")
+                 for path, data in files.items()}
+        if len(files) > 256 or sum(sizes.values()) > limit:
             raise PluginError("沙箱工作区超过文件数量或字节限额。")
         for path in files:
             workspace_path(path)
             if any(prefix in files for prefix in _parents(path)):
                 raise PluginError("工作区文件与目录路径冲突。")
-        previous = {item.path: item for item in self.db.scalars(select(SandboxWorkspaceFile)
-            .where(SandboxWorkspaceFile.session_id == row.id))}
         changed = False
-        for path, data in files.items():
-            digest = sha256(data).hexdigest()
+        for path, candidate in files.items():
             old = previous.pop(path, None)
+            if candidate is None and old.storage_key:
+                continue
+            data = self.file_data(row, old) if candidate is None else candidate
+            digest = sha256(data).hexdigest()
+            if old and old.storage_key and old.digest == digest:
+                continue
+            key = publish_private_file(self.db, settings.upload_dir, ("_sandbox_workspace", row.user_id, row.id), "content.bin", data)
             if old is None:
-                self.db.add(SandboxWorkspaceFile(session_id=row.id, path=path, data=data, digest=digest))
-                changed = True
-            elif old.digest != digest:
-                old.data, old.digest = data, digest
-                changed = True
+                old = SandboxWorkspaceFile(session_id=row.id, path=path)
+                self.db.add(old)
+
+            changed |= old.digest != digest
+            old.digest, old.storage_key, old.size_bytes, old.data = digest, key, len(data), None
         for item in previous.values():
             self.db.delete(item)
         if advance and (changed or previous):
@@ -142,13 +175,14 @@ class SandboxWorkspace:
         scope = self.authorize_inputs(row)
         self.require_idle(row)
         path = workspace_path(payload.path)
-        files = self.files(row)
+        files = dict.fromkeys(self.manifest(row))
         if payload.operation == "delete":
             if path not in files:
                 raise PluginError("待删除文件不存在。")
             del files[path]
         elif payload.operation == "patch":
-            old = _text(files.get(path))
+            entry = self.db.get(SandboxWorkspaceFile, (row.id, path))
+            old = _text(self.file_data(row, entry)) if entry else None
             if old is None or old.count(payload.old_text) != 1:
                 raise PluginError("旧文本必须在当前 UTF-8 文件里恰好出现一次。")
             files[path] = old.replace(payload.old_text, payload.content, 1).encode("utf-8")
@@ -160,7 +194,7 @@ class SandboxWorkspace:
     def revoke(self, row):
         if not row.revoked_at:
             row.revoked_at = utcnow()
-            self.db.execute(delete(SandboxWorkspaceFile).where(SandboxWorkspaceFile.session_id == row.id))
+            self.discard(row)
             self.db.commit()
         return {"session_id": row.id, "status": "revoked"}
 
@@ -177,19 +211,24 @@ class SandboxWorkspace:
             if item and data is not None and sha256(data).hexdigest() == item["workspace_digest"]:
                 continue
             operation = "create" if item is None else "delete" if data is None else "modify"
-            allowed = "/" not in path if item is None else operation == "delete" or bool(item["revision_id"] and _text(data) is not None)
-            if item is None and allowed:
+            allowed = "/" not in path if item is None else operation == "delete" or bool(data is not None)
+            if operation != "delete" and allowed:
                 try:
-                    artifact_name(path)
+                    from app.services.sandbox_service import artifact_type
+
+                    artifact_type(item["name"] if item else path, data, replace_original=bool(item))
                 except ValueError:
                     allowed = False
             change = {"path": path, "operation": operation, "committable": allowed, "bytes": len(data) if data is not None else 0}
             if item:
                 change["file_id"] = item["id"]
+                change["before_sha256"] = item["workspace_digest"]
+            if data is not None:
+                change["after_sha256"] = sha256(data).hexdigest()
             if diff:
                 baseline = self.db.get(FileRevision, item["revision_id"]) if item and item["revision_id"] else None
                 updated = _text(data)
-                if baseline or (item is None and updated is not None):
+                if updated is not None or (operation == "delete" and baseline):
                     before = baseline.parsed_text if baseline else ""
                     if len(before) + len(updated or "") > 100_000:
                         change["diff"] = "文件较长，差异仅显示首尾内容。\n" + _excerpt_diff(before, updated or "", path)
@@ -200,8 +239,6 @@ class SandboxWorkspace:
         return changes
 
     def preview(self, row):
-        if row.committed_version is not None:
-            return {"session_id": row.id, "version": row.committed_version, "status": "committed", "changes": []}
         if row.revoked_at:
             raise PluginError("沙箱任务授权已撤销。")
         scope = self.authorize_inputs(row)
@@ -210,7 +247,7 @@ class SandboxWorkspace:
 
     def commit(self, row, version):
         if row.committed_version is not None and row.committed_version == version:
-            return self.preview(row)
+            return {"session_id": row.id, "version": version, "status": "committed", "changes": []}
         if row.revoked_at:
             raise PluginError("沙箱任务授权已撤销。")
         if row.workspace_version != version:
@@ -229,35 +266,66 @@ class SandboxWorkspace:
         if not changes or any(not item["committable"] for item in changes):
             raise PluginError("没有可提交的变更，或变更包含不支持覆盖的二进制文件或新文件类型。")
         from app.services.sandbox_service import artifact_type
+        from app.services.file_parser_service import FileParserService
+        from app.models.agent_runtime import AgentRun, AgentRunAuditEvent
+        from app.services.tools.credentials import ToolCredentialResolver
 
+        if not ToolCredentialResolver(self.db).is_tool_enabled_for_workspace(project_id=row.project_id,
+                tool_key="workspace.files.apply_edit"):
+            raise PluginError("当前工作区已禁用正式文件写入。")
+        event_run = AgentRun(user_id=row.user_id, project_id=row.project_id, runtime_kind="sandbox_workspace_commit",
+            status="succeeded", finished_at=utcnow(), idempotency_key=f"sandbox:{row.id}:{version}")
+        self.db.add(event_run)
+        self.db.flush()
+        baselines = {item["path"]: item for item in scope["files"]}
+        audit = []
         for change in changes:
-            path = change["path"]
-            operation = change["operation"]
+            path, operation = change["path"], change["operation"]
+            baseline = baselines.get(path)
+            if operation == "delete":
+                self.db.delete(self.db.get(ProjectFile, change["file_id"]))
+                del baselines[path]
+                audit.append({"type": "sandbox_file_deleted", "file_id": change["file_id"], "digest": baseline["digest"]})
+                continue
+            data = files[path]
+            name = baseline["name"] if baseline else path
+            mime = artifact_type(name, data, replace_original=bool(baseline))
+            updated = _text(data) if mime.startswith("text/") or mime == "application/json" else None
             if operation == "create":
-                data = files[path]
-                mime = artifact_type(path, data)
-                store_workspace_artifact(self.db, upload_dir=settings.upload_dir, delivery_id=f"sandbox-session:{row.id}:{path}",
-                    user_id=row.user_id, project_id=row.project_id, file_name=path, mime_type=mime, text=_text(data), data=data)
+                file = store_workspace_artifact(self.db, upload_dir=settings.upload_dir,
+                    delivery_id=f"sandbox-session:{row.id}:{version}:{path}", user_id=row.user_id, project_id=row.project_id,
+                    file_name=name, mime_type=mime, text=updated, data=data)
+                base = None
             else:
                 file = self.db.get(ProjectFile, change["file_id"])
-                if operation == "delete":
-                    self.db.delete(file)
-                else:
-                    updated = _text(files[path])
-                    base = ensure_current_revision(db=self.db, project_file=file)
-                    key = f"{row.id}-{version}-{file.id}"
-                    file.storage_key = write_private_file(settings.upload_dir, (row.user_id, "project_documents", row.project_id),
-                        key, file.file_name, files[path])
-                    file.file_size = len(files[path])
-                    file.parsed_text = updated
-                    self.db.add(FileRevision(project_file_id=file.id, revision_number=base.revision_number + 1,
-                        content_hash=content_hash(updated), parsed_text=updated, created_by="sandbox_approved_edit"))
+                base = ensure_current_revision(db=self.db, project_file=file)
+                file.storage_key = publish_private_file(self.db, settings.upload_dir,
+                    (row.user_id, "project_documents", row.project_id), name, data)
+            if updated is None and Path(name).suffix.lower() in {".docx", ".pptx", ".pdf", ".xlsx"}:
+                updated = FileParserService().parse_file(Path(settings.upload_dir).resolve() / file.storage_key)
+            file.mime_type, file.file_size = mime, len(data)
+            digest = sha256(data).hexdigest()
+            if base is None:
+                file.parsed_text = updated
+                revision = ensure_current_revision(db=self.db, project_file=file)
+                revision.binary_digest = digest
+                revision.source_run_id = event_run.id
+            else:
+                revision = record_file_revision(self.db, file, updated, base=base,
+                    created_by="sandbox_approved_edit", binary_digest=digest, source_run_id=event_run.id)
+            self.db.flush()
+            baselines[path] = {"id": file.id, "name": name, "bytes": len(data), "digest": digest,
+                "path": path, "revision": sha256((updated or "").encode()).hexdigest(),
+                "revision_id": revision.id, "workspace_digest": digest}
+            audit.append({"type": f"sandbox_file_{operation}", "file_id": file.id, "revision_id": revision.id, "digest": digest})
+        self.db.add(AgentRunAuditEvent(run_id=event_run.id, state_version=event_run.state_version, step_sequence=0,
+            details_json=json.dumps(audit)))
+        scope["files"] = list(baselines.values())
+        row.authorization_json = json.dumps(scope, ensure_ascii=False)
         row.committed_version = version
-        row.revoked_at = utcnow()
-        self.db.execute(delete(SandboxWorkspaceFile).where(SandboxWorkspaceFile.session_id == row.id))
+        row.last_used_at = utcnow()
         self.db.commit()
-        return self.preview(row)
-
+        return {"session_id": row.id, "version": version, "status": "committed", "changes": []}
 
 def _parents(path):
     parts = path.split("/")

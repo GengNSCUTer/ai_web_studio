@@ -16,8 +16,10 @@ from app.core.migrations import upgrade_database
 from app.models.agent_runtime import AgentRun
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
+from app.models.knowledge import KnowledgeBase, KnowledgeDocument
 from app.models.message import Message
 from app.models.project import Project
+from app.models.project_file import ProjectFile
 from app.models.user import User
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.project_repo import ProjectRepository
@@ -26,7 +28,8 @@ from app.services.conversation_service import ConversationService
 from app.services.langgraph_store import transaction_store
 from app.services.runtime_lease import utcnow
 from app.services.workspace_artifact_delivery import (
-    cleanup_private_exports, confirm_export_cleanup_reservation, reserve_export_cleanup, write_private_file,
+    cleanup_private_exports, confirm_export_cleanup_reservation, publish_private_file, reserve_export_cleanup,
+    store_workspace_artifact, write_private_file,
 )
 from backend.tests import test_migrations_postgres
 from scripts.collect_orphan_chat_exports import scan
@@ -77,6 +80,33 @@ class AgentStoreLifecyclePostgresTest(unittest.TestCase):
         step = SimpleNamespace(id=str(uuid4()), run_id=run.id)
         artifact = AgentArtifactStore(db).create(run=run, step=step, artifact_type="tool_result", content_json="{}")
         return run, artifact
+
+    def test_project_file_cleanup_respects_shared_knowledge_reference_and_rollback(self):
+        with self.sessions.begin() as db:
+            item = store_workspace_artifact(db, upload_dir=self.uploads, delivery_id="sandbox/formal",
+                user_id="owner", project_id="test-project", file_name="sample.md", mime_type="text/markdown",
+                text="项目原件", data=b"sample")
+            db.add(KnowledgeBase(id="test-library", user_id="owner", name="知识库"))
+            db.flush()
+            db.add(KnowledgeDocument(id="test-document", knowledge_base_id="test-library", user_id="owner",
+                file_name=item.file_name, storage_key=item.storage_key))
+        with self.sessions() as db:
+            orphan = publish_private_file(db, self.uploads, ("owner", "project_documents", "test-project"),
+                                          "rollback.md", b"uncommitted")
+            db.rollback()
+            db.delete(db.get(ProjectFile, item.id))
+            db.commit()
+            db.execute(text("UPDATE aiws_graph.export_cleanup SET available_at=now()"))
+            db.commit()
+            self.assertEqual(cleanup_private_exports(db, self.uploads), 2)
+            self.assertFalse((self.uploads / orphan).exists())
+            self.assertTrue((self.uploads / item.storage_key).exists())
+            db.delete(db.get(KnowledgeDocument, "test-document"))
+            db.commit()
+            db.execute(text("UPDATE aiws_graph.export_cleanup SET available_at=now()"))
+            db.commit()
+            self.assertEqual(cleanup_private_exports(db, self.uploads), 1)
+        self.assertFalse((self.uploads / item.storage_key).exists())
 
     def test_project_conversation_and_run_deletion_cleanup_after_commit(self):
         with self.sessions.begin() as db:

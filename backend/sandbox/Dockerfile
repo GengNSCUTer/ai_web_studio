@@ -9,7 +9,6 @@ RUN groupadd -g 10000 collector && useradd -u 10000 -g collector collector \
     && install -d -m 0755 /work /work/in /opt/aiws \
     && install -d -o agent -g agent -m 0755 /work/out \
     && install -d -o collector -g collector -m 0700 /work/export
-COPY --chmod=0444 entry.py /opt/aiws/entry.py
 ENV MPLCONFIGDIR=/tmp/matplotlib PYTHONDONTWRITEBYTECODE=1
 ENTRYPOINT ["/usr/bin/sleep", "infinity"]
 

@@ -11,6 +11,7 @@ from app.models.tool_config import McpServer, McpTool
 from app.models.user import User
 from app.services.runtime_lease import utcnow
 from app.services.skill_bundle import load_skill_bundle
+from app.services.skill_catalog import SkillCatalog
 from app.services.tools.action_guard import SECRET
 from app.services.tools.catalog import ToolCatalog
 
@@ -71,6 +72,9 @@ class PluginMarket:
             raise PluginMarketError("Skill 说明或单个 Python 脚本超过可用预算，请拆分资源。")
         if any(SECRET.search(value) for value in (description, instructions, json.dumps(metadata), *entries.values()) if isinstance(value, str)):
             raise PluginMarketError("Skill 内容可能含有凭据，请先移除。")
+        if len(instructions) > SkillCatalog.MAX_IMPORTED_INSTRUCTION_CHARS - 1_024:
+            entries["SKILL.md"] = instructions
+            instructions = "先使用 skills.resources.read 读取 SKILL.md，按 next_offset 续读，再执行本次任务。"
         scripts = sorted(key for key in entries if key.startswith("scripts/"))
         optional = set()
         if scripts:

@@ -74,7 +74,9 @@ class SandboxWorkspaceFile(Base):
     session_id: Mapped[str] = mapped_column(ForeignKey("sandbox_sessions.id", ondelete="CASCADE"), primary_key=True)
     path: Mapped[str] = mapped_column(String(240), primary_key=True)
     digest: Mapped[str] = mapped_column(String(64))
-    data: Mapped[bytes] = mapped_column(LargeBinary)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary)
+    storage_key: Mapped[str | None] = mapped_column(Text)
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
 
 
 class SandboxJob(Base):
@@ -90,6 +92,7 @@ class SandboxJob(Base):
     execution_backend: Mapped[str] = mapped_column(String(16), default="opensandbox", index=True)
     remote_sandbox_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     remote_command_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    command_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     plan_json: Mapped[str] = mapped_column(Text)
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(String(256), nullable=True)

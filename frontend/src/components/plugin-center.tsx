@@ -13,10 +13,12 @@ type Plugin = { plugin_key: string; version: string; name: string; description: 
 export type PluginCenterData = { plugins: Plugin[]; sandbox: { available: boolean; reason: string | null; backend?: string; python_available?: boolean; runtimes?: string[] } };
 export type ScriptJob = { id: string; project_id: string; code?: string | null; status: string; error: string | null;
   session_id?: string | null; task_session?: boolean; runtime_name?: string;
+  script_arguments?: string[];
   files: { id: string; name: string; bytes: number }[]; limits: Record<string, string | number>;
   runtime: { available: boolean; reason: string | null }; notice: string;
   result: { stdout?: string; kernel_state?: string; artifacts: { name: string; bytes?: number; download_url: string }[] } | null };
-type WorkspaceChanges = { version: number; status: string; changes: { path: string; operation: string; committable: boolean; diff?: string }[] };
+type WorkspaceChanges = { version: number; status: string; changes: { path: string; operation: string; committable: boolean; diff?: string;
+  bytes: number; before_sha256?: string; after_sha256?: string }[] };
 
 async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const form = body instanceof FormData;
@@ -49,6 +51,7 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
   const [changes, setChanges] = useState<WorkspaceChanges | null>(null);
   const [code, setCode] = useState('from pathlib import Path\nimport json, statistics\nmean = statistics.mean([12, 8, 20, 16])\nprint("平均值：", mean)\nPath("/work/out/result.json").write_text(json.dumps({"mean": mean}))');
   const [selectedScript, setSelectedScript] = useState("");
+  const [scriptArguments, setScriptArguments] = useState("");
   const [saveIndex, setSaveIndex] = useState<number | null>(null);
   const [submission, setSubmission] = useState({ name: "", kind: "skill", source_url: "" });
 
@@ -64,7 +67,7 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
   }
   async function changeProject(id: string) {
     setProjectId(id); setFiles([]); setSelectedFiles([]); setJob(null); setPreview(null); setSelectedScript(""); setSaveIndex(null);
-    setSessionId(""); setChanges(null); setKernelMode("");
+    setSessionId(""); setChanges(null); setKernelMode(""); setScriptArguments("");
     await reload(id);
     if (id) setFiles(await api(`/projects/${id}/files`));
   }
@@ -133,6 +136,8 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
             {scripts.map((entry, index) => <option key={`${entry.skill}/${entry.path}`} value={index + 1}>{entry.name} / {entry.path}</option>)}
           </select></label> : null}
         {!script ? <label className="mt-3 block text-sm">本次 Python 代码<textarea aria-label="本次 Python 代码" value={code} disabled={busy} maxLength={65536} onChange={(event) => { setCode(event.target.value); setJob(null); }} className="mt-2 min-h-48 w-full rounded-lg border p-3 font-mono text-xs" /></label> : null}
+        {script ? <label className="mt-3 block text-sm">脚本参数（每行一个）<textarea value={scriptArguments} disabled={busy}
+          onChange={(event) => { setScriptArguments(event.target.value); setJob(null); }} className="mt-2 w-full rounded-lg border p-2 font-mono text-xs" /></label> : null}
         <p className="mt-2 text-xs">从 /work/in 读取编号后的授权原件副本，将 PDF、PPTX、XLSX、PNG 或文本产物写到 /work/out。</p>
         {sessionId ? <p className="mt-2 text-sm">任务工作区已授权。后续步骤在 /work/workspace 继续编辑文件。</p> :
           <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={taskSession} disabled={busy}
@@ -155,13 +160,14 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
           setSaveIndex(null); setChanges(null);
           setJob(await api("/plugins/sandbox/python/preview", "POST", { project_id: projectId,
             ...(sessionId ? { session_id: sessionId } : { file_ids: selectedFiles, task_session: taskSession, ...(!script ? { runtime } : {}) }),
-            ...(script ? { skill_key: script.skill, script_path: script.path } : {
+            ...(script ? { skill_key: script.skill, script_path: script.path, script_arguments: scriptArguments.split("\n").filter(Boolean) } : {
               code: kernelMode === "restart" ? "pass" : code, ...(sessionId && kernelMode ? { kernel_mode: kernelMode } : {})
             }) }));
         })}>{sessionId ? "执行下一步" : "预览本次执行授权"}</button>
         {job ? <div className="mt-4 space-y-2 rounded-xl bg-[var(--soft-bg)] p-4 text-sm">
           <p>任务状态：{job.status}</p><p>授权副本：{job.files.map((file) => file.name).join("、") || "无"}</p>
           {job.code ? <details open><summary>待执行代码</summary><pre className="max-h-72 overflow-auto whitespace-pre-wrap text-xs">{job.code}</pre></details> : null}
+          {job.script_arguments?.length ? <p className="break-all text-xs">参数 {JSON.stringify(job.script_arguments)}</p> : null}
           {job.result?.stdout ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-xs">{job.result.stdout}</pre> : null}
           {job.result?.kernel_state ? <p className="text-xs">Python Kernel · {({ new: "新建", reused: "继续运行", restarted: "已重启" })[job.result.kernel_state]}</p> : null}
           <p className="text-xs">{job.notice}</p>{job.error ? <p role="alert">{job.error}</p> : null}
@@ -195,7 +201,11 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
           {changes ? <div className="space-y-2 text-sm">
             {changes.changes.map((change) => <details key={change.path} className="rounded-lg border p-2">
               <summary>{({ create: "新增", modify: "修改", delete: "删除" })[change.operation] ?? change.operation} {change.path}{change.committable ? "" : " · 仅保留在沙箱"}</summary>
-              {change.diff ? <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap text-xs">{change.diff}</pre> : null}
+              {change.diff ? <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap text-xs">{change.diff}</pre> :
+                <dl className="mt-1 break-all text-xs">
+                  {change.before_sha256 ? <><dt>原文件 SHA-256</dt><dd className="font-mono">{change.before_sha256}</dd></> : null}
+                  {change.after_sha256 ? <><dt>新文件 SHA-256 · {change.bytes} 字节</dt><dd className="font-mono">{change.after_sha256}</dd></> : null}
+                </dl>}
             </details>)}
             {changes.status === "committed" ? <p>变更已提交。</p> : !changes.changes.length ? <p>当前没有文件变更。</p> :
               <button className={BUTTON} disabled={busy || changes.changes.some((change) => !change.committable)} onClick={() => void act(async () => {

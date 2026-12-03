@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import timedelta
 from io import BytesIO
+from hashlib import sha256
 from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -54,7 +55,8 @@ class SandboxSessionTest(unittest.TestCase):
         claim = worker.claim()
         self.assertEqual(claim[0], second['id'])
         self.assertEqual(claim[4], 'remote')
-        self.assertEqual(claim[2]['session']['workspace'], {'new.md': b'one'})
+        self.assertEqual(claim[2]['session']['workspace'], {'new.md': sha256(b'one').hexdigest()})
+        self.assertEqual(worker.load_workspace(claim[0], claim[1]), {'new.md': b'one'})
         service.workspace.revoke(service.workspace.lock('u', session_id))
         with self.assertRaises(ValueError):
             worker.finish(claim[0], claim[1], {'stdout': '', 'artifacts': [], 'workspace': {}})
@@ -94,6 +96,9 @@ class SandboxSessionTest(unittest.TestCase):
         self.assertEqual((Path(self.root) / file.storage_key).read_text(), '更新文本')
         self.assertEqual(len(list(self.db.scalars(select(FileRevision).where(FileRevision.project_file_id == 'f')))), 2)
         self.assertEqual(workspace.commit(row, version)['status'], 'committed')
+        self.assertIsNone(row.revoked_at)
+        self.assertEqual(workspace.preview(row)['changes'], [])
+        self.assertEqual(workspace.apply_operation(row, item.model_copy(update={'old_text': '更新文本', 'content': '继续修改'}))['version'], version + 1)
 
     def test_changed_input_disables_capability_and_cross_user_access(self):
         service, first = self.start()
@@ -115,6 +120,37 @@ class SandboxSessionTest(unittest.TestCase):
         job = self.db.get(SandboxJob, first['id'], populate_existing=True)
         self.assertEqual(job.status, 'failed')
         self.assertIn('禁用', job.error)
+
+    def test_replacing_xlsx_updates_file_revision_and_parsed_text(self):
+        from openpyxl import Workbook
+
+        def workbook(value):
+            content = BytesIO()
+            book = Workbook()
+            book.active.append([value])
+            book.save(content)
+            return content.getvalue()
+
+        file = self.db.get(ProjectFile, 'f')
+        file.file_name = 'report.xlsx'
+        file.parsed_text = 'Original'
+        (self.root / 'u/note').write_bytes(workbook('Original'))
+        self.db.commit()
+        service = SandboxService(self.db)
+        first = service.confirm('u', self.preview(task_session=True)['id'])
+        service.cancel('u', first['id'])
+        row = service.workspace.lock('u', first['session_id'])
+        new = workbook('Updated')
+        service.workspace.replace(row, {'01-report.xlsx': new}, 100_000)
+        self.db.commit()
+        changes = service.workspace.preview(row)
+        self.assertEqual(changes['changes'][0]['after_sha256'], sha256(new).hexdigest())
+        service.workspace.commit(row, changes['version'])
+        self.assertIn('Updated', file.parsed_text)
+        self.assertEqual((self.root / file.storage_key).read_bytes(), new)
+        revision = self.db.scalar(select(FileRevision).where(FileRevision.project_file_id == 'f')
+            .order_by(FileRevision.revision_number.desc()).limit(1))
+        self.assertEqual(revision.binary_digest, sha256(new).hexdigest())
 
 
 class SkillImportTest(unittest.IsolatedAsyncioTestCase):

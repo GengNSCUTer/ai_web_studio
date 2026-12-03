@@ -37,8 +37,10 @@ Worker 持久化容器与命令的 ID。接管者能核对已有命令结果时�
 
 ## 任务级会话升级
 
-先按原流程备份数据库和私有文件，再迁移到 `20261203_01`。升级后重启原 Supervisor 托管的 API、Agent Worker 和 Sandbox Worker。前端完成构建后重启原 `frontend`。核对 Worker 就绪，验收同会话两步执行、取消、撤销、回收恢复与单独确认提交。
+先按原流程备份数据库和私有文件，再迁移到 `20261203_02`。升级后重启原 Supervisor 托管的 API、Agent Worker 和 Sandbox Worker。前端完成构建后重启原 `frontend`。核对 Worker 就绪，验收同会话两步执行、取消、撤销、回收恢复与单独确认提交。
 
 `backend/sandbox/Dockerfile` 提供 `office`、`data`、`coding`、`browser` target。按需在隔离 Docker 环境加载通过验收的镜像，再用对应的 `AIWS_OPENSANDBOX_IMAGE_*` 固定摘要。Office 是默认档位。Browser 需要另外配置精确域名和可选域名凭据映射。网页获取由 Worker 中继，VM 继续阻断容器直接出网。
 
 任务授权会话有全局和账号容量，同一会话的命令串行，空闲仅释放容器。会话超时或撤销也清理工作副本。项目内可以通过 `GET /api/plugins/sandbox/metrics?project_id=...` 查看近 24 小时任务状态和最早排队时长。参数见 `sandbox-worker.env.example`，完整行为见 [262 Sandbox 任务会话与 Skill 运行环境](../docs/262_Sandbox任务会话与Skill运行环境_2026-12-03.md)。
+
+升级前先备份 PostgreSQL 和私有上传目录，两者用同一个恢复点。新镜像移除旧一次性脚本，等待已派发的旧任务结束后再更换其镜像。工作副本继续使用 `UPLOAD_DIR`，其中 `_sandbox_workspace` 仅由授权会话读取。保存正式文件后可继续原会话。超时、取消及未知执行状态会回收容器，下一步恢复已保存的工作副本。见 [263 OpenSandbox 文件版本与执行恢复](../docs/263_OpenSandbox文件版本与执行恢复_2026-12-03.md)。

@@ -8,6 +8,7 @@ from zipfile import BadZipFile, ZipFile
 from docx import Document
 from docx.opc.exceptions import OpcError
 from docx.table import Table
+from openpyxl.utils.exceptions import InvalidFileException
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from lxml.etree import XMLSyntaxError
@@ -33,6 +34,7 @@ def owned_upload_path(user_id: str, path: Path) -> Path | None:
 class FileParserService:
     SUPPORTED_TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".docx"}
     SUPPORTED_PDF_EXTENSIONS = {".pdf"}
+    SUPPORTED_EXTENSIONS = SUPPORTED_TEXT_EXTENSIONS | SUPPORTED_PDF_EXTENSIONS | {".pptx", ".xlsx"}
     PREVIEW_CHARS = 24_000
     MAX_OFFICE_UNPACKED_BYTES = 128 * 1024 * 1024
 
@@ -42,7 +44,8 @@ class FileParserService:
             return self._parse_file(file_path, limit)
         except DocumentParseError:
             raise
-        except (PdfReadError, OSError, ValueError, KeyError, BadZipFile, OpcError, XMLSyntaxError) as exc:
+        except (PdfReadError, OSError, ValueError, KeyError, BadZipFile, OpcError, XMLSyntaxError,
+                InvalidFileException, ET.ParseError) as exc:
             raise DocumentParseError("无法读取文档的有效正文") from exc
 
     def _parse_file(self, file_path: Path, limit: int) -> str | None:
@@ -55,6 +58,8 @@ class FileParserService:
             return self._join_parts(self._parse_pdf(file_path), "\n\n", limit)
         if suffix == ".pptx":
             return self._join_parts(self._parse_pptx(file_path), "\n\n", limit)
+        if suffix == ".xlsx":
+            return self._join_parts(self._parse_xlsx(file_path), "\n", limit)
         if suffix not in self.SUPPORTED_TEXT_EXTENSIONS:
             return None
         with file_path.open(encoding="utf-8", errors="ignore", newline="") as source:
@@ -77,6 +82,23 @@ class FileParserService:
         reader = PdfReader(str(file_path))
         for page in reader.pages:
             yield page.extract_text() or ""
+
+    def _parse_xlsx(self, file_path: Path) -> Iterable[str]:
+        from openpyxl import load_workbook
+
+        with ZipFile(file_path) as archive:
+            self._check_office_size(archive)
+        book = load_workbook(file_path, read_only=True, data_only=True, keep_links=False)
+        try:
+            for sheet in book.worksheets:
+                yield f"## {sheet.title}"
+                # 使用真实行数据，避免错误的表格 dimension 产生大量虚拟空单元格。
+                sheet.reset_dimensions()
+                for row in sheet.values:
+                    if any(value is not None for value in row):
+                        yield "\t".join(str(value) if value is not None else "" for value in row)
+        finally:
+            book.close()
 
     def _parse_pptx(self, file_path: Path) -> Iterable[str]:
         # 使用演示文稿关系表中的展示顺序；文件名数字顺序也不一定等于用户排序。

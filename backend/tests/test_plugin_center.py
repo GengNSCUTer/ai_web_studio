@@ -43,7 +43,7 @@ class PluginCenterTest(unittest.TestCase):
         (self.root / "u").mkdir()
         (self.root / "u/note").write_text("授权资料内容")
         from app.core.config import settings
-        for module in ("app.services.sandbox_service", "app.services.file_parser_service", "app.api.routes.plugins"):
+        for module in ("app.services.sandbox_service", "app.services.sandbox_workspace", "app.services.file_parser_service", "app.api.routes.plugins"):
             configuration = patch(f"{module}.settings", replace(settings, upload_dir=str(self.root)))
             configuration.start()
             self.addCleanup(configuration.stop)

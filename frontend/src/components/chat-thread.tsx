@@ -142,7 +142,7 @@ const THREAD_TEXT = {
     inputPlaceholder: "输入你的问题",
     uploadAttachment: "上传附件",
     uploadUnsupportedType:
-      "当前仅支持图片（png/jpg/jpeg/webp/gif）以及 txt、md、pdf、docx 文档上传。",
+      "当前仅支持图片（png/jpg/jpeg/webp/gif）以及 txt、md、pdf、docx、pptx、xlsx 文档上传。",
     uploadImageTooLarge: "图片过大，单文件不能超过 10MB。",
     uploadFileTooLarge: "文档过大，单文件不能超过 20MB。",
     uploading: "正在上传...",
@@ -278,7 +278,7 @@ const THREAD_TEXT = {
     inputPlaceholder: "Type your question",
     uploadAttachment: "Upload attachment",
     uploadUnsupportedType:
-      "Only images (png/jpg/jpeg/webp/gif) and txt, md, pdf, docx documents are supported.",
+      "Only images (png/jpg/jpeg/webp/gif) and txt, md, pdf, docx, pptx, and xlsx documents are supported.",
     uploadImageTooLarge: "Image is too large. Each image must be 10MB or less.",
     uploadFileTooLarge: "Document is too large. Each file must be 20MB or less.",
     uploading: "Uploading...",

@@ -26,6 +26,34 @@ class UploadLimitTest(unittest.TestCase):
 
         asyncio.run(run_test())
 
+    def test_xlsx_upload_preserves_binary_and_parsed_text(self) -> None:
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        workbook.active.append(["金额", 28])
+        data = io.BytesIO()
+        workbook.save(data)
+        data.seek(0)
+        with tempfile.TemporaryDirectory() as root, patch.object(
+            uploads, "settings", replace(uploads.settings, upload_dir=root)
+        ):
+            result = asyncio.run(uploads.upload_files(
+                [UploadFile(filename="ledger.xlsx", file=data)], SimpleNamespace(id="user"),
+            ))[0]
+            self.assertIn("金额\t28", result.parsed_text)
+            self.assertEqual((Path(root) / result.storage_key).read_bytes(), data.getvalue())
+
+    def test_upload_download_cannot_access_private_sandbox_snapshots(self) -> None:
+        with tempfile.TemporaryDirectory() as root, patch.object(
+            uploads, "settings", replace(uploads.settings, upload_dir=root)
+        ):
+            path = Path(root) / "_sandbox_workspace/user/session/artifact.txt"
+            path.parent.mkdir(parents=True)
+            path.write_text("private")
+            with self.assertRaises(HTTPException) as raised:
+                uploads.get_uploaded_file("user/../_sandbox_workspace/user/session/artifact.txt", SimpleNamespace(id="user"))
+            self.assertEqual(raised.exception.status_code, 404)
+
     def test_slow_parser_does_not_starve_async_requests(self) -> None:
         async def run_test(root):
             started = threading.Event()

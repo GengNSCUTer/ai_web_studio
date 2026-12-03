@@ -37,6 +37,8 @@ pydantic_core==2.50.1
 PyJWT==2.12.1
 pypdf==6.10.2
 python-docx==1.2.0
+openpyxl==3.1.5
+et-xmlfile==2.0.0
 python-dotenv==1.2.2
 python-multipart==0.0.27
 redis==7.1.0

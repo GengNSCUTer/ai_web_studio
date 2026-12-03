@@ -1,5 +1,6 @@
 "use client";
 
+import { ATTACHMENT_ACCEPT } from "@/lib/attachments";
 import { useRef, useState } from "react";
 
 import type { Conversation, FileRevision, Project, ProjectFile, ProjectStats } from "@/lib/types";
@@ -266,7 +267,7 @@ export function WorkspaceModal({
                       <input
                         type="file"
                         multiple
-                        accept="image/*,.txt,.md,.markdown,.pdf,.docx"
+                        accept={ATTACHMENT_ACCEPT}
                         className="hidden"
                         disabled={isAddingProjectFile}
                         onChange={(event) => {

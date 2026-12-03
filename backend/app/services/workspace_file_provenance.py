@@ -58,3 +58,14 @@ def current_file_provenance(*, db: Session, project_file: ProjectFile) -> dict[s
         # 这不是 ACL 授权凭据；实际授权始终由 Provider 的 scoped SQL 重新检查。
         "access_scope": "current_user_current_project",
     }
+
+
+def record_file_revision(db, project_file, updated, *, created_by, base=None, binary_digest=None,
+                         source_run_id=None, source_step_id=None):
+    base = base or ensure_current_revision(db=db, project_file=project_file)
+    project_file.parsed_text = updated
+    revision = FileRevision(project_file_id=project_file.id, revision_number=base.revision_number + 1,
+        content_hash=content_hash(updated or ""), parsed_text=updated or "", created_by=created_by,
+        binary_digest=binary_digest, source_run_id=source_run_id, source_step_id=source_step_id)
+    db.add(revision)
+    return revision

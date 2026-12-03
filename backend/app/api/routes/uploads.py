@@ -25,13 +25,14 @@ UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 # 单独限制解析并发，不挤满普通同步路由使用的线程额度。
 UPLOAD_PARSE_LIMITER = anyio.CapacityLimiter(2)
 SUPPORTED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-SUPPORTED_TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".pdf", ".docx"}
 SUPPORTED_TEXT_MIME_TYPES = {
     "application/pdf",
     "text/plain",
     "text/markdown",
     "text/x-markdown",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
 
@@ -64,7 +65,7 @@ def _classify_upload(*, original_name: str, mime_type: str) -> str | None:
     suffix = Path(original_name).suffix.lower()
     if mime_type.startswith("image/") or suffix in SUPPORTED_IMAGE_EXTENSIONS:
         return "image"
-    if suffix in SUPPORTED_TEXT_EXTENSIONS or mime_type in SUPPORTED_TEXT_MIME_TYPES:
+    if suffix in FileParserService.SUPPORTED_EXTENSIONS or mime_type in SUPPORTED_TEXT_MIME_TYPES:
         return "file"
     return None
 
@@ -95,7 +96,7 @@ async def upload_files(
         if not kind:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="当前仅支持图片（png/jpg/jpeg/webp/gif）以及 txt、md、pdf、docx 文档上传",
+                detail="当前仅支持图片（png/jpg/jpeg/webp/gif）以及 txt、md、pdf、docx、pptx、xlsx 文档上传",
             )
         max_bytes = MAX_IMAGE_BYTES if kind == "image" else MAX_FILE_BYTES
         content = await _read_upload_limited(file, max_bytes=max_bytes)
@@ -180,7 +181,7 @@ def get_uploaded_file(
     _, _, relative_name = normalized_key.partition("/")
     user_dir = (Path(settings.upload_dir) / current_user.id).resolve()
     file_path = (user_dir / relative_name).resolve()
-    if user_dir not in file_path.parents and file_path != user_dir:
+    if user_dir not in file_path.parents:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")

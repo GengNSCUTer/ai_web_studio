@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -451,29 +451,12 @@ class AgentRuntimeService:
         if self._hash_text(updated) != draft.proposed_content_hash:
             raise AgentRuntimeError("proposed_hash_mismatch", "提案内容哈希不一致，拒绝写入。")
 
-        revision_number = int(
-            self.db.scalar(
-                select(func.coalesce(func.max(FileRevision.revision_number), 0)).where(
-                    FileRevision.project_file_id == project_file.id
-                )
-            )
-            or 0
-        ) + 1
-        project_file.parsed_text = updated
-        revision = FileRevision(
-            project_file_id=project_file.id,
-            revision_number=revision_number,
-            content_hash=draft.proposed_content_hash,
-            parsed_text=updated,
-            created_by=(
-                "agent_trusted_workspace_edit"
-                if approval.decision_mode == "full_workspace_policy"
-                else "agent_approved_edit"
-            ),
-            source_run_id=run.id,
-            source_step_id=draft.step_id,
-        )
-        self.db.add(revision)
+        from app.services.workspace_file_provenance import record_file_revision
+
+        revision = record_file_revision(self.db, project_file, updated,
+            created_by="agent_trusted_workspace_edit" if approval.decision_mode == "full_workspace_policy" else "agent_approved_edit",
+            source_run_id=run.id, source_step_id=draft.step_id)
+        revision_number = revision.revision_number
         draft.status = "applied"
         draft.applied_at = utcnow()
         approval.status = "consumed"

@@ -7,6 +7,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 from sqlalchemy import func, select
@@ -40,7 +41,7 @@ def sandbox_availability(db):
 
 
 
-def artifact_type(name, data):
+def artifact_type(name, data, *, replace_original=False):
     suffix = Path(artifact_name(name)).suffix.lower()
     if suffix in {".docx", ".pptx", ".xlsx"}:
         expected = {".docx": "word/document.xml", ".pptx": "ppt/presentation.xml", ".xlsx": "xl/workbook.xml"}[suffix]
@@ -49,9 +50,19 @@ def artifact_type(name, data):
                 files = archive.infolist()
                 if (len(files) > 10_000 or sum(item.file_size for item in files) > 128 * 1024 * 1024
                         or not {expected, "[Content_Types].xml"}.issubset(archive.namelist())
+                        or len(set(archive.namelist())) != len(files)
                         or any("vbaproject" in item.filename.lower() for item in files)):
                     raise SandboxPolicyError("Office 产物结构或大小不符合要求。")
-        except BadZipFile as exc:
+                if replace_original:
+                    for item in files:
+                        path = item.filename.lower()
+                        if any(part in path for part in ("/activex/", "/externallinks/")) or ("/embeddings/" in path and path.endswith(".bin")):
+                            raise SandboxPolicyError("Office 覆盖文件含活动组件或外部工作簿引用。")
+                        if path.endswith(".rels"):
+                            for relation in ElementTree.fromstring(archive.read(item)):
+                                if relation.get("TargetMode") == "External" and not relation.get("Type", "").endswith("/hyperlink"):
+                                    raise SandboxPolicyError("Office 覆盖文件含外链资源。")
+        except (BadZipFile, ElementTree.ParseError) as exc:
             raise SandboxPolicyError("Office 产物格式无效。") from exc
     elif suffix == ".pdf":
         if not data.startswith(b"%PDF-") or b"%%EOF" not in data[-1024:]:
@@ -192,6 +203,12 @@ class SandboxService:
                 "tool_key": tool_key}
         if payload.script_path:
             plan["script_path"] = payload.script_path
+            if payload.script_arguments:
+                from app.services.tools.action_guard import SECRET
+
+                if any(SECRET.search(arg) for arg in payload.script_arguments):
+                    raise PluginError("脚本参数不能包含凭据。")
+                plan["script_arguments"] = payload.script_arguments
         if payload.task_session:
             plan.update(task_session=True, task_id=task_id)
         if invocation:
@@ -226,11 +243,12 @@ class SandboxService:
         if row.session_id:
             session = self.workspace.lock(row.user_id, row.session_id, historical=row.status == "succeeded",
                                           revoked=row.status == "succeeded", lock=False)
-            if row.status != "succeeded" or session.committed_version is None:
-                scope = self.workspace.authorize_inputs(session)
-                snapshots = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")} for item in scope["files"]]
-            if row.status == "succeeded" and session.revoked_at and session.committed_version is None:
+            scope = self.workspace.authorize_inputs(session)
+            snapshots = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")} for item in scope["files"]]
+            if row.status == "succeeded" and session.revoked_at:
                 raise PluginError("沙箱任务授权已撤销。")
+            if row.status == "succeeded" and "authorized_inputs" in plan and plan["authorized_inputs"] != snapshots:
+                raise PluginError("该执行结果使用的原件版本已变化。")
         bundle = {}
         if row.plugin_key != "builtin.python":
             release, code, bundle, _ = self._script(row.user_id, row.project_id, row.plugin_key, row.script_key)
@@ -324,6 +342,7 @@ class SandboxService:
                 for index, item in enumerate(result.get("artifacts", []))]
         return {"id": row.id, "project_id": row.project_id, "plugin_key": row.plugin_key, "script_key": row.script_key,
                 "session_id": row.session_id, "task_session": bool(plan.get("task_session")), "runtime_name": plan.get("runtime", "office"),
+                "script_arguments": plan.get("script_arguments", []),
                 "status": row.status, "error": row.error, "code": (json.dumps(plan["browser"], ensure_ascii=False, indent=2)
                     if plan.get("browser") else json.dumps(plan["mcp"], ensure_ascii=False, indent=2) if plan.get("mcp") else plan.get("code")),
                 "limits": plan.get("limits", {}),

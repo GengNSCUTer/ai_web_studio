@@ -95,6 +95,7 @@ class FileRevision(Base):
     project_file_id: Mapped[str] = mapped_column(ForeignKey("project_files.id", ondelete="CASCADE"), index=True)
     revision_number: Mapped[int] = mapped_column(Integer)
     content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    binary_digest: Mapped[str | None] = mapped_column(String(64))
     parsed_text: Mapped[str] = mapped_column(Text)
     created_by: Mapped[str] = mapped_column(String(64), default="system")
     source_run_id: Mapped[str | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"), nullable=True)

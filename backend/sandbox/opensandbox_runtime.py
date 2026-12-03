@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import aclosing
 from datetime import timedelta
+from hashlib import sha256
 import ipaddress
 import json
 import os
@@ -122,61 +123,13 @@ class OpenSandboxRuntime:
     def _resources(limits):
         return {"cpu": limits["cpus"], "memory": limits["memory"], "disk": str(limits["disk_bytes"])}
 
-    async def execute(self, *, job_id, plan, files, remote_id, command_id, save_ref):
+    async def execute(self, *, job_id, plan, files, remote_id, command_id, save_ref, session_id=None,
+                      remaining=None, workspace=None, load_workspace=None, recovering=False, validate_job=None,
+                      browser_credentials=None, check_deadline=None):
         limits = plan["limits"]
         sandbox = None
-        try:
-            if remote_id:
-                if not command_id:
-                    raise SandboxPolicyError("任务派发状态无法确认，请重新预览授权。")
-                sandbox = await Sandbox.connect(remote_id, connection_config=self.config)
-            else:
-                async for candidates in self.list(job_id=job_id):
-                    if candidates:
-                        raise SandboxPolicyError("已发现同任务容器，禁止重新执行未经确认的调用。")
-                sandbox = await Sandbox.create(image=plan["image"] if "image" in plan else self.image, connection_config=self.config,
-                    resource=self._resources(limits),
-                    entrypoint=["/usr/bin/sleep", "infinity"], timeout=timedelta(seconds=limits["seconds"] + 240),
-                    metadata={"aiws.namespace": self.namespace, "aiws.job": job_id})
-                await save_ref(sandbox.id, None)
-                # execd 1.3 的文件接口使用八进制数字的十进制表示，例如 444。
-                entries = [WriteEntry(path="/work/task.py", data=plan["code"], mode=444),
-                           WriteEntry(path="/work/limits.json", data=json.dumps(limits), mode=444)]
-                directories = set()
-                for name, data in files:
-                    path = f"/work/{name}" if name.startswith("skill/") else f"/work/in/{name}"
-                    if name.startswith("skill/"):
-                        directories.add(path.rsplit("/", 1)[0])
-                    entries.append(WriteEntry(path=path, data=data, mode=444))
-                if directories:
-                    await sandbox.files.create_directories([WriteEntry(path=path, mode=755) for path in sorted(directories)])
-                await sandbox.files.write_files(entries)
-                call = await sandbox.commands.run(["/usr/local/bin/python", "/opt/aiws/entry.py", "execute"],
-                    opts=RunCommandOpts(background=True, uid=10001, gid=10001, timeout=timedelta(seconds=limits["seconds"])))
-                if not call.id or call.error:
-                    raise SandboxPolicyError("无法确认隔离命令已派发。")
-                command_id = call.id
-                await save_ref(sandbox.id, command_id)
-            while True:
-                status = await sandbox.commands.get_command_status(command_id)
-                if status.running is False:
-                    if status.exit_code != 0 or status.error:
-                        raise SandboxPolicyError("隔离脚本执行失败或超时。")
-                    break
-                await asyncio.sleep(0.5)
-            call = await sandbox.commands.run(["/usr/local/bin/python", "/opt/aiws/entry.py", "collect"],
-                opts=RunCommandOpts(uid=10000, gid=10000, timeout=timedelta(seconds=20)))
-            if call.exit_code != 0 or call.error:
-                raise SandboxPolicyError("隔离产物不符合资源或文件要求。")
-            return await self._collect(sandbox, limits)
-        finally:
-            if sandbox:
-                await sandbox.close()
-
-    async def execute_session(self, *, job_id, plan, files, workspace, session_id, remaining, remote_id, command_id,
-                              recovering, save_ref, validate_job=None, browser_credentials=None):
-        limits = plan["limits"]
-        sandbox = None
+        workspace = workspace or {}
+        recovering = recovering or bool(remote_id and command_id)
         try:
             if remote_id and (recovering or await self.session_alive(remote_id)):
                 sandbox = await Sandbox.connect(remote_id, connection_config=self.config)
@@ -186,14 +139,35 @@ class OpenSandboxRuntime:
                         raise SandboxPolicyError("任务容器已存在，不能重复派发。")
                 sandbox = await Sandbox.create(image=plan["image"], connection_config=self.config,
                     resource=self._resources(limits), entrypoint=["/usr/bin/sleep", "infinity"],
-                    timeout=timedelta(seconds=max(1, remaining)),
-                    metadata={"aiws.namespace": self.namespace, "aiws.job": job_id, "aiws.session": session_id})
+                    timeout=timedelta(seconds=max(1, remaining if remaining is not None else limits["seconds"] + 240)),
+                    metadata={"aiws.namespace": self.namespace, "aiws.job": job_id,
+                              **({"aiws.session": session_id} if session_id else {})})
+            if recovering and session_id is None and not plan.get("unified_execution"):
+                # 旧镜像已经派发的单次命令仍按原目录取回，恢复期间绝不重新提交。
+                await self._wait_command(sandbox, command_id)
+                call = await sandbox.commands.run(["/usr/local/bin/python", "/opt/aiws/entry.py", "collect"],
+                    opts=RunCommandOpts(uid=10000, gid=10000, timeout=timedelta(seconds=20)))
+                if call.exit_code != 0 or call.error:
+                    raise SandboxPolicyError("历史隔离产物收集失败。")
+                return await self._collect(sandbox, limits)
             if not recovering:
                 await save_ref(sandbox.id, None)
                 helper = Path(__file__).with_name("session_entry.py").read_bytes()
                 await sandbox.files.write_files([WriteEntry(path="/work/.aiws-session.py", data=helper, mode=444)])
-                await self._session_helper(sandbox, "reset")
-                await self._stage_session(sandbox, plan, files, workspace)
+                previous = None
+                if session_id and remote_id and sandbox.id == remote_id:
+                    try:
+                        cached = await self._read(sandbox.files, ".aiws-workspace-state", 262144, root="/work")
+                        recorded = json.loads(cached)
+                        previous = recorded if isinstance(recorded, dict) else None
+                    except (SandboxApiException, ValueError):
+                        pass
+                await self._session_helper(sandbox, "reset-keep" if previous is not None else "reset")
+                changed = [name for name, digest in workspace.items() if (previous or {}).get(name) != digest]
+                removed = sorted(set(previous or {}) - workspace.keys())
+                payload = await load_workspace(changed) if changed else {}
+                await sandbox.files.write_files([WriteEntry(path="/work/.aiws-input-manifest", data=json.dumps(workspace), mode=444)])
+                await self._stage_session(sandbox, plan, files, payload, removed, task_workspace=bool(session_id))
                 await self._session_helper(sandbox, "stage")
                 action, uid = "execute", 10001
                 if plan.get("kernel_mode") == "restart":
@@ -208,8 +182,9 @@ class OpenSandboxRuntime:
                     raise SandboxPolicyError("无法确认隔离命令已派发。")
                 command_id = call.id
                 await save_ref(sandbox.id, command_id)
+            seconds = await check_deadline() if check_deadline else limits["seconds"]
             if plan.get("browser"):
-                command_result = asyncio.create_task(self._wait_command(sandbox, command_id))
+                command_result = asyncio.create_task(asyncio.wait_for(self._wait_command(sandbox, command_id), seconds))
                 network = asyncio.create_task(relay(sandbox, plan["browser"], validate_job,
                     recovered=recovering, credentials=browser_credentials))
                 try:
@@ -221,9 +196,19 @@ class OpenSandboxRuntime:
                     network.cancel()
                     await asyncio.gather(command_result, network, return_exceptions=True)
             else:
-                await self._wait_command(sandbox, command_id)
+                try:
+                    await asyncio.wait_for(self._wait_command(sandbox, command_id), seconds)
+                except TimeoutError as exc:
+                    try:
+                        await sandbox.commands.interrupt(command_id)
+                    except SandboxApiException:
+                        pass
+                    raise SandboxPolicyError("隔离命令超时，容器将被销毁以停止 Kernel 和子进程。") from exc
+            if recovering and not plan.get("unified_execution"):
+                helper = Path(__file__).with_name("session_entry.py").read_bytes()
+                await sandbox.files.write_files([WriteEntry(path="/work/.aiws-session.py", data=helper, mode=444)])
             await self._session_helper(sandbox, "collect")
-            result = await self._collect_session(sandbox, limits)
+            result = await self._collect_session(sandbox, limits, workspace, include_workspace=bool(session_id))
             if plan.get("kernel_mode"):
                 marker = await self._read(sandbox.files, ".aiws-kernel-created", 16, root="/work")
                 result["kernel_state"] = "restarted" if plan["kernel_mode"] == "restart" else "new" if marker else "reused"
@@ -251,11 +236,11 @@ class OpenSandboxRuntime:
             await asyncio.sleep(0.5)
 
     @staticmethod
-    async def _stage_session(sandbox, plan, files, workspace):
+    async def _stage_session(sandbox, plan, files, workspace, removed, *, task_workspace):
         root = "/work/.aiws-stage"
         command = plan.get("invocation") or ["/usr/local/bin/python", "-I", "-B", "/work/task.py"]
         if plan.get("script_path"):
-            command = ["/usr/local/bin/python", "-E", "-s", "-B", f"/work/skill/{plan['script_path']}"]
+            command = ["/usr/local/bin/python", "-E", "-s", "-B", f"/work/skill/{plan['script_path']}", *plan.get("script_arguments", [])]
         if plan.get("kernel_mode"):
             command = ["/usr/local/bin/python", "-I", "/work/.aiws-kernel.py", "invoke"]
             await sandbox.files.write_files([WriteEntry(path="/work/.aiws-kernel-created", data=b"", mode=444)])
@@ -267,7 +252,8 @@ class OpenSandboxRuntime:
                 WriteEntry(path=f"/work/.aiws-{key}-plan.json", data=json.dumps(plan[key]), mode=444)])
             command = ["/usr/local/bin/python", "-I", script]
         entries = [("task.py", plan["code"]), ("limits.json", json.dumps(plan["limits"])),
-                   ("session-command.json", json.dumps(command))]
+                   ("removed.json", json.dumps([workspace_path(name) for name in removed])),
+                   ("session-command.json", json.dumps({"argv": command, "task_workspace": task_workspace}))]
         entries += [(name if name.startswith("skill/") else f"in/{name}", data) for name, data in files]
         entries += [(f"workspace/{workspace_path(path)}", data) for path, data in workspace.items()]
         directories = {str(Path(root, name).parent) for name, _ in entries if "/" in name}
@@ -277,13 +263,13 @@ class OpenSandboxRuntime:
             await sandbox.files.write_files([WriteEntry(path=f"{root}/{name}", data=data,
                 mode=644 if name.startswith("workspace/") else 444)])
 
-    async def _collect_session(self, sandbox, limits):
+    async def _collect_session(self, sandbox, limits, baseline, *, include_workspace):
         root = "/work/.aiws-snapshot"
         manifest = json.loads(await self._read(sandbox.files, "manifest.json", 262144, root=root))
-        groups = {}
+        groups, workspace_state = {}, {}
         for group, remaining, count, validate in (("workspace", limits["input_bytes"], 256, workspace_path),
                 ("out", limits["artifact_bytes"], 16, artifact_name)):
-            rows = manifest[group]
+            rows = manifest[group] if group != "workspace" or include_workspace else []
             if not isinstance(rows, list) or len(rows) > count:
                 raise SandboxPolicyError("隔离文件清单无效。")
             result = {}
@@ -291,12 +277,23 @@ class OpenSandboxRuntime:
                 name, size = validate(item["name"]), item["size"]
                 if type(size) is not int or not 0 <= size <= remaining or name in result:
                     raise SandboxPolicyError("隔离文件清单超过限额或包含重复项。")
+                digest = item.get("digest")
+                if group == "workspace":
+                    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                        raise SandboxPolicyError("隔离工作副本摘要无效。")
+                    workspace_state[name] = digest
+                    if baseline.get(name) == digest:
+                        result[name] = None
+                        remaining -= size
+                        continue
                 data = await self._read(sandbox.files, f"{group}-{index}", size, root=root)
-                if len(data) != size:
+                if len(data) != size or digest and sha256(data).hexdigest() != digest:
                     raise SandboxPolicyError("隔离文件大小发生变化。")
                 result[name] = data
                 remaining -= size
             groups[group] = result
+        if include_workspace:
+            await sandbox.files.write_files([WriteEntry(path="/work/.aiws-workspace-state", data=json.dumps(workspace_state), mode=444)])
         stdout = (await self._read(sandbox.files, "stdout", limits["output_bytes"], root=root)).decode("utf-8", errors="replace")
         return {"stdout": stdout, "artifacts": list(groups["out"].items()), "workspace": groups["workspace"]}
 
