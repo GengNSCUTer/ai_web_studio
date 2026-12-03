@@ -13,6 +13,7 @@ from sqlalchemy import select
 from app.models.agent_runtime import FileRevision
 from app.models.plugin import SandboxJob, SandboxSession
 from app.models.project_file import ProjectFile
+from app.models.tool_config import WorkspaceToolSetting
 from app.schemas.plugins import SandboxCodePreviewCreate, SandboxSessionOperation
 from app.services.plugin_service import PluginError
 from app.services.runtime_lease import utcnow
@@ -105,6 +106,15 @@ class SandboxSessionTest(unittest.TestCase):
         self.db.commit()
         with self.assertRaisesRegex(PluginError, '版本'):
             service.workspace.preview(row)
+
+    def test_worker_checks_tool_disable_after_confirmation(self):
+        _, first = self.start()
+        self.db.add(WorkspaceToolSetting(project_id='p', tool_key='sandbox.python.execute', is_enabled=False))
+        self.db.commit()
+        self.assertIsNone(self.worker().claim())
+        job = self.db.get(SandboxJob, first['id'], populate_existing=True)
+        self.assertEqual(job.status, 'failed')
+        self.assertIn('禁用', job.error)
 
 
 class SkillImportTest(unittest.IsolatedAsyncioTestCase):

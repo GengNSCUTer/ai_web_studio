@@ -113,6 +113,13 @@ class SandboxService:
         if policy and policy.permission_mode == "read_only":
             raise PluginError("当前工作区只读，不能授权隔离代码执行。")
 
+    def check_execution_policy(self, user_id, project_id, tool_key):
+        from app.services.tools.credentials import ToolCredentialResolver
+
+        self._project_policy(user_id, project_id)
+        if not ToolCredentialResolver(self.db).is_tool_enabled_for_workspace(project_id=project_id, tool_key=tool_key):
+            raise PluginError("当前工作区已禁用该隔离工具。")
+
     def _script(self, user_id, project_id, plugin_key, script_path):
         installation, manifest = self.plugins.require_enabled(user_id, plugin_key, project_id)
         publication = self.plugins.publication(user_id, manifest)
@@ -129,7 +136,7 @@ class SandboxService:
         business = current_business_invocation.get()
         task_id = business[0].claim.run_id if business else None
         self.db.scalar(select(User).where(User.id == user_id).with_for_update())
-        self._project_policy(user_id, payload.project_id)
+        self.check_execution_policy(user_id, payload.project_id, tool_key)
         runtime = sandbox_availability(self.db)
         if not runtime["available"]:
             raise PluginError(runtime["reason"])
@@ -181,7 +188,8 @@ class SandboxService:
             remaining -= item["bytes"]
         if scope and (scope["image"] != image or scope["limits"] != limits):
             raise PluginError("运行环境配置已变化，请重新发起授权。")
-        plan = {"code": code, "files": files, "limits": limits, "image": image, "runtime": runtime_name}
+        plan = {"code": code, "files": files, "limits": limits, "image": image, "runtime": runtime_name,
+                "tool_key": tool_key}
         if payload.script_path:
             plan["script_path"] = payload.script_path
         if payload.task_session:
@@ -207,10 +215,13 @@ class SandboxService:
         return self.public(row)
 
     def authorize(self, row, *, copy_inputs=False):
-        self._project_policy(row.user_id, row.project_id)
+        plan = json.loads(row.plan_json)
+        if row.status != "succeeded":
+            self.check_execution_policy(row.user_id, row.project_id, plan.get("tool_key", "sandbox.python.execute"))
+        else:
+            self._project_policy(row.user_id, row.project_id)
         if row.execution_backend != BACKEND:
             raise PluginError("该任务来自已退役的沙箱，请重新预览授权。")
-        plan = json.loads(row.plan_json)
         snapshots = plan["files"]
         if row.session_id:
             session = self.workspace.lock(row.user_id, row.session_id, historical=row.status == "succeeded",

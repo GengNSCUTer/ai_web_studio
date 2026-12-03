@@ -105,7 +105,10 @@ class SandboxWorker:
                 row.remote_sandbox_id, row.remote_command_id = reference
             if row.session_id:
                 try:
-                    session = SandboxService(db).workspace.lock(row.user_id, row.session_id)
+                    service = SandboxService(db)
+                    plan = json.loads(row.plan_json)
+                    service.check_execution_policy(row.user_id, row.project_id, plan.get("tool_key", "sandbox.python.execute"))
+                    session = service.workspace.lock(row.user_id, row.session_id)
                 except ValueError as exc:
                     raise SandboxPolicyError("沙箱会话授权已失效。") from exc
                 if reference:
