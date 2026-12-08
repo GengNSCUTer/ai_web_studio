@@ -17,7 +17,7 @@ from app.models.tool_config import WorkspaceAgentPolicy
 from app.services.plugin_service import PluginError
 from app.services.resource_quota_service import quota_lock
 from app.services.runtime_lease import aware, utcnow
-from app.services.sandbox_policy import SandboxPolicyError, SandboxSessionLimits, workspace_path
+from app.services.sandbox_policy import SandboxPolicyError, SandboxSessionLimits, SandboxSubmissionLimits, workspace_path
 from app.services.workspace_artifact_delivery import binary_fingerprint, publish_private_file, read_utf8_file, store_workspace_artifact
 from app.services.workspace_file_provenance import (ensure_current_revision, is_versioned_binary, record_file_revision,
     retain_binary_revision)
@@ -55,10 +55,20 @@ class SandboxWorkspace:
                 raise PluginError("会话绑定的 Skill 版本已经变化。")
         return scope
 
+    @staticmethod
+    def input_snapshots(scope):
+        return [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")}
+                for item in scope["files"]]
+
     def create(self, job, plan, policy):
         cfg = SandboxSessionLimits(**policy["session_limits"]) if "session_limits" in policy else SandboxSessionLimits.configured()
         now = utcnow()
         quota_lock(self.db, "__sandbox_sessions__")
+        recent = self.db.scalar(select(func.count()).select_from(SandboxSession).where(
+            SandboxSession.user_id == job.user_id, SandboxSession.created_at >= now - timedelta(hours=1)))
+        limit = SandboxSubmissionLimits.from_policy(policy).sessions_per_hour
+        if recent >= limit:
+            raise PluginError(f"每小时最多新建 {limit} 个沙箱会话。")
         active_query = select(func.count()).select_from(SandboxSession).where(SandboxSession.revoked_at.is_(None), SandboxSession.expires_at > now)
         if self.db.scalar(active_query) >= cfg.global_sessions:
             raise PluginError("沙箱会话总容量已满，请稍后重试。")
@@ -70,7 +80,7 @@ class SandboxWorkspace:
         if job.plugin_key != "builtin.python":
             scope["skill"] = {"key": job.plugin_key, "release": job.release_id}
         row = SandboxSession(user_id=job.user_id, project_id=job.project_id, task_id=plan.get("task_id"),
-            authorization_json="{}", last_used_at=now, expires_at=now + timedelta(seconds=cfg.lifetime_seconds))
+            authorization_json="{}", created_at=now, last_used_at=now, expires_at=now + timedelta(seconds=cfg.lifetime_seconds))
         self.db.add(row)
         self.db.flush()
         files, remaining = {}, plan["limits"]["input_bytes"]

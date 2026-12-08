@@ -569,12 +569,10 @@ def update_workspace_tool_setting(
         setting = WorkspaceToolSetting(project_id=project_id, tool_key=tool_key, is_enabled=payload.is_enabled)
     else:
         setting.is_enabled = payload.is_enabled
-    from app.services.tools.sandbox_keys import setting_keys
+    from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
 
-    # 用户修改统一开关后，同步已有的旧权限记录，保留历史拒绝直到用户主动修改。
-    for key in setting_keys(tool_key, "code")[1:]:
-        if legacy := repo.get_workspace_setting(project_id, key):
-            legacy.is_enabled = payload.is_enabled
+    if tool_key == SANDBOX_EXECUTE:
+        setting.sandbox_code_enabled = payload.is_enabled
     saved = repo.save_workspace_setting(setting)
     return WorkspaceToolSettingResponse(
         project_id=saved.project_id,

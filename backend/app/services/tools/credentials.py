@@ -92,13 +92,13 @@ class ToolCredentialResolver:
     def is_tool_enabled_for_workspace(self, *, project_id: str | None, tool_key: str, execution_kind=None) -> bool:
         if not self.repo or not project_id:
             return True
-        from app.services.tools.sandbox_keys import setting_keys
+        from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
 
-        for key in setting_keys(tool_key, execution_kind):
-            setting = self.repo.get_workspace_setting(project_id, key)
-            if setting and not setting.is_enabled:
-                return False
-        return True
+        setting = self.repo.get_workspace_setting(project_id, tool_key)
+        if not setting:
+            return True
+        return setting.is_enabled and (tool_key != SANDBOX_EXECUTE or execution_kind not in {"code", "script"}
+                                       or setting.sandbox_code_enabled)
 
     def get_workspace_permission_mode(self, *, project_id: str | None) -> str:
         repo = getattr(self, "repo", None)

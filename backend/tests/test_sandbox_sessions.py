@@ -82,6 +82,38 @@ class SandboxSessionTest(unittest.TestCase):
         third = service.submit_execution("u", request, task_id="another", for_tool=True)
         self.assertEqual(third["status"], "awaiting_approval")
 
+    def test_session_job_records_only_the_authorized_input_range(self):
+        service, first = self.start()
+        request = {"project_id": "p", "session_id": first["session_id"],
+                   "execution": {"kind": "code", "code": "print(2)"}}
+        for selected in ([], ["missing"], ["f", "missing"]):
+            with self.assertRaisesRegex(PluginError, "file_ids"):
+                service.submit_execution("u", SandboxExecutionRequest(file_ids=selected, **request))
+            self.db.rollback()
+        for selection in ({}, {"file_ids": ["f"]}):
+            job = service.submit_execution("u", SandboxExecutionRequest(**request, **selection))
+            row = service.get("u", job["id"])
+            self.assertEqual([item["id"] for item in job["files"]], ["f"])
+            self.assertEqual([name for name, _ in service.authorize_execution(row, copy_inputs=True)], ["01-note.md"])
+
+    def test_submission_quotas_are_independent(self):
+        with patch.dict("os.environ", {"AIWS_SANDBOX_SESSIONS_PER_HOUR": "1", "AIWS_SANDBOX_APPROVALS_PER_HOUR": "2",
+                                      "AIWS_SANDBOX_COMMANDS_PER_HOUR": "30"}):
+            service, first = self.start()
+            preview = self.preview(task_session=True)
+            with self.assertRaisesRegex(PluginError, "新建 1 个"):
+                service.confirm("u", preview["id"])
+            self.db.rollback()
+            with self.assertRaisesRegex(PluginError, "2 个沙箱审批请求"):
+                self.preview()
+            self.db.rollback()
+            request = SandboxExecutionRequest(project_id="p", session_id=first["session_id"],
+                execution={"kind": "code", "code": "print(2)"})
+            for _ in range(30):
+                self.assertEqual(service.submit_execution("u", request)["status"], "queued")
+            with self.assertRaisesRegex(PluginError, "30 个已授权会话命令"):
+                service.submit_execution("u", request)
+
     def test_browser_requires_its_own_approval_and_uses_a_typed_plan(self):
         self.preview()
         worker = self.db.get(SandboxWorkerState, "test")
@@ -173,7 +205,7 @@ class SandboxSessionTest(unittest.TestCase):
 
     def test_worker_checks_tool_disable_after_confirmation(self):
         _, first = self.start()
-        self.db.add(WorkspaceToolSetting(project_id='p', tool_key='sandbox.python.execute', is_enabled=False))
+        self.db.add(WorkspaceToolSetting(project_id='p', tool_key='sandbox.execute', is_enabled=True, sandbox_code_enabled=False))
         self.db.commit()
         self.assertIsNone(self.worker().claim())
         job = self.db.get(SandboxJob, first['id'], populate_existing=True)

@@ -457,6 +457,55 @@ class MigrationPostgresTest(unittest.TestCase):
                 self.assertEqual((Path(root) / key).read_bytes(), data)
                 self.assertNotIn("data", {col["name"] for col in inspect(c).get_columns("sandbox_workspace_files")})
 
+    def test_sandbox_tool_migration_preserves_denials_and_skill_pins(self):
+        import json
+
+        from app.services.skill_catalog import SkillCatalog
+        from app.services.tools.credentials import ToolCredentialResolver
+
+        upgrade_database(self.engine, target="20261203_03")
+        catalog = SkillCatalog()
+        original = next(skill for skill in catalog._definitions.values() if "sandbox.execute" in skill["required_tool_keys"])
+        legacy = {**original, "required_tool_keys": ["sandbox.python.execute" if key == "sandbox.execute" else key
+                                                     for key in original["required_tool_keys"]]}
+        legacy["manifest_digest"] = catalog._digest(legacy)
+        with self.engine.begin() as conn:
+            conn.execute(text("insert into users(id,email) values ('u','sandbox-migrate@example.test')"))
+            conn.execute(text("insert into projects(id,user_id,name) values ('p','u','工作区')"))
+            conn.execute(text("""insert into workspace_tool_settings(id,project_id,tool_key,is_enabled) values
+                ('old-code','p','sandbox.python.execute',false), ('new-command','p','sandbox.execute',true),
+                ('old-commit','p','sandbox.workspace.commit',false), ('new-commit','p','sandbox.workspace.preview_commit',true)"""))
+            conn.execute(text("""insert into sandbox_jobs(id,user_id,project_id,plugin_key,release_id,script_key,status,execution_backend,
+                plan_json,lease_version,remote_sandbox_id,remote_command_id)
+                values ('job','u','p','builtin.python','builtin','python','running','opensandbox',:plan,2,'remote','command')"""),
+                {"plan": json.dumps({"tool_key": "sandbox.python.execute", "code": "print(5)"})})
+            values = {"skill": original["skill_key"], "digest": legacy["manifest_digest"],
+                      "version": original["version"], "manifest": catalog._json(legacy)}
+            conn.execute(text("""insert into skill_installation_revisions(id,user_id,skill_key,manifest_version,
+                manifest_digest,manifest_json,source_kind,security_review_status,action)
+                values ('revision','u',:skill,:version,:digest,:manifest,'builtin','approved','install')"""), values)
+            conn.execute(text("""insert into user_skill_installations(id,user_id,skill_key,manifest_version,manifest_digest,is_enabled)
+                values ('installation','u',:skill,:version,:digest,true)"""), values)
+            pinned = json.dumps({"skill_snapshots": {original["skill_key"]: {"digest": legacy["manifest_digest"]}}})
+            conn.execute(text("""insert into plugin_releases(id,user_id,plugin_key,version,manifest_json)
+                values ('release','u','plugin','1.0',:manifest)"""), {"manifest": pinned})
+        upgrade_database(self.engine)
+        with sessionmaker(self.engine)() as db:
+            resolver = ToolCredentialResolver(db)
+            self.assertFalse(resolver.is_tool_enabled_for_workspace(project_id="p", tool_key="sandbox.execute", execution_kind="code"))
+            self.assertTrue(resolver.is_tool_enabled_for_workspace(project_id="p", tool_key="sandbox.execute", execution_kind="command"))
+            self.assertFalse(resolver.is_tool_enabled_for_workspace(project_id="p", tool_key="sandbox.workspace.preview_commit"))
+            keys = db.scalars(text("select tool_key from workspace_tool_settings order by tool_key")).all()
+            self.assertEqual(keys, ["sandbox.execute", "sandbox.workspace.preview_commit"])
+            plan, remote, command = db.execute(text("select plan_json,remote_sandbox_id,remote_command_id from sandbox_jobs")).one()
+            self.assertEqual((json.loads(plan), remote, command),
+                             ({"tool_key": "sandbox.execute", "code": "print(5)", "kind": "code"}, "remote", "command"))
+            installed = db.scalar(text("select manifest_digest from user_skill_installations"))
+            stored = db.scalar(text("select manifest_json from skill_installation_revisions"))
+            self.assertEqual(catalog._parse_snapshot(stored, installed), original)
+            pinned = json.loads(db.scalar(text("select manifest_json from plugin_releases")))
+            self.assertEqual(pinned["skill_snapshots"][original["skill_key"]]["digest"], installed)
+
     def test_fresh_upgrade_and_repeat_preserves_rows(self):
         upgrade_database(self.engine)
         require_current_schema(self.engine)

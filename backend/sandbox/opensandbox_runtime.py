@@ -14,9 +14,9 @@ from urllib.parse import urlsplit
 import httpx
 from opensandbox import Sandbox
 from opensandbox.config import ConnectionConfig
-from opensandbox.exceptions.sandbox import SandboxApiException
+from opensandbox.exceptions.sandbox import SandboxApiException, SandboxException
 from opensandbox.manager import SandboxManager
-from opensandbox.models.execd import RunCommandOpts
+from opensandbox.models.execd import ExecutionHandlers, RunCommandOpts
 from opensandbox.models.filesystem import MoveEntry, WriteEntry
 from opensandbox.models.sandboxes import SandboxFilter
 
@@ -185,19 +185,30 @@ class OpenSandboxRuntime:
                     await validate_job()
                 if check_deadline and await check_deadline() <= 0:
                     raise SandboxPolicyError("隔离命令在派发前已超过截止时间。")
-                if plan.get("kernel_mode") == "restart":
-                    call = await self._session_helper(sandbox, "kernel-restart", timeout=limits["seconds"], background=True)
+                async def save_command(event):
+                    nonlocal command_id
+                    await save_ref(sandbox.id, event.id)
+                    command_id = event.id
+
+                handlers = ExecutionHandlers(on_init=save_command)
+                try:
+                    if plan.get("kernel_mode") == "restart":
+                        call = await self._session_helper(sandbox, "kernel-restart", timeout=limits["seconds"],
+                                                          background=True, handlers=handlers)
+                    else:
+                        call = await sandbox.commands.run(["/usr/bin/prlimit", f"--fsize={limits['artifact_bytes']}", "--", *argv],
+                            opts=RunCommandOpts(uid=10001, gid=10001, background=True,
+                                timeout=timedelta(seconds=limits["seconds"]),
+                                working_directory="/work/workspace" if session_id else "/work"), handlers=handlers)
+                except SandboxException:
+                    if not command_id:
+                        raise
+                    # 已收到并持久化命令编号，继续查询原命令状态。
                 else:
-                    call = await sandbox.commands.run(["/usr/bin/prlimit", f"--fsize={limits['artifact_bytes']}", "--", *argv],
-                        opts=RunCommandOpts(uid=10001, gid=10001, background=True,
-                            timeout=timedelta(seconds=limits["seconds"]),
-                            working_directory="/work/workspace" if session_id else "/work"))
                     if call.error:
                         raise SandboxPolicyError("隔离命令派发失败。")
-                if not call.id:
-                    raise SandboxPolicyError("无法确认隔离命令已派发。")
-                command_id = call.id
-                await save_ref(sandbox.id, command_id)
+                    if not command_id or command_id != call.id:
+                        raise SandboxPolicyError("无法确认隔离命令已派发。")
             seconds = await check_deadline() if check_deadline else limits["seconds"]
             if plan.get("browser"):
                 command_result = asyncio.create_task(asyncio.wait_for(self._wait_command(sandbox, command_id), seconds))
@@ -238,9 +249,9 @@ class OpenSandboxRuntime:
                 await sandbox.close()
 
     @staticmethod
-    async def _session_helper(sandbox, action, *, timeout=20, background=False, uid=0):
+    async def _session_helper(sandbox, action, *, timeout=20, background=False, handlers=None):
         result = await sandbox.commands.run(["/usr/local/bin/python", "-I", "/work/.aiws-session.py", action],
-            opts=RunCommandOpts(uid=uid, gid=uid, timeout=timedelta(seconds=timeout), background=background))
+            opts=RunCommandOpts(uid=0, gid=0, timeout=timedelta(seconds=timeout), background=background), handlers=handlers)
         if result.error or not background and result.exit_code != 0:
             raise SandboxPolicyError(f"隔离会话的 {action} 阶段失败。")
         return result

@@ -14,7 +14,6 @@ from app.models.tool_config import SkillInstallationRevision, UserSkillInstallat
 from app.repositories.project_repo import ProjectRepository
 from app.services.plugin_market import PluginMarket
 from app.services.skill_catalog import SkillCatalog, SkillCatalogError
-from app.services.tools.sandbox_keys import canonical_skill_tool_keys
 
 
 class PluginError(ValueError):
@@ -131,8 +130,7 @@ class PluginService:
                           "installed_version": release.version if release else None,
                           "is_project_enabled": bool(active and active.is_enabled and self.skill_definitions(user_id, installed)),
                           "update_available": bool(offered and release and comparison != definition),
-                          "tool_keys": sorted(canonical_skill_tool_keys(
-                              k for s in skill_defs for k in s["required_tool_keys"] + s["optional_tool_keys"])),
+                          "tool_keys": sorted({k for s in skill_defs for k in s["required_tool_keys"] + s["optional_tool_keys"]}),
                           "preflight": self.preflight(user_id, key, project_id, installed)})
         return items
 

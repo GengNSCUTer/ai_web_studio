@@ -14,7 +14,7 @@ from app.services.skill_bundle import load_skill_bundle
 from app.services.skill_catalog import SkillCatalog
 from app.services.tools.action_guard import SECRET
 from app.services.tools.catalog import ToolCatalog
-from app.services.tools.sandbox_keys import SANDBOX_EXECUTE, canonical_skill_tool_keys
+from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
 
 PUBLIC_TOOLS = frozenset({"workspace.files.list", "workspace.files.search", "workspace.files.read",
                           "workspace.files.inspect_csv", "agent.artifacts.list", "agent.artifacts.read",
@@ -67,7 +67,6 @@ class PluginMarket:
         slug, description, instructions, tools, entries, metadata = load_skill_bundle(name, content)
         if visibility not in {"public", "private"} or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,31}", version):
             raise PluginMarketError("Skill 版本或可见范围无效。")
-        tools = canonical_skill_tool_keys(tools)
         if len(tools) > 16 or not set(tools).issubset(PUBLIC_TOOLS | {SANDBOX_EXECUTE, "sandbox.jobs.get", "skills.resources.read"}):
             raise PluginMarketError("Skill 声明了当前市场不允许的工具。")
         if len(instructions) > 48_000 or any(len(entries[path].encode("utf-8")) > 65_536 for path in entries if path.startswith("scripts/")):
@@ -184,7 +183,7 @@ class PluginMarket:
             "publication_kind": row.status, "source": "私有导入" if row.visibility == "private" else "审核发行",
             "review_status": "approved", "compatibility": payload.get("skill_metadata", {}).get("compatibility", "plugin-v1"),
             "dependencies": payload.get("skill_metadata", {}).get("dependencies", []), "domains": [],
-            "scripts": scripts, "examples": [], "artifact_types": [], "tool_keys": canonical_skill_tool_keys(keys),
+            "scripts": scripts, "examples": [], "artifact_types": [], "tool_keys": keys,
             "permissions": ["调用当前账户已审核的只读 MCP"] if payload["kind"] == "mcp" else
                 (["读取获授权的工作区资料"] if keys else ["应用声明式方法和输出格式"])
                 + (["在用户明确授权后执行已审核的 Python 脚本"] if scripts else [])}

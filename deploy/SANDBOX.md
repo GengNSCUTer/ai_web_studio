@@ -26,7 +26,7 @@ AI Web Studio 只运行一套沙箱执行协议。Web 负责授权、原文件�
 
 1. 确认现有 Supervisor、API、前端及 PostgreSQL 状态。在隔离环境核对代表性命令、PPTX/XLSX 下载、取消、Worker 接管和容器隔离。为所有要启用的运行档位准备固定摘要。
 2. 暂停新任务入口，保持旧 Worker 运行到在跑任务结束。停止原 `sandbox-worker`，按同一恢复点备份 PostgreSQL 和整个 `UPLOAD_DIR`。迁移在旧协议仍有运行记录时会拒绝切换。
-3. 在与应用一致的环境和上传目录下执行 `python -m scripts.migrate_database upgrade --backup-dir <备份目录>` 及 `python -m scripts.migrate_database check`，确认版本 `20261203_03`。迁移会转存还有效的旧快照并核验摘要，清理过期快照和旧正文列。
+3. 在与应用一致的环境和上传目录下执行 `python -m scripts.migrate_database upgrade --backup-dir <备份目录>` 及 `python -m scripts.migrate_database check`，确认版本 `20261208_01`。从 `20261203_03` 升级时，先停止仍使用旧工具标识的 API、Agent Worker 和 Sandbox Worker，再执行迁移。迁移会合并工具权限，并更新审核快照及其版本锁。持有容器和命令 ID 的在途任务可由新版 Worker 接管。
 4. 通过 `bash deploy/run_services.sh ctl` 更新原有 Worker、API、Agent Worker 与前端。Worker 专用配置设置 `AIWS_MANAGE_SANDBOX=true`，确保开机加载原 Worker。核对健康接口、`/plugins`、同会话多步与提交、取消和版本恢复。回退使用步骤 2 的数据库与私有文件备份。
 
 ## 执行与文件恢复
@@ -37,7 +37,9 @@ Worker 通过 SDK 原生 argv 接口指定执行身份、工作目录、后台�
 
 Code Interpreter 1.3.0 的 Python Context 使用专用镜像和流式执行接口。当前 Kernel 通过后台命令保留命令 ID，并沿用非 root 身份和同会话文件收集合同。Kernel IPC 仍由会话脚本处理，输出走 execd 日志。Browser Relay 执行工作区凭据绑定和已批准的请求限制。
 
-Worker 保存容器 ID、命令 ID、租约和绝对截止时间。接管时核对原命令，派发状态不明会结束当前任务并要求重新授权。取消、超时和内存失败时回收对应容器，之后从最近成功的工作副本恢复。空闲回收释放容器，用户可以继续原会话。会话超时、撤销或所属项目删除会登记快照清理。
+Worker 收到原生执行初始化事件即保存命令 ID，同时保留容器 ID、租约和绝对截止时间。新版 Worker 接管时读取原命令，旧任务从容器快照读取日志。派发状态不明的任务标记失败并回收容器，需要重新授权。取消、超时和内存失败时回收对应容器，之后从最近成功的工作副本恢复。空闲回收释放容器，用户可以继续原会话。会话超时、撤销或所属项目删除会登记快照清理。
+
+指定 `session_id` 后，省略 `file_ids` 会沿用会话授权。显式传入时必须与原范围一致，Job 预览按原授权顺序展示文件。新建会话、需要审批的请求和已授权会话命令按用户分别计入滚动一小时窗口，默认限额为 6、20、120。活动会话和 Worker 并发额度同时生效。
 
 下行正文分块写到 `UPLOAD_DIR/_sandbox_staging`，完成后通过原子写入交付。工作副本正文位于 `UPLOAD_DIR/_sandbox_workspace`，元数据在 PostgreSQL。正式提交读取变化文件并更新会话基线。已保存正文的二进制历史版本可以在工作区版本面板预览、审批和恢复。
 

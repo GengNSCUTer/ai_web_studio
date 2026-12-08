@@ -89,6 +89,7 @@ class SandboxWorkerCredentialTest(unittest.IsolatedAsyncioTestCase):
     tearDown = fixtures.PluginCenterTest.tearDown
     preview = fixtures.PluginCenterTest.preview
     worker = SandboxWorkerTest.worker
+    queue = SandboxWorkerTest.queue
 
     async def test_invalid_browser_credential_closes_the_job_without_native_dispatch(self):
         service = SandboxService(self.db)
@@ -106,6 +107,66 @@ class SandboxWorkerCredentialTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row.status, "failed")
         self.assertIn("浏览器凭据无法读取", row.error)
         self.assertNotIn("敏感底层错误", row.error)
+
+    async def test_legacy_worker_takeover_collects_file_logs_and_publishes_once(self):
+        job_id = self.queue()
+        old = self.worker()
+        claim = old.claim()
+        old.extend(job_id, claim[1], ("old-container", "old-command"))
+        row = self.db.get(SandboxJob, job_id, populate_existing=True)
+        plan = json.loads(row.plan_json)
+        plan.pop("native_command_logs")
+        row.plan_json = json.dumps(plan)
+        row.lease_expires_at = utcnow() - timedelta(seconds=1)
+        self.db.commit()
+
+        runtime = OpenSandboxRuntime.__new__(OpenSandboxRuntime)
+        runtime.config = None
+        runtime.image = old.policy["image"]
+        runtime._read = AsyncMock(return_value=b"legacy stdout")
+        runtime._collect_session = AsyncMock(return_value={"artifacts": [("report.txt", b"42")]})
+        container = MagicMock()
+        container.commands.get_command_status = AsyncMock(return_value=MagicMock(running=False, exit_code=0, error=None))
+        container.commands.run = AsyncMock(return_value=MagicMock(exit_code=0, error=None))
+        container.commands.get_background_command_logs = AsyncMock()
+        container.close = AsyncMock()
+        replacement = SandboxWorker(runtime, sessions=old.sessions)
+        with patch("sandbox.opensandbox_runtime.Sandbox.connect", AsyncMock(return_value=container)), \
+             patch("sandbox.opensandbox_runtime.Sandbox.create", AsyncMock()) as create:
+            await replacement.run_job(replacement.claim())
+        create.assert_not_awaited()
+        container.commands.get_command_status.assert_awaited_once_with("old-command")
+        container.commands.get_background_command_logs.assert_not_awaited()
+        runtime._read.assert_awaited_once_with(container.files, "stdout", plan["limits"]["output_bytes"], root="/work/.aiws-snapshot")
+        self.assertEqual(container.commands.run.await_args.args[0][-1], "collect")
+        self.assertIsNone(replacement.claim())
+        row = self.db.get(SandboxJob, job_id, populate_existing=True)
+        self.assertEqual((row.status, json.loads(row.result_json)["stdout"]), ("succeeded", "legacy stdout"))
+        self.assertEqual(SandboxService(self.db).artifact(row, 0)[2].read_bytes(), b"42")
+
+    async def test_missing_command_id_does_not_replay_and_reaps_container(self):
+        service = SandboxService(self.db)
+        job = service.confirm("u", self.preview(task_session=True)["id"])
+        old = self.worker()
+        claim = old.claim()
+        old.extend(job["id"], claim[1], ("uncertain-container", None))
+        row = self.db.get(SandboxJob, job["id"], populate_existing=True)
+        row.lease_expires_at = utcnow() - timedelta(seconds=1)
+        self.db.commit()
+        replacement = self.worker()
+        replacement.runtime.stop = AsyncMock()
+
+        async def containers():
+            yield [MagicMock(id="uncertain-container", metadata={"aiws.job": job["id"], "aiws.session": job["session_id"]})]
+
+        replacement.runtime.list = containers
+        self.assertIsNone(replacement.claim())
+        self.assertIsNone(replacement.claim())
+        await replacement.cleanup()
+        replacement.runtime.stop.assert_awaited_once_with("uncertain-container")
+        row = self.db.get(SandboxJob, job["id"], populate_existing=True)
+        self.assertIn("派发状态未知", row.error)
+        self.assertIsNone(row.result_json)
 
 
 class RuntimeTest(unittest.IsolatedAsyncioTestCase):

@@ -20,7 +20,7 @@ from app.models.plugin import SandboxJob, SandboxSession, SandboxWorkerState, Sa
 from app.services.chat_agent_wait import wake_chat_agent
 from app.services.runtime_lease import aware, utcnow
 from app.services.resource_quota_service import quota_lock
-from app.services.sandbox_policy import SandboxLimits, SandboxPolicyError, SandboxSessionLimits
+from app.services.sandbox_policy import SandboxLimits, SandboxPolicyError, SandboxSessionLimits, SandboxSubmissionLimits
 from app.services.sandbox_service import BACKEND, TERMINAL, SandboxService, artifact_type
 from app.services.workspace_artifact_delivery import (binary_fingerprint, confirm_export_cleanup_reservation,
     private_file_key, release_staging_cleanup, reserve_export_cleanup, write_private_file)
@@ -40,6 +40,7 @@ class SandboxWorker:
         self.policy = {"image": runtime.image, "limits": asdict(SandboxLimits.configured())}
         self.capacity = SandboxSessionLimits.configured()
         self.policy["session_limits"] = asdict(self.capacity)
+        self.policy["submission_limits"] = asdict(SandboxSubmissionLimits.from_policy({}))
         if isinstance(images := getattr(runtime, "images", None), dict):
             self.policy["images"] = images
         if isinstance(hosts := getattr(runtime, "browser_hosts", None), list):
@@ -86,8 +87,7 @@ class SandboxWorker:
                 if row.status == "queued":
                     plan["native_command_logs"] = True
                     if row.session_id:
-                        plan["authorized_inputs"] = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")}
-                            for item in json.loads(session.authorization_json)["files"]]
+                        plan["authorized_inputs"] = service.workspace.input_snapshots(json.loads(session.authorization_json))
                     row.plan_json = json.dumps({key: value for key, value in plan.items() if key != "session"}, ensure_ascii=False)
             except (ValueError, OSError) as exc:
                 row.status, row.error = "failed", str(exc)[:256] if isinstance(exc, ValueError) else "授权原件不可用。"

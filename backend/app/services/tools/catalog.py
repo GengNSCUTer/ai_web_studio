@@ -212,11 +212,9 @@ class ToolCatalog:
             item.tool_key: item
             for item in ToolConfigRepository(db).list_workspace_settings(project_id)
         }
-        from app.services.tools.sandbox_keys import setting_keys
-
         for definition in self._definitions.values():
-            if any(key in settings_by_key and not settings_by_key[key].is_enabled
-                   for key in setting_keys(definition.tool_key)):
+            setting = settings_by_key.get(definition.tool_key)
+            if setting and not setting.is_enabled:
                 definition.enabled_by_default = False
         policy = ToolConfigRepository(db).get_workspace_policy(project_id)
         if policy and policy.permission_mode == "read_only":

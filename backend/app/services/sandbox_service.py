@@ -22,8 +22,8 @@ from app.services.chat_agent_wait import wake_chat_agent
 from app.services.file_parser_service import owned_upload_path
 from app.services.plugin_service import PluginError, PluginService
 from app.services.runtime_lease import aware, utcnow
-from app.services.sandbox_policy import MIME_TYPES, SandboxPolicyError, artifact_name, browser_url, runtime_command, validate_code
-from app.services.tools.sandbox_keys import LEGACY_SANDBOX_PYTHON, SANDBOX_EXECUTE
+from app.services.sandbox_policy import MIME_TYPES, SandboxPolicyError, SandboxSubmissionLimits, artifact_name, browser_url, runtime_command, validate_code
+from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
 from app.services.sandbox_workspace import SandboxWorkspace
 from app.services.workspace_artifact_delivery import binary_fingerprint, private_export_path
 
@@ -161,10 +161,6 @@ class SandboxService:
         runtime = sandbox_availability(self.db)
         if not runtime["available"]:
             raise PluginError(runtime["reason"])
-        count = self.db.scalar(select(func.count()).select_from(SandboxJob).where(
-            SandboxJob.user_id == user_id, SandboxJob.created_at >= utcnow() - timedelta(hours=1)))
-        if count >= 20:
-            raise PluginError("每小时最多创建 20 个执行预览。")
         bundle, session, scope = {}, None, None
         release, skill_key, script_path = "builtin", None, None
         plan = {"kind": kind, "tool_key": tool_key}
@@ -178,6 +174,8 @@ class SandboxService:
             if session.project_id != payload.project_id:
                 raise PluginError("沙箱会话不属于当前工作区。")
             scope = self.workspace.authorize_inputs(session)
+            if "file_ids" in payload.model_fields_set and set(payload.file_ids) != {item["id"] for item in scope["files"]}:
+                raise PluginError("指定会话时，file_ids 必须与该会话已授权的文件范围一致。")
             runtime_name = scope["runtime"]
         if kind == "code":
             plan["code"] = validate_code(execution.code)
@@ -229,10 +227,15 @@ class SandboxService:
             remaining -= len(value.encode("utf-8")) if isinstance(value, str) else len(b64decode(value["base64"], validate=True))
         if remaining < 0:
             raise PluginError("Skill 包超过沙箱输入预算。")
-        for file_id in dict.fromkeys(payload.file_ids):
-            item, _ = self._file(user_id, payload.project_id, file_id, remaining, load=False)
-            files.append(item)
-            remaining -= item["bytes"]
+        if scope:
+            files = self.workspace.input_snapshots(scope)
+            if sum(item["bytes"] for item in files) > remaining:
+                raise PluginError("授权资料和 Skill 包合计超过输入预算。")
+        else:
+            for file_id in dict.fromkeys(payload.file_ids):
+                item, _ = self._file(user_id, payload.project_id, file_id, remaining, load=False)
+                files.append(item)
+                remaining -= item["bytes"]
         if scope and (scope["image"] != image or scope["limits"] != limits):
             raise PluginError("运行环境配置已变化，请重新发起授权。")
         # 仅复用同一个任务内、授权范围完全相同的会话。显式 session_id 沿用原会话的文件范围。
@@ -246,8 +249,7 @@ class SandboxService:
                 expected_skill = {"key": skill_key, "release": release} if skill_key else None
                 if (prior["runtime"], prior["image"], prior["limits"], prior["skill"]) != (runtime_name, image, limits, expected_skill):
                     continue
-                snapshots = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")}
-                             for item in prior["files"]]
+                snapshots = self.workspace.input_snapshots(prior)
                 if snapshots == files:
                     self.workspace.authorize_inputs(candidate)
                     session = candidate
@@ -258,10 +260,13 @@ class SandboxService:
             plan["command"] = execution.model_dump(exclude={"kind"})
         if payload.task_session and not session:
             plan.update(task_session=True, task_id=task_id)
+        approved_session = session is not None and not independent_approval and kind not in {"browser", "mcp"}
+        submission_kind = "session_command" if approved_session else "approval"
+        self._check_submission_quota(user_id, submission_kind, policy)
         row = SandboxJob(user_id=user_id, project_id=payload.project_id, plugin_key=skill_key or "builtin.python",
             release_id=release, script_key=script_path or ("python" if kind == "code" else kind),
             plan_json=json.dumps(plan, ensure_ascii=False),
-            status="queued" if session and not independent_approval and kind not in {"browser", "mcp"} else "awaiting_approval",
+            status="queued" if approved_session else "awaiting_approval", submission_kind=submission_kind,
             execution_backend=BACKEND, session_id=session.id if session else None)
         self.db.add(row)
         self.db.flush()
@@ -269,9 +274,18 @@ class SandboxService:
         self.db.commit()
         return self.public(row)
 
+    def _check_submission_quota(self, user_id, submission_kind, policy):
+        limits = SandboxSubmissionLimits.from_policy(policy)
+        count = self.db.scalar(select(func.count()).select_from(SandboxJob).where(
+            SandboxJob.user_id == user_id, SandboxJob.submission_kind == submission_kind,
+            SandboxJob.created_at >= utcnow() - timedelta(hours=1)))
+        if submission_kind == "approval" and count >= limits.approvals_per_hour:
+            raise PluginError(f"每小时最多创建 {limits.approvals_per_hour} 个沙箱审批请求。")
+        if submission_kind == "session_command" and count >= limits.commands_per_hour:
+            raise PluginError(f"每小时最多提交 {limits.commands_per_hour} 个已授权会话命令。")
+
     def check_job_execution_policy(self, row, plan):
-        self.check_execution_policy(row.user_id, row.project_id, plan.get("tool_key", LEGACY_SANDBOX_PYTHON),
-                                    plan.get("kind"))
+        self.check_execution_policy(row.user_id, row.project_id, plan["tool_key"], plan.get("kind"))
 
     def authorize_execution(self, row, *, copy_inputs=False):
         plan = json.loads(row.plan_json)
@@ -282,7 +296,7 @@ class SandboxService:
         if row.session_id:
             session = self.workspace.lock(row.user_id, row.session_id, lock=False)
             scope = self.workspace.authorize_inputs(session)
-            snapshots = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")} for item in scope["files"]]
+            snapshots = self.workspace.input_snapshots(scope)
         bundle = {}
         if row.plugin_key != "builtin.python":
             release, code, bundle, _ = self._script(row.user_id, row.project_id, row.plugin_key, row.script_key)

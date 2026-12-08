@@ -55,7 +55,7 @@ class SandboxCodePreviewCreate(BaseModel):
     def one_source(self):
         if (self.code is not None) == bool(self.skill_key and self.script_path) or bool(self.skill_key) != bool(self.script_path):
             raise ValueError("只能提供 Python 正文或一个已审核的 Skill 脚本引用。")
-        if self.session_id and (self.task_session or self.file_ids or self.runtime):
+        if self.session_id and (self.task_session or self.runtime):
             raise ValueError("继续任务时沿用已确认的文件范围和运行环境。")
         if self.kernel_mode and (not self.session_id or self.skill_key):
             raise ValueError("Python Kernel 只在已授权的任务会话中执行用户代码。")
@@ -67,7 +67,7 @@ class SandboxCodePreviewCreate(BaseModel):
 
 
     def execution_request(self):
-        data = self.model_dump(exclude={"code", "skill_key", "script_path", "script_arguments", "kernel_mode"})
+        data = self.model_dump(exclude_unset=True, exclude={"code", "skill_key", "script_path", "script_arguments", "kernel_mode"})
         if self.skill_key:
             execution = SandboxScriptExecution(kind="script", skill_key=self.skill_key,
                 script_path=self.script_path, script_arguments=self.script_arguments)
@@ -213,7 +213,7 @@ class SandboxExecutionRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_scope(self):
-        if self.session_id and (self.task_session or self.file_ids or self.runtime):
+        if self.session_id and (self.task_session or self.runtime):
             raise ValueError("继续任务时沿用已确认的文件范围和运行环境。")
         if isinstance(self.execution, SandboxCodeExecution) and self.execution.kernel_mode and not (
             self.session_id or self.task_session

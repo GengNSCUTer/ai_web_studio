@@ -34,6 +34,27 @@ class SandboxSessionLimits:
         return settings
 
 
+@dataclass(frozen=True)
+class SandboxSubmissionLimits:
+    sessions_per_hour: int
+    approvals_per_hour: int
+    commands_per_hour: int
+
+    @classmethod
+    def from_policy(cls, policy):
+        values = policy.get("submission_limits")
+        if values is None:
+            values = {
+                "sessions_per_hour": int(os.getenv("AIWS_SANDBOX_SESSIONS_PER_HOUR", "6")),
+                "approvals_per_hour": int(os.getenv("AIWS_SANDBOX_APPROVALS_PER_HOUR", "20")),
+                "commands_per_hour": int(os.getenv("AIWS_SANDBOX_COMMANDS_PER_HOUR", "120")),
+            }
+        limits = cls(**values)
+        if min(limits.sessions_per_hour, limits.approvals_per_hour, limits.commands_per_hour) <= 0:
+            raise SandboxPolicyError("沙箱提交配额必须为正数。")
+        return limits
+
+
 def workspace_path(value):
     if (not isinstance(value, str) or not 1 <= len(value) <= 240 or "\\" in value
             or any(not part or part.startswith(".") or not re.fullmatch(r"[\w .()-]{1,100}", part)
