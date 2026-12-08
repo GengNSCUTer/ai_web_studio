@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.models.tool_config import SkillInstallationRevision, UserSkillInstallation
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.credentials import ToolCredentialResolver
+from app.services.tools.sandbox_keys import LEGACY_SANDBOX_PYTHON, SANDBOX_EXECUTE, canonical_skill_tool_keys
 
 
 class SkillCatalogError(ValueError):
@@ -331,17 +332,17 @@ class SkillCatalog:
         missing = availability["missing_required_tool_keys"]
         if missing:
             raise SkillCatalogError(f"Skill 缺少可执行能力：{', '.join(missing)}")
-        allowed = [*skill["required_tool_keys"], *availability["available_optional_tool_keys"]]
+        allowed = canonical_skill_tool_keys([*skill["required_tool_keys"], *availability["available_optional_tool_keys"]])
         return SkillExecutionContext(
             skill_key=skill["skill_key"],
             version=skill["version"],
             display_name=skill["display_name"],
             description=skill["description"],
-            planner_instructions=tuple(skill["instructions"]),
+            planner_instructions=tuple(line.replace(LEGACY_SANDBOX_PYTHON, SANDBOX_EXECUTE) for line in skill["instructions"]),
             output_contract=tuple(skill["output_contract"]),
             allowed_tool_keys=tuple(dict.fromkeys(allowed)),
-            required_tool_keys=tuple(skill["required_tool_keys"]),
-            optional_tool_keys=tuple(skill["optional_tool_keys"]),
+            required_tool_keys=tuple(canonical_skill_tool_keys(skill["required_tool_keys"])),
+            optional_tool_keys=tuple(canonical_skill_tool_keys(skill["optional_tool_keys"])),
             requires_tool_execution=bool(skill["requires_tool_execution"]),
             manifest_digest=skill["manifest_digest"],
             source_kind=skill["source_kind"],
@@ -431,10 +432,12 @@ class SkillCatalog:
         resolver = ToolCredentialResolver(db)
 
         def is_available(tool_key: str) -> bool:
+            tool_key = canonical_skill_tool_keys([tool_key])[0]
             definition = definitions.get(tool_key)
             if not definition or not definition.enabled_by_default:
                 return False
-            if not resolver.is_tool_enabled_for_workspace(project_id=project_id, tool_key=tool_key):
+            if not resolver.is_tool_enabled_for_workspace(project_id=project_id, tool_key=tool_key,
+                                                            execution_kind="code" if tool_key == SANDBOX_EXECUTE else None):
                 return False
             if not definition.credential_required and not definition.credential_optional:
                 return True

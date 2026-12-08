@@ -57,22 +57,10 @@ def restore_business_receipt(db, run, call, receipt):
             return None
         from app.services.sandbox_service import SandboxService
         try:
-            if job.status not in {"failed", "cancelled"}:
-                SandboxService(db).authorize(job)
+            SandboxService(db).authorize_observation(job)
         except ValueError:
             return None
-        payload = {**metadata, "job_id": job.id, "status": job.status}
-        if job.session_id:
-            payload["session_id"] = job.session_id
-        source = ExternalSource("sandbox_approval", "sandbox", "隔离执行任务",
-                                f"任务 {job.id} 状态为 {job.status}。", metadata=payload)
-        # 已执行的产物必须通过沙箱查询接口读取，不能把 Job 已登记当成任务产出。
-        if job.status in {"succeeded", "failed", "cancelled"}:
-            return ToolCallResult(call, "success" if job.status == "succeeded" else "failed", [source], 0,
-                                  result_semantics="approval_draft", quality_status="valid", retryable=False), [
-                                      ToolTraceEvent("tool_call_end", payload)]
-        return ToolCallResult(call, "confirmation_required", [source], 0, result_semantics="approval_draft",
-                              quality_status="valid", retryable=False), [ToolTraceEvent("sandbox_confirmation_required", payload)]
+        return sandbox_job_outcome(call, job.id, job.status, job.session_id)
     if kind == "rendered_file" and call.tool_key == "agent.artifacts.render":
         from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
         from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
@@ -122,3 +110,22 @@ def restore_business_receipt(db, run, call, receipt):
                             metadata=metadata)
     return ToolCallResult(call, "confirmation_required", [source], 0, result_semantics="approval_draft",
                           quality_status="valid", retryable=False), [ToolTraceEvent("tool_confirmation_required", metadata)]
+
+
+def sandbox_job_outcome(call, job_id, state, session_id):
+    """同一 Job 的提交和回执恢复共用等待状态。"""
+    payload = {"call_id": call.call_id, "tool_key": call.tool_key, "job_id": job_id, "status": state}
+    if session_id:
+        payload["session_id"] = session_id
+    if state == "awaiting_approval":
+        status, event = "confirmation_required", "sandbox_confirmation_required"
+        payload["reason"] = "请打开预览批准后执行。"
+    elif state in {"queued", "running"}:
+        status, event = "execution_pending", "tool_execution_pending"
+        payload["reason"] = "已授权，正在等待沙箱执行结果。"
+    else:
+        status, event = ("success" if state == "succeeded" else "error"), "tool_call_end"
+    source = ExternalSource("sandbox_approval", "sandbox", "隔离执行任务",
+                            f"任务 {job_id} 状态为 {state}。", metadata=payload)
+    return ToolCallResult(call, status, [source], 0, result_semantics="approval_draft",
+                          quality_status="valid", retryable=False), [ToolTraceEvent(event, payload)]

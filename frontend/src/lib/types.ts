@@ -473,6 +473,7 @@ export type ToolTraceEvent = {
     | "tool_policy_check"
     | "tool_confirmation_required"
     | "sandbox_confirmation_required"
+    | "tool_execution_pending"
     | "tool_plan"
     | "tool_workflow_start"
     | "tool_workflow_batch"

@@ -443,6 +443,7 @@ function isToolTraceEvent(event: ChatStreamEvent): event is ToolTraceEvent {
     event.type === "tool_policy_check" ||
     event.type === "tool_confirmation_required" ||
     event.type === "sandbox_confirmation_required" ||
+    event.type === "tool_execution_pending" ||
     event.type === "tool_plan" ||
     event.type === "tool_workflow_start" ||
     event.type === "tool_workflow_batch" ||
@@ -1428,8 +1429,8 @@ export function ChatThread({
         events = event.run.waiting_tools ?? [];
         onContextInfoChange(event.run.context_info, run.conversation_id);
       } else if (isToolTraceEvent(event)) {
-        const isApproval = event.type === "tool_confirmation_required" || event.type === "sandbox_confirmation_required";
-        events = [...events.filter((item) => !isApproval || item.type !== event.type || item.call_id !== event.call_id), event];
+        const isWaitEvent = event.type === "tool_confirmation_required" || event.type === "sandbox_confirmation_required" || event.type === "tool_execution_pending";
+        events = [...events.filter((item) => !isWaitEvent || item.type !== event.type || item.call_id !== event.call_id), event];
       }
       setThreadMessages((current) => current.map((message) => message.id === messageId ? {
         ...message, content: answer, reasoningContent: reasoning, externalSources: sources,

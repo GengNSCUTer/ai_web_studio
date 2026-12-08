@@ -5,6 +5,8 @@ import base64
 import re
 from urllib.parse import unquote
 
+from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
+
 
 INTENT_PATTERNS = {
     "web_search": r"联网|上网|网页|网上|互联网|外部网站|官网|搜索|最新|新闻|公开资料|\b(?:web|internet|online|search|latest|official)\b",
@@ -41,6 +43,7 @@ class ActionScope:
     confirmed_tool_keys: frozenset[str] = frozenset()
     allow_external: bool = True
     require_read_before_write: bool = False
+    sandbox_script_and_code_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,6 +127,9 @@ class ToolActionGuard:
         return definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox", "skill_resource"}
 
     def check(self, definition, arguments):
+        if (definition.tool_key == SANDBOX_EXECUTE and self.scope and self.scope.sandbox_script_and_code_only
+                and arguments.get("execution_type") == "command"):
+            return GuardDecision(False, "skill_scope_allows_only_code_and_reviewed_scripts")
         network = self.is_network_tool(definition)
         if self.scope and NO_TOOLS.search(self.scope.original_task):
             return GuardDecision(False, "original_task_forbids_tools")
@@ -134,7 +140,7 @@ class ToolActionGuard:
             if (self.scope.require_read_before_write or self.scope.confirmed_tool_keys) and NO_WEB.search(original):
                 return GuardDecision(False, "original_task_forbids_web")
         if not network:
-            if definition.tool_key == 'sandbox.browser.run' and (not self.scope or not self.scope.allow_external
+            if definition.external_network_side_effect and (not self.scope or not self.scope.allow_external
                     or NO_WEB.search(self.scope.original_task) or NO_EXTERNAL_TOOLS.search(self.scope.original_task)):
                 return GuardDecision(False, "original_task_forbids_external_tools")
             if definition.private_artifact_output:
@@ -144,7 +150,7 @@ class ToolActionGuard:
                         or NO_ARTIFACT_OUTPUT.search(self.scope.original_task)
                         or not ARTIFACT_OUTPUT.search(self.scope.original_task)):
                     return GuardDecision(False, "artifact_output_outside_original_task")
-            sandbox_writes = definition.adapter_type == 'sandbox' and (not definition.read_only or definition.tool_key == 'sandbox.workspace.commit')
+            sandbox_writes = definition.adapter_type == 'sandbox' and (not definition.read_only or definition.sandbox_workspace_action)
             if sandbox_writes and self.scope and re.search(
                     r'不要(?:创建|执行|生成).{0,8}(?:代码|任务|脚本)|只查询|仅查询', self.scope.original_task):
                 return GuardDecision(False, 'original_task_forbids_new_code')

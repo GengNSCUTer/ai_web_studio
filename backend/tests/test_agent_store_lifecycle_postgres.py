@@ -122,10 +122,10 @@ class AgentStoreLifecyclePostgresTest(unittest.TestCase):
         old.heartbeat("ready")
         with self.sessions() as db:
             service = SandboxService(db)
-            first = service.preview_code("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass", task_session=True))
+            first = service.submit_execution("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass", task_session=True).execution_request())
             first = service.confirm("owner", first["id"])
-            second = service.preview_code("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass",
-                session_id=first["session_id"]))
+            second = service.submit_execution("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass",
+                session_id=first["session_id"]).execution_request())
         claim = old.claim()
         old.extend(claim[0], claim[1], ("old-container", "old-command"))
         with self.sessions.begin() as db:
@@ -151,7 +151,7 @@ class AgentStoreLifecyclePostgresTest(unittest.TestCase):
             SandboxService(db).cancel("owner", second["id"])
         self.assertTrue(old.should_stop("old-container", first["id"], first["session_id"]))
         with self.sessions() as db:
-            SandboxService(db).preview_code("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass", session_id=first["session_id"]))
+            SandboxService(db).submit_execution("owner", SandboxCodePreviewCreate(project_id="test-project", code="pass", session_id=first["session_id"]).execution_request())
         replacement = winner.claim()
         self.assertIsNone(replacement[4])
         winner.extend(replacement[0], replacement[1], ("replacement-container", "new-command"))

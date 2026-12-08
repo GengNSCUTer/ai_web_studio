@@ -46,10 +46,10 @@ class ToolCatalog:
             if project_id:
                 self._apply_workspace_tool_settings(db=db, project_id=project_id)
             from app.services.sandbox_service import sandbox_availability
-            if any(key in self._definitions for key in ("sandbox.python.execute", "sandbox.execute")) and not sandbox_availability(db)["available"]:
-                for key in ("sandbox.python.execute", "sandbox.execute"):
-                    if sandbox := self._definitions.get(key):
-                        sandbox.enabled_by_default = False
+            sandbox_tools = [tool for tool in self._definitions.values() if tool.requires_sandbox_worker]
+            if sandbox_tools and not sandbox_availability(db)["available"]:
+                for tool in sandbox_tools:
+                    tool.enabled_by_default = False
             disabled_providers = {row.provider_key for row in ToolConfigRepository(db).list_credentials(user_id)
                                   if not row.is_enabled}
             for definition in self._definitions.values():
@@ -169,6 +169,12 @@ class ToolCatalog:
             read_only=bool(record.get("read_only", True)),
             quality_contract=dict(quality_contract),
             evidence_projection=evidence_projection,
+            requires_sandbox_worker=record.get("requires_sandbox_worker") is True,
+            sandbox_session=record.get("sandbox_session"),
+            managed_authorization=record.get("managed_authorization") is True,
+            independent_approval=record.get("independent_approval") is True,
+            external_network_side_effect=record.get("external_network_side_effect") is True,
+            sandbox_workspace_action=record.get("sandbox_workspace_action") is True,
         )
 
     @classmethod
@@ -206,9 +212,11 @@ class ToolCatalog:
             item.tool_key: item
             for item in ToolConfigRepository(db).list_workspace_settings(project_id)
         }
-        for tool_key, setting in settings_by_key.items():
-            definition = self._definitions.get(tool_key)
-            if definition and not setting.is_enabled:
+        from app.services.tools.sandbox_keys import setting_keys
+
+        for definition in self._definitions.values():
+            if any(key in settings_by_key and not settings_by_key[key].is_enabled
+                   for key in setting_keys(definition.tool_key)):
                 definition.enabled_by_default = False
         policy = ToolConfigRepository(db).get_workspace_policy(project_id)
         if policy and policy.permission_mode == "read_only":

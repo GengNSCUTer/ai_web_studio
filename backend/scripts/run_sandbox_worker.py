@@ -70,7 +70,7 @@ class SandboxWorker:
                 if not SandboxService.matches_policy(plan, self.policy):
                     raise SandboxPolicyError("沙箱镜像或资源配置已变化，请重新预览授权。")
                 service = SandboxService(db)
-                copies = service.authorize(row, copy_inputs=not row.remote_sandbox_id)
+                copies = service.authorize_execution(row, copy_inputs=not row.remote_sandbox_id)
                 if row.session_id:
                     session = service.workspace.lock(row.user_id, row.session_id)
                     if db.scalar(select(SandboxJob.id).where(SandboxJob.session_id == session.id,
@@ -84,6 +84,7 @@ class SandboxWorker:
                     if plan.get("browser"):
                         plan["session"]["user_id"] = row.user_id
                 if row.status == "queued":
+                    plan["native_command_logs"] = True
                     if row.session_id:
                         plan["authorized_inputs"] = [{key: item[key] for key in ("id", "name", "bytes", "digest", "revision")}
                             for item in json.loads(session.authorization_json)["files"]]
@@ -124,23 +125,22 @@ class SandboxWorker:
                 if reference[1]:
                     deadline = utcnow() + timedelta(seconds=json.loads(row.plan_json)["limits"]["seconds"])
                     row.command_deadline_at = min(aware(row.command_deadline_at), deadline) if row.command_deadline_at else deadline
-            if row.session_id:
-                try:
-                    service = SandboxService(db)
-                    plan = json.loads(row.plan_json)
-                    service.check_execution_policy(row.user_id, row.project_id, plan.get("tool_key", "sandbox.python.execute"))
+            try:
+                service = SandboxService(db)
+                service.check_job_execution_policy(row, json.loads(row.plan_json))
+                if row.session_id:
                     session = service.workspace.lock(row.user_id, row.session_id)
-                except ValueError as exc:
-                    raise SandboxPolicyError("沙箱会话授权已失效。") from exc
-                if reference:
-                    session.remote_id = reference[0]
+                    if reference:
+                        session.remote_id = reference[0]
+            except ValueError as exc:
+                raise SandboxPolicyError("沙箱执行授权已失效。") from exc
             db.commit()
 
     def finish(self, job_id, version, result=None, error=None):
         with self.sessions() as db:
             row = self.locked(db, job_id, version)
             if result is not None:
-                SandboxService(db).authorize(row)
+                SandboxService(db).authorize_execution(row)
                 parts = (row.user_id, "chat_exports", job_id)
                 objects = []
                 for index, (name, data) in enumerate(result["artifacts"]):
@@ -152,7 +152,7 @@ class SandboxWorker:
                                      "storage_key": key, "digest": digest}, data))
                 db.commit()
                 row = self.locked(db, job_id, version)
-                SandboxService(db).authorize(row)
+                SandboxService(db).authorize_execution(row)
                 for index, (item, data) in enumerate(objects):
                     confirm_export_cleanup_reservation(db, item["storage_key"])
                     write_private_file(settings.upload_dir, parts, str(index), item["name"], data, recoverable=True)

@@ -31,7 +31,11 @@ AI Web Studio 只运行一套沙箱执行协议。Web 负责授权、原文件�
 
 ## 执行与文件恢复
 
-`/plugins` 与 `sandbox.python.execute` 走同一审批及执行协议。授权原件映射到 `/work/in/`，任务会话在 `/work/workspace` 编辑，审核包位于 `/work/skill/`，将交付文件写入 `/work/out`。下载直接交付，保存到工作区另行确认。一次性任务和任务会话共用 OpenSandbox 容器、命令、文件与收集接口。
+`/plugins` 与 `sandbox.execute` 走同一审批及执行协议。`sandbox.execute` 接受 `code`、`command`、`script` 三种执行类型。首次任务需要用户审批，同任务后续步骤可复用授权范围匹配的会话。Browser 和 stdio MCP 各自审批。授权原件映射到 `/work/in/`，任务会话在 `/work/workspace` 编辑，审核包位于 `/work/skill/`，将交付文件写入 `/work/out`。下载直接交付，保存到工作区另行确认。一次性任务和任务会话共用 OpenSandbox 容器、命令、文件与收集接口。
+
+Worker 通过 SDK 原生 argv 接口指定执行身份、工作目录、后台执行和超时，并按游标读取 execd 日志。输入与工作副本准备使用 SDK 的创建目录、删除目录、移动和流式上传接口。容器内辅助脚本处理执行进程冻结、工作副本差量合并和受信产物收集。命令使用镜像内的 `prlimit` 维持文件大小上限。
+
+Code Interpreter 1.3.0 的 Python Context 使用专用镜像和流式执行接口。当前 Kernel 通过后台命令保留命令 ID，并沿用非 root 身份和同会话文件收集合同。Kernel IPC 仍由会话脚本处理，输出走 execd 日志。Browser Relay 执行工作区凭据绑定和已批准的请求限制。
 
 Worker 保存容器 ID、命令 ID、租约和绝对截止时间。接管时核对原命令，派发状态不明会结束当前任务并要求重新授权。取消、超时和内存失败时回收对应容器，之后从最近成功的工作副本恢复。空闲回收释放容器，用户可以继续原会话。会话超时、撤销或所属项目删除会登记快照清理。
 

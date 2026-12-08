@@ -177,7 +177,7 @@ async def decide_agent_step(planner, state, context, runtime):
     original_scope = {tool.tool_key for tool in planner.candidate_selector._eligible(context.query,
         set(context.skill_context.allowed_tool_keys) if context.skill_context else None)
         if context.service.executor.action_guard.check(tool, {}).allowed
-        and (tool.adapter_type != "sandbox" or has_session or tool.tool_key in {"sandbox.python.execute", "sandbox.jobs.get"})}
+        and (tool.sandbox_session != "required" or has_session)}
     focus = state["agent_state"].get("focus") or state["routed_query"]
     release_read_transaction(context.service.db)
     selected, trace = await planner.candidate_selector.select_async(query=focus, enabled=context.enabled,

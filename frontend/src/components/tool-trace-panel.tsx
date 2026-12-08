@@ -703,9 +703,9 @@ export function ToolTracePanel({
               onConversationMessagesChanged={onConversationMessagesChanged}
             />
             <ApprovalActions event={event} uiLanguage={uiLanguage} />
-            {event.type === 'sandbox_confirmation_required' && typeof event.job_id === 'string' ? (
+            {(event.type === 'sandbox_confirmation_required' || event.type === 'tool_execution_pending') && typeof event.job_id === 'string' ? (
               <a className="mt-2 inline-block rounded-lg border px-3 py-2 text-xs" href={`/plugins?job=${encodeURIComponent(event.job_id)}`}>
-                {event.status === "queued" ? "查看已授权的沙箱任务" : "查看代码并批准沙箱任务"}
+                {event.status === "awaiting_approval" ? "查看并批准沙箱任务" : "查看已授权的沙箱任务"}
               </a>
             ) : null}
           </div>

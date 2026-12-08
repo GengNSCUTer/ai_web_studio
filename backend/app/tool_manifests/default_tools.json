@@ -1,30 +1,54 @@
 [
   {
-    "tool_key": "sandbox.python.execute",
+    "tool_key": "sandbox.execute",
     "provider": "sandbox",
     "category": "sandbox",
-    "display_name": "通用Python隔离计算",
-    "description": "使用 OpenSandbox 运行 Python，支持 PDF、CSV、XLSX 分析和 Word、PPTX、XLSX、PNG、PDF 输出；首次等待用户授权。多步骤任务可设 task_session=true。使用返回的 session_id 执行后续步骤，并在 /work/workspace 保留文件。",
+    "display_name": "沙箱执行",
+    "description": "在 OpenSandbox 执行 Python 正文、受控命令或已审核 Skill 脚本。按 execution_type 选择 code、command、script。首次等待用户授权，后续沿用本任务的 session_id。使用任务结果工具查询 job_id。",
     "when_to_use": [
       "任务需要代码、计算、图表、文件转换或执行启用的审核脚本。用 /work/in 读取按 01-文件名 编号的授权原件副本；用 /work/out 生成最终文件。镜像预装 pypdf、openpyxl、python-docx、python-pptx、matplotlib 和 reportlab。"
-    ],
-    "when_not_to_use": [
-      "简单闲聊或无需工具的回答",
-      "联网、Shell、安装包、修改原文件"
     ],
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "execution_type": {
+          "type": "string",
+          "enum": [
+            "code",
+            "command",
+            "script"
+          ]
+        },
         "code": {
           "type": "string",
           "minLength": 1,
           "maxLength": 65536
         },
-        "session_id": {"type": "string", "maxLength": 36},
-        "kernel_mode": {"type": "string", "enum": ["execute", "restart"]},
-        "task_session": {"type": "boolean"},
-        "runtime": {"type": "string", "enum": ["office", "data", "coding", "browser"]},
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 36
+        },
+        "kernel_mode": {
+          "type": "string",
+          "enum": [
+            "execute",
+            "restart"
+          ]
+        },
+        "task_session": {
+          "type": "boolean"
+        },
+        "runtime": {
+          "type": "string",
+          "enum": [
+            "office",
+            "data",
+            "coding",
+            "browser"
+          ]
+        },
         "file_ids": {
           "type": "array",
           "items": {
@@ -37,73 +61,17 @@
           "type": "string",
           "maxLength": 128
         },
-        "script_arguments": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 2048}},
+        "script_arguments": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        },
         "script_path": {
           "type": "string",
           "maxLength": 240
-        }
-      },
-      "oneOf": [
-        {
-          "required": [
-            "code"
-          ],
-          "not": {
-            "anyOf": [
-              {
-                "required": [
-                  "skill_key"
-                ]
-              },
-              {
-                "required": [
-                  "script_path"
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "required": [
-            "skill_key",
-            "script_path"
-          ],
-          "not": {
-            "required": [
-              "code"
-            ]
-          }
-        }
-      ]
-    },
-    "output_schema": {},
-    "adapter_type": "sandbox",
-    "adapter": {
-      "type": "sandbox",
-      "auth_type": "none"
-    },
-    "source_type": "sandbox",
-    "risk_level": "medium",
-    "read_only": false,
-    "enabled_by_default": true
-  },
-  {
-    "tool_key": "sandbox.execute",
-    "provider": "sandbox",
-    "category": "sandbox",
-    "display_name": "执行受控命令",
-    "description": "在离线沙箱的可写工作区以非 root 身份运行已部署程序。使用参数数组，查询 job_id 获取结果。",
-    "when_to_use": [
-      "当前任务已经批准并返回 session_id。"
-    ],
-    "input_schema": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "session_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 36
         },
         "program": {
           "type": "string",
@@ -124,9 +92,123 @@
         }
       },
       "required": [
-        "session_id",
-        "program",
-        "arguments"
+        "execution_type"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "execution_type": {
+              "const": "code"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "program"
+                ]
+              },
+              {
+                "required": [
+                  "arguments"
+                ]
+              },
+              {
+                "required": [
+                  "skill_key"
+                ]
+              },
+              {
+                "required": [
+                  "script_path"
+                ]
+              },
+              {
+                "required": [
+                  "script_arguments"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "execution_type": {
+              "const": "command"
+            }
+          },
+          "required": [
+            "program",
+            "arguments"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "code"
+                ]
+              },
+              {
+                "required": [
+                  "kernel_mode"
+                ]
+              },
+              {
+                "required": [
+                  "skill_key"
+                ]
+              },
+              {
+                "required": [
+                  "script_path"
+                ]
+              },
+              {
+                "required": [
+                  "script_arguments"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "execution_type": {
+              "const": "script"
+            }
+          },
+          "required": [
+            "skill_key",
+            "script_path"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "code"
+                ]
+              },
+              {
+                "required": [
+                  "program"
+                ]
+              },
+              {
+                "required": [
+                  "arguments"
+                ]
+              },
+              {
+                "required": [
+                  "kernel_mode"
+                ]
+              }
+            ]
+          }
+        }
       ]
     },
     "output_schema": {},
@@ -138,7 +220,14 @@
     "source_type": "sandbox",
     "risk_level": "medium",
     "read_only": false,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "when_not_to_use": [
+      "简单闲聊或无需工具的回答",
+      "联网、Shell、安装包、修改原文件"
+    ],
+    "requires_sandbox_worker": true,
+    "managed_authorization": true,
+    "sandbox_session": "create"
   },
   {
     "tool_key": "sandbox.files.list",
@@ -172,7 +261,8 @@
     "source_type": "sandbox",
     "risk_level": "low",
     "read_only": true,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "sandbox_session": "required"
   },
   {
     "tool_key": "sandbox.files.read",
@@ -216,7 +306,8 @@
     "source_type": "sandbox",
     "risk_level": "low",
     "read_only": true,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "sandbox_session": "required"
   },
   {
     "tool_key": "sandbox.files.write",
@@ -261,7 +352,9 @@
     "source_type": "sandbox",
     "risk_level": "medium",
     "read_only": false,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "sandbox_session": "required",
+    "managed_authorization": true
   },
   {
     "tool_key": "sandbox.files.patch",
@@ -312,7 +405,9 @@
     "source_type": "sandbox",
     "risk_level": "medium",
     "read_only": false,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "sandbox_session": "required",
+    "managed_authorization": true
   },
   {
     "tool_key": "sandbox.files.delete",
@@ -352,7 +447,9 @@
     "source_type": "sandbox",
     "risk_level": "medium",
     "read_only": false,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "sandbox_session": "required",
+    "managed_authorization": true
   },
   {
     "tool_key": "sandbox.jobs.cancel",
@@ -386,10 +483,12 @@
     "source_type": "sandbox",
     "risk_level": "medium",
     "read_only": false,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "sandbox_session": "required",
+    "managed_authorization": true
   },
   {
-    "tool_key": "sandbox.workspace.commit",
+    "tool_key": "sandbox.workspace.preview_commit",
     "provider": "sandbox",
     "category": "sandbox",
     "display_name": "预览提交工作区变更",
@@ -420,16 +519,18 @@
     "source_type": "sandbox",
     "risk_level": "low",
     "read_only": true,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "sandbox_session": "required",
+    "sandbox_workspace_action": true
   },
   {
     "tool_key": "sandbox.browser.run",
     "provider": "sandbox",
     "category": "sandbox",
     "display_name": "受控浏览器",
-    "description": "Browser 会话中打开已授权 HTTPS 网站、截图、下载或填表。本次请求单独确认。",
+    "description": "打开允许的 HTTPS 网站、截图、下载或填表。首次批准后创建 Browser 会话，后续请求仍需单独确认。",
     "when_to_use": [
-      "当前任务有经过批准的对应运行环境。"
+      "当前任务明确需要访问允许的站点。"
     ],
     "input_schema": {
       "type": "object",
@@ -489,7 +590,6 @@
         }
       },
       "required": [
-        "session_id",
         "url"
       ]
     },
@@ -497,12 +597,18 @@
     "adapter_type": "sandbox",
     "adapter": {
       "type": "sandbox",
-      "auth_type": "none"
+      "auth_type": "none",
+      "execution_kind": "browser"
     },
     "source_type": "sandbox",
     "risk_level": "medium",
     "read_only": false,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "requires_sandbox_worker": true,
+    "managed_authorization": true,
+    "sandbox_session": "create",
+    "independent_approval": true,
+    "external_network_side_effect": true
   },
   {
     "tool_key": "sandbox.mcp.call",
@@ -540,12 +646,17 @@
     "adapter_type": "sandbox",
     "adapter": {
       "type": "sandbox",
-      "auth_type": "none"
+      "auth_type": "none",
+      "execution_kind": "mcp"
     },
     "source_type": "sandbox",
     "risk_level": "medium",
     "read_only": false,
-    "enabled_by_default": true
+    "enabled_by_default": true,
+    "requires_sandbox_worker": true,
+    "managed_authorization": true,
+    "sandbox_session": "required",
+    "independent_approval": true
   },
   {
     "tool_key": "sandbox.jobs.get",

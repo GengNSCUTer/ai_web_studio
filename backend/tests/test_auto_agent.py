@@ -175,7 +175,7 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         self.mock_sandbox_worker_ready()
         rid, claim, persistence = self.fixture()
         task = "请用 Python 沙箱计算 3 加 4，然后查询并告诉我沙箱结果。"
-        model = ScriptedModel(plan_call("sandbox.python.execute", {"code": "print(3+4)"}, "code"))
+        model = ScriptedModel(plan_call("sandbox.execute", {"execution_type": "code", "code": "print(3+4)"}, "code"))
         with self.assertRaises(ChatAgentWait) as caught:
             await self.run_agent(persistence, model, task)
         wait = caught.exception
@@ -208,6 +208,34 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as db:
             self.assertEqual(db.scalar(select(func.count()).select_from(SandboxJob)), 1)
             self.assertEqual(db.scalar(select(func.count()).select_from(Message)), 2)
+
+    async def test_approved_session_queues_followup_without_approval_event(self):
+        from app.services.sandbox_service import SandboxService
+
+        self.mock_sandbox_worker_ready()
+        rid, claim, persistence = self.fixture()
+        task = "请使用 Python 沙箱计算结果。"
+        model = ScriptedModel(plan_call("sandbox.execute", {"execution_type": "code", "code": "print(1)"}, "first"))
+        with self.assertRaises(ChatAgentWait) as caught:
+            await self.run_agent(persistence, model, task)
+        self.assertTrue(self.call("park_for_tools", claim, caught.exception))
+        self.assertEqual(self.snapshot(rid)["waiting_tools"][0]["type"], "sandbox_confirmation_required")
+        with self.sessions() as db:
+            job = SandboxService(db).confirm("u", caught.exception.refs[0]["id"])
+            row = db.get(SandboxJob, job["id"])
+            row.status = "succeeded"
+            wake_chat_agent(db, "u", "sandbox", row.id)
+            db.commit()
+        next_claim = self.call("claim_next", "B")
+        resumed = ChatToolPersistence(self.sessions, next_claim)
+        resumed.verify()
+        model = ScriptedModel(plan_call("sandbox.execute", {"execution_type": "code", "code": "print(2)"}, "second"))
+        with self.assertRaises(ChatAgentWait) as caught:
+            await self.run_agent(resumed, model, task)
+        self.assertTrue(self.call("park_for_tools", next_claim, caught.exception))
+        [event] = self.snapshot(rid)["waiting_tools"]
+        self.assertEqual((event["type"], event["status"], event["session_id"]),
+                         ("tool_execution_pending", "queued", job["session_id"]))
 
     async def test_read_approval_and_revision_are_linked_across_file_resume(self):
         rid, claim, first = self.fixture()
@@ -269,7 +297,7 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_repeated_sandbox_confirmation_recovers_committed_job(self):
         self.mock_sandbox_worker_ready()
-        await self.assert_reuses_receipt_after_worker_loss("sandbox.python.execute", {"code": "print(7)"}, "用 Python 计算")
+        await self.assert_reuses_receipt_after_worker_loss("sandbox.execute", {"execution_type": "code", "code": "print(7)"}, "用 Python 计算")
         with self.sessions() as db:
             self.assertEqual(db.scalar(select(func.count()).select_from(SandboxJob)), 1)
 

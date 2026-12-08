@@ -1,6 +1,6 @@
 """客户端只能选择服务器审核的包，不能上传审核状态或任意执行命令。"""
 
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from urllib.parse import urlsplit
 
@@ -66,6 +66,16 @@ class SandboxCodePreviewCreate(BaseModel):
         return self
 
 
+    def execution_request(self):
+        data = self.model_dump(exclude={"code", "skill_key", "script_path", "script_arguments", "kernel_mode"})
+        if self.skill_key:
+            execution = SandboxScriptExecution(kind="script", skill_key=self.skill_key,
+                script_path=self.script_path, script_arguments=self.script_arguments)
+        else:
+            execution = SandboxCodeExecution(kind="code", code=self.code, kernel_mode=self.kernel_mode)
+        return SandboxExecutionRequest(execution=execution, **data)
+
+
 class SandboxSessionOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(min_length=1, max_length=36)
@@ -96,7 +106,7 @@ class SandboxBrowserAction(BaseModel):
 
 class SandboxBrowserPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    session_id: str = Field(min_length=1, max_length=36)
+    session_id: str | None = Field(default=None, min_length=1, max_length=36)
     url: str = Field(min_length=1, max_length=4000)
     actions: list[SandboxBrowserAction] = Field(default_factory=list, max_length=8)
     screenshot: bool = False
@@ -145,3 +155,74 @@ class GithubSkillImport(BaseModel):
     ref: str = Field(default="", max_length=120)
     version: str = Field(pattern="^[a-zA-Z0-9][a-zA-Z0-9.+-]{0,31}$")
     visibility: Literal["private", "public"]
+
+
+class SandboxCodeExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["code"]
+    code: str = Field(min_length=1, max_length=65536)
+    kernel_mode: Literal["execute", "restart"] | None = None
+
+
+class SandboxScriptExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["script"]
+    skill_key: str = Field(min_length=1, max_length=128)
+    script_path: str = Field(min_length=1, max_length=240)
+    script_arguments: list[str] = Field(default_factory=list, max_length=32)
+
+    @field_validator("script_arguments")
+    @classmethod
+    def check_arguments(cls, arguments):
+        from app.services.tools.action_guard import SECRET
+
+        if any(len(arg) > 2048 or "\x00" in arg or SECRET.search(arg) for arg in arguments):
+            raise ValueError("脚本参数长度不符合要求或包含凭据。")
+        return arguments
+
+
+class SandboxCommandExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["command"]
+    program: Literal["python", "node", "go", "git"]
+    arguments: list[str] = Field(max_length=32)
+
+
+class SandboxBrowserExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["browser"]
+    plan: SandboxBrowserPlan
+
+
+class SandboxMcpExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["mcp"]
+    tool: str = Field(min_length=1, max_length=80)
+    arguments: dict
+
+
+class SandboxExecutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str = Field(min_length=1, max_length=36)
+    execution: Annotated[SandboxCodeExecution | SandboxScriptExecution | SandboxCommandExecution |
+                         SandboxBrowserExecution | SandboxMcpExecution, Field(discriminator="kind")]
+    file_ids: list[str] = Field(default_factory=list, max_length=12)
+    session_id: str | None = Field(default=None, min_length=1, max_length=36)
+    task_session: bool = False
+    runtime: Literal["office", "data", "coding", "browser"] | None = None
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.session_id and (self.task_session or self.file_ids or self.runtime):
+            raise ValueError("继续任务时沿用已确认的文件范围和运行环境。")
+        if isinstance(self.execution, SandboxCodeExecution) and self.execution.kernel_mode and not (
+            self.session_id or self.task_session
+        ):
+            raise ValueError("Python Kernel 需要任务会话。")
+        if isinstance(self.execution, SandboxBrowserExecution) and (
+            self.execution.plan.session_id != self.session_id or not (self.session_id or self.task_session)
+        ):
+            raise ValueError("浏览器执行需要任务会话。")
+        if isinstance(self.execution, SandboxMcpExecution) and not self.session_id:
+            raise ValueError("stdio MCP 需要当前已授权的 Coding 会话。")
+        return self

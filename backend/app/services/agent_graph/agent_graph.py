@@ -528,7 +528,8 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
         rewrite=service.query_rewriter.rewrite(query=query, recent_messages=recent_messages), workflow=service.workflow)
     selected = (frozenset(skill_context.allowed_tool_keys) if skill_context and
         (context.adaptive or skill_context.source_kind.startswith("market_")) else frozenset())
-    service.executor.action_guard = ToolActionGuard(ActionScope(query, selected, allow_external, context.adaptive))
+    service.executor.action_guard = ToolActionGuard(ActionScope(query, selected, allow_external, context.adaptive,
+        sandbox_script_and_code_only=bool(skill_context)))
     if persistence is not None:
         budget.wall_deadline = time.time() + budget.deadline - time.perf_counter()
     initial = tool_rounds.initial_state(context, budget)

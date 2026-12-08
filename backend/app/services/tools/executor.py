@@ -22,7 +22,8 @@ from app.services.tools.schemas import (
 )
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
-from app.services.tools.providers.sandbox_python import SandboxPythonProvider
+from app.services.tools.providers.sandbox import SandboxToolProvider
+from app.services.tools.providers.skill_resources import SkillResourceProvider
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.file_edit_intent import approval_requested
 from app.services.tools.db_boundary import release_read_transaction
@@ -45,7 +46,8 @@ class ToolExecutor:
     ) -> None:
         self.catalog = catalog or ToolCatalog()
         self.adapter_runner = adapter_runner or ToolAdapterRunner(
-            sandbox_provider=SandboxPythonProvider(db=db, user_id=user_id, project_id=project_id),
+            sandbox_provider=SandboxToolProvider(db=db, user_id=user_id, project_id=project_id),
+            skill_resource_provider=SkillResourceProvider(db=db, user_id=user_id, project_id=project_id),
             workspace_file_provider=WorkspaceFileToolProvider(
                 db=db,
                 user_id=user_id,
@@ -207,38 +209,7 @@ class ToolExecutor:
                 )
                 result, skipped_events = self._skipped(call, "当前工作区为只读模式，已阻止该工具。")
                 return result, [*events, *skipped_events]
-            if call.tool_key in {'sandbox.python.execute', 'sandbox.execute', 'sandbox.browser.run', 'sandbox.mcp.call'} and definition.adapter_type == 'sandbox':
-                # 只创建等待用户批准的任务；模型不能调用confirm接口替用户确认。
-                try:
-                    preview = SandboxPythonProvider(db=self.db, user_id=self.user_id,
-                        project_id=self.project_id).preview(call.arguments, call.tool_key)
-                except ValueError as exc:
-                    if self.db:
-                        self.db.rollback()
-                    result, skipped = self._skipped(call, str(exc))
-                    return result, [*events, *skipped]
-                needs_approval = preview['status'] == 'awaiting_approval'
-                events.append(ToolTraceEvent(type='sandbox_confirmation_required', payload={
-                    'job_id': preview['id'], 'status': preview['status'], 'session_id': preview['session_id'],
-                    'tool_key': call.tool_key, 'call_id': call.call_id,
-                    'reason': '请打开预览批准后执行。' if needs_approval else '已按任务授权入队。'}))
-                source = ExternalSource(source_type='sandbox_approval', provider='sandbox',
-                    title='隔离执行任务', display_text=f"任务 {preview['id']} 状态为 {preview['status']}。",
-                    metadata={'job_id': preview['id'], 'tool_key': call.tool_key, 'status': preview['status'],
-                              'session_id': preview['session_id']})
-                return ToolCallResult(call=call, status='confirmation_required', sources=[source],
-                    elapsed_ms=0, result_semantics='approval_draft', quality_status='valid', retryable=False), events
-            if definition.adapter_type == 'sandbox' and call.tool_key in {
-                    'sandbox.files.write', 'sandbox.files.patch', 'sandbox.files.delete', 'sandbox.jobs.cancel'}:
-                try:
-                    sources, _ = self.adapter_runner.sandbox_provider.workspace_action(call)
-                except ValueError as exc:
-                    if self.db:
-                        self.db.rollback()
-                    result, skipped = self._skipped(call, str(exc))
-                    return result, [*events, *skipped]
-                return ToolCallResult(call=call, status='success', sources=sources, elapsed_ms=0,
-                    quality_status='valid', retryable=False), events
+        if requires_confirmation and not definition.managed_authorization:
             if call.tool_key == "workspace.files.apply_edit" and self.db and self.user_id:
                 await check_chat_execution()
                 read_hash = None
@@ -467,7 +438,7 @@ class ToolExecutor:
                     "credential_required": definition.credential_required,
                     "permission_mode": permission_mode,
                     "requires_confirmation": False,
-                    "reason": "只读低风险工具，允许执行。"
+                    "reason": ("由业务授权检查决定能否执行。" if definition.managed_authorization else "只读低风险工具，允许执行。")
                     if credential_enabled
                     else None,
                 },
@@ -499,12 +470,17 @@ class ToolExecutor:
             # 不能提交尚未保存的业务写入；文件审批有独立的原有提交入口。
             release_read_transaction(self.db)
             await check_chat_execution()
-            sources, adapter_metadata = await self.adapter_runner.run(
+            adapter_result = await self.adapter_runner.run(
                 definition=definition,
                 call=call,
                 api_key=credential.api_key if credential else None,
             )
             await check_chat_execution()
+            if isinstance(adapter_result[0], ToolCallResult):
+                result, deferred_events = adapter_result
+                result.elapsed_ms = int((time.perf_counter() - started) * 1000)
+                return result, [*events, *deferred_events]
+            sources, adapter_metadata = adapter_result
             result_semantics = self._trusted_result_semantics(
                 definition=definition,
                 adapter_metadata=adapter_metadata,
@@ -551,6 +527,8 @@ class ToolExecutor:
             )
             return result, events
         except ToolExecutionFeedbackError as exc:
+            if self.db:
+                self.db.rollback()
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             safe_error = str(exc)[:500]
             result = ToolCallResult(

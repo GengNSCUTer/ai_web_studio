@@ -5,6 +5,7 @@ from datetime import timedelta
 from io import BytesIO
 from hashlib import sha256
 from pathlib import Path
+import json
 import unittest
 from unittest.mock import AsyncMock, patch
 from zipfile import ZipFile
@@ -12,10 +13,10 @@ from zipfile import ZipFile
 from sqlalchemy import select
 
 from app.models.agent_runtime import FileRevision
-from app.models.plugin import SandboxJob, SandboxSession
+from app.models.plugin import SandboxJob, SandboxSession, SandboxWorkerState
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceToolSetting
-from app.schemas.plugins import SandboxCodePreviewCreate, SandboxSessionOperation
+from app.schemas.plugins import SandboxCodePreviewCreate, SandboxExecutionRequest, SandboxSessionOperation
 from app.services.agent_runtime_service import AgentRuntimeService
 from app.services.plugin_service import PluginError
 from app.services.runtime_lease import utcnow
@@ -45,7 +46,7 @@ class SandboxSessionTest(unittest.TestCase):
     def test_session_commands_reuse_remote_and_revocation_blocks_finishing(self):
         service, first = self.start()
         session_id = first['session_id']
-        second = service.preview_code('u', SandboxCodePreviewCreate(project_id='p', code='print(2)', session_id=session_id))
+        second = service.submit_execution('u', SandboxCodePreviewCreate(project_id='p', code='print(2)', session_id=session_id).execution_request())
         self.assertEqual(second['status'], 'queued')
         worker = self.worker()
         claim = worker.claim()
@@ -62,6 +63,63 @@ class SandboxSessionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.finish(claim[0], claim[1], {'stdout': '', 'artifacts': [], 'workspace': {}})
         self.assertTrue(worker.should_stop('remote', first['id'], session_id))
+
+    def test_command_starts_task_session_and_reuses_approved_scope(self):
+        self.worker().heartbeat("ready")
+        service = SandboxService(self.db)
+        request = SandboxExecutionRequest(project_id="p", task_session=True, execution={
+            "kind": "command", "program": "python", "arguments": ["-V"]})
+        first = service.submit_execution("u", request, task_id="task", for_tool=True)
+        self.assertEqual(first["status"], "awaiting_approval")
+        first = service.confirm("u", first["id"])
+        second = service.submit_execution("u", request, task_id="task", for_tool=True)
+        self.assertEqual((second["status"], second["session_id"]), ("queued", first["session_id"]))
+        worker = self.worker()
+        claim = worker.claim()
+        self.assertEqual(claim[2]["invocation"], ["/usr/local/bin/python", "-V"])
+        self.assertNotIn("code", claim[2])
+        worker.finish(claim[0], claim[1], {"stdout": "Python", "artifacts": [], "workspace": {}})
+        third = service.submit_execution("u", request, task_id="another", for_tool=True)
+        self.assertEqual(third["status"], "awaiting_approval")
+
+    def test_browser_requires_its_own_approval_and_uses_a_typed_plan(self):
+        self.preview()
+        worker = self.db.get(SandboxWorkerState, "test")
+        policy = json.loads(worker.runtime_policy_json)
+        policy.update(images={"office": policy["image"], "browser": "reviewed-browser"}, browser_hosts=["example.test"])
+        worker.runtime_policy_json = json.dumps(policy)
+        self.db.commit()
+        service = SandboxService(self.db)
+        request = SandboxExecutionRequest(project_id="p", task_session=True,
+            execution={"kind": "browser", "plan": {"url": "https://example.test/"}})
+        job = service.submit_execution("u", request, tool_key="sandbox.browser.run")
+        self.assertIsNone(job["session_id"])
+        self.assertEqual(job["status"], "awaiting_approval")
+        first = service.confirm("u", job["id"])
+        session_id = first["session_id"]
+        request = SandboxExecutionRequest(project_id="p", session_id=session_id,
+            execution={"kind": "browser", "plan": {"session_id": session_id, "url": "https://example.test/"}})
+        job = service.submit_execution("u", request, tool_key="sandbox.browser.run")
+        plan = json.loads(service.get("u", job["id"]).plan_json)
+        self.assertEqual(job["status"], "awaiting_approval")
+        self.assertEqual(plan["browser"]["hosts"], ["example.test"])
+        self.assertNotIn("code", plan)
+
+    def test_history_download_survives_input_changes_and_honors_session_revocation(self):
+        service, first = self.start()
+        worker = self.worker()
+        claim = worker.claim()
+        worker.finish(claim[0], claim[1], {
+            "stdout": "已完成", "artifacts": [("result.txt", b"42")], "workspace": {}})
+        row = service.get("u", first["id"])
+        session = service.workspace.lock("u", first["session_id"])
+        self.db.get(ProjectFile, "f").parsed_text = "更新了原件"
+        self.db.commit()
+        self.assertEqual(service.artifact(row, 0)[2].read_bytes(), b"42")
+        service.workspace.revoke(session)
+        self.assertIsNone(service.public(row)["result"])
+        with self.assertRaisesRegex(PluginError, "撤销"):
+            service.artifact(row, 0)
 
     def test_reaper_detaches_idle_container_and_keeps_snapshot(self):
         service, first = self.start()

@@ -131,6 +131,27 @@ class ChatToolPersistence:
             chat = self._lock(db)
             return self._attempts(db, chat.id)
 
+    @staticmethod
+    def _sandbox_completion_source(db, chat, job_id, call_id):
+        from app.models.plugin import SandboxJob
+        from app.services.sandbox_service import SandboxService
+
+        receipt = {"kind": "sandbox", "id": job_id}
+        step = next((step for step in operations(chat) if step.business_receipt == receipt
+                     and (call_id is None or step.call_id.partition(":")[2] == call_id)), None)
+        job = db.get(SandboxJob, job_id, populate_existing=True) if step else None
+        if not job or (job.user_id, job.project_id, job.status) != (chat.user_id, chat.project_id, "succeeded"):
+            raise InvocationRuntimeError("artifact_scope_changed", "沙箱完成回执已失效。")
+        try:
+            SandboxService(db).authorize_result(job)
+        except (ValueError, OSError) as exc:
+            raise InvocationRuntimeError("artifact_scope_changed", "沙箱结果不可访问。") from exc
+        session_hint = f"可继续使用 session_id={job.session_id}。" if job.session_id else ""
+        return ExternalSource("sandbox_result", "sandbox", "沙箱步骤已完成",
+            f"任务 {job.id} 已完成。调用 sandbox.jobs.get 获取结果。{session_hint}",
+            metadata={"job_id": job.id, "status": job.status, "session_id": job.session_id,
+                      "tool_key": "sandbox.jobs.get", "call_id": step.call_id.partition(":")[2]})
+
     def wait_result(self, round_index, refs):
         with self.sessions() as db:
             chat = self._lock(db)
@@ -142,19 +163,10 @@ class ChatToolPersistence:
             sources = []
             for state in states:
                 if state["kind"] == "sandbox" and state["status"] == "succeeded":
-                    from app.models.plugin import SandboxJob
-                    from app.services.sandbox_service import SandboxService
-
-                    job = db.get(SandboxJob, state["id"], populate_existing=True)
-                    if job and job.session_id:
-                        try:
-                            SandboxService(db).authorize(job)
-                        except (ValueError, OSError):
-                            continue
-                        sources.append(ExternalSource("sandbox_result", "sandbox", "沙箱步骤已完成",
-                            f"任务 {job.id} 已完成。调用 sandbox.jobs.get 获取结果。可继续使用 session_id={job.session_id}。",
-                            metadata={"job_id": job.id, "status": job.status, "session_id": job.session_id,
-                                      "tool_key": "sandbox.jobs.get"}))
+                    try:
+                        sources.append(self._sandbox_completion_source(db, chat, state["id"], state.get("call_id")))
+                    except InvocationRuntimeError:
+                        pass
                     continue
                 if state["kind"] != "approval" or state["status"] != "consumed":
                     continue
@@ -302,6 +314,8 @@ class ChatToolPersistence:
                 if source._checkpoint_access is not None:
                     self._verify_native_read(db, chat, executor, catalog, source)
                     return source
+                if source.source_type == "sandbox_result" and source.provider == "sandbox":
+                    return self._sandbox_completion_source(db, chat, source.metadata.get("job_id"), source.metadata.get("call_id"))
                 if source.source_type != "workspace_file_revision" or source.provider != "workspace":
                     raise ChatToolStateUnavailable("工具证据缺少可复核的业务回执")
                 candidates = (item for item in operations(chat) if item.tool_key == source.metadata.get("tool_key"))
@@ -341,8 +355,8 @@ class ChatToolPersistence:
                 result = ToolInvocationRuntime.resolve_verified_artifact(db, chat, step, artifact,
                     executor=executor, definition=definition, call=call, snapshot=step.tool_snapshot,
                     decode=lambda _: stored, sources=lambda result: (item for item in result[0].sources if
-                        not (defer_approval and result[0].status == "confirmation_required")),
-                    verify_access=lambda result: bool(result[0].sources) or result[0].status in {"success", "confirmation_required"})
+                        not (defer_approval and result[0].status in {"confirmation_required", "execution_pending"})),
+                    verify_access=lambda result: bool(result[0].sources) or result[0].status in {"success", "confirmation_required", "execution_pending"})
             except InvocationRuntimeError as exc:
                 verified[artifact_id] = exc
                 raise

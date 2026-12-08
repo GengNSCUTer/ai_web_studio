@@ -120,11 +120,8 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         sandbox.files.write_files = AsyncMock()
 
         async def stream(path):
-            if path.endswith("manifest.json"):
-                yield data
-            else:
-                self.assertTrue(path.endswith("stdout"))
-                yield b""
+            self.assertTrue(path.endswith("manifest.json"))
+            yield data
 
         async def read(path):
             return stream(path)
@@ -133,7 +130,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
         options = {"input_bytes": 256, "artifact_bytes": 256, "output_bytes": 256}
         receipt = await runtime._collect_session(sandbox, options, baseline, include_workspace=True, staging=None)
         self.assertEqual(receipt["workspace"], dict.fromkeys(baseline))
-        self.assertEqual(sandbox.files.read_bytes_stream.await_count, 2)
+        sandbox.files.read_bytes_stream.assert_awaited_once()
 
     async def test_payload_streams_to_disk_and_rejects_overflow_or_digest_mismatch(self):
         files = MagicMock()
@@ -160,18 +157,27 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
     async def test_native_receipt_recovery_uses_connect_without_creating_or_executing(self):
         runtime = OpenSandboxRuntime.__new__(OpenSandboxRuntime)
         runtime.config = None
-        runtime._collect_session = AsyncMock(return_value={"stdout": "done", "artifacts": []})
+        runtime._collect_session = AsyncMock(return_value={"artifacts": []})
         sandbox = MagicMock()
         sandbox.close = AsyncMock()
         sandbox.commands.get_command_status = AsyncMock(return_value=MagicMock(running=False, exit_code=0, error=None))
         sandbox.commands.run = AsyncMock(return_value=MagicMock(exit_code=0, error=None))
+        sandbox.commands.get_background_command_logs = AsyncMock(side_effect=[
+            MagicMock(content="done", cursor=4), MagicMock(content="", cursor=4)])
         save_ref = AsyncMock()
         with patch("sandbox.opensandbox_runtime.Sandbox.connect", AsyncMock(return_value=sandbox)), \
              patch("sandbox.opensandbox_runtime.Sandbox.create", AsyncMock()) as create:
-            result = await runtime.execute(job_id="job", plan={"limits": {"seconds": 3}}, files=[],
+            result = await runtime.execute(job_id="job", plan={"limits": {"seconds": 3, "output_bytes": 32}, "native_command_logs": True}, files=[],
                 remote_id="remote", command_id="cmd", save_ref=save_ref)
         self.assertEqual(result["stdout"], "done")
         create.assert_not_awaited()
         save_ref.assert_not_awaited()
         sandbox.commands.get_command_status.assert_awaited_once_with("cmd")
         self.assertEqual(sandbox.commands.run.await_args.args[0][-1], "collect")
+        self.assertEqual(sandbox.commands.get_background_command_logs.await_count, 2)
+
+    async def test_native_log_budget_checks_raw_cursor(self):
+        sandbox = MagicMock()
+        sandbox.commands.get_background_command_logs = AsyncMock(return_value=MagicMock(content="done", cursor=5))
+        with self.assertRaisesRegex(SandboxPolicyError, "输出超出预算"):
+            await OpenSandboxRuntime._command_output(sandbox, "cmd", 4)

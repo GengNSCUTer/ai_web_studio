@@ -63,6 +63,11 @@ def invoke():
         client.sendall(b'E')
         if client.recv(1) != b'1':
             raise SystemExit(1)
+    # 常驻 Kernel 仍通过本地 IPC 执行，调用进程将输出交给 execd 日志接口。
+    fd = os.open('/work/out/.stdout', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as log:
+        limit = json.loads(Path('/work/limits.json').read_text())['output_bytes']
+        sys.stdout.buffer.write(log.read(limit + 1))
 
 
 if __name__ == '__main__':

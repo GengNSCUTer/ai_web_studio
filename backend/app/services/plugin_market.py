@@ -14,6 +14,7 @@ from app.services.skill_bundle import load_skill_bundle
 from app.services.skill_catalog import SkillCatalog
 from app.services.tools.action_guard import SECRET
 from app.services.tools.catalog import ToolCatalog
+from app.services.tools.sandbox_keys import SANDBOX_EXECUTE, canonical_skill_tool_keys
 
 PUBLIC_TOOLS = frozenset({"workspace.files.list", "workspace.files.search", "workspace.files.read",
                           "workspace.files.inspect_csv", "agent.artifacts.list", "agent.artifacts.read",
@@ -66,7 +67,8 @@ class PluginMarket:
         slug, description, instructions, tools, entries, metadata = load_skill_bundle(name, content)
         if visibility not in {"public", "private"} or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]{0,31}", version):
             raise PluginMarketError("Skill 版本或可见范围无效。")
-        if len(tools) > 16 or not set(tools).issubset(PUBLIC_TOOLS | {"sandbox.python.execute", "sandbox.jobs.get", "skills.resources.read"}):
+        tools = canonical_skill_tool_keys(tools)
+        if len(tools) > 16 or not set(tools).issubset(PUBLIC_TOOLS | {SANDBOX_EXECUTE, "sandbox.jobs.get", "skills.resources.read"}):
             raise PluginMarketError("Skill 声明了当前市场不允许的工具。")
         if len(instructions) > 48_000 or any(len(entries[path].encode("utf-8")) > 65_536 for path in entries if path.startswith("scripts/")):
             raise PluginMarketError("Skill 说明或单个 Python 脚本超过可用预算，请拆分资源。")
@@ -78,7 +80,7 @@ class PluginMarket:
         scripts = sorted(key for key in entries if key.startswith("scripts/"))
         optional = set()
         if scripts:
-            optional.update({"sandbox.python.execute", "sandbox.jobs.get"})
+            optional.update({SANDBOX_EXECUTE, "sandbox.jobs.get"})
         if metadata.get("stdio_mcp"):
             optional.add("sandbox.mcp.call")
         if entries:
@@ -182,7 +184,7 @@ class PluginMarket:
             "publication_kind": row.status, "source": "私有导入" if row.visibility == "private" else "审核发行",
             "review_status": "approved", "compatibility": payload.get("skill_metadata", {}).get("compatibility", "plugin-v1"),
             "dependencies": payload.get("skill_metadata", {}).get("dependencies", []), "domains": [],
-            "scripts": scripts, "examples": [], "artifact_types": [], "tool_keys": keys,
+            "scripts": scripts, "examples": [], "artifact_types": [], "tool_keys": canonical_skill_tool_keys(keys),
             "permissions": ["调用当前账户已审核的只读 MCP"] if payload["kind"] == "mcp" else
                 (["读取获授权的工作区资料"] if keys else ["应用声明式方法和输出格式"])
                 + (["在用户明确授权后执行已审核的 Python 脚本"] if scripts else [])}
@@ -194,7 +196,7 @@ class PluginMarket:
         instructions = [payload["instructions"] or "按当前用户原始目标执行。"]
         if bundle:
             runtime = payload.get("skill_metadata", {}).get("runtime", "office")
-            instructions.append(f"Skill 标识 {row.plugin_key}，运行环境 {runtime}。审核包提供 {len(bundle)} 个资源。使用 skills.resources.read 用 path=@list 查询目录，按路径读取资源；仅在任务需要时调用 sandbox.python.execute，传本 Skill 标识和已审核脚本路径。")
+            instructions.append(f"Skill 标识 {row.plugin_key}，运行环境 {runtime}。审核包提供 {len(bundle)} 个资源。使用 skills.resources.read 用 path=@list 查询目录，按路径读取资源；仅在任务需要时调用 sandbox.execute，设置 execution_type=script 并传本 Skill 标识和已审核脚本路径。")
             if len("、".join(bundle)) <= 750:
                 instructions.append("资源路径：" + "、".join(bundle))
         return {"skill_key": row.plugin_key, "version": row.version, "display_name": payload["name"],

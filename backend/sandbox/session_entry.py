@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import resource
 import shutil
 import signal
 import stat
@@ -59,43 +58,13 @@ def reset_processes(*, keep_kernel=True):
         time.sleep(0.03)
 
 
-def reset(*, keep_workspace=False):
+def freeze_workspace():
     reset_processes()
-    for name in ('in', 'out', 'workspace', 'skill', STAGE.name, SNAPSHOT.name, '.aiws-browser'):
-        if keep_workspace and name == 'workspace':
-            continue
-        path = WORK / name
-        if path.is_symlink():
-            raise ValueError('受信目录发生变化')
-        if path.exists():
-            shutil.rmtree(path)
-    os.mkdir(STAGE, 0o700)
-    os.mkdir(SNAPSHOT, 0o700)
-    os.mkdir(WORK / 'out', 0o755)
-    os.chown(WORK / 'out', AGENT, AGENT)
-    os.mkdir(WORK / '.aiws-browser', 0o700)
-    os.chown(WORK / '.aiws-browser', AGENT, AGENT)
+    (WORK / 'task.py').unlink(missing_ok=True)
 
 
-def stage():
-    for name in ('in', 'skill', 'workspace'):
-        source = STAGE / name
-        if name == 'workspace' and (WORK / name).exists():
-            sync_workspace(source, WORK / name)
-            continue
-        source.mkdir(mode=0o755, exist_ok=True)
-        if name == 'workspace':
-            for root, dirs, files in os.walk(source):
-                os.chown(root, AGENT, AGENT)
-                for item in files:
-                    os.chown(Path(root) / item, AGENT, AGENT)
-        source.rename(WORK / name)
-    for name in ('task.py', 'limits.json', 'session-command.json'):
-        (STAGE / name).replace(WORK / name)
-    # 同一个项目输入同时保留只读原件和可写工作副本。
-
-
-def sync_workspace(source, target):
+def sync_workspace():
+    source, target = STAGE / 'workspace', WORK / 'workspace'
     for name in json.loads((STAGE / 'removed.json').read_text()):
         path = target / name
         path.unlink()
@@ -103,20 +72,18 @@ def sync_workspace(source, target):
             if directory == target or any(directory.iterdir()):
                 break
             directory.rmdir()
-    if not source.exists():
-        return
     for root, dirs, files in os.walk(source):
         relative = Path(root).relative_to(source)
         for name in dirs:
             path = target / relative / name
-            path.mkdir(exist_ok=True)
-            os.chown(path, AGENT, AGENT)
+            if not path.exists():
+                path.mkdir()
+                os.chown(path, AGENT, AGENT)
         for name in files:
             path = target / relative / name
             if path.is_dir():
                 shutil.rmtree(path)
             (Path(root) / name).replace(path)
-            os.chown(path, AGENT, AGENT)
 
 
 def ensure_kernel():
@@ -151,19 +118,6 @@ def ensure_kernel():
 def restart_kernel():
     reset_processes(keep_kernel=False)
     KERNEL_PID.unlink(missing_ok=True)
-    (WORK / 'out/.stdout').touch()
-
-
-def execute():
-    limits = json.loads((WORK / 'limits.json').read_text())
-    resource.setrlimit(resource.RLIMIT_FSIZE, (limits['artifact_bytes'], limits['artifact_bytes']))
-    command = json.loads((WORK / 'session-command.json').read_text())
-    argv = command['argv']
-    os.chdir(WORK / 'workspace' if command['task_workspace'] else WORK)
-    with (WORK / 'out/.stdout').open('wb') as out:
-        os.dup2(out.fileno(), 1)
-        os.dup2(out.fileno(), 2)
-        os.execv(argv[0], argv)
 
 
 @contextmanager
@@ -215,14 +169,9 @@ def collect():
                 budget -= size
                 files.append({'name': source.relative_to(root).as_posix(), 'size': size, 'digest': digest.hexdigest()})
         manifest[group] = files
-    with regular(WORK / 'out/.stdout') as handle:
-        log = handle.read(limits['output_bytes'] + 1)
-    if len(log) > limits['output_bytes']:
-        raise ValueError('终端输出超出预算')
-    (SNAPSHOT / 'stdout').write_bytes(log)
     (SNAPSHOT / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False))
 
 
 if __name__ == '__main__':
-    {'reset': reset, 'reset-keep': lambda: reset(keep_workspace=True), 'stage': stage, 'execute': execute, 'collect': collect,
+    {'freeze-workspace': freeze_workspace, 'sync-workspace': sync_workspace, 'collect': collect,
      'kernel': ensure_kernel, 'kernel-restart': restart_kernel}[sys.argv[1]]()

@@ -1339,7 +1339,7 @@ class BackgroundToolInvocation:
             if len(content) > self.MAX_ARTIFACT_CHARS:
                 return {"status": "failed", "code": "artifact_too_large", "message": "工具结果超过持久化大小上限。"}
             return {"status": "succeeded", "content": content}
-        if result.status in {"skipped", "confirmation_required"}:
+        if result.status in {"skipped", "confirmation_required", "execution_pending"}:
             return {"status": "skipped", "code": "tool_not_executable", "message": redact_sensitive_text(result.error_message)}
         return {"status": "retry" if result.retryable else "failed", "code": "permanent_tool_error",
                 "message": redact_sensitive_text(result.error_message or "工具调用失败，请稍后重试。")}

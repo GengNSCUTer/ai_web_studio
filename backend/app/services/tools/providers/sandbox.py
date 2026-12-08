@@ -2,14 +2,15 @@
 
 import json
 
-from app.schemas.plugins import SandboxBrowserPlan, SandboxCodePreviewCreate, SandboxSessionOperation
+from app.schemas.plugins import SandboxBrowserPlan, SandboxExecutionRequest, SandboxSessionOperation
 from app.services.sandbox_service import SandboxService
 from app.services.plugin_service import PluginError
-from app.services.sandbox_policy import runtime_command
+from app.services.tools.sandbox_keys import SANDBOX_PREVIEW_COMMIT
+from app.services.tools.business_receipt import sandbox_job_outcome
 from app.services.tools.schemas import ExternalSource, redact_sensitive_text
 
 
-class SandboxPythonProvider:
+class SandboxToolProvider:
     def __init__(self, *, db, user_id, project_id):
         self.db, self.user_id, self.project_id = db, user_id, project_id
         self.run_id = None
@@ -31,39 +32,30 @@ class SandboxPythonProvider:
             raise PluginError("沙箱会话不属于当前工作区。")
         return row
 
-    def preview(self, arguments, tool_key='sandbox.python.execute'):
-        service = self.service()
-        session_id = arguments.get('session_id')
-        session = self.session(service, session_id, lock=False) if session_id else None
-        command, browser, mcp, code = None, None, None, arguments.get('code')
-        skill_key, script_path = arguments.get('skill_key'), arguments.get('script_path')
-        if tool_key == 'sandbox.execute':
-            if not session:
-                raise PluginError('受控命令需要当前任务已批准的沙箱会话。')
-            scope = json.loads(session.authorization_json)
-            command = runtime_command(scope['runtime'], arguments['program'], arguments['arguments'])
-            code = 'pass'
-        elif tool_key == 'sandbox.browser.run':
-            browser = SandboxBrowserPlan.model_validate(arguments).model_dump(exclude={'session_id'})
-            code = 'pass'
-        elif tool_key == 'sandbox.mcp.call':
-            if not session or not (skill := json.loads(session.authorization_json).get('skill')):
-                raise PluginError('stdio MCP 必须来自当前会话已授权的 Skill。')
-            skill_key = skill['key']
-            _, manifest = service.plugins.require_enabled(self.user_id, skill_key, self.project_id)
-            release = service.plugins.publication(self.user_id, manifest)
-            approved = json.loads(release.manifest_json).get('skill_metadata', {}) if release else {}
-            server = approved.get('stdio_mcp') or {}
-            script_path = server.get('server')
-            if not script_path or arguments['tool'] not in server.get('tools', ()):
-                raise PluginError('该 stdio MCP 工具未列入已审核版本的权限清单。')
-            mcp = {'server': script_path, 'tool': arguments['tool'], 'arguments': arguments['arguments']}
-        return service.preview_code(self.user_id, SandboxCodePreviewCreate(
-            project_id=self.project_id, code=code, skill_key=skill_key,
-            script_path=script_path, script_arguments=arguments.get('script_arguments', []),
-            file_ids=arguments.get('file_ids', []), session_id=session_id,
-            task_session=arguments.get('task_session', False), runtime=arguments.get('runtime'), kernel_mode=arguments.get('kernel_mode')),
-            tool_key=tool_key, invocation=command, browser=browser, mcp=mcp)
+    def submit(self, call, definition):
+        params = dict(call.arguments)
+        kind = definition.adapter.get("execution_kind") or params.pop("execution_type")
+        task_id = self.task_id()
+        if kind == "browser":
+            session_id = params.get("session_id")
+            request = {"session_id": session_id, "task_session": not session_id,
+                       "execution": {"kind": kind, "plan": SandboxBrowserPlan(**params)}}
+        else:
+            scope = {key: params.pop(key) for key in ("file_ids", "session_id", "task_session", "runtime") if key in params}
+            if definition.sandbox_session == "create" and task_id and not scope.get("session_id"):
+                scope.setdefault("task_session", True)
+            request = {**scope, "execution": {"kind": kind, **params}}
+        payload = SandboxExecutionRequest(project_id=self.project_id, **request)
+        job = self.service().submit_execution(self.user_id, payload, tool_key=call.tool_key,
+            task_id=task_id, for_tool=True, independent_approval=definition.independent_approval)
+        return sandbox_job_outcome(call, job["id"], job["status"], job["session_id"])
+
+    def run(self, call, definition):
+        if definition.requires_sandbox_worker:
+            return self.submit(call, definition)
+        if call.tool_key == "sandbox.jobs.get":
+            return self.get_job(call)
+        return self.workspace_action(call)
 
     def workspace_action(self, call):
         from app.services.tools.business_receipt import link_business_receipt, lock_business_receipt
@@ -94,7 +86,7 @@ class SandboxPythonProvider:
             elif key == 'sandbox.files.read':
                 details = service.workspace.read_file(row, params['path'], params.get('offset', 0))
                 details['content'] = redact_sensitive_text(details['content'])
-            elif key == 'sandbox.workspace.commit':
+            elif key == SANDBOX_PREVIEW_COMMIT:
                 details = service.workspace.preview(row)
                 for change in details['changes']:
                     if 'diff' in change:
@@ -108,37 +100,13 @@ class SandboxPythonProvider:
                                metadata={'tool_key': key, 'session_id': row.session_id if key == 'sandbox.jobs.cancel' else row.id,
                                          'version': details.get('version'), 'raw': details})], details
 
-    def read_skill_resource(self, call):
-        service = self.service()
-        key, path = call.arguments["skill_key"], call.arguments["path"]
-        installation, manifest = service.plugins.require_enabled(self.user_id, key, self.project_id)
-        publication = service.plugins.publication(self.user_id, manifest)
-        bundle = json.loads(publication.manifest_json).get("bundle", {}) if publication else {}
-        if path == "@list":
-            entries = "\n".join(sorted(bundle))
-            return [ExternalSource("skill_resource", "skills", "Skill 资源目录", entries,
-                                   metadata={"skill_key": key, "release_id": installation.release_id})], {}
-        entry = bundle.get(path)
-        if entry is None or not (path.startswith(("assets/", "references/")) or path in {
-                "SKILL.md", "LICENSE", "LICENSE.txt", "README.md", "requirements.txt", "pyproject.toml"}):
-            raise PluginError("当前启用版本没有此 Skill 资源。")
-        if not isinstance(entry, str):
-            return [ExternalSource("skill_resource", "skills", path,
-                "二进制模板。运行本 Skill 的已审核 Python 脚本时可在 /work/skill/ 下访问。",
-                metadata={"skill_key": key, "release_id": installation.release_id})], {}
-        offset = call.arguments.get("offset", 0)
-        page = entry[offset:offset + 6000]
-        cursor = offset + len(page) if offset + len(page) < len(entry) else None
-        return [ExternalSource("skill_resource", "skills", path, page,
-                               metadata={"skill_key": key, "release_id": installation.release_id, "next_offset": cursor})], {"next_offset": cursor}
-
-    async def run(self, call):
+    def get_job(self, call):
         service = self.service()
         row = service.get(self.user_id, call.arguments['job_id'])
         if row.project_id != self.project_id:
             raise PluginError('任务不属于当前工作区。')
         if row.status == "succeeded":
-            service.authorize(row)
+            service.authorize_result(row)
         result = service.public(row)["result"] or {}
         text = f"沙箱任务状态：{row.status}。"
         artifacts = result.get("artifacts", [])
@@ -156,7 +124,7 @@ class SandboxPythonProvider:
                 text += f"\n[{item['name']}]({item['download_url']})"
         elif row.error:
             text += "\n" + row.error
-        source = ExternalSource(source_type="sandbox_result", provider="sandbox", title="Python 隔离执行结果",
+        source = ExternalSource(source_type="sandbox_result", provider="sandbox", title="沙箱执行结果",
             display_text=text, metadata={"job_id": row.id, "status": row.status, "tool_key": call.tool_key,
                 "artifact_names": [item["name"] for item in artifacts], "artifacts": artifacts})
         if row.session_id:

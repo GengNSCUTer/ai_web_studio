@@ -149,6 +149,13 @@ class ToolDefinition:
     quality_contract: dict[str, Any] = field(default_factory=dict)
     evidence_projection: dict[str, Any] = field(default_factory=dict)
 
+    requires_sandbox_worker: bool = False
+    sandbox_session: str | None = None
+    managed_authorization: bool = False
+    independent_approval: bool = False
+    external_network_side_effect: bool = False
+    sandbox_workspace_action: bool = False
+
     @property
     def private_artifact_output(self) -> bool:
         return self.tool_key == "agent.artifacts.render" and self.adapter_type == "agent_artifact"
@@ -217,6 +224,16 @@ def tool_execution_snapshot(definition: ToolDefinition) -> dict[str, Any]:
         "quality_contract": definition.quality_contract,
         "evidence_projection": definition.evidence_projection,
     }
+    if definition.adapter_type == "sandbox":
+        canonical["sandbox_capabilities"] = {
+            "requires_worker": definition.requires_sandbox_worker,
+            "session": definition.sandbox_session,
+            "managed_authorization": definition.managed_authorization,
+            "independent_approval": definition.independent_approval,
+            "external_network_side_effect": definition.external_network_side_effect,
+            "workspace_action": definition.sandbox_workspace_action,
+            "execution_kind": adapter.get("execution_kind"),
+        }
     encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return {
         "tool_key": definition.tool_key,

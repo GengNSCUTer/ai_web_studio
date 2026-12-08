@@ -128,7 +128,7 @@ def cancel_sandbox(job_id: str, db: Session = Depends(get_db), user: User = Depe
 
 @router.post('/sandbox/python/preview', status_code=201)
 def sandbox_python_preview(payload: SandboxCodePreviewCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return guarded(db, lambda: SandboxService(db).preview_code(user.id, payload))
+    return guarded(db, lambda: SandboxService(db).submit_execution(user.id, payload.execution_request()))
 
 
 @router.post("/sandbox/{job_id}/confirm")

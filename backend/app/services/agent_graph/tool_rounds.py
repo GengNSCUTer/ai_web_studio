@@ -512,7 +512,7 @@ def observe_round(state, context, workflow_result) -> bool:
 def _wait_reference(event):
     if event.type == "tool_confirmation_required" and event.payload.get("approval_id"):
         kind, field = "approval", "approval_id"
-    elif event.type == "sandbox_confirmation_required" and event.payload.get("job_id"):
+    elif event.type in {"sandbox_confirmation_required", "tool_execution_pending"} and event.payload.get("job_id"):
         kind, field = "sandbox", "job_id"
     else:
         return None

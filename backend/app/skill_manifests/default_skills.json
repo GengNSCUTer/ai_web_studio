@@ -254,7 +254,7 @@
       "按原任务交付文件或引用，如实说明授权、执行和数据覆盖状态。"
     ],
     "required_tool_keys": [
-      "sandbox.python.execute",
+      "sandbox.execute",
       "sandbox.jobs.get"
     ],
     "optional_tool_keys": [
@@ -302,7 +302,7 @@
       "按原任务交付文件或引用，如实说明授权、执行和数据覆盖状态。"
     ],
     "required_tool_keys": [
-      "sandbox.python.execute",
+      "sandbox.execute",
       "sandbox.jobs.get"
     ],
     "optional_tool_keys": [
@@ -350,7 +350,7 @@
       "按原任务交付文件或引用，如实说明授权、执行和数据覆盖状态。"
     ],
     "required_tool_keys": [
-      "sandbox.python.execute",
+      "sandbox.execute",
       "sandbox.jobs.get"
     ],
     "optional_tool_keys": [

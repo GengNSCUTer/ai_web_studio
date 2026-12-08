@@ -123,7 +123,7 @@ class PluginMarketTest(unittest.TestCase):
             self.plugins.enable("u", key, "p", True)
             self.assertIn("skills.resources.read", self.skill_context(key).allowed_tool_keys)
             service = SandboxService(self.db)
-            job = service.preview_code("u", SandboxCodePreviewCreate(project_id="p", skill_key=key, script_path="scripts/run.py"))
+            job = service.submit_execution("u", SandboxCodePreviewCreate(project_id="p", skill_key=key, script_path="scripts/run.py").execution_request())
             self.assertEqual(job["code"], "print(123)")
             market.review("other", entry["id"], PluginReviewUpdate(decision="revoke", reason="撤回版本"))
             with self.assertRaisesRegex(ValueError, "撤回"):

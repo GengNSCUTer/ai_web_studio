@@ -63,8 +63,8 @@ class PluginCenterTest(unittest.TestCase):
         self.db.merge(SandboxWorkerState(owner="test", status="ready", detail="opensandbox",
             runtime_policy_json=json.dumps({"image": "reviewed-image", "limits": asdict(SandboxLimits.configured())}), heartbeat_at=utcnow()))
         self.db.commit()
-        return SandboxService(self.db).preview_code("u", SandboxCodePreviewCreate(**{
-            "project_id": "p", "code": "print(42)", "file_ids": ["f"], **kwargs}))
+        return SandboxService(self.db).submit_execution("u", SandboxCodePreviewCreate(**{
+            "project_id": "p", "code": "print(42)", "file_ids": ["f"], **kwargs}).execution_request())
 
     def test_reviewed_packages_and_preflight_do_not_install(self):
         rows = self.plugins.list("u")

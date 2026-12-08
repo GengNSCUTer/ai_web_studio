@@ -148,7 +148,7 @@ def run():
                 assert created.status==201
                 cid=created.json()['id']
                 started=context.request.post('http://127.0.0.1:32008/api/backend/chat/runs',data={
-                    'conversation_id':cid,'content':'请调用sandbox.python.execute准备Python标准库代码，计算[2,4,6]的平均值并print输出；只准备执行请求，等我在界面批准，不要联网，不要修改文件。','tool_run_mode':'quick_chat','web_search_enabled':True})
+                    'conversation_id':cid,'content':'请调用sandbox.execute并设置execution_type=code来准备Python标准库代码，计算[2,4,6]的平均值并print输出；只准备执行请求，等我在界面批准，不要联网，不要修改文件。','tool_run_mode':'quick_chat','web_search_enabled':True})
                 assert started.status==202
                 chat_id=started.json()['id']
                 deadline=time.monotonic()+180

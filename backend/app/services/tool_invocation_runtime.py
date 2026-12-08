@@ -108,6 +108,8 @@ class InvocationOutcome:
         semantics = str(getattr(result, "result_semantics", "evidence") or "evidence")
         if result.status == "confirmation_required":
             status = "waiting_approval"
+        elif result.status == "execution_pending":
+            status = "waiting_execution"
         elif usable:
             status = "succeeded"
         elif result.status == "success" and semantics == "approval_draft" and quality == "valid":
@@ -304,11 +306,10 @@ class ToolInvocationRuntime:
                 if (not job or (job.user_id, job.project_id) != (chat.user_id, chat.project_id)
                         or job.status != source.metadata.get("status")):
                     raise InvocationRuntimeError("artifact_scope_changed", "沙箱任务权限或状态已变化。")
-                if job.status not in {"failed", "cancelled"}:
-                    try:
-                        SandboxService(db).authorize(job)
-                    except (ValueError, OSError) as exc:
-                        raise InvocationRuntimeError("artifact_scope_changed", "沙箱授权或输入资料已变化。") from exc
+                try:
+                    SandboxService(db).authorize_observation(job)
+                except (ValueError, OSError) as exc:
+                    raise InvocationRuntimeError("artifact_scope_changed", "沙箱授权或输入资料已变化。") from exc
             if source.source_type == "skill_resource":
                 from app.services.plugin_service import PluginService
 

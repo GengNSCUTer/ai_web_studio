@@ -6,6 +6,10 @@ from urllib.parse import quote
 
 import httpx
 
+from app.services.plugin_service import PluginError
+from app.services.sandbox_policy import SandboxPolicyError
+from pydantic import ValidationError
+
 from app.services.tools.mcp_client import McpHttpClient, McpResponseError
 from app.services.tools.mcp_security import McpEndpointPolicyError, enforce_mcp_endpoint_target_policy, validate_mcp_endpoint_url
 from app.services.tools.public_research import validate_public_lookup_arguments
@@ -14,7 +18,7 @@ from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvid
 from app.services.tools.providers.feishu_docs import read_feishu_docx
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.tools.result_mappers import extract_mcp_payload, map_mcp_result
-from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolDefinition, ToolExecutionFeedbackError, redact_sensitive_arguments
+from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolCallResult, ToolDefinition, ToolExecutionFeedbackError, ToolTraceEvent, redact_sensitive_arguments
 
 
 class ToolAdapterRunner:
@@ -24,10 +28,12 @@ class ToolAdapterRunner:
         workspace_file_provider: WorkspaceFileToolProvider | None = None,
         agent_artifact_provider: AgentArtifactToolProvider | None = None,
         sandbox_provider=None,
+        skill_resource_provider=None,
     ) -> None:
         self.workspace_file_provider = workspace_file_provider
         self.agent_artifact_provider = agent_artifact_provider
         self.sandbox_provider = sandbox_provider
+        self.skill_resource_provider = skill_resource_provider
 
     async def run(
         self,
@@ -35,21 +41,27 @@ class ToolAdapterRunner:
         definition: ToolDefinition,
         call: PlannedToolCall,
         api_key: str | None,
-    ) -> tuple[list[ExternalSource], dict[str, Any]]:
-        if definition.adapter_type == 'sandbox':
+    ) -> tuple[list[ExternalSource], dict[str, Any]] | tuple[ToolCallResult, list[ToolTraceEvent]]:
+        if definition.adapter_type == "sandbox":
             if not self.sandbox_provider:
-                raise ValueError('沙箱上下文缺失。')
-            if call.tool_key == 'sandbox.jobs.get':
-                return await self.sandbox_provider.run(call)
-            return self.sandbox_provider.workspace_action(call)
+                raise ToolExecutionFeedbackError("沙箱上下文缺失。")
+            try:
+                return self.sandbox_provider.run(call, definition)
+            except (PluginError, SandboxPolicyError) as exc:
+                raise ToolExecutionFeedbackError(str(exc)) from exc
+            except ValidationError as exc:
+                raise ToolExecutionFeedbackError("沙箱执行参数或会话范围无效。") from exc
         if definition.adapter_type == "feishu_docx":
             if not api_key:
                 raise ToolExecutionFeedbackError("请配置飞书用户访问令牌。")
             return await read_feishu_docx(call, api_key)
         if definition.adapter_type == "skill_resource":
-            if not self.sandbox_provider:
+            if not self.skill_resource_provider:
                 raise ToolExecutionFeedbackError("Skill 资源需要工作区上下文。")
-            return self.sandbox_provider.read_skill_resource(call)
+            try:
+                return self.skill_resource_provider.run(call)
+            except PluginError as exc:
+                raise ToolExecutionFeedbackError(str(exc)) from exc
         if definition.adapter_type == "mcp_http":
             if definition.adapter.get("live_weather_rest") is True and call.arguments.get("mode", "live") == "live":
                 return await self._run_live_weather(definition=definition, call=call, api_key=api_key)

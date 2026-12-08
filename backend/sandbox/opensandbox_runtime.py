@@ -17,7 +17,7 @@ from opensandbox.config import ConnectionConfig
 from opensandbox.exceptions.sandbox import SandboxApiException
 from opensandbox.manager import SandboxManager
 from opensandbox.models.execd import RunCommandOpts
-from opensandbox.models.filesystem import WriteEntry
+from opensandbox.models.filesystem import MoveEntry, WriteEntry
 from opensandbox.models.sandboxes import SandboxFilter
 
 from app.services.sandbox_policy import SandboxPolicyError, artifact_name, workspace_path
@@ -157,17 +157,26 @@ class OpenSandboxRuntime:
                         previous = recorded if isinstance(recorded, dict) else None
                     except (SandboxApiException, ValueError):
                         pass
-                await self._session_helper(sandbox, "reset-keep" if previous is not None else "reset")
+                await self._session_helper(sandbox, "freeze-workspace")
+                paths = ["/work/in", "/work/out", "/work/skill", "/work/.aiws-stage", "/work/.aiws-snapshot", "/work/.aiws-browser"]
+                if previous is None:
+                    paths.append("/work/workspace")
+                await sandbox.files.delete_directories(paths)
+                await sandbox.files.create_directories([
+                    WriteEntry(path=path, mode=mode, owner=owner, group=owner)
+                    for path, mode, owner in (("/work/.aiws-stage", 700, "root"), ("/work/.aiws-snapshot", 700, "root"),
+                                               ("/work/out", 755, "agent"), ("/work/.aiws-browser", 700, "agent"))
+                ])
                 changed = [name for name, digest in workspace.items() if (previous or {}).get(name) != digest]
                 removed = sorted(set(previous or {}) - workspace.keys())
                 payload = await load_workspace(changed) if changed else {}
                 await sandbox.files.write_files([WriteEntry(path="/work/.aiws-input-manifest", data=json.dumps(workspace, ensure_ascii=False), mode=444)])
-                await self._stage_session(sandbox, plan, files, payload, removed, task_workspace=bool(session_id))
-                await self._session_helper(sandbox, "stage")
-                action, uid = "execute", 10001
-                if plan.get("kernel_mode") == "restart":
-                    action, uid = "kernel-restart", 0
-                elif plan.get("kernel_mode") == "execute":
+                argv = await self._stage_session(sandbox, plan, files, payload, removed)
+                if previous is None:
+                    await sandbox.files.move_files([MoveEntry(src="/work/.aiws-stage/workspace", dest="/work/workspace")])
+                elif changed or removed:
+                    await self._session_helper(sandbox, "sync-workspace")
+                if plan.get("kernel_mode") == "execute":
                     helper = Path(__file__).with_name("session_kernel.py").read_bytes()
                     await sandbox.files.write_files([WriteEntry(path="/work/.aiws-kernel.py", data=helper, mode=444)])
                     if (await self._session_helper(sandbox, "kernel")).text.strip() == "created":
@@ -176,7 +185,15 @@ class OpenSandboxRuntime:
                     await validate_job()
                 if check_deadline and await check_deadline() <= 0:
                     raise SandboxPolicyError("隔离命令在派发前已超过截止时间。")
-                call = await self._session_helper(sandbox, action, timeout=limits["seconds"], background=True, uid=uid)
+                if plan.get("kernel_mode") == "restart":
+                    call = await self._session_helper(sandbox, "kernel-restart", timeout=limits["seconds"], background=True)
+                else:
+                    call = await sandbox.commands.run(["/usr/bin/prlimit", f"--fsize={limits['artifact_bytes']}", "--", *argv],
+                        opts=RunCommandOpts(uid=10001, gid=10001, background=True,
+                            timeout=timedelta(seconds=limits["seconds"]),
+                            working_directory="/work/workspace" if session_id else "/work"))
+                    if call.error:
+                        raise SandboxPolicyError("隔离命令派发失败。")
                 if not call.id:
                     raise SandboxPolicyError("无法确认隔离命令已派发。")
                 command_id = call.id
@@ -204,7 +221,14 @@ class OpenSandboxRuntime:
                         pass
                     raise SandboxPolicyError("隔离命令超时，容器将被销毁以停止 Kernel 和子进程。") from exc
             await self._session_helper(sandbox, "collect")
+            if recovering and not plan.get("native_command_logs"):
+                # 已在旧 Worker 中派发的命令由原容器辅助脚本交付 stdout。
+                output = await self._read(sandbox.files, "stdout", limits["output_bytes"], root="/work/.aiws-snapshot")
+                stdout = output.decode("utf-8", errors="replace")
+            else:
+                stdout = await self._command_output(sandbox, command_id, limits["output_bytes"])
             result = await self._collect_session(sandbox, limits, workspace, include_workspace=bool(session_id), staging=staging)
+            result["stdout"] = stdout
             if plan.get("kernel_mode"):
                 marker = await self._read(sandbox.files, ".aiws-kernel-created", 16, root="/work")
                 result["kernel_state"] = "restarted" if plan["kernel_mode"] == "restart" else "new" if marker else "reused"
@@ -232,8 +256,8 @@ class OpenSandboxRuntime:
             await asyncio.sleep(0.5)
 
     @staticmethod
-    async def _stage_session(sandbox, plan, files, workspace, removed, *, task_workspace):
-        root = "/work/.aiws-stage"
+    async def _stage_session(sandbox, plan, files, workspace, removed):
+        stage = "/work/.aiws-stage"
         command = plan.get("invocation") or ["/usr/local/bin/python", "-I", "-B", "/work/task.py"]
         if plan.get("script_path"):
             command = ["/usr/local/bin/python", "-E", "-s", "-B", f"/work/skill/{plan['script_path']}", *plan.get("script_arguments", [])]
@@ -247,21 +271,45 @@ class OpenSandboxRuntime:
             await sandbox.files.write_files([WriteEntry(path=script, data=Path(__file__).with_name(f"{helper}.py").read_bytes(), mode=444),
                 WriteEntry(path=f"/work/.aiws-{key}-plan.json", data=json.dumps(plan[key]), mode=444)])
             command = ["/usr/local/bin/python", "-I", script]
-        entries = [("task.py", plan["code"]), ("limits.json", json.dumps(plan["limits"])),
-                   ("removed.json", json.dumps([workspace_path(name) for name in removed])),
-                   ("session-command.json", json.dumps({"argv": command, "task_workspace": task_workspace}))]
-        entries += [(name if name.startswith("skill/") else f"in/{name}", data) for name, data in files]
-        entries += [(f"workspace/{workspace_path(path)}", data) for path, data in workspace.items()]
-        directories = {str(Path(root, name).parent) for name, _ in entries if "/" in name}
-        if directories:
-            await sandbox.files.create_directories([WriteEntry(path=path, mode=755) for path in sorted(directories)])
-        for name, data in entries:
-            mode = 644 if name.startswith("workspace/") else 444
+        entries = [("/work/limits.json", json.dumps(plan["limits"])),
+                   (f"{stage}/removed.json", json.dumps([workspace_path(name) for name in removed]))]
+        if plan.get("kind") == "code" or not plan.get("kind") and not any(
+            plan.get(key) for key in ("invocation", "script_path", "browser", "mcp")
+        ):
+            entries.append(("/work/task.py", plan["code"]))
+        entries += [(f"/work/{name}" if name.startswith("skill/") else f"/work/in/{name}", data) for name, data in files]
+        workspace_root = f"{stage}/workspace"
+        workspace_entries = [(f"{workspace_root}/{workspace_path(path)}", data) for path, data in workspace.items()]
+        directories = {"/work/in", "/work/skill", *(str(Path(path).parent) for path, _ in entries if path.startswith("/work/skill/"))}
+        writable = {workspace_root}
+        for path, _ in workspace_entries:
+            writable.update(parent.as_posix() for parent in Path(path).parents if parent.as_posix().startswith(workspace_root + "/"))
+        await sandbox.files.create_directories([
+            *[WriteEntry(path=path, mode=755) for path in sorted(directories)],
+            *[WriteEntry(path=path, mode=755, owner="agent", group="agent") for path in sorted(writable)],
+        ])
+        for path, data in entries + workspace_entries:
+            permissions = {"mode": 644, "owner": "agent", "group": "agent"} if path.startswith(workspace_root + "/") else {"mode": 444}
             if isinstance(data, Path):
                 with data.open("rb") as content:
-                    await sandbox.files.write_files([WriteEntry(path=f"{root}/{name}", data=content, mode=mode)])
+                    await sandbox.files.write_files([WriteEntry(path=path, data=content, **permissions)])
             else:
-                await sandbox.files.write_files([WriteEntry(path=f"{root}/{name}", data=data, mode=mode)])
+                await sandbox.files.write_files([WriteEntry(path=path, data=data, **permissions)])
+        return command
+
+    @staticmethod
+    async def _command_output(sandbox, command_id, limit):
+        cursor, size = 0, 0
+        parts = []
+        while True:
+            logs = await sandbox.commands.get_background_command_logs(command_id, cursor=cursor)
+            size += len(logs.content.encode("utf-8", errors="replace"))
+            if size > limit or logs.cursor is not None and logs.cursor > limit:
+                raise SandboxPolicyError("终端输出超出预算。")
+            parts.append(logs.content)
+            if not logs.content or logs.cursor is None or logs.cursor <= cursor:
+                return "".join(parts)
+            cursor = logs.cursor
 
     async def _collect_session(self, sandbox, limits, baseline, *, include_workspace, staging):
         root = "/work/.aiws-snapshot"
@@ -296,8 +344,7 @@ class OpenSandboxRuntime:
             groups[group] = result
         if include_workspace:
             await sandbox.files.write_files([WriteEntry(path="/work/.aiws-workspace-state", data=json.dumps(workspace_state, ensure_ascii=False), mode=444)])
-        stdout = (await self._read(sandbox.files, "stdout", limits["output_bytes"], root=root)).decode("utf-8", errors="replace")
-        return {"stdout": stdout, "artifacts": list(groups["out"].items()), "workspace": groups["workspace"]}
+        return {"artifacts": list(groups["out"].items()), "workspace": groups["workspace"]}
 
     @staticmethod
     async def _read(files, name, limit, *, root="/work/export"):
