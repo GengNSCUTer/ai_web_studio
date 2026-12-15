@@ -587,16 +587,22 @@ class ChatExecutionServiceTest(unittest.TestCase):
         from app.models.user_memory import UserMemory
 
         async def run_test():
-            self.db.add(UserMemory(user_id=self.user.id, memory_type="profile",
-                title="回答语言", content="默认英文回答"))
+            fact_text = "此项目的 TCP 流量仅用于内部健康检查。"
+            self.db.add_all([
+                UserMemory(user_id=self.user.id, memory_type="profile", title="回答语言", content="默认英文回答"),
+                UserMemory(user_id=self.user.id, memory_type="fact", title="TCP", content=fact_text),
+            ])
             self.db.commit()
             service = ChatExecutionService(db=self.db, current_user=self.user)
             for query, reason, expected in (("你好！", "social_only", False),
-                                             ("请解释 TCP", "query_relevance", True),
+                                             ("请解释 TCP", "general_knowledge", True),
                                              ("我默认回答语言是什么？", "query_relevance", True),
                                              ("这次用中文回答，我默认回答语言是什么？", "query_relevance", False)):
                 with self.subTest(query=query), patch(
                     "app.services.chat_context_assembly_service.ExternalContextService", FakeExternalContextService
+                ), patch(
+                    "app.services.memory_retrieval_service.KnowledgeEmbeddingService.embed_texts",
+                    side_effect=RuntimeError("测试仅覆盖词法和行为偏好"),
                 ):
                     context = await service.prepare_chat_execution(ChatStreamRequest(
                         content=query, model_name="qwen-test", web_search_enabled=False))
@@ -605,6 +611,11 @@ class ChatExecutionServiceTest(unittest.TestCase):
                     self.assertEqual("使用英文回答。" in prompt, expected)
                     self.assertEqual(trace["injected_count"], int(expected))
                     self.assertEqual(trace["read_reason"], reason)
+                    if query == "请解释 TCP":
+                        self.assertNotIn(fact_text, prompt)
+                        self.assertEqual(trace["read_decision"], "behavior_only")
+                        self.assertEqual(trace["mode"], "behavior_only")
+                        self.assertEqual(trace["embedding_calls"], 0)
 
         asyncio.run(run_test())
 

@@ -15,6 +15,7 @@ from app.models.user import User
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.project import Project
+from app.models.memory_trigger_decision import MemoryTriggerDecision
 from app.models.user_memory import UserMemory, MemoryExtractionJob
 from app.models.user_setting import UserSetting
 from app.repositories.setting_repo import UserSettingRepository
@@ -22,6 +23,7 @@ from app.repositories.memory_repo import UserMemoryRepository
 from app.services.setting_service import SettingService
 from app.services.memory_candidate_runtime import MemoryCandidateWorker, MemoryExtractionJobService
 from app.services.memory_activity_service import MemoryActivityService
+from app.services.memory_extraction_policy import requests_no_persistence
 from app.services.memory_trigger_policy import classify_memory_signal, read_trigger_state
 
 
@@ -297,6 +299,52 @@ class MemoryTriggerRuntimeTest(unittest.TestCase):
         self.assertIn(self.source, job.source_message_ids.split(","))
         self.assertEqual(len(job.source_message_ids.split(",")), 24)
 
+    def test_no_persistence_excludes_whole_messages_from_automatic_and_manual_jobs(self):
+        for force in (False, True):
+            with self.subTest(force=force):
+                self.turn("我喜欢私有主题甲，但这条不要保存。", enqueue=False)
+                refused = self.source
+                self.assertIsNone(self.enqueue(force=force))
+                with self.sessions() as db:
+                    self.assertFalse(read_trigger_state(db.get(Conversation, self.conv).memory_trigger_state)["pending"])
+                self.turn("Please remember: I prefer private topic B.\nDon't save this.", enqueue=False)
+                mixed_refused = self.source
+                self.turn("请记住：项目使用公开主题乙。", enqueue=False)
+                allowed = self.source
+                job = self.enqueue(force=force)
+                self.assertEqual(job.source_message_ids, allowed)
+                self.assertEqual(set(json.loads(job.source_snapshot)), {allowed})
+                worker, provider = self.worker()
+                self.assertTrue(asyncio.run(worker.run_once()))
+                prompt = str(provider.complete_chat.call_args.kwargs["messages"])
+                self.assertIn("公开主题乙", prompt)
+                self.assertNotIn("私有主题甲", prompt)
+                self.assertNotIn("private topic B", prompt)
+                with self.sessions() as db:
+                    rows = list(db.scalars(select(MemoryTriggerDecision).where(
+                        MemoryTriggerDecision.message_id.in_([refused, mixed_refused]))))
+                    self.assertEqual({row.message_id for row in rows}, {refused, mixed_refused})
+                    self.assertTrue(all(row.reason == "no_persistence_requested" and row.job_id is None for row in rows))
+
+    def test_manual_full_refusal_page_advances_to_next_page(self):
+        self.turn("不要保存我的个人信息。", enqueue=False)
+        self.assertIsNone(self.enqueue(force=True))
+        with self.sessions() as db:
+            conv = db.get(Conversation, self.conv)
+            self.assertEqual((conv.memory_scan_cursor, conv.memory_extraction_cursor), (1, 0))
+        for index in range(49):
+            self.turn(f"我喜欢私有主题 {index}，但不要记住。", enqueue=False)
+        self.assertIsNone(self.enqueue())
+        with self.sessions() as db:
+            self.assertEqual(db.get(Conversation, self.conv).memory_extraction_cursor, 0)
+        self.turn("项目采用 PostgreSQL。", enqueue=False)
+        allowed = self.source
+        self.assertIsNone(self.enqueue(force=True))
+        with self.sessions() as db:
+            conv = db.get(Conversation, self.conv)
+            self.assertEqual((conv.memory_scan_cursor, conv.memory_extraction_cursor), (99, 99))
+        self.assertEqual(self.enqueue(force=True).source_message_ids, allowed)
+
     def test_legacy_project_job_does_not_drop_turns_arriving_during_execution(self):
         with self.sessions() as db:
             project = Project(user_id=self.user, name="legacy")
@@ -350,6 +398,34 @@ class MemoryTriggerRuntimeTest(unittest.TestCase):
 
 
 class MemoryTriggerPolicyTest(unittest.TestCase):
+    def test_no_persistence_policy_distinguishes_requests_from_examples_and_file_commands(self):
+        refused = (
+            "我喜欢中文，但这条不要保存", "我喜欢简短答复。\n不要记住",
+            "我喜欢简短答复，请不要把这段加入长期记忆", "我喜欢中文，但不要保存到长期记忆",
+            "请记住：项目采用 Redis。\n请不要保存这个内容", "不要保存我的个人信息",
+            "别记录我的偏好", "不要保存这条消息", "I prefer shorter replies, but don’t save this",
+            "I prefer shorter replies but don't save my preference", "Please do not remember my temporary choice",
+            "这次不要保存。", "此次不要保存。", "本次不要保存。", "不要保存我的手机号", "不要保存我的邮箱",
+            "不要保存代称甲", "Don't save my nickname", "请不要把日志加入长期记忆",
+            "请不要记住文件名", "不必记录我的日志格式偏好",
+        )
+        allowed = (
+            '我喜欢中文，文案示例是“不要保存这条消息”', "我喜欢中文。\n> 不要记住",
+            "项目使用 PostgreSQL。\n```text\n不要保存这条消息\n```", "我喜欢中文，但不要保存文件",
+            "不要保存这条日志", "不要保存 `debug.log`", 'I prefer short replies. Example: "Don’t save this."',
+            "I prefer short replies, but don't save this file", "Do not save this.log", "Please don't save my preference file",
+            "请不要把这个文件保存到本地", 'Do not save "debug.log"',
+        )
+        for text in refused:
+            with self.subTest(text=text):
+                self.assertTrue(requests_no_persistence(text))
+                signal = classify_memory_signal(text)
+                self.assertEqual((signal.action, signal.reason), ("skip", "no_persistence_requested"))
+        for text in allowed:
+            with self.subTest(text=text):
+                self.assertFalse(requests_no_persistence(text))
+                self.assertNotEqual(classify_memory_signal(text).reason, "no_persistence_requested")
+
     def test_classification_cases(self):
         groups = {
             "extract_now": ["请记住：项目采用 Redis 7。", "我的项目采用 PostgreSQL。", "我喜欢中文回答。", "以后回答默认用中文", "My project uses Python.", "I prefer concise answers."],

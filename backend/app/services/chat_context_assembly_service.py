@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Any
 from types import SimpleNamespace
 from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from app.repositories.conversation_repo import ConversationRepository
@@ -30,7 +31,8 @@ from app.services.knowledge_read_runtime import run_knowledge_db
 from app.services.knowledge_context_service import KnowledgeContextResult, KnowledgeContextService
 from app.services.message_service import MessageService
 from app.services.memory_retrieval_service import MemoryRetrievalResult, MemoryRetrievalService
-from app.services.memory_injection_policy import decide_memory_read
+from app.services.memory_injection_policy import MemoryReadDecision, decide_memory_read, is_memory_continuation
+from app.services.memory_working_set import PreviousMemoryTurn, read_memory_working_set
 from app.services.prompt_builder_service import ContextPromptBuilder
 from app.services.provider_capabilities import resolve_provider_capabilities
 from app.services.skill_catalog import SkillExecutionContext
@@ -98,6 +100,8 @@ class ChatContextAssemblyService:
         query: str | None = None,
         project_id: str | None = None,
         prior_user_text: str = "",
+        continuation: bool = False,
+        previous_turn: PreviousMemoryTurn | None = None,
     ) -> MemoryRetrievalResult:
         started = perf_counter()
         decision = decide_memory_read(query or "", enabled=getattr(settings, "memory_enabled", True),
@@ -109,9 +113,28 @@ class ChatContextAssemblyService:
         configured = getattr(settings, "memory_max_chars", 4000)
         max_chars = int(configured) if configured is not None else 4000
         # 快照阶段已结束主事务。记忆召回自行管理短会话。
-        retrieval = MemoryRetrievalService(session_factory=sessionmaker(bind=self.db.get_bind(), autoflush=False))
-        result = await retrieval.retrieve(user_id=self.user_id, max_chars=max_chars, query=query or "",
-                                          project_id=project_id, decision=decision)
+        sessions = sessionmaker(bind=self.db.get_bind(), autoflush=False)
+        result = None
+        working_set_unavailable = False
+        use_working_set = continuation and max_chars > 0
+        if use_working_set:
+            if previous_turn is not None:
+                try:
+                    result = await asyncio.to_thread(read_memory_working_set, sessions, turn=previous_turn,
+                        user_id=self.user_id, project_id=project_id, query=query or "", max_chars=max_chars)
+                except (SQLAlchemyError, json.JSONDecodeError):
+                    # 续问工作集是可选证据。异常后仍可独立检索本轮行为偏好。
+                    working_set_unavailable = True
+            decision = MemoryReadDecision("behavior_only", "contextual_follow_up", query or "")
+        if result is None:
+            retrieval = MemoryRetrievalService(session_factory=sessions)
+            result = await retrieval.retrieve(user_id=self.user_id, max_chars=max_chars, query=query or "",
+                                              project_id=project_id, decision=decision)
+        if use_working_set:
+            result.diagnostics.setdefault("working_set_hit", False)
+            result.diagnostics.update(read_decision="working_set", read_reason=decision.reason, embedding_calls=0)
+            if working_set_unavailable:
+                result.diagnostics["working_set_unavailable"] = True
         result.diagnostics["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
         return result
 
@@ -251,15 +274,34 @@ class ChatContextAssemblyService:
         """使用独立短 Session 召回长期记忆。"""
         user_message_id = assembly.user_message_id
         if assembly.history_mode == "current_turn_only":
-            assembly.memory_bundle = MemoryRetrievalResult(diagnostics={"mode": "skipped"})
+            assembly.memory_bundle = MemoryRetrievalResult(diagnostics={"mode": "skipped", "read_decision": "skipped",
+                "read_reason": "current_turn_only", "read_rows": 0, "embedding_calls": 0})
             return
         prior_user_text = next((content for message_id, role, content, _ in reversed(assembly.history_snapshot)
                                 if role == "user" and message_id != user_message_id and content), "")
+        continuation = not (assembly.attachments or assembly.resource_selections or assembly.knowledge_base_id
+                            or assembly.knowledge_base_ids) and is_memory_continuation(assembly.query)
+        previous_turn = None
+        recent = assembly.history_snapshot[-3:]
+        if recent and recent[-1][0] == user_message_id:
+            recent.pop()
+        recent = recent[-2:]
+        if (continuation and [row[1] for row in recent] == ["user", "assistant"]
+                and recent[0][3] and recent[1][3]):
+            prior_id, _, prior_query, prior_generation = recent[0]
+            assistant_id, _, _, assistant_generation = recent[1]
+            previous_turn = PreviousMemoryTurn(
+                conversation_id=assembly.conversation_id, current_user_message_id=user_message_id,
+                user_message_id=prior_id, user_generation_id=prior_generation, prior_query=prior_query,
+                assistant_message_id=assistant_id, assistant_generation_id=assistant_generation,
+            )
         assembly.memory_bundle = await self.build_memory_context(
             assembly.memory_read_settings,
             query=assembly.query,
             project_id=assembly.project_id,
             prior_user_text=prior_user_text,
+            continuation=continuation,
+            previous_turn=previous_turn,
         )
 
     async def execute_tools(self, assembly: ChatAssemblyRuntime) -> None:

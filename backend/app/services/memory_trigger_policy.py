@@ -4,10 +4,12 @@ from dataclasses import dataclass
 import json
 import re
 
-from app.services.memory_extraction_policy import explicit_remember, redact_source, remember_body, REDACTED
+from app.services.memory_extraction_policy import (
+    REDACTED, explicit_remember, redact_source, remember_body, requests_no_persistence,
+)
 from app.services.memory_policy import lifetime
 
-POLICY_VERSION = "rules-v4"
+POLICY_VERSION = "rules-v5"
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,6 @@ _CORRECTION = re.compile(r"^(?:更正|纠正|更新(?:一下)?(?:记忆)?|之前
 _STABLE = re.compile(r"^(?:以后|今后|长期|默认).{0,30}(?:回答|使用|用|希望|请)|^(?:我的项目|本项目|项目|我们(?:的项目)?|我).{0,45}(?:最终决定|确定(?:了)?|已决定|采用|使用|偏好|喜欢|负责|习惯)|^I (?:prefer|always|work as)|^my project (?:uses|will use)", re.I)
 _QUESTION = re.compile(r"[?？]$|^(?:什么是|怎么|如何|为什么|解释|介绍一下|请解释|请介绍|帮我(?:查|搜索|总结)|what\b|how\b|why\b|explain\b)", re.I)
 _ACK = re.compile(r"^(?:好(?:的)?|谢谢|收到|明白(?:了)?|继续|ok|thanks|thank you)[。！!\s]*$", re.I)
-_NO_SAVE = re.compile(r"^(?:请)?(?:别|不要|无需)(?:再)?(?:记住|保存|记录)|^(?:please )?(?:do not|don't) (?:remember|save)", re.I)
 _QUOTED = re.compile(r'“[^”]*”|‘[^’]*’|「[^」]*」|"[^"\n]*"')
 _CLAUSE_BOUNDARY = re.compile(r"[，,；;。.!！\n]+")
 _INTERROGATIVE = re.compile(r"是否|能否|该不该|要不要|应(?:该|当)|什么|怎么|如何|为什么|哪(?:个|种|些)|[吗么呢?？]|\b(?:should|would|could|whether|what|which|how|why)\b", re.I)
@@ -55,16 +56,17 @@ def forget_target(text: str) -> str | None:
 
 def classify_memory_signal(text: str) -> MemorySignal:
     text = (text or "").strip()
+    no_persistence = requests_no_persistence(text)
     if not text or _EXTERNAL.search(text) or "```" in text:
-        return MemorySignal("skip", "external_or_empty")
+        return MemorySignal("skip", "no_persistence_requested" if no_persistence else "external_or_empty")
     sanitized = redact_source(text)
     if REDACTED in sanitized:
         text = sanitized.replace(REDACTED, "").strip("。！？，,;； \n")
         if len(text) < 4:
-            return MemorySignal("skip", "sensitive_source")
+            return MemorySignal("skip", "no_persistence_requested" if no_persistence else "sensitive_source")
     if forget_target(text) is not None:
         return MemorySignal("revoke", "explicit_forget", 100)
-    if _NO_SAVE.search(text) or _NO_SAVE.search(remember_body(text)):
+    if no_persistence:
         return MemorySignal("skip", "no_persistence_requested")
     if explicit_remember(text):
         body = remember_body(text)

@@ -21,9 +21,9 @@ from app.repositories.setting_repo import UserSettingRepository
 from app.services.memory_candidate_runtime import MemoryCandidateWorker, MemoryExtractionJobService, utcnow
 from app.services.memory_service import MemoryService
 from app.services.setting_service import SettingService
-from app.services.memory_extraction_policy import redact_source
+from app.services.memory_extraction_policy import redact_source, source_snapshot
 from app.services.memory_trigger_policy import read_trigger_state
-from app.schemas.memory import UserMemoryCreate, UserMemoryUpdate
+from app.schemas.memory import MemorySuggestRequest, UserMemoryCreate, UserMemoryUpdate
 
 
 class MemoryAutomationTest(unittest.TestCase):
@@ -81,6 +81,119 @@ class MemoryAutomationTest(unittest.TestCase):
     def memories(self):
         with self.sessions() as db:
             return list(db.scalars(select(UserMemory).order_by(UserMemory.created_at)))
+
+    def legacy_job(self, source_ids, **changes):
+        with self.sessions() as db:
+            sources = [db.get(Message, source_id) for source_id in source_ids]
+            job = MemoryExtractionJob(user_id=self.user, conversation_id=self.conv,
+                idempotency_key="legacy-no-persistence-test", source_message_ids=",".join(source_ids),
+                source_snapshot=source_snapshot(sources), cursor_end=sources[-1].sequence, **changes)
+            db.add(job)
+            db.commit()
+            return job
+
+    def test_legacy_worker_filters_both_semantic_inputs_and_rejects_refused_evidence(self):
+        refused_text = "我喜欢私有来源甲。"
+        refused, _ = self.turn(f"{refused_text}\n不要保存这条消息。")
+        extra, _ = self.turn("我喜欢仅在近期上下文出现的私有来源乙，但不要记住。")
+        last, _ = self.turn("进度文档每周更新。")
+        extra_allowed = [self.turn(f"其他稳定约定 {index}")[0] for index in range(2)]
+        job = self.legacy_job([self.source, refused, last, *extra_allowed], trigger_action="buffer")
+        with self.sessions() as db:
+            db.scalar(select(UserSetting)).memory_semantic_trigger_enabled = True
+            db.commit()
+        returned = json.dumps([
+            self.candidate(title="拒存来源", content=refused_text, evidence_quote=refused_text, source_message_id=refused),
+            self.candidate(),
+        ], ensure_ascii=False)
+        provider = self.execute(side_effect=[json.dumps(dict(action="extract_now", confidence="high", reason="稳定约定")), returned])
+        self.assertEqual(provider.complete_chat.await_count, 2)
+        semantic_call, extract_call = provider.complete_chat.await_args_list
+        semantic = semantic_call.kwargs["messages"][-1]["content"]
+        self.assertIn(f"[message_id={last}]", semantic.split("待判断用户消息")[0])
+        for call in (semantic_call, extract_call):
+            prompt = str(call.kwargs["messages"])
+            for forbidden in (refused, extra, "私有来源甲", "私有来源乙"):
+                self.assertNotIn(forbidden, prompt)
+        memory, = self.memories()
+        self.assertEqual((memory.extraction_job_id, memory.source_message_ids), (job.id, self.source))
+
+    def test_old_reextract_checkpoint_restarts_with_only_allowed_sources(self):
+        refused, _ = self.turn("私有分片首段。" * 220 + "\n请不要把这段加入长期记忆。")
+        ids = [self.source, refused]
+        job = self.legacy_job(ids, trigger_reason="source_reextract", fragment_cursor=1,
+            fragment_source_ids=",".join(ids), staged_candidates=[self.candidate(title="旧草稿", content="私有分片首段")])
+        provider = self.execute()
+        provider.complete_chat.assert_awaited_once()
+        prompt = str(provider.complete_chat.call_args.kwargs["messages"])
+        self.assertIn("项目采用 PostgreSQL", prompt)
+        self.assertNotIn("私有分片首段", prompt)
+        memory, = self.memories()
+        self.assertEqual((memory.title, memory.status, memory.source_message_ids), ("数据库", "pending", self.source))
+        with self.sessions() as db:
+            current = db.get(MemoryExtractionJob, job.id)
+            self.assertEqual((current.status, current.result_count, current.staged_candidates), ("succeeded", 1, None))
+            self.assertEqual(db.get(Conversation, self.conv).memory_extraction_cursor, 0)
+
+    def test_all_refused_old_job_finishes_and_leaves_other_pending_messages(self):
+        refused, _ = self.turn("我喜欢私有来源。\n不要保存。")
+        job = self.legacy_job([refused], fragment_cursor=1, fragment_source_ids=refused,
+            staged_candidates=[self.candidate()])
+        later, self.assistant = self.turn("项目使用公开来源。")
+        self.assertEqual(self.enqueue().id, job.id)
+        self.execute().complete_chat.assert_not_awaited()
+        self.assertEqual(self.memories(), [])
+        with self.sessions() as db:
+            current = db.get(MemoryExtractionJob, job.id)
+            self.assertEqual((current.status, current.result_count, current.staged_candidates), ("succeeded", 0, None))
+            pending, = db.scalars(select(MemoryExtractionJob).where(MemoryExtractionJob.status == "pending"))
+            self.assertEqual(pending.source_message_ids.split(","), [self.source, later])
+
+    def test_reextract_enqueue_excludes_refused_sources(self):
+        refused, _ = self.turn("我喜欢私有来源，但这条不要保存。")
+        with self.sessions() as db:
+            memory = UserMemory(user_id=self.user, memory_type="fact", title="历史来源", content="历史内容",
+                source="auto_candidate", source_conversation_id=self.conv, source_message_ids=refused)
+            db.add(memory)
+            db.commit()
+            service = MemoryExtractionJobService(db)
+            with self.assertRaisesRegex(ValueError, "明确要求不保存"):
+                service.reextract(self.user, memory)
+            self.assertIsNone(db.scalar(select(MemoryExtractionJob)))
+            memory.source_message_ids = f"{self.source},{refused}"
+            job = service.reextract(self.user, memory)
+            self.assertEqual(job.source_message_ids, self.source)
+            self.assertEqual(set(json.loads(job.source_snapshot)), {self.source})
+
+    def test_direct_suggest_filters_sources_before_provider_and_evidence_checks(self):
+        from app.api.routes.memories import suggest_memories
+        from app.services.chat_provider_service import ChatProviderService
+        from app.services.memory_conflict_service import MemoryConflictService
+
+        refused_text = "我喜欢仅供当前使用的标记。"
+        refused, _ = self.turn(f"{refused_text}\n这条不要保存。")
+        payload = MemorySuggestRequest(conversation_id=self.conv)
+        returned = json.dumps([
+            self.candidate(title="拒存来源", content=refused_text, evidence_quote=refused_text, source_message_id=refused),
+            self.candidate(),
+        ], ensure_ascii=False)
+        assess = AsyncMock(side_effect=lambda **kwargs: kwargs["suggestions"])
+        with (self.sessions() as db,
+              patch.object(ChatProviderService, "complete_chat", new_callable=AsyncMock) as complete,
+              patch.object(MemoryConflictService, "assess", new=assess)):
+            user = db.get(User, self.user)
+            complete.return_value = returned
+            result = asyncio.run(suggest_memories(payload, db, user))
+            prompt = str(complete.call_args.kwargs["messages"])
+            self.assertIn("项目采用 PostgreSQL", prompt)
+            self.assertNotIn(refused, prompt)
+            self.assertNotIn(refused_text, prompt)
+            self.assertEqual([item.source_message_id for item in result.suggestions], [self.source])
+            db.get(Message, self.source).content += "\n不要保存。"
+            db.commit()
+            complete.reset_mock()
+            self.assertEqual(asyncio.run(suggest_memories(payload, db, user)).suggestions, [])
+            complete.assert_not_awaited()
 
     def test_explicit_fact_is_automatically_enabled_with_exact_evidence(self):
         job = self.enqueue()

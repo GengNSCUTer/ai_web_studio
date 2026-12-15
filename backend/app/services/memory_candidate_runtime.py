@@ -34,7 +34,7 @@ from app.services.memory_service import MemoryService
 from app.services.memory_policy import contains_credential, equivalent_content, memory_identity, normalize
 from app.services.memory_extraction_policy import (
     REDACTED, allows_automatic, bounded_source_text, extraction_prompt,
-    redact_source, source_digest, source_fragments, source_snapshot, verify_evidence,
+    redact_source, requests_no_persistence, source_digest, source_fragments, source_snapshot, verify_evidence,
 )
 from app.services.setting_service import SettingService
 from app.services.memory_conflict_service import MemoryConflictService
@@ -100,6 +100,9 @@ class MemoryExtractionJobService:
             Message.id.in_(source_message_ids(memory)), Message.role == "user").order_by(Message.sequence, Message.id)))
         if not messages or len(messages) != len(source_message_ids(memory)):
             raise ValueError("原消息已删除，请在当前项目提供新的原话")
+        messages = [item for item in messages if not requests_no_persistence(item.content)]
+        if not messages:
+            raise ValueError("用户已明确要求不保存原消息")
         snapshot = source_snapshot(messages)
         # 同一原文的重复点击复用正在执行或成功的任务；失败后可以手动再提交。
         previous = self.db.scalar(select(MemoryExtractionJob).where(
@@ -174,15 +177,18 @@ class MemoryExtractionJobService:
             Message.conversation_id == conversation_id, Message.role == "user", Message.sequence < assistant.sequence)
             .order_by(Message.sequence))) if pending_ids else []
         cursor = max(conversation.memory_scan_cursor or 0, conversation.memory_extraction_cursor or 0)
+        page_size = 50 - len(pending)
+        scan_from = (conversation.memory_extraction_cursor or 0) if force else cursor
         new = list(self.db.scalars(select(Message).where(Message.conversation_id == conversation_id,
-            Message.role == "user", Message.sequence > (conversation.memory_extraction_cursor or 0 if force else cursor),
+            Message.role == "user", Message.sequence > scan_from,
             Message.sequence < assistant.sequence, func.trim(Message.content) != "")
-            .order_by(Message.sequence).limit(50 - len(pending)))) if len(pending) < 50 else []
+            .order_by(Message.sequence).limit(page_size))) if page_size else []
         digests = {item.id: source_digest(item) for item in [*pending, *new]}
         failed_sources = self._failed_sources(conversation, digests) if not force and digests else set()
         signals = []
         decisions = []
         seen = set()
+        refused_ids = set()
         # 一轮只查询一次有限历史与有效记忆数量，避免每个来源再查询数据库。
         recent = list(self.db.scalars(select(Message).where(Message.conversation_id == conversation.id,
             Message.role == "user", Message.sequence < assistant.sequence).order_by(
@@ -198,10 +204,17 @@ class MemoryExtractionJobService:
                 recent=recent, active_count=active_count)
             decision = classify_memory_signal(item.content)
             decisions.append((item, decision, context))
+            if decision.reason == "no_persistence_requested":
+                refused_ids.add(item.id)
+                continue
             if (force or decision.action != "skip") and (force or automatic or decision.reason in {"explicit_remember", "explicit_forget"}):
                 signals.append((item, decision))
         if new:
-            conversation.memory_scan_cursor = max(cursor, max(item.sequence for item in new))
+            conversation.memory_scan_cursor = max(cursor, new[-1].sequence)
+        if (force and not outstanding and not signals and new and len(new) == page_size
+                and all(item.id in refused_ids for item in new)):
+            # 手动扫描从提取游标起步，整页拒存时允许下次从页末继续。
+            conversation.memory_extraction_cursor = new[-1].sequence
         signals.sort(key=lambda pair: pair[0].sequence)
         # 只存引用与既有来源摘要；每次选取时重新分类，编辑/删除不会继续沿用旧判断。
         # 旧任务没有独立等待快照，用上一次持久化的待处理版本作为起点。
@@ -209,6 +222,7 @@ class MemoryExtractionJobService:
         if not isinstance(waiting, dict):
             waiting = {item["id"]: item.get("digest") for item in state.get("pending", [])
                        if isinstance(item, dict) and "id" in item}
+        waiting = {item_id: digest for item_id, digest in waiting.items() if item_id not in refused_ids}
         state = {"project_id": conversation.project_id, "semantic_deferred": deferred_buffer,
             "semantic_waiting": waiting, "pending": [{"id": item.id, "digest": digests[item.id]} for item, _ in signals]}
         conversation.memory_trigger_state = json.dumps(state)
@@ -221,7 +235,7 @@ class MemoryExtractionJobService:
         if outstanding:
             linked = set(outstanding.source_message_ids.split(","))
             for row in decision_rows:
-                if row.message_id in linked:
+                if row.message_id in linked and row.message_id not in refused_ids:
                     row.outcome = "existing_job"
                     row.job_id = outstanding.id
                 elif row.message_id in allowed_ids:
@@ -457,8 +471,9 @@ class MemoryCandidateWorker:
             suggestions = self._stage_batch(job_id, lease_version, snapshot, decoded)
             if suggestions is None:
                 return
-        suggestions = await self.conflicts.assess(user_id=snapshot["user_id"],
-            project_id=snapshot["project_id"], suggestions=suggestions)
+        if suggestions:
+            suggestions = await self.conflicts.assess(user_id=snapshot["user_id"],
+                project_id=snapshot["project_id"], suggestions=suggestions)
         if self._complete(job_id, lease_version, suggestions):
             self._enqueue_backlog(job_id)
 
@@ -715,6 +730,7 @@ class MemoryCandidateWorker:
 
     @staticmethod
     def _extraction_sources(job, sources, settings):
+        sources = [item for item in sources if not requests_no_persistence(item.content)]
         if job.trigger_reason == "explicit_remember" and not (settings and settings.memory_auto_candidate_enabled):
             return [item for item in sources if classify_memory_signal(item.content).reason == "explicit_remember"]
         return sources
@@ -771,12 +787,14 @@ class MemoryCandidateWorker:
             selected = ",".join(item.id for item in messages)
             cursor = job.fragment_cursor if job.fragment_source_ids == selected else 0
             fragments = list(source_fragments(messages))
-            if not fragments or cursor > len(fragments):
-                raise ValueError("source_messages_missing")
             result = {
                 "user_id": job.user_id, "project_id": job.project_id, "conversation_id": job.conversation_id,
                 "source_message_ids": selected, "trigger_action": job.trigger_action,
             }
+            if not messages and any(requests_no_persistence(item.content) for item in sources):
+                return {**result, "staged_candidates": []}
+            if not fragments or cursor > len(fragments):
+                raise ValueError("source_messages_missing")
             if cursor == len(fragments):
                 return {**result, "staged_candidates": self._staged_candidates(job)}
             existing_text = MemoryService(
@@ -811,7 +829,8 @@ class MemoryCandidateWorker:
                 "fragment_cursor": cursor, "checkpoint_cursor": job.fragment_cursor, "next_fragment": next_fragment,
                 "fragment_count": len(fragments), "fragments": parts, "source_snapshot": source_snapshot(sources),
                 "semantic_eligible": eligible,
-                "semantic_resume": job.semantic_action if whole_input and job.semantic_confidence == "high"
+                "semantic_resume": job.semantic_action if whole_input and len(messages) == len(sources)
+                    and job.semantic_confidence == "high"
                     and job.semantic_action in {"skip", "buffer"}
                     and not (job.semantic_action == "buffer" and buffer_full) else None,
                 "semantic_buffer_full": buffer_full,
@@ -870,18 +889,25 @@ class MemoryCandidateWorker:
         # 与手动撤销/更正使用同一用户锁，防止旧 Worker 覆盖用户刚完成的操作。
         conversation, sources, settings = self._locked_sources(db, job)
         messages = self._extraction_sources(job, sources, settings)
+        refused_ids = {item.id for item in sources if requests_no_persistence(item.content)}
         if job.fragment_source_ids:
             selected = set(job.fragment_source_ids.split(","))
+            if messages and selected & refused_ids:
+                # 旧草稿可能没有逐条证据，丢弃整个旧检查点并用合规原文重跑。
+                job.fragment_cursor, job.fragment_source_ids, job.staged_candidates = 0, None, None
+                self._release_batch(job)
+                return
             messages = [item for item in messages if item.id in selected]
+        consumed = {item.id for item in messages} | refused_ids
         service = MemoryService(repo, ConversationRepository(db))
         normalized_sources = {item.id: [normalize(redact_source(item.content))] for item in messages} if suggestions else {}
-        verified = [verify_evidence(item, [], fragments=normalized_sources) for item in suggestions]
+        verified = [verify_evidence(item, [], fragments=normalized_sources) for item in suggestions] if messages else []
         checked = [item.model_copy(update={"project_id": job.project_id}) for item in verified if item]
         if settings and not settings.memory_auto_candidate_enabled and job.trigger_reason == "explicit_remember":
             explicit_ids = {item.id for item in messages if classify_memory_signal(item.content).reason == "explicit_remember"}
             checked = [item for item in checked if item.source_message_id in explicit_ids]
         if not checked:
-            self._finish_job(conversation, job, 0, consumed={item.id for item in messages})
+            self._finish_job(conversation, job, 0, consumed=consumed)
             return
         exact_only = all((item.conflict_review or {}).get("version_scope") == "fact_key" for item in checked)
         keys = {item.conflict_review["fact_key"] for item in checked} if exact_only else None
@@ -897,7 +923,7 @@ class MemoryCandidateWorker:
             scoped=True,
         )
         enriched = [original if original.conflict_review else legacy for original, legacy in zip(checked, legacy_enriched)]
-        job_sources = set(job.source_message_ids.split(","))
+        job_sources = set(job.source_message_ids.split(",")) - refused_ids
         created = 0
         for suggestion in enriched:
             if contains_credential(suggestion.title, suggestion.content) or REDACTED in suggestion.content:
@@ -972,7 +998,7 @@ class MemoryCandidateWorker:
             repo.flush(memory)
             scoped.append(memory)
             created += 1
-        self._finish_job(conversation, job, created, consumed={item.id for item in messages})
+        self._finish_job(conversation, job, created, consumed=consumed)
 
     @staticmethod
     def _hold_competing_automatic(memory, scoped, repo):
@@ -1047,7 +1073,8 @@ class MemoryCandidateWorker:
             sources = self._load_sources(db, job)
             settings = db.scalar(select(UserSetting).where(UserSetting.user_id == job.user_id).with_for_update())
             self._check_consent(job, settings)
-            if not settings.memory_semantic_trigger_enabled or len(sources) < MIN_BUFFER_MESSAGES:
+            if (not settings.memory_semantic_trigger_enabled
+                    or len(self._extraction_sources(job, sources, settings)) < MIN_BUFFER_MESSAGES):
                 return False
             last = settings.memory_semantic_last_checked_at
             if last and last.replace(tzinfo=last.tzinfo or timezone.utc) > utcnow() - timedelta(seconds=COOLDOWN_SECONDS):

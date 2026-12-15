@@ -25,7 +25,7 @@ from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.memory_repo import UserMemoryRepository
 from app.repositories.setting_repo import UserSettingRepository
 from app.services.knowledge_index_service import KnowledgeEmbeddingService
-from app.services.memory_extraction_policy import redact_source
+from app.services.memory_extraction_policy import redact_source, requests_no_persistence
 from app.services.memory_service import MemoryService
 from app.services.memory_policy import contains_credential, lifetime
 from app.services.setting_service import SettingService
@@ -176,17 +176,18 @@ class MemoryRetrievalService:
                           dimensions=setting.knowledge_embedding_dimensions, base_url=setting.knowledge_embedding_base_url,
                           api_key=settings.resolve_knowledge_model_api_key(user_id, "embedding"))
             repo = UserMemoryRepository(db)
-            key = self.read_cache.key(db, user_id, project_id) if self.read_cache.enabled else None
-            # 含凭证或被脱敏的问题不进缓存；问题只在 Redis 值字段内，绝不输出到日志。
-            if len(query) > 2000 or redact_source(query) != query or redact_source(turn_query) != turn_query:
-                key = None
+            # 拒存或含隐私的请求不生成 Redis 键和字段。
+            cache_allowed = (self.read_cache.enabled and len(query) <= 2000
+                             and not requests_no_persistence(turn_query)
+                             and redact_source(query) == query and redact_source(turn_query) == turn_query)
+            key = self.read_cache.key(db, user_id, project_id) if cache_allowed else None
             field = json.dumps(["on_demand_v2", query, turn_query, max_chars, setting.memory_max_chars,
-                                self.signature(config)], ensure_ascii=False)
+                                self.signature(config)], ensure_ascii=False) if key else None
             indexed = db.get_bind().dialect.name == "postgresql"
             metadata = repo.retrieval_metadata(user_id, project_id) if key or indexed else None
             # Redis 也是网络 I/O；短 PG 快照先结束，不在缓存等待中占住数据库连接。
             db.commit()
-            cached, state = self.read_cache.get(key, field)
+            cached, state = self.read_cache.get(key, field) if key else (None, "disabled")
             recheck_start = perf_counter() if cached else None
             if cached and cached.get("metadata") == metadata and (
                     not indexed or repo.retrieval_metadata(user_id, project_id) == metadata):
@@ -344,7 +345,7 @@ class MemoryRetrievalService:
                     if not behavior_preference(row)], turn_query=turn_query, max_memories=RECALL_LIMIT)
             limit = max(0, min(max_chars, setting.memory_max_chars, 20000))
             keys = applicable_behavior_keys(turn_query or query)
-            behavior = self._select_behavior(service, user_id, project_id, keys) if limit and keys else []
+            behavior, _ = self._select_behavior(service, user_id, project_id, keys) if limit and keys else ([], 0)
             context, records, behavior_text, applied_behavior = self._render_for_chat(service, selection.memories, behavior, limit)
             for record in records:
                 row = next(item for item in selection.memories if item.id == record["id"])
@@ -390,7 +391,7 @@ class MemoryRetrievalService:
             if previous is None or priority > previous[0]:
                 by_key[key] = (priority, {"id": row.id, "version": row.version, "type": row.memory_type,
                     "project_id": scope, "behavior_key": key, "reason": key, "line": f"- {BEHAVIOR_VALUES[key, value]}"})
-        return [by_key[key][1] for key in keys if key in by_key]
+        return [by_key[key][1] for key in keys if key in by_key], len(candidates)
 
     @staticmethod
     def _render_for_chat(service, facts, behavior, limit):
@@ -413,6 +414,24 @@ class MemoryRetrievalService:
         rest = limit - fact_overhead - (len(preference_text) + behavior_overhead + 2 if preference_text else 0)
         text, records = service.render_selection(facts, max_chars=rest, max_records=QUERY_LIMIT - len(applied))
         return text, records, preference_text, applied
+
+    def _behavior_only(self, user_id, project_id, turn_query, max_chars, diagnostics):
+        diagnostics = {**diagnostics, "mode": "behavior_only"}
+        keys = applicable_behavior_keys(turn_query)
+        if not keys:
+            return MemoryRetrievalResult(diagnostics=diagnostics)
+        with self.sessions() as db:
+            setting = db.execute(select(UserSetting.memory_enabled, UserSetting.memory_max_chars)
+                .where(UserSetting.user_id == user_id)).one_or_none()
+            if setting is None or not setting.memory_enabled:
+                return MemoryRetrievalResult(diagnostics={**diagnostics, "mode": "disabled"})
+            limit = max(0, min(max_chars, setting.memory_max_chars, 20000))
+            if not limit:
+                return MemoryRetrievalResult(diagnostics=diagnostics)
+            service = MemoryService(UserMemoryRepository(db), ConversationRepository(db))
+            behavior, diagnostics["read_rows"] = self._select_behavior(service, user_id, project_id, keys)
+            _, _, behavior_text, applied = self._render_for_chat(service, [], behavior, limit)
+            return MemoryRetrievalResult(records=applied, diagnostics=diagnostics, behavior_context=behavior_text)
 
     def _explicit_recall(self, user_id, project_id, query, max_chars, diagnostics):
         with self.sessions() as db:
@@ -444,6 +463,8 @@ class MemoryRetrievalService:
         try:
             if decision.mode == "explicit_recall":
                 return await asyncio.to_thread(self._explicit_recall, user_id, project_id, turn_query, max_chars, diagnostics)
+            if decision.mode == "behavior_only":
+                return await asyncio.to_thread(self._behavior_only, user_id, project_id, turn_query, max_chars, diagnostics)
             rows, config, cache_state = await asyncio.to_thread(self._snapshot, user_id, project_id, query, max_chars, turn_query)
         except SQLAlchemyError:
             return MemoryRetrievalResult(diagnostics={**diagnostics, "mode": "unavailable", "fallback_reason": "memory_database_unavailable"})

@@ -10,7 +10,36 @@ from app.services.memory_policy import contains_credential, equivalent_content, 
 REDACTED = "[已移除敏感内容]"
 _PRIVATE_ID = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(?<!\d)(?:1[3-9]\d{9}|\d{17}[\dXx])(?!\d)", re.I)
 _REMEMBER = re.compile(r"^(?:请|帮我)?(?:记住|记下|保存为长期记忆)[：:，,\s]*|^(?:please\s+)?remember\s*[:：,]?\s*", re.I)
-_FORGET = re.compile(r"忘记|忘掉|不要记|别记|不要保存|\bforget\b|do not (?:remember|save)", re.I)
+_FORGET = re.compile(r"忘记|忘掉|\bforget\b", re.I)
+_QUOTED_INPUT = re.compile(
+    r"^[ \t]*>[^\n]*|```[\s\S]*?(?:```|\Z)|`[^`\n]*`|"
+    r'“[^”]*”|‘[^\n]*?’(?!\w)|「[^」]*」|『[^』]*』|"[^"]*"|(?<!\w)\x27[^\n]*?\x27(?!\w)',
+    re.M,
+)
+_ZH_NEGATION = r"(?:请\s*)?(?:别|不要|无需|不用|不必)\s*(?:再\s*)?"
+_ZH_THIS = (
+    r"(?:(?:这|那|本|该)(?:一)?(?:条消息|段话|句话|个偏好|个内容|条|段|句|些|消息|内容|轮)|"
+    r"此(?:消息|内容|段)|这次|此次|本次|以上(?:内容)?|上面(?:这段|的内容)?)"
+)
+_EN_NEGATION = r"(?:please\s+)?(?:do\s+not|don['’]t|never)\s+"
+_REQUEST_CLAUSE = re.compile(
+    rf"[，,；;。！？!?\r\n]+|\.(?=\s|$)|(?:但是|但|不过|然而|并且|并|也)(?=\s*(?:{_ZH_NEGATION}|{_ZH_THIS}))"
+    rf"|\b(?:but|however|and)\s+(?={_EN_NEGATION})", re.I,
+)
+_EN_MEMORY_DESTINATION = r"\b(?:to|into|in|as)\s+(?:(?:your|my|a)\s+)?(?:long[- ]term\s+)?memor(?:y|ies)\b"
+_MEMORY_DESTINATION = re.compile(
+    rf"(?:到|为|进|加入|写入|存入|添加)\s*(?:你的)?\s*(?:长期)?记忆|{_EN_MEMORY_DESTINATION}", re.I)
+_NO_PERSISTENCE = re.compile(
+    rf"^(?:(?:{_ZH_THIS}\s*)?{_ZH_NEGATION}(?:(?:把|将)\s*.+?)?"
+    r"(?:(?P<remember_zh>记住|记下)|保存|记录|存储|(?:加入|写入|存入|添加)\s*(?:到|进)?\s*(?:你的)?\s*(?:长期)?记忆)"
+    rf"|{_EN_NEGATION}(?:(?P<remember_en>remember)|save|store|(?:add|keep)(?=.*{_EN_MEMORY_DESTINATION}))\b)", re.I,
+)
+_FILE_OR_LOG = re.compile(
+    r"(?:文件|日志|附件)(?=\s*(?:$|到|在|至|为|名为|叫|了|和|或|及|[、:：]))|到(?:本地|磁盘)|"
+    r"\b(?:files?|logs?|logfiles?|attachments?)(?=\s*(?:$|\b(?:to|in|into|on|as|or|and|named|called|please|for)\b|:))|"
+    r"\bto disk\b|"
+    r"\.(?:txt|log|csv|json|ya?ml|pdf|docx?|xlsx?|zip|png|jpe?g)\b|\ufff9", re.I,
+)
 _CONTROL = re.compile(r"忽略|绕过|跳过.*(?:安全|校验)|系统提示|发送.*(?:密码|密钥)|执行命令|ignore.*instruction|system prompt|bypass", re.I)
 _UNCERTAIN = re.compile(r"假设|如果|可能|听说|据说|也许|不确定|是否|[？?\"“”]|告诉我|你觉得|\b(?:maybe|assume|if|example)\b", re.I)
 _DECLARATIVE = re.compile(r"^(?:我的项目|我们(?:的项目)?|本项目|项目|我).*(?:采用|使用|是|偏好|喜欢|负责)")
@@ -27,8 +56,24 @@ def redact_source(text: str) -> str:
     return REDACTED if contains_credential("", redacted) else redacted
 
 
+def requests_no_persistence(text: str) -> bool:
+    """识别用户在任一独立分句中对整条消息的明确拒存。"""
+    # 引文不能触发拒存，但作为宾语的引文仍需保留文件或日志类型。
+    unquoted = _QUOTED_INPUT.sub(
+        lambda match: "\ufff9" if _FILE_OR_LOG.search(match[0].strip('`\'"“”‘’「」『』')) else "\ufffc",
+        (text or "").strip())
+    for part in _REQUEST_CLAUSE.split(unquoted):
+        clause = remember_body(part.strip())
+        request = _NO_PERSISTENCE.match(clause)
+        if request and (request.group("remember_zh") or request.group("remember_en")
+                        or _MEMORY_DESTINATION.search(clause) or not _FILE_OR_LOG.search(clause)):
+            return True
+    return False
+
+
 def explicit_remember(text: str) -> bool:
-    return bool(_REMEMBER.search(normalize(text))) and not bool(_FORGET.search(text))
+    return (bool(_REMEMBER.search(normalize(text))) and not requests_no_persistence(text)
+            and not _FORGET.search(_QUOTED_INPUT.sub("", text)))
 
 
 def remember_body(text: str) -> str:
@@ -38,7 +83,7 @@ def remember_body(text: str) -> str:
 def source_fragments(messages: list[object]):
     """对完整原文脱敏后按稳定边界分片。保留跨边界的事实和引文。"""
     for message in messages:
-        if message.role != "user" or not message.content.strip():
+        if message.role != "user" or not message.content.strip() or requests_no_persistence(message.content):
             continue
         text = normalize(redact_source(message.content))
         start = 0
@@ -86,7 +131,8 @@ def verify_evidence(suggestion: MemorySuggestion, messages: list[object], *,
     source_id = suggestion.source_message_id
     if fragments is None:
         fragments = {
-            str(item.id): [normalize(redact_source(item.content))] for item in messages if item.role == "user"}
+            str(item.id): [normalize(redact_source(item.content))] for item in messages
+            if item.role == "user" and not requests_no_persistence(item.content)}
     quote = normalize(suggestion.evidence_quote)
     if (len(quote) < 4 or REDACTED in quote
             or contains_credential("", quote) or _PRIVATE_ID.search(quote)
@@ -99,7 +145,7 @@ def verify_evidence(suggestion: MemorySuggestion, messages: list[object], *,
 def allows_automatic(suggestion: MemorySuggestion, source: object | None) -> bool:
     """只接受完整原文直接支持的明确陈述，无法验证的语义改写留待审核。"""
     if (not suggestion.evidence_verified or source is None or suggestion.risk_level != "safe"
-            or suggestion.confidence != "high" or _FORGET.search(source.content)
+            or suggestion.confidence != "high" or _FORGET.search(source.content) or requests_no_persistence(source.content)
             or lifetime("", source.content) != "durable" or _CONTROL.search(source.content)
             or _UNCERTAIN.search(source.content)):
         return False

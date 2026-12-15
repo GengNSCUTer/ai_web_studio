@@ -79,7 +79,8 @@ class UserMemoryRepository:
             Conversation.user_id == user_id, Conversation.project_id == project_id).exists()
         direct = and_(UserMemory.project_id.is_(None), or_(bound, UserMemory.source_conversation_id.is_(None)))
         if project_id is not None:
-            direct = UserMemory.project_id == project_id
+            direct = and_(UserMemory.project_id == project_id,
+                          or_(UserMemory.source_conversation_id.is_(None), inherited))
         return or_(direct, and_(UserMemory.project_id.is_(None), ~bound, inherited))
 
     def list_for_conflict(self, user_id, project_id, *, exclude_id=None, fact_keys=None,
@@ -111,21 +112,21 @@ class UserMemoryRepository:
             defer(UserMemory.embedding_text_hash)).order_by(UserMemory.updated_at.desc(), UserMemory.id).limit(limit)))
 
     def _retrieval_filter(self, user_id: str, project_id: str | None):
-        """检索前在 SQL 中隔离范围；旧记录的来源会话也必须属于当前用户。"""
+        """检索前在 SQL 中校验记忆和来源会话的归属。"""
         source = select(Conversation.id).where(
             Conversation.id == UserMemory.source_conversation_id,
             Conversation.user_id == user_id,
-            or_(Conversation.project_id.is_(None), Conversation.project_id == project_id),
+            or_(Conversation.project_id == project_id,
+                and_(UserMemory.project_id.is_(None), Conversation.project_id.is_(None))),
         ).exists()
         owned_project = select(Project.id).where(Project.id == UserMemory.project_id, Project.user_id == user_id).exists()
         scope = or_(
             and_(UserMemory.project_id == project_id, owned_project) if project_id else False,
-            and_(UserMemory.project_id.is_(None),
-                 or_(UserMemory.source_conversation_id.is_(None), source)),
+            UserMemory.project_id.is_(None),
         )
         return (
             UserMemory.user_id == user_id, UserMemory.status == "active",
-            UserMemory.is_enabled.is_(True), scope,
+            UserMemory.is_enabled.is_(True), scope, or_(UserMemory.source_conversation_id.is_(None), source),
             or_(UserMemory.expires_at.is_(None), UserMemory.expires_at > datetime.now(timezone.utc)),
         )
 
