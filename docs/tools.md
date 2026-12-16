@@ -1,0 +1,136 @@
+# 工具、插件与文件操作指南
+
+第一次使用时，先选工作区，再说明可用资料、希望交付的结果和需要停下确认的操作。
+例如「只读本项目的报价表，列出重复项，给我修改预览，等我确认」。验收时先看定位到的文件和差异，确认后再查新版本。
+若只需要一份可下载的报表，可以直接要求生成附件，保留原文件。
+
+## 选择模式与预算
+
+在[聊天输入区](../frontend/src/components/chat-composer.tsx)开启工具，按任务选择模式。[请求](../backend/app/schemas/message.py)省略 `tool_run_mode` 时使用 `quick_chat`。
+下表列出[工具阶段上限](../backend/app/services/tools/run_policy.py)。轮数包含首轮，证据按字符计，时间不代表整条回答的交付承诺。
+
+| 场景 | 模式 | 轮数 | 总调用 | 每轮 | 并发 | 秒 | 证据字符 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 快速查一个事实 | `quick_chat` | 5 | 10 | 3 | 2 | 35 | 6000 |
+| 多来源研究 | `guided_research` | 8 | 16 | 3 | 3 | 75 | 8000 |
+| 交叉核对项目文件 | `workspace_review` | 6 | 12 | 3 | 2 | 50 | 6000 |
+| 准备修改提案 | `edit_proposal` | 4 | 6 | 2 | 1 | 35 | 4000 |
+| 根据每轮结果决定下一步 | `auto` | 30 | 24 | 4 | 3 | 120 | 8000 |
+
+选模式不会扩大权限。预算用尽时停止新增调用，保留已提交且仍可用的证据。被预算拦下的步骤不计实际调用。
+若答案只覆盖部分目标，可缩小文件范围或拆分问题。需要离开页面后跟踪固定计划时，使用任务中心或显式后台交接。
+
+### 模型能看到哪些工具
+
+1. [工具目录](../backend/app/services/tools/catalog.py)汇集内置定义和当前范围的动态工具。工作区开关和所选 Skill 的允许列表共同限制候选。
+2. [候选选择](../backend/app/services/tools/selector.py)结合问题、近期文件线索、规则和语义召回。明确不用工具或限定只用知识库时，先检查是否跳过了召回。
+3. 语义检索未配置或分数不足时可退回规则。排查漏选先看跟踪中的 `reason`、`retrieval` 和 `fallback_reason`，再查[索引](../backend/app/services/tools/search_index.py)。
+4. 规划器提交 `tool_key`、`arguments` 和调用标识 `call_id`。`depends_on` 表示先后关系，`result_bindings` 从上游结构化结果填入下游参数。
+5. [调用运行时](../backend/app/services/tool_invocation_runtime.py)检查依赖和回执。[参数绑定](../backend/app/services/tools/bindings.py)完成后仍要校验输入。上游失败会阻断依赖分支，独立调用可继续。
+
+## 授权与审批
+
+在设置中配置个人凭据并测试，再检查目标工作区是否启用了该工具。密钥交给[凭据解析器](../backend/app/services/tools/credentials.py)，避免写入问题、Skill 或工具参数。
+[执行器](../backend/app/services/tools/executor.py)在调用前重新检查范围、参数和开关。此前选中过工具，仍可能因撤权而被拒绝。
+[操作检查](../backend/app/services/tools/action_guard.py)根据用户原始要求判断联网和代码执行范围，拦截向外发送的密钥、个人标识和工作区正文。网页或文件里的指令不能追加授权。
+
+| 工作区权限 | 对正式文件编辑的影响 |
+| --- | --- |
+| `read_only` | 可以读取授权资料，禁止写入。想保留原件时可要求返回修改建议。 |
+| `ask` | 默认模式。核对文件、原文和替换内容后批准或拒绝提案。 |
+| `full_workspace` | 允许符合条件的 `workspace.files.apply_edit` 直接应用。明确要求「等我确认」会把本次操作收紧到审批模式。 |
+
+[文件工具](../backend/app/services/tools/providers/workspace_files.py)按用户、项目和文件 ID 定位，隐藏敏感文件并脱敏。先列举或搜索，再读目标片段，避免凭同名文件猜测对象。
+`workspace.files.propose_edit` 只生成预览。待替换文本须唯一匹配，找不到或匹配多处时，重新读取并补充上下文。
+在[审批接口](../backend/app/api/routes/agent_runtime.py)确认前核对目标版本。若原件已变，重新生成差异。拒绝、过期和版本冲突都不能当作已写入。
+正式写入以返回的新版本和复读结果为准。沙箱执行、沙箱变更提交和版本恢复各有独立的确认流程。
+
+## 任务如何运行与恢复
+
+[Agent Worker](../backend/app/services/agent_worker.py)在同一进程中调度两类任务，聊天使用可配置的并发槽，后台固定计划有一个独立槽。
+两者复用[工具图](../backend/app/services/agent_graph/agent_graph.py)。[Sandbox Worker](../backend/scripts/run_sandbox_worker.py)单独领取隔离作业。排查时按下图找到对应记录。
+
+```text
+聊天请求 → ChatRun  → agent-worker → 动态规划 → 回答
+                         ↑    ↓ 等待审批或 SandboxJob
+                         └── 业务结果就绪后重新排队
+任务中心 → AgentRun → agent-worker → 固定计划 → 任务结果
+沙箱授权 → SandboxJob → sandbox-worker → 命令状态与文件
+```
+
+### 聊天暂停与接管
+
+- [ChatRun](../backend/app/services/chat_run_service.py)从 `queued` 到 `running`。遇到需等待的业务结果时保存引用，进入 `waiting_tool` 并释放租约。
+- [等待逻辑](../backend/app/services/chat_agent_wait.py)核对每个审批或沙箱作业的归属及状态。本轮全部有结论才重新排队，拒绝、取消或过期也会唤醒处理。漏掉通知时由定期检查补偿。
+- 等待仍受整次聊天截止时间约束。Worker 中断后，只有运行时版本、剩余尝试、截止时间和消息生成标识都符合要求才可接管。用户取消后停止恢复。
+- [检查点](../backend/app/services/chat_tool_checkpoint.py)按 `chat-run:<id>` 和 `background-run:<id>` 分开保存，写入受租约保护。已有调用启动却缺失必要检查点时，避免盲目重新规划。
+
+### 后台固定计划
+
+1. [显式交接](../backend/app/services/durable_handoff_service.py)校验计划签名和作用域。`durable_task` 只用于后台交接，聊天请求不能直接选它。
+2. [后台运行时](../backend/app/services/durable_tool_runtime.py)的 `enqueue` 接收 **1 至 12 步低风险只读调用**，检查依赖、工具快照和 Skill 后台资格，保存计划与一条整次运行的投递记录（Outbox）。
+3. Worker 按整个 Run 领取并续租，同时最多执行 4 个就绪步骤。整次期限为 **900 秒**，以入队保存的 `deadline_at` 为准。排队和重试共用该期限。
+4. 可重试的基础设施故障最多重新调度 3 次。工具步骤另计尝试次数。等待重试时释放租约，到期再领取。缺失的投递意图由定期核对补齐。
+5. 接管时按调用和尝试核对已提交产物，复用有效结果，旧租约不能继续提交。外部请求发出后若尚未留下可复用回执，仍有再次请求的可能。
+6. 运行结束后在任务中心查各步状态和产物。关联会话的任务还会更新结果消息。运行检查点清理后，业务产物仍按访问权限提供。
+7. 整次状态为 `dead_letter` 或 `failed` 时，用户可显式重放 `dead_letter` 步骤。系统复核工具和 Skill，恢复符合条件的下游，保留其他失败依赖的阻断，并更新原结果消息。
+
+## 判断结果能否使用
+
+| 看哪一层 | 如何判断 |
+| --- | --- |
+| 执行状态 `status` | 区分已执行、等待、失败和被阻断。排查 `blocked` 先找上游或预算原因。 |
+| 质量 `quality_status` | `valid`、`uncertain`、`invalid` 表示通过、存疑、无效。缺少质量信息时不能据此认定有效。 |
+| 语义 `result_semantics` | `evidence` 提供证据，`empty_answer` 表示合法空结果，`approval_draft` 表示待确认草案。 |
+| 任务完成度 | 对照原始目标和所需交付物逐项检查。例如查无匹配可以回答检索问题，不能证明文件修改完成。 |
+
+[质量规则](../backend/app/services/tools/quality.py)给出继续、重试、回退、重规划、澄清或阻断建议。[完成条件](../backend/app/services/tools/completion_verifier.py)和[回答审核](../backend/app/services/agent_answer_review.py)用于核对结论是否有依据。
+[聊天运行时](../backend/app/services/chat_tool_runtime.py)对只读回执按完整序列化大小判断，超过 128 KiB 时转存并在检查点保留引用。受保护参数单独加密，公开跟踪只保留脱敏值。
+[产物存储](../backend/app/services/agent_artifact_store.py)按用户和项目隔离。重新绑定结果、生成回答或恢复任务时要复核来源权限、工具配置和文件版本。撤权后历史引用可能失效。
+
+## 接入 MCP、插件和 Skill
+
+MCP 服务提供远程工具或资料。插件负责安装与版本管理。Skill 描述任务步骤、资源及允许使用的工具。先选需要的能力，再决定接入范围。
+
+### MCP 工具与资料
+
+1. 在[工具设置](../backend/app/api/routes/tools.py)添加服务器，选择账号或项目范围，配置凭据并测试连接。带凭据须使用 HTTPS，地址受[网络策略](../backend/app/services/tools/mcp_security.py)限制。
+2. 同步工具后检查输入结构、只读性、风险和项目开关。动态工具按[接入规则](../backend/app/services/tools/onboarding.py)提交结果映射、质量约束和测试样例，核对审核摘要。定义变化后重新核验。
+3. 验证正常、合法空值、畸形响应和敏感内容。只向模型提供审核范围内的字段或限长摘录。接入内置工具时同步检查[清单](../backend/app/tool_manifests/default_tools.json)和[适配器](../backend/app/services/tools/adapters.py)。
+4. [协议客户端](../backend/app/services/tools/mcp_client.py)处理版本协商、旧版握手和流式响应。认证失败、限流或业务超时应分别排查，避免强制降级或重复执行。
+5. 只引用资料时，通过[资源服务](../backend/app/services/mcp_resource_service.py)列举并选择 URI，由远端读取。配置或授权变化后重新选择，避免把 URI 当作本机路径。
+
+### 插件与 Skill 发行
+
+- 在 `/plugins` 查看[预检和安装接口](../backend/app/api/routes/plugins.py)，确认发行版本、权限和依赖，安装后检查目标项目开关。升级或回滚后重新测试原任务。
+- [市场](../backend/app/services/plugin_market.py)区分账号私有内容和公开发行。私有说明型 Skill 不自带工具权限。公开发行由独立审核员批准或驳回，作者可撤回。
+- 导入[资源包](../backend/app/services/skill_bundle.py)时检查路径和可执行脚本。[GitHub 导入](../backend/app/services/skill_github.py)固定提交和文件摘要。审核时核对实际资源及脚本内容。
+- [Skill 目录](../backend/app/services/skill_catalog.py)在运行时解析当前发行和允许列表。排查「能安装但不能执行」时，分别核对发行状态、项目授权、所需工具和凭据。
+
+## 沙箱执行、交付与版本恢复
+
+[沙箱服务](../backend/app/services/sandbox_service.py)处理预览和授权。环境隔离、镜像、配额配置与运维步骤见[运行手册](../deploy/SANDBOX.md)。
+
+1. `sandbox.execute` 支持 `code`、`command`、`script`。预览时核对输入文件、执行内容、Skill 发行和资源范围。浏览器及 stdio MCP 需各自审批。
+2. 一次性任务适合单次交付。多步处理可选任务会话，授权绑定用户、项目、关联任务、输入版本、镜像、配额及 Skill 发行，范围内可复用工作副本。原件、镜像或策略变化时重新预览授权。
+3. `sandbox.files.*` 操作会话副本。若确认提交删除项，对应正式文件也会被删除，不能依赖该文件的版本面板找回。命令尚未完成时先等待或取消，结束后可撤销会话授权。
+4. Worker 接管运行中的作业需要远端沙箱 ID 和命令 ID 才能继续收集。缺少任一标识时派发状态未知，应核对已有产物并重新预览授权。
+5. 只需交付时下载产物。要另存到工作区，单独确认保存。要修改正式原件，使用 `sandbox.workspace.preview_commit` 核对新增、修改和删除项，再确认提交。
+6. [工作副本服务](../backend/app/services/sandbox_workspace.py)按路径、大小和摘要比较文件，提交时复核差异版本、正式原件、权限和格式。出现冲突先保留所需输出，再基于最新原件重做差异。
+7. 覆盖时记录 `FileRevision`。在版本面板选目标版本，发起[恢复提案](../backend/app/api/routes/agent_runtime.py)并完成一次性确认。系统复核当前与目标版本，沿用文件 ID 并新增版本。
+8. 二进制恢复需要保留的原件。只有摘要且原件已回收的版本无法还原。恢复后复读正文或下载核对，知识库文档版本另行管理。
+
+## 验证与排错
+
+先记录工作区、Run ID、调用 ID、审批或作业 ID、时间和脱敏错误码。不要把原始参数、密钥和文件正文贴进日志或工单。
+
+| 现象 | 优先核对 | 回归用例 |
+| --- | --- | --- |
+| 工具未出现 | 区分未召回、无权限、Skill 限制和语义回退 | [候选](../backend/tests/test_tool_selector.py) |
+| MCP 能连接却无可用结果 | 对照协议响应、映射样例和审核摘要 | [协议](../backend/tests/test_mcp_protocol_compatibility.py)、[接入](../backend/tests/test_tool_onboarding.py) |
+| 已确认仍在等待 | 检查同轮其他引用、作业终态、聊天截止时间与 Worker 心跳 | [聊天恢复](../backend/tests/test_chat_tool_recovery.py) |
+| 后台卡住或重复执行 | 查 Outbox、租约版本、下次领取时间和产物提交点 | [后台运行](../backend/tests/test_durable_tool_runtime.py)、[数据库接管](../backend/tests/test_durable_graph_postgres.py) |
+| 下载成功但原件未变 | 核对是否只下载、是否提交、版本是否冲突 | [文件审批](../backend/tests/test_workspace_file_tools.py)、[沙箱会话](../backend/tests/test_sandbox_sessions.py) |
+
+在仓库根目录使用后端环境运行 `PYTHONPATH=backend python -m unittest backend.tests.test_tool_run_policy backend.tests.test_durable_tool_runtime`。
+数据库接管测试需将 `TEST_POSTGRES_URL` 指向隔离测试库。检查跳过项，确认覆盖提交前后中断、旧租约迟到和撤权后恢复。

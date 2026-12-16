@@ -1,0 +1,63 @@
+# 系统架构
+
+从一次“读项目资料并生成报告”的请求看，页面负责发起操作和显示进度，API 负责鉴权与持久化，Worker 负责执行。排错时先拿到会话、运行或作业 ID。一次 HTTP 请求结束后，这些记录仍能告诉你工作到了哪一步。
+
+## 请求经过哪些进程
+
+```mermaid
+flowchart LR
+    UI[浏览器] -->|请求与事件订阅| Web[Next.js]
+    Web --> API[FastAPI]
+    API --> DB[(PostgreSQL + pgvector)]
+    Agent[agent-worker] <--> DB
+    Agent --> Model[模型与授权工具]
+    Agent --> Files[私有文件存储]
+    Index[knowledge-worker] <--> DB
+    Index <--> Queue[(Redis Stream)]
+    Memory[memory-worker] <--> DB
+    Summary[summary-worker] <--> DB
+    Sandbox[sandbox-worker] <--> DB
+    Sandbox --> OS[OpenSandbox]
+```
+
+图中箭头表示主要访问关系。浏览器收到的生成事件来自 API 对已提交数据的读取。沙箱按需部署，Web 进程不持有执行节点的容器管理权限。实际启动项看 [Supervisor 配置](../deploy/supervisord.conf)。
+
+| 角色 | 负责什么 | 首先检查 |
+| --- | --- | --- |
+| 前端 | 页面、登录会话、代理请求与事件订阅 | [页面入口](../frontend/src/app/)、[服务端请求](../frontend/src/lib/server-backend.ts) |
+| API | 身份、资源归属、配额、请求入库、事件与产物读取 | [路由注册](../backend/app/main.py)、[身份依赖](../backend/app/api/deps.py)、[资源限制](../backend/app/api/resource_limits.py) |
+| `agent-worker` | 聊天和后台任务分开领取，共用进程与心跳。定期处理过期任务、事件及私有导出 | [调度循环](../backend/app/services/agent_worker.py) |
+| `knowledge-worker` | 投递与消费索引作业，解析资料并激活索引 | [知识作业](../backend/app/services/knowledge_job_runtime.py) |
+| `memory-worker` | 消费记忆候选任务，提取并校验可跨会话使用的内容 | [记忆任务](../backend/app/services/memory_candidate_runtime.py) |
+| `summary-worker` | 为单个会话重建摘要并保存进度 | [摘要重建](../backend/app/services/summary_rebuild_worker.py) |
+| `sandbox-worker` | 领取获准执行的任务，与隔离环境交换文件及回执 | [沙箱入口](../backend/scripts/run_sandbox_worker.py) |
+
+## 一次请求如何留下可核验的结果
+
+1. **接收。** [聊天路由](../backend/app/api/routes/chat_runs.py)接收请求。[ChatRunService](../backend/app/services/chat_run_service.py)检查会话、幂等与运行条件。重复提交前先按返回的 Run ID 找原任务，避免把网络重试变成新一轮问答。
+2. **组装。** [聊天执行器](../backend/app/services/chat_execution_service.py)结合当轮输入、允许使用的历史、记忆和资料构造上下文。资料刚上传时先确认[知识库](knowledge.md)已激活可读索引。问“为什么没用上”时要区分未召回、无权限和预算裁剪。
+3. **调用。** 需要工具时，[Agent 图](../backend/app/services/agent_graph/agent_graph.py)安排规划、依赖就绪的调用和后续判断。[调用运行时](../backend/app/services/tool_invocation_runtime.py)记录回执。需等待审批或执行结果时，聊天可进入 `waiting_tool`，由原任务恢复。普通问答可以直接生成。
+4. **交付。** [聊天 Worker](../backend/app/services/chat_run_worker.py)持续核对租约并保存输出。页面重连可继续读取事件。生成的文件有独立下载权限，写入工作区还要核对目标版本和授权。验收报告时实际下载检查正文、格式和出处。
+
+## 恢复时以什么为准
+
+| 问题 | 检查对象 | 不能由此推断的事情 |
+| --- | --- | --- |
+| 用户看到哪条回复？ | [ChatRun 和事件](../backend/app/models/chat_run.py)、[消息](../backend/app/models/message.py) | 页面断线不能证明任务已停止，事件重放也无法续写中断的模型连接 |
+| 哪一步可以继续？ | [图检查点](../backend/app/services/chat_tool_checkpoint.py)、[后台检查点](../backend/app/services/durable_checkpoint_service.py) | 保存了调用计划不能证明外部动作已完成 |
+| 哪个调用已经执行？ | [运行、审批和文件修订](../backend/app/models/agent_runtime.py)、[结果存储](../backend/app/services/langgraph_store.py) | 工具执行成功不保证资料充分，也不自动授予下一步写入权 |
+| 文件还可用吗？ | [产物存储](../backend/app/services/agent_artifact_store.py)、[下载路由](../backend/app/api/routes/artifacts.py) | 历史消息里的文件名不能证明文件仍存在或当前用户能下载 |
+
+业务数据库保存身份、所有权、审批和版本。图检查点用于恢复编排进度。恢复时仍需重新验证权限、版本与执行者租约。外部服务收到请求后，本地事务回滚无法撤回对方的操作。遇到结果不明的调用，先核对回执和目标系统，再决定是否重试。
+
+## 数据边界
+
+- **项目与会话。** 服务端按当前用户检查资源归属。跨项目复用资料、记忆或产物前要重新校验范围。分享需要格外留意，[公开读取](../backend/app/services/share_service.py)会按令牌、撤销状态和到期时间检查后读取会话当前消息。
+- **摘要与记忆。** 摘要帮助恢复同一会话的早期内容。[长期记忆](memory.md)另有来源、范围和启用状态。修改一处时需检查相应的失效路径。
+- **配置与数据。** [配置定义](../backend/app/core/config.py)描述进程级参数，用户选择的模型和凭据还受个人设置影响。迁移由部署流程显式执行，[启动检查](../backend/app/core/startup.py)校验数据库版本。恢复需要同时考虑数据库、文件和索引的时间点。
+
+## 服务在线却没有结果
+
+1. 先看 `GET /health/live`，再看 `GET /health/ready` 中 PostgreSQL 和 Redis 的结果。前者只检查 API 是否能响应。
+2. `GET /health/workers` 检查聊天与后台任务心跳。两个字段可由同一个 `agent-worker` 满足。知识、记忆、摘要和沙箱任务要另外核对进程、对应作业和日志。详见[探针定义](../backend/app/services/health_service.py)。
+3. 对排队任务查领取进度，对等待任务查审批和执行回执，对已结束任务查[事件与上下文](chat.md)或[工具和交付](tools.md)。需要重启或恢复时遵循[部署手册](../deploy/README.md)。

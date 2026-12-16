@@ -1,0 +1,96 @@
+# 长期记忆维护指南
+
+排查时分开看两条路径。回答前按需读取已生效记忆，回答成功后由后台扫描用户原话、生成候选并审核。
+[聊天历史和滚动摘要](chat.md)也能让模型看到以前说过的话。仅凭回答提到旧信息，无法判断长期记忆是否生效。
+
+## 哪些问题会读记忆
+
+[读取策略](../backend/app/services/memory_injection_policy.py)先看开关和本轮原始问题，[检索服务](../backend/app/services/memory_retrieval_service.py)再决定查哪些记录。
+
+| 本轮输入或状态 | 预期行为 |
+| --- | --- |
+| 总开关关闭、空输入、纯寒暄、明确说「本轮不用记忆」 | 跳过记忆检索，查看 `disabled` 或 `skipped` 及原因 |
+| 「Redis 是什么？」 | `behavior_only` 只查适用的回答偏好，跳过事实检索、选择缓存和向量调用 |
+| 「我们项目的 Redis 缓存多久过期？」 | `relevant` 按当前用户和项目执行词法与向量混合召回 |
+| 「你记得我的回答偏好吗？」 | `explicit_recall` 走显式回忆路径，仍受权限和有效性检查 |
+| 「展开说说」 | 复核紧邻上一轮实际注入的事实，至多沿用一条 |
+| 「继续说说 Kafka 消费者设置」 | 出现新主题，按新问题检索 |
+
+语言偏好按本轮明确要求、项目偏好、个人偏好的顺序处理。代码任务还会检查详细中文注释偏好。
+[记忆仓库](../backend/app/repositories/memory_repo.py)限制用户和项目范围，过滤停用、过期及来源不可用的记录。
+[选择缓存](../backend/app/services/memory_read_cache.py)命中后仍需复核版本。向量不可用时检查 `mode` 和 `fallback_reason`。
+
+[纯续问逻辑](../backend/app/services/memory_working_set.py)核对同一用户、项目、会话、连续消息序号、成功状态和生成版本。
+只考虑上一轮 `ChatRun.context_json` 中实际注入且有检索依据的事实或项目记录。
+按 ID 回库复核版本、时效、来源和敏感标记，再用上轮问题检查词法相关性。
+仅有语义命中、上一轮失败或连续多次纯续问时，不应反复沿用同一事实。
+
+普通问答的事实与偏好合计最多 3 条，共享 `memory_max_chars`。放不下的记忆整行舍弃。
+[上下文组装](../backend/app/services/chat_context_assembly_service.py)在构建提示前再次复核，避免等待工具期间已撤销的内容进入请求。
+最终按预算裁剪后保留的完整行统计 `injected_count`，其中包含偏好。
+
+## 拒绝保存、停读和关闭
+
+| 用户意图 | 处理边界 |
+| --- | --- |
+| 「我喜欢简短答复，但这条不要保存」 | 整条原消息排除在提取之外，不写选择缓存，也不用来扩展后续检索词 |
+| 「本轮不要使用长期记忆」 | 控制本轮读取。若也不希望保存，应明确拒存 |
+| 关闭自动候选 | 停止普通自动提取。总开关开启时仍可明确要求记住或忘记，显式记住留待审核 |
+| 关闭长期记忆 | 停止读取和新触发分析，保留已有记忆、任务与观测记录 |
+| 不再使用已有记录 | 在设置页定位目标并撤销，或发出明确的忘记请求并核对处理结果 |
+
+[拒存判断](../backend/app/services/memory_extraction_policy.py)先于分片。自动提取、手动建议、重提取和旧任务恢复都要过滤拒存来源。
+同批其他合规消息仍可处理。拒存不删除聊天记录，不阻止本轮相关性查询，也不会抹去历史或摘要。
+常见中英文明确表达可被识别，复杂引文和含糊口语仍可能误判。
+
+关闭总开关后，扫描只维护完成位置，推进 `memory_scan_cursor` 并清空缓冲，跳过正文分类和新增触发观测。
+重新开启不会补扫关闭期间的输入。外部模型已经收到的请求无法撤回，后台提交前会再次检查授权。
+
+## 候选如何产生和审核
+
+[设置服务](../backend/app/services/setting_service.py)新建账户设置时默认开启长期记忆和自动候选，关闭自动生效及低频语义判断。
+[数据库模型](../backend/app/models/user_setting.py)的自动候选列默认值为关闭，排查已有账户要查看实际设置。
+`memory_max_chars` 默认 4000，设置服务限制在 500 至 20000。要停用记忆请使用 `memory_enabled`。
+
+1. [Run 成功事务](../backend/app/services/chat_run_service.py)登记待扫描轮次。[候选运行逻辑](../backend/app/services/memory_candidate_runtime.py)按会话顺序消费，复核项目、生成版本和开关。
+2. [触发策略](../backend/app/services/memory_trigger_policy.py)区分跳过、缓冲、立即抽取和控制请求。纯问题通常跳过，未决表述进入持久缓冲。
+3. 普通缓冲按 `memory_auto_candidate_turn_interval` 成批处理，默认 4。明确长期偏好、正式决定或更正可提前触发。
+4. 开启 `memory_semantic_trigger_enabled` 后，[低频复核](../backend/app/services/memory_semantic_gate.py)可辅助判断缓冲内容。触发只决定是否排队。
+5. 提取前先对整条消息脱敏，再按句子和空白分片。候选需能回到用户原话核对，外部引文和助手回答不能当作用户事实。
+6. [冲突检查](../backend/app/services/memory_conflict_service.py)结合事实键和语义判断。遇到冲突先查看旧值、来源与范围，再决定保留或替换。
+7. `memory_auto_activate_enabled` 只允许符合授权、来源、时效、风险和冲突条件的候选自动生效。其余待审项须人工确认。
+
+例如「我的项目使用 PostgreSQL，问题是如何优化索引？」含独立陈述，可以立即排队。
+带问句的混合来源仍需人工审核。检查候选是否仅保留项目事实，避免把待解决的问题固化成偏好。
+
+## 来源失效与版本历史
+
+[来源校验](../backend/app/services/memory_source_service.py)比对提取快照、原消息、用户、来源会话和项目。
+改写或删除原话、移动来源会话、旧提取记录缺少快照，都可能导致「来源已失效」。人工确认过的提取项也受此约束。
+失效记录可供本人核对，但不进入回答。无提取来源的手工记忆按自身作用域处理。
+
+下文的[管理接口](../backend/app/api/routes/memories.py)省略后端前缀 `/api`。单项操作相对 `/memories/{memory_id}`，下列写操作使用 POST。
+
+- `check-conflicts` 复核冲突，`approve` 确认候选，`reject` 拒绝候选，`revoke` 撤销已生效记录。
+- `reextract` 用于重新提取。确认失效内容仍正确时，可对 `active` 或 `pending` 项使用 `save-independent`。
+- [另存逻辑](../backend/app/services/memory_service.py)校验 `expected_version` 和项目权限，新建独立手工记录，旧项标为 `superseded`。
+- 替换时核对 `expected_target_version`。版本变化后重新加载并复审，避免覆盖并发修改。
+- `GET /memories/{memory_id}/history` 沿替换关系查看版本。`truncated` 为真时只返回部分历史。
+- [项目整理](../backend/app/services/memory_maintenance_service.py)生成提案，处理前核对项目、关联条目与原文证据。
+
+## 排查与验证
+
+**没有候选**　依次查看 `GET /memories/trigger-decisions`、`GET /memories/extraction-jobs` 和 `GET /memories/activity/{conversation_id}`。
+先确认成功轮次已扫描，再区分跳过、等待批次、已排队、来源变化和待审核。总开关关闭期间没有新增决策是预期行为。
+
+**概念题带出项目事实**　在新会话问「Redis 是什么？」，检查 `memory_retrieval` 中的 `read_decision`、`read_reason` 和 `embedding_calls`。
+预期只读偏好，记忆向量调用为零。若 `injected_count` 非零，先查 `behavior_key`，再排查历史、附件和知识库来源。
+
+**撤销后续问仍提旧值**　先问项目配置，确认事实实际注入，再撤销该项并问「展开说说」。
+检查 `working_set_hit` 和注入记录 ID。旧值可能仍在对话原文中，可用新会话复查。
+
+在已安装依赖的 `backend/` 下运行以下回归。真实数据库范围与索引另见 [PostgreSQL 集成用例](../backend/tests/test_memory_postgres_integration.py)。
+
+```bash
+PYTHONPATH=.. python -m unittest -q tests/test_memory_retrieval.py tests/test_memory_working_set.py tests/test_memory_trigger_runtime.py tests/test_memory_conflicts.py tests/test_memory_correctness.py
+```

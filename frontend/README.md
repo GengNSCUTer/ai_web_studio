@@ -1,55 +1,30 @@
-# Frontend
+# 前端开发
 
-这个目录是当前智能问答网页的前端部分，使用：
-
-- Next.js 16
-- React 19
-- TypeScript
-- Tailwind CSS
-
-当前定位不是通用模板，而是本项目自己的聊天前端。
-
-## 当前已完成
-
-- 登录 / 注册页面
-- 主聊天页
-- 历史会话列表
-- 新建 / 重命名 / 删除会话
-- 文本流式聊天
-- 停止生成
-- 设置面板
-- Provider 切换
-- 在线 API 测试连接
-- 文件 / 图片上传入口
-
-## 当前聊天链路
-
-当前主聊天链路是：
-
-- 前端原生 `EventSource`
-- Next 通用鉴权代理 `/api/backend/chat/runs...`
-- `POST /api/chat/runs` 创建持久任务，`GET /api/chat/runs/{id}/events` 统一 SSE 订阅；编辑与重生成用 `/runs/edit`、`/runs/regenerate`，取消用独立 `/runs/{id}/cancel`。旧POST流、NDJSON和纯文本Chat入口已移除。
-
-当前使用原生 `EventSource` 解析与订阅SSE，浏览器断线重连时自动发送 `Last-Event-ID`，经同源Next代理透传给后端。已删除手写fetch读流、分帧和指数退避；仅保留业务去重、终态/取消关闭，以及连续五次无业务进展错误时的提示。页面重开新建EventSource后从已保存事件/快照恢复。创建/查询/取消仍使用普通JSON请求，不再使用 AI SDK `useChat / TextStreamChatTransport` 或按行JSON兼容流。
-
-## 开发启动
+使用 Node.js 22.18+。从仓库根目录进入 `frontend`，后续命令都在该目录运行。联调前启动[后端 API 和 Agent Worker](../backend/README.md)。
 
 ```bash
-cd /disk2/gengnan/ai_web_studio/frontend
-npm install
+cd frontend
+test -e .env.local || cp .env.local.example .env.local
+npm ci
 npm run dev -- --hostname 127.0.0.1 --port 32008
 ```
 
-## 校验
+打开 `http://127.0.0.1:32008`。若 Supervisor 已占用此端口，先停托管的 `frontend` 或改用其他开发端口并同步后端 CORS 来源。
+
+[环境示例](.env.local.example)中的 `BACKEND_BASE_URL` 是 Next.js 服务端可访问的 API 地址，默认 `http://127.0.0.1:32007`，不要追加 `/api`。`AUTH_COOKIE_SECURE` 在开发模式默认关闭，生产模式默认开启。仅本机 HTTP 调试可显式设为 `false`。更改 `.env.local` 后重启前端。
+
+## 按症状排查
+
+- **首页能打开，请求失败**。比较 `curl -i http://127.0.0.1:32008/api/health/ready` 和 `curl -i http://127.0.0.1:32007/health/ready`。只有前者失败时检查 Next.js 到后端的地址和网络。
+- **登录后仍返回 401**。检查浏览器是否保存并发送 HttpOnly Cookie。`src/app/api/backend/[...path]/route.ts` 把 `/api/backend/*` 转发至 `/api/*`，从 Cookie 生成 Bearer 请求头。排查时不要复制令牌到日志。
+- **聊天没有更新**。在浏览器 Network 查看 `POST /api/backend/chat/runs` 返回的运行 ID，再查 `GET /api/backend/chat/runs/{id}/events` 是否持续收到事件。页面逻辑在 `src/components/chat-thread.tsx`，订阅在 `src/lib/chat-run-events.ts`。断线与取消见[聊天说明](../docs/chat.md)。
+
+## 检查与生产构建
 
 ```bash
 npm run lint
+node --test tests/*.test.mjs
 npm run build
 ```
 
-## 近期待做
-
-- 会话搜索
-- 上下文统计与可视化
-- 摘要压缩升级
-- 附件索引化与按需展开
+本地验证生产构建时先释放端口，再运行 `npm run start -- --hostname 127.0.0.1 --port 32008`。整套服务见[部署手册](../deploy/README.md)。页面路由在 `src/app/`，业务规则见[文档导航](../docs/README.md)和[工具与审批](../docs/tools.md)。

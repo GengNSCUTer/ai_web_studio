@@ -40,3 +40,5 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
+# 个人原稿仅保留在本地，避免误提交
+/docs/local/
