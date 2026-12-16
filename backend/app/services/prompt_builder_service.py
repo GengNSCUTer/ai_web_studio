@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.services.attachment_context_service import AttachmentChunk
 from app.services.evidence_context import EvidenceSection
 from app.services.memory_injection_policy import BEHAVIOR_REFERENCE_TITLE, MEMORY_REFERENCE_TITLE
 
@@ -20,8 +21,7 @@ class ContextPromptBuilder:
     TEMPLATE_VERSION = "context_prompt_v7_evidence_units"
     BEHAVIOR_CONTRACT_VERSION = "knowledge_workspace_behavior_v2"
     REFERENCE_CONTEXT_LAYER = "reference_context_prefix"
-    # Governance 从 reference 尾部裁剪，因此这里按业务优先级从高到低排列。
-    # 当前 query 产生的 RAG/Tool 证据优先于会话摘要和全局 Memory。
+    # 诊断展示顺序。实际分配由治理器结合本轮优先层决定。
     REFERENCE_PRIORITY_ORDER = (
         "knowledge_context",
         "external_context",
@@ -49,6 +49,8 @@ class ContextPromptBuilder:
         external_context: str | None,
         attachment_context: str | None,
         provider_type: str,
+        attachment_chunks: list[AttachmentChunk] | None = None,
+        attachment_query: str | None = None,
         memory_behavior: str | None = None,
         knowledge_context: str | None = None,
         model_name: str | None = None,
@@ -74,7 +76,7 @@ class ContextPromptBuilder:
         # query-aware Memory 每轮都会变化，必须跟随当前 user message 放到 prompt 尾部，
         # 否则 Provider 的最长公共前缀会在第二条消息处失效。
         summary_sections: list[dict[str, str]] = []
-        current_evidence_sections: list[dict[str, str]] = []
+        current_evidence_sections: list[dict[str, Any]] = []
         layers.append("system")
 
         if knowledge_context:
@@ -166,13 +168,15 @@ class ContextPromptBuilder:
                                 else self.build_provider_message(message=message, provider_type=provider_type))
             provider_message["_context_layer"] = "recent_history"
             if attachment_context and is_current_user:
+                attachment_section: dict[str, Any] = self._reference_section(
+                    "attachment_context", "当前轮附件片段",
+                    f"以下是按当前问题筛选出的附件片段，请结合它回答：\n{attachment_context}",
+                )
+                if attachment_chunks:
+                    attachment_section.update(_attachment_chunks=attachment_chunks, _attachment_query=attachment_query or "")
                 current_evidence_sections.insert(
                     len(current_evidence_sections) - int(bool(memory_context)) - int(bool(memory_behavior)),
-                    self._reference_section(
-                        "attachment_context",
-                        "当前轮附件片段",
-                        f"以下是按当前问题筛选出的附件片段，请结合它回答：\n{attachment_context}",
-                    ),
+                    attachment_section,
                 )
                 layers.append("attachment_context")
                 attachment_context_injected = 1

@@ -58,7 +58,7 @@ class PromptContextGovernanceTest(unittest.TestCase):
                          max_total_chars=len(built.messages[0]["content"]) + 370)
         service = ContextGovernanceService(budget, TokenizerEstimator())
         result = service.govern_messages(built.messages, preferred_reference_layers=("attachment_context", "knowledge_context"))
-        self.assertEqual(set(result.retained_reference_texts), {"attachment_context"})
+        self.assertEqual(set(result.retained_reference_texts), {"attachment_context", "knowledge_context"})
         self.assertTrue(result.messages[-1]["content"].startswith(question))
         self.assertLessEqual(result.stats.total_chars_estimate, budget.max_total_chars)
 

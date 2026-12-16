@@ -1,17 +1,22 @@
 """在任何外部召回或工具执行前，确定本轮可证明覆盖的历史。"""
 
 import logging
+from statistics import median
 from time import perf_counter
 
 from fastapi import HTTPException
 
 from app.repositories.message_repo import MessageRepository
+from app.services.attachment_context_service import PARTIAL_ATTACHMENT_GUIDANCE
 from app.services.chat_execution_models import SummaryRefreshBundle
 from app.services.chat_provider_service import ChatProviderService
 from app.services.context_governance_service import ContextBudgetExceeded
 from app.services.conversation_summary_service import (
     ConversationSummaryService, SummaryRebuildRequired, select_summary_batch, summary_source_budget,
 )
+from app.services.evidence_sufficiency import assess_evidence_sufficiency
+from app.services.tools.completion_verifier import FINAL_COMPLETION_GUIDANCE
+from app.services.tools.task_spec import build_task_spec
 from app.services.prompt_builder_service import ContextPromptBuilder
 from app.services.runtime_lease import utcnow
 from app.services.summary_output import InvalidSummary, generate_summary, merge_summary_facts, render_summary
@@ -48,47 +53,97 @@ class ChatSummaryCoverage:
         return (conversation.context_history_revision, conversation.context_summary_boundary_message_id,
                 conversation.context_summary)
 
-    def _base(self, assembly, summary):
+    def _base(self, assembly, summary, guidance=None):
         return ContextPromptBuilder().build_chat_messages(
             messages=[assembly.user_message], system_prompt=assembly.system_prompt, memory_context=None,
             context_summary=summary, summary_boundary_message_id=None, external_context=None,
             attachment_context=None, provider_type=assembly.runtime.provider_type,
             skill_instructions=assembly.skill_context.final_answer_instructions if assembly.skill_context else None,
-            current_user_payload=assembly.current_user_payload,
+            current_user_payload=assembly.current_user_payload, evidence_guidance=guidance,
         ).messages
+
+    def _history_space(self, assembly, summary):
+        # 只检查本地请求和已选附件，不在覆盖核验前触发召回、规划或工具。
+        governance = assembly.runtime.governance_service
+        budget = governance.budget
+        skill = assembly.skill_context
+        query = assembly.query
+        spec = build_task_spec(query=query, skill_context=skill) or (skill and build_task_spec(query=query))
+        guidance = FINAL_COMPLETION_GUIDANCE if spec else assess_evidence_sufficiency(
+            query=query, sources=[], skill_key=getattr(skill, "skill_key", None),
+            completion_contract=getattr(skill, "completion_contract", None),
+        ).guidance
+        attachment = assembly.attachment_context_result
+        text = getattr(attachment, "context_text", None)
+        diagnostics = getattr(attachment, "diagnostics", {})
+        if any(diagnostics.get(key) for key in (
+            "attachment_truncated_chunks", "attachment_truncated_chars", "attachment_unavailable_count",
+        )):
+            guidance += "\n" + PARTIAL_ATTACHMENT_GUIDANCE
+        chars, tokens = governance.require_fit(self._base(assembly, summary, guidance))
+        free_chars = budget.max_total_chars - chars
+        free_tokens = budget.max_total_tokens - tokens
+
+        # 每类显式资料估算一个可用片段（含引用包装），所有来源共享上限。
+        # 仅开启自动工具/联网不代表本轮会产生工具结果。
+        knowledge = bool(assembly.knowledge_base_id or assembly.knowledge_base_ids)
+        external = bool(skill or spec or assembly.resource_selections or (
+            assembly.web_search_enabled and any(term in query.lower() for term in (
+                "联网", "上网", "搜索", "检索", "search", "http://", "https://"))))
+        sources = int(knowledge) + int(external)
+        evidence_chars, evidence_tokens = 1600 * sources, 640 * sources
+        if text:
+            file_chars, file_tokens = governance.message_cost({"role": "user", "content": text[:1600]})
+            evidence_chars += min(1600, file_chars + 180)
+            evidence_tokens += min(640, file_tokens + 120)
+        return (free_chars - min(evidence_chars, free_chars // 6),
+                free_tokens - min(evidence_tokens, free_tokens // 6))
+
+    @staticmethod
+    def _refresh_target(turns, selected, overflow, space, governance, summary):
+        # turns 按新到旧记录完整轮次的累计成本。只在溢出后预留摘要增量和下一轮。
+        if not turns:
+            return selected[0] if selected else overflow
+        budget = governance.budget
+        summary_chars, summary_tokens = governance.message_cost({"role": "user", "content": summary or ""})
+
+        def target(axis, growth):
+            recent = [turn[axis] - (turns[i-1][axis] if i else 0) for i, turn in enumerate(turns[:5])]
+            # 限制异常大轮次或小窗口下摘要上限对实际剩余空间的影响。
+            return space[axis] - min(space[axis] // 5, max(0, growth) + int(median(recent)))
+
+        chars = target(0, budget.max_summary_chars - summary_chars)
+        tokens = target(1, budget.max_summary_tokens - summary_tokens)
+        for used_chars, used_tokens, count in reversed(turns):
+            if used_chars <= chars and used_tokens <= tokens:
+                return selected[count] if count < len(selected) else overflow
+        return selected[0] if selected else overflow
 
     def _suffix(self, assembly, query, summary):
         governance = assembly.runtime.governance_service
         builder = ContextPromptBuilder()
-        chars, tokens = governance.require_fit(self._base(assembly, summary))
-        attachments = getattr(assembly, "attachment_context_result", None)
-        attachment_text = getattr(attachments, "context_text", None)
-        if attachment_text:
-            evidence_chars, evidence_tokens = governance.message_cost({"role": "user", "content": attachment_text})
-            chars += min(evidence_chars, (governance.budget.max_total_chars - chars) // 2)
-            tokens += min(evidence_tokens, (governance.budget.max_total_tokens - tokens) // 2)
-        if getattr(assembly, "knowledge_base_id", None) or getattr(assembly, "knowledge_base_ids", None):
-            chars += min(governance.budget.max_attachment_chars // 2, (governance.budget.max_total_chars - chars) // 4)
-            tokens += min(governance.budget.max_attachment_tokens // 2, (governance.budget.max_total_tokens - tokens) // 4)
-        selected = []
+        space = self._history_space(assembly, summary)
+        selected, turns = [], []
+        chars = tokens = 0
+        page_size = 64
         while True:
             page = query
             if selected:
                 page = page.where(self.repo._sql_order_key() < self.repo._order_key(selected[-1]))
-            page = page.order_by(*self.repo.order_columns(descending=True)).limit(24)
+            page = page.order_by(*self.repo.order_columns(descending=True)).limit(page_size)
             rows = self.db.scalars(page).all()
             for row in rows:
                 message = builder.build_provider_message(message=row, provider_type=assembly.runtime.provider_type)
                 row_chars, row_tokens = governance.message_cost(message)
                 chars += row_chars
                 tokens += row_tokens
-                if chars > governance.budget.max_total_chars or tokens > governance.budget.max_total_tokens:
-                    # 有压力时以模式窗口为目标，当前用户消息单独保留。
-                    retained = max(0, governance.budget.max_history_messages - 1)
-                    target = selected[retained] if len(selected) > retained else row
-                    return None, target
+                if chars > space[0] or tokens > space[1]:
+                    return None, self._refresh_target(turns, selected, row, space, governance, summary)
                 selected.append(row)
-            if len(rows) < 24:
+                if row.role == "user":
+                    turns.append((chars, tokens, len(selected)))
+            if len(rows) < page_size:
+                # 既有边界可能位于轮内。全量可放时保留原文，仅新裁剪需要对齐轮次。
                 return MessageRepository.freeze_context_history(reversed(selected)), None
 
     def _ready(self, assembly, conversation, user, rows, summary, started, *, mode, **stats):

@@ -404,6 +404,7 @@ export function ChatComposer({
                   overviewStatCards={overviewStatCards}
                   advancedStatCards={advancedStatCards}
                   attachmentChunks={attachmentChunkDetails}
+                  contextBudget={contextInfo.details?.context_budget}
                   memoryRetrieval={contextInfo.details?.memory_retrieval}
                   uiLanguage={uiLanguage}
                   expandedChunkKeys={expandedChunkKeys}

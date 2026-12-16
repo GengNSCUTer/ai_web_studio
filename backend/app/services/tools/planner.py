@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.services.chat_provider_service import ChatProviderService
 from app.services.skill_catalog import SkillExecutionContext
 from app.services.tokenizer_service import TokenizerEstimator
+from app.services.tools.agent_planning import fit_planner_context
 from app.services.tools.bindings import ToolResultBindingError, ToolResultBindingResolver
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.completion_contract import augment_plan, infer_read_completion
@@ -34,6 +35,8 @@ class PlannerRuntime:
     model_name: str
     max_input_tokens: int = 8192
     max_output_tokens: int | None = None
+    # 单次窗口含输出预留，累计硬限仍按原输入预算计算。
+    cumulative_input_basis: int | None = None
 
 
 class LLMToolPlanner:
@@ -166,14 +169,16 @@ class LLMToolPlanner:
         failure_category = "no_executable_plan"
         failure_stage = "provider"
         try:
+            tokenizer = TokenizerEstimator(model_name=runtime.model_name)
             messages = self._build_planner_messages(
                 query=query,
                 recent_messages=recent_messages,
                 candidate_tools=candidate_tools,
                 observations=observations or [],
                 skill_context=skill_context,
+                runtime=runtime,
             )
-            prompt_tokens = TokenizerEstimator(model_name=runtime.model_name).estimate_messages_tokens(
+            prompt_tokens = tokenizer.estimate_messages_tokens(
                 messages, image_equiv_tokens=0)
             available = runtime.max_input_tokens - prompt_tokens
             output_tokens = min(available, runtime.max_output_tokens or available, settings.agent_planner_output_token_target)
@@ -264,6 +269,7 @@ class LLMToolPlanner:
         candidate_tools: list[Any],
         observations: list[dict[str, Any]],
         skill_context: SkillExecutionContext | None = None,
+        runtime: PlannerRuntime | None = None,
     ) -> list[dict[str, str]]:
         tools = [
             {
@@ -279,7 +285,6 @@ class LLMToolPlanner:
             }
             for tool in candidate_tools
         ]
-        history = self._format_recent_messages(recent_messages or [])
         system = (
             "你是 AI Web Studio 的工具规划器。你只输出 JSON，不回答用户问题。\n"
             "目标：根据用户问题和候选工具，选择 0 到 5 个工具调用，并为每个工具生成结构化 arguments。\n"
@@ -374,14 +379,25 @@ class LLMToolPlanner:
                 system += "已激活Skill仅允许：" + ", ".join(skill_context.allowed_tool_keys) + "；其限制仍然生效。\n"
                 system += "审核后的Skill约束：\n" + "\n".join(skill_context.planner_instructions) + "\n"
         system += "\n参考观察中的 task_completion_feedback，仅有具体缺口需后续调用时设 need_more_rounds=true，不因预算有余量而继续。"
-        observation_text = json.dumps(observations, ensure_ascii=False) if observations else "无"
-        user = (
-            f"【最近上下文】\n{history or '无'}\n\n"
-            f"【用户问题】\n{query}\n\n"
-            f"【已经获得的工具观察结果】\n{observation_text}\n\n"
-            f"【可用工具 JSON】\n{json.dumps(tools, ensure_ascii=False)}"
-        )
-        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        tool_text = json.dumps(tools, ensure_ascii=False)
+
+        def render(execution, lines):
+            history = "\n".join(lines)
+            items = execution["observations"]
+            observation_text = json.dumps(items, ensure_ascii=False) if items else "无"
+            user = (
+                f"【最近上下文】\n{history or '无'}\n\n"
+                f"【用户问题】\n{query}\n\n"
+                f"【已经获得的工具观察结果】\n{observation_text}\n\n"
+                f"【可用工具 JSON】\n{tool_text}"
+            )
+            return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+        runtime = runtime or PlannerRuntime("", "", None, "")
+        target = min(runtime.max_output_tokens or runtime.max_input_tokens, settings.agent_planner_output_token_target)
+        messages, _, _ = fit_planner_context(render, {"observations": observations}, recent_messages or [],
+            TokenizerEstimator(model_name=runtime.model_name), runtime.max_input_tokens, output_target=max(1, target))
+        return messages
 
     def _constrain_plan_to_allowed_tools(
         self,
@@ -873,20 +889,6 @@ class LLMToolPlanner:
         if not isinstance(data, dict):
             raise ValueError("LLM planner output must be a JSON object.")
         return data
-
-    @staticmethod
-    def _format_recent_messages(messages: list[object], *, bounded: bool = True) -> str:
-        lines: list[str] = []
-        for message in (messages[-8:] if bounded else messages):
-            role = getattr(message, "role", None)
-            content = getattr(message, "content", None)
-            if isinstance(message, dict):
-                role = message.get("role", role)
-                content = message.get("content", content)
-            text = " ".join(str(content or "").split()).strip()
-            if text:
-                lines.append(f"{role or 'unknown'}: {text[:400] if bounded else text}")
-        return "\n".join(lines)
 
 
 class DeterministicToolPlanner:

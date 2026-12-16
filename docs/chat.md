@@ -53,7 +53,8 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 [组装入口](../backend/app/services/chat_context_assembly_service.py)在读取记忆、知识和工具资料前执行[历史预检](../backend/app/services/chat_summary_coverage.py)。
 完整历史模式要求有效摘要与其后的原文连续覆盖到当前问题。生成前再次校验会话修订、生成版本和原文。
 
-- 预算够时保留摘要边界后的全部原文。模式中的消息数只用于预算紧张时选压缩目标。
+- 预算够时保留摘要边界后的全部原文。预检按实际渲染成本从最近消息往前计算，给明确选用的资料留出有限空间。仅打开自动模式或工具开关不会单独占用一份资料额度。
+- 超限时按完整对话轮次选新的摘要边界。用最近最多五轮的成本中位数估计下一轮需求，与摘要可能增加的部分合计最多预留可用历史空间的五分之一。超长消息无法整轮保留时，由摘要覆盖该轮。
 - [摘要服务](../backend/app/services/conversation_summary_service.py)扣除指令、旧摘要和输出预留，再按实际渲染成本选源消息。
 - 同步最多一批、至多 48 条。需要多批或分片时交给[重建 Worker](../backend/app/services/summary_rebuild_worker.py)，已有任务可扩展目标。
 - [输出校验](../backend/app/services/summary_output.py)检查五节正文、字符和 Token。修正一次仍失败则保留原边界。
@@ -72,19 +73,24 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 窗口取账户 `model_context_window` 与匹配部署上限中较小者，硬上限 1,048,576 Token。
 账户 `max_tokens`、Run 额度和模型限制共同约束输出，预留最多占窗口一半。
 
-[预算规划器](../backend/app/services/context_governance_service.py)按 `context_mode` 分配扣除输出后的空间。
+### 如何读上下文面板
 
-| 模式 | 输入目标比例 | 附件占输入比例 | 摘要占输入比例 | 压缩时近期消息目标 |
-| --- | ---: | ---: | ---: | ---: |
-| `conservative` | 85% | 20% | 10% | 10 |
-| `balanced` | 95% | 28% | 12% | 16 |
-| `long-context` | 98% | 34% | 14% | 24 |
+在聊天的上下文诊断中，先看「预估输入 / 上限」和「输出预留」，再看各来源的「候选」和「保留」。候选是已经选出的资料，可能只覆盖原文件的一部分。保留是实际放入最终请求的资料。两列只估算资料文本，整条请求还包括系统指令、历史、问题、图片和消息格式开销。实际用量以模型服务商返回的数据为准。
 
-输入目标有 4096 Token 下限，但不会超过剩余窗口。字符上限取 4000 与输入 Token 预算乘 8 的较大值。
-`SUMMARY_SOURCE_TOKEN_TARGET` 默认 8192，只控制单批来源目标。提高它无法扩大模型窗口。
-[附件选段](../backend/app/services/attachment_context_service.py)受字符和 Token 双限制，图片按张估算。上传预览长度不能证明模型读到了全文。
-显式选择的资料优先保留。完整覆盖模式保护摘要和未压缩历史，先裁普通资料，再裁优先资料，最终复算实际请求。
-必要输入仍超限会报 `context_budget_exceeded`，保留完整问题。减少附件或缩短问题后再试。
+[预算规划器](../backend/app/services/context_governance_service.py)从模型窗口扣除输出预留，再给输入估算误差留出空间。保守、均衡、长上下文模式的默认安全余量分别为 15%、5%、2%。例如窗口为 16,384、输出预留为 2,048 时，均衡模式允许输入 13,619 Token。小窗口同样预留余量。字符上限取 4000 与输入 Token 上限乘 8 的较大值。
+
+[后端环境变量](../backend/.env.example) `CONTEXT_INPUT_MARGIN_PERCENT` 留空时使用模式默认值，设置 0 到 40 的整数会统一覆盖三个模式的输入安全余量。设置为 0 时估算误差可能导致上游拒绝请求。`SUMMARY_SOURCE_TOKEN_TARGET` 默认 8192，只控制单批摘要来源。摘要生成仍有单独的长度限制，未用空间可供本轮其他内容使用。
+
+### 资料如何分配
+
+1. 先保留系统指令、当前问题和图片。完整历史模式还会保护有效摘要及其后的连续原文。必要内容仍然超限时返回 `context_budget_exceeded`，不会切掉问题末尾。
+2. [附件选段](../backend/app/services/attachment_context_service.py)可以使用扣除必要输入后的剩余空间。记忆、知识库和工具仍受各自的授权与候选限制。材料足够少时全部保留。
+3. 有压力时先回收低优先级参考资料。多个本轮优先来源共用[剩余预算](../backend/app/services/context_allocation.py)，先满足需求小的来源，再把余量分给仍能提供内容的来源。字符数和 Token 数同时生效。极小窗口可能放不下所有来源。
+4. 附件按相关性重新选段，记忆按完整条目保留，知识库和工具按证据单元保留或标注节选。最终复算实际发送的消息，引用卡片和附件预览按保留结果生成。若候选存在而保留为零，缩小资料范围或拆分问题后重试。
+
+[工具规划](../backend/app/services/tools/agent_planning.py)单独核算请求。模型先看到当前目标、工具定义和必要约束，空间不足时优先保留最近的任务缺口、质量反馈和指定引用。近期历史按连续轮次加入。最终回答与规划各自预留本次输出，自动模式仍受累计规划额度约束。
+
+设计参考了 [Anthropic 的上下文工程实践](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)中按需选择资料和压缩旧历史的做法，以及 [LangChain 摘要中间件](https://github.com/langchain-ai/langchain/blob/master/libs/langchain_v1/langchain/agents/middleware/summarization.py)将触发条件与保留目标分开的实现。本项目的分配算法和默认余量见[分配测试](../backend/tests/test_context_allocation.py)及[窗口边界测试](../backend/tests/test_context_budget_boundaries.py)。
 
 ## 验证与排查
 

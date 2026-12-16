@@ -32,6 +32,17 @@ def _tool_run_headroom_percent() -> int:
     raise ValueError("TOOL_RUN_HEADROOM_PERCENT 必须是 0..200 范围内的整数")
 
 
+def _context_input_margin_percent() -> int | None:
+    raw = os.getenv("CONTEXT_INPUT_MARGIN_PERCENT", "").strip()
+    if not raw:
+        return None
+    if raw.isascii() and raw.isdecimal():
+        digits = raw.lstrip("0") or "0"
+        if len(digits) <= 2 and int(digits) <= 40:
+            return int(digits)
+    raise ValueError("CONTEXT_INPUT_MARGIN_PERCENT 必须是 0..40 范围内的整数")
+
+
 def _env_csv(name: str, default: str) -> tuple[str, ...]:
     value = os.getenv(name, default)
     return tuple(item.strip() for item in value.split(",") if item.strip())
@@ -80,6 +91,7 @@ class Settings:
     chat_run_queue_seconds: int = int(os.getenv("CHAT_RUN_QUEUE_SECONDS", "300"))
     chat_run_total_seconds: int = int(os.getenv("CHAT_RUN_TOTAL_SECONDS", "900"))
     chat_run_max_output_tokens: int = int(os.getenv("CHAT_RUN_MAX_OUTPUT_TOKENS", "8192"))
+    context_input_margin_percent: int | None = field(default_factory=_context_input_margin_percent)
     provider_model_token_limits: str = os.getenv("PROVIDER_MODEL_TOKEN_LIMITS", "[]")
     summary_source_token_target: int = int(os.getenv("SUMMARY_SOURCE_TOKEN_TARGET", "8192"))
     tool_run_headroom_percent: int = field(default_factory=_tool_run_headroom_percent)

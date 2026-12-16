@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from math import isqrt
 from uuid import uuid4
 
 import httpx
@@ -18,6 +19,9 @@ from app.services.tools.observation_projection import PlannerObservationProjecti
 from app.services.tools.plan_input import AgentDecisionInput, safe_validation_error
 from app.services.tools.schemas import ToolPlan
 from app.services.tools.validation import ToolSchemaValidationError
+
+_FEEDBACK = ("task_completion_feedback", "tool_quality_feedback", "tool_error_feedback", "agent_wait_result")
+
 
 class AgentPlanningBudgetExhausted(ValueError):
     pass
@@ -63,8 +67,7 @@ def prepare_observations(state, context):
     # 索引显示覆盖范围和可申请的引用。内容仍经每个工具审核后的投影规则处理。
     catalog = [{"ref": index, "tool": source.metadata.get("tool_key"), "kind": source.source_type}
                for index, source in entries]
-    feedback = [item for item in state["observations"] if item.get("source_type") in {
-        "tool_quality_feedback", "tool_error_feedback", "task_completion_feedback", "agent_wait_result"}]
+    feedback = [item for item in state["observations"] if item.get("source_type") in _FEEDBACK]
     return {"total_sources": len(entries), "index": catalog, "observations": projected,
             "recent_feedback": feedback[-6:], "focus": state["agent_state"].get("focus", "")}
 
@@ -106,48 +109,159 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             "remaining_planning_rounds": max(0, budget.policy.max_planning_rounds - budget.planning_rounds_used),
             "stagnant_rounds": state["agent_state"].get("stagnant_rounds", 0),
         }
-    needed = [{"role": "system", "content": system}, {"role": "user", "content": _json(base)}]
-    baseline_tokens = tokenizer.estimate_messages_tokens(needed, image_equiv_tokens=0)
-    if baseline_tokens > input_limit:
-        raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
+
+    def render(execution, history):
+        data = {**base, "execution": execution}
+        if history:
+            data["history"] = history
+        return [{"role": "system", "content": system}, {"role": "user", "content": _json(data)}]
 
     rows = context.recent_messages or []
-    history = []
-    history_budget = (input_limit - baseline_tokens) // 4
-    history_tokens = 0
-    for row in reversed(rows):
-        line = context.service.planner._format_recent_messages([row], bounded=False)
-        if line:
-            cost = tokenizer.estimate_text_tokens(_json(line))
-            if history_tokens + cost <= history_budget:
-                history.append(line)
-                history_tokens += cost
-    history.reverse()
-    prompt_data = {**base, "execution": observation}
-    if history:
-        prompt_data["history"] = history
-    while True:
-        messages = [needed[0], {"role": "user", "content": _json(prompt_data)}]
-        size = tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0)
-        if size <= input_limit:
-            return messages, size, prompt_data.get("execution") != observation or len(rows) > len(prompt_data.get("history", []))
-        if prompt_data.get("history"):
-            rows_kept = prompt_data.pop("history")
-            if len(rows_kept) > 1:
-                prompt_data["history"] = rows_kept[(len(rows_kept) + 1) // 2:]
-            continue
-        execution = prompt_data["execution"]
-        if len(execution.get("index", [])) > 1:
-            prompt_data["execution"] = {**execution, "index": execution["index"][len(execution["index"]) // 2:]}
-        elif len(execution["observations"]) > 1:
-            prompt_data["execution"] = {**execution, "observations": execution["observations"][:max(1, len(execution["observations"]) // 2)]}
-        elif execution.get("recent_feedback"):
-            prompt_data["execution"] = {**execution, "recent_feedback": []}
-        elif execution.get("index") or any(item.get("excerpt") for item in execution["observations"]):
-            prompt_data["execution"] = {**execution, "index": [], "observations": [
-                {**item, "excerpt": None, "excerpt_status": "compacted"} for item in execution["observations"]]}
+    return fit_planner_context(render, observation, rows, tokenizer, input_limit,
+                               refs=state["agent_state"].get("refs", []))
+
+
+def _history_line(message):
+    if isinstance(message, dict):
+        role, content = message.get("role"), message.get("content")
+    else:
+        role, content = getattr(message, "role", None), getattr(message, "content", None)
+    text = " ".join(str(content or "").split())
+    return f"{role or 'unknown'}: {text}" if text else ""
+
+
+def _largest_fit(high, fits):
+    if not high or fits(high):
+        return high
+    low = 0
+    high -= 1
+    while low < high:
+        mid = (low + high + 1) // 2
+        if fits(mid):
+            low = mid
         else:
-            raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
+            high = mid - 1
+    return low
+
+
+def _fit_observations(observation, execution, sections, refs, count, tokenizer, input_limit, *, ordinary):
+    # 保留原始顺序和 ref 编号。先放各类最新反馈，再放 inspect 和已排序证据。
+    latest = {}
+    evidence, older, catalog = [], [], []
+    for key in sections:
+        for i, item in enumerate(observation[key]):
+            kind = item.get("source_type")
+            if key == "index":
+                catalog.append((key, i))
+            elif key == "recent_feedback" or kind in _FEEDBACK:
+                if kind in latest:
+                    older.append(latest[kind])
+                latest[kind] = (key, i)
+            else:
+                evidence.append((key, i))
+    if ordinary:  # 普通观察按时间追加，auto 已按相关性排序。
+        evidence.reverse()
+    catalog.reverse()
+
+    def requested(pair):
+        key, i = pair
+        return observation[key][i].get("ref") in refs
+
+    priority = sorted(latest.values(), key=lambda pair: -pair[1])
+    remaining = evidence + older[::-1] + catalog
+    priority.extend(pair for pair in remaining if requested(pair))
+    remaining = [pair for pair in remaining if not requested(pair)]
+    if evidence and not requested(evidence[0]):
+        remaining.remove(evidence[0])
+        priority.append(evidence[0])
+
+    def variants(item):
+        yield item
+        if item.get("excerpt"):
+            yield {**item, "excerpt": None, "excerpt_status": "compacted"}
+
+    def assemble(items):
+        trial = {**execution, **{key: [] for key in sections}}
+        for key, _, item in sorted(items):
+            trial[key].append(item)
+        return trial
+
+    # 最新反馈和 inspect 引用数量受协议限制，临界处按完整消息计费。
+    pinned = []
+    for key, i in priority:
+        for variant in variants(observation[key][i]):
+            trial = pinned + [(key, i, variant)]
+            if count(assemble(trial)) <= input_limit:
+                pinned = trial
+                break
+
+    # 其余记录按单条估算再批量复核，避免逐条重新分词整个提示。
+    space = input_limit - count(assemble(pinned))
+    chosen = []
+    for key, i in remaining:
+        if space <= 0:
+            break
+        for variant in variants(observation[key][i]):
+            text = json.dumps(variant, ensure_ascii=False) if ordinary else _json(variant)
+            cost = tokenizer.estimate_text_tokens(text)
+            if cost <= space:
+                chosen.append((key, i, variant))
+                space -= cost
+                break
+
+    keep = _largest_fit(len(chosen), lambda n: count(assemble(pinned + chosen[:n])) <= input_limit)
+    execution = assemble(pinned + chosen[:keep])
+    if not ordinary and observation["observations"] and not execution["observations"]:
+        raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
+    return execution
+
+
+def fit_planner_context(render, observation, rows, tokenizer, input_limit, *, refs=(), output_target=0):
+    """两种协议均按实际消息计费。auto 调用方已扣除输出和原生工具。"""
+    def count(execution, history=()):
+        return tokenizer.estimate_messages_tokens(render(execution, history), image_equiv_tokens=0)
+
+    sections = [key for key in ("observations", "recent_feedback", "index") if key in observation]
+    execution = {**observation, **{key: [] for key in sections}}
+    required = count(execution)
+    # 普通规划在小窗口仍允许缩小输出，至少保留一个输出 token。
+    if output_target:
+        input_limit -= min(output_target, max(1, (input_limit - required) // 2))
+    if required > input_limit:
+        raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
+
+    if count(observation) <= input_limit:
+        execution = observation
+    else:
+        execution = _fit_observations(observation, execution, sections, refs, count, tokenizer, input_limit,
+                                      ordinary=bool(output_target))
+
+    # 历史软限随必需提示和剩余空间的几何平均值增长，避免大窗口每轮重放全部对话。
+    available = input_limit - count(execution)
+    allowance = min(available, isqrt(required * available))
+    newest = []
+    boundaries = [0]
+    for row in reversed(rows):
+        if not available or (len(boundaries) > 1 and allowance <= 0):
+            break
+        line = _history_line(row)
+        if not line:
+            continue
+        newest.append(line)
+        allowance -= tokenizer.estimate_text_tokens(line)
+        # 最近一轮可以超出软限，较早的轮次只能整轮加入。上游已移除本轮问题。
+        if line.startswith("user: ") and (len(boundaries) == 1 or allowance >= 0):
+            boundaries.append(len(newest))
+    # JSON 转义、分隔符和跨字段分词会改变总量，只取可容纳的连续后缀。
+    def history(n):
+        return newest[:boundaries[n]][::-1]
+
+    turns = _largest_fit(len(boundaries) - 1, lambda n: count(execution, history(n)) <= input_limit)
+    messages = render(execution, history(turns))
+    size = tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0)
+    if size > input_limit:
+        raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
+    return messages, size, execution != observation or boundaries[turns] < len(rows)
 
 
 def native_tool_names(runtime, candidates):
@@ -208,7 +322,8 @@ async def decide_agent_step(planner, state, context, runtime):
     observation = prepare_observations(state, context)
     observation["clock_date"] = state["agent_state"]["clock_date"]
     correction = ""
-    max_total = min(4 * runtime.max_input_tokens, max(1, settings.agent_planner_total_token_limit))
+    basis = getattr(runtime, "cumulative_input_basis", None) or runtime.max_input_tokens
+    max_total = min(4 * basis, max(1, settings.agent_planner_total_token_limit))
     output_limit = max(1, min(runtime.max_output_tokens or (runtime.max_input_tokens // 2),
                               runtime.max_input_tokens // 2))
     base_reserve = min(max(1, settings.agent_planner_output_token_target), output_limit)

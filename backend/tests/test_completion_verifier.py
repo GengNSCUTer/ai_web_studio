@@ -133,11 +133,14 @@ class CompletionVerifierTest(unittest.TestCase):
             summary_bundle=SimpleNamespace(summary=None, boundary_message_id=None),
             attachment_context_result=AttachmentContextResult(context_text=None),
             knowledge_context_result=SimpleNamespace(context_text=None, evidence_section=None), skill_context=None)
+        service = ChatContextAssemblyService(
+            db=None, user_id="test", conversation_repo=None, message_service=None, tool_trace_repo=None,
+        )
         # 捕获真正传给PromptBuilder的约束；在后续预算/DB工作前停止，避免伪造其它运行时。
         with patch("app.services.chat_context_assembly_service.ContextPromptBuilder") as builder:
             builder.return_value.build_chat_messages.side_effect = ValueError("已捕获Prompt输入")
             with self.assertRaisesRegex(ValueError, "已捕获Prompt输入"):
-                asyncio.run(ChatContextAssemblyService.govern_prompt(SimpleNamespace(db=None, user_id="test"), assembly))
+                asyncio.run(service.govern_prompt(assembly))
             guidance = builder.return_value.build_chat_messages.call_args.kwargs["evidence_guidance"]
             self.assertIn("原有证据约束", guidance)
             self.assertIn("不得声称任务全部完成", guidance)

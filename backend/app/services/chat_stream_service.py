@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.models.observability import ChatRuntimeMetric
+from app.services.chat_context_assembly_service import public_context_budget
 from app.services.chat_execution_service import (
     ChatExecutionContext,
 )
@@ -115,6 +116,9 @@ def _truncate_diagnostic_text(value: Any, max_chars: int) -> Any:
 def _summarize_context_details(details: dict[str, Any]) -> dict[str, Any]:
     """为context_info保留有限诊断摘要，完整来源与工具轨迹通过独立事件发送。"""
     compact: dict[str, Any] = {}
+    budget = public_context_budget(details.get("context_budget"))
+    if budget is not None:
+        compact["context_budget"] = budget
     memory = details.get("memory_retrieval")
     if isinstance(memory, dict):
         compact["memory_retrieval"] = memory

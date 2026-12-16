@@ -568,7 +568,18 @@ export type ToolPlanPayload = {
   }>;
 };
 
+export type ContextBudget = {
+  input_limit: number;
+  input_used: number;
+  output_reserved: number;
+  window: number;
+  input_remaining: number;
+  requested_reference_tokens: Record<string, number>;
+  retained_reference_tokens: Record<string, number>;
+};
+
 export type ContextDiagnosticDetails = {
+  context_budget?: ContextBudget;
   memory_retrieval?: {
     mode?: string;
     selected_count?: number;

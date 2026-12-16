@@ -9,6 +9,9 @@ from pathlib import Path
 from app.services.file_parser_service import DocumentParseError, FileParserService, owned_upload_path
 
 
+PARTIAL_ATTACHMENT_GUIDANCE = "附件正文只覆盖部分原文或未保留，全篇任务须明确说明缺失范围，不得声称已读全文。"
+
+
 @dataclass(frozen=True)
 class AttachmentChunk:
     attachment_id: str | None
@@ -28,6 +31,18 @@ class AttachmentContextResult:
     chunks: list[AttachmentChunk] = field(default_factory=list)
     diagnostics: dict[str, int] = field(default_factory=dict)
     details: dict[str, object] = field(default_factory=dict)
+
+    def with_retained_chunks(self, chunks: list[AttachmentChunk]) -> AttachmentContextResult:
+        text = "\n\n".join(chunk.render() for chunk in chunks)
+        removed_chars = sum(len(chunk.text) for chunk in self.chunks) - sum(len(chunk.text) for chunk in chunks)
+        diagnostics = dict(self.diagnostics)
+        diagnostics.update(
+            attachment_chunks_selected=len(chunks), attachment_context_chars=len(text),
+            attachment_truncated_chunks=diagnostics.get("attachment_truncated_chunks", 0) + len(self.chunks) - len(chunks),
+            attachment_truncated_chars=diagnostics.get("attachment_truncated_chars", 0) + removed_chars,
+        )
+        return replace(self, context_text=text or None, chunks=chunks, diagnostics=diagnostics,
+                       details={**self.details, "attachment_chunks": AttachmentContextService._build_chunk_details(chunks)})
 
 
 class AttachmentContextService:

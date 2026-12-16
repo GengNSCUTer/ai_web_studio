@@ -15,7 +15,7 @@ from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.message_repo import ContextHistory, MessageRepository
 from app.repositories.tool_trace_repo import ToolTraceRepository
 from app.repositories.knowledge_repo import KnowledgeRetrievalLogRepository
-from app.services.attachment_context_service import AttachmentContextService
+from app.services.attachment_context_service import PARTIAL_ATTACHMENT_GUIDANCE, AttachmentContextService
 from app.services.chat_execution_models import (
     ChatExecutionContext,
     ChatRuntimeConfig,
@@ -45,6 +45,25 @@ from app.services.tools.task_spec import build_task_spec
 from app.services.tools.agent_requirements import check_requirements
 from app.services.tools.completion_verifier import verify_final_completion, sources_from_final_map, FINAL_COMPLETION_GUIDANCE
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
+
+
+def public_context_budget(value: object) -> dict[str, Any] | None:
+    """仅公开完整的数值预算，层名也必须来自平台模板。"""
+    if not isinstance(value, dict):
+        return None
+    result = {}
+    for key in ("input_limit", "input_used", "output_reserved", "window", "input_remaining"):
+        count = value.get(key)
+        if type(count) is not int or count < 0:
+            return None
+        result[key] = count
+    for key in ("requested_reference_tokens", "retained_reference_tokens"):
+        layers = value.get(key)
+        if not isinstance(layers, dict):
+            return None
+        result[key] = {name: count for name, count in layers.items()
+                       if name in ContextPromptBuilder.REFERENCE_PRIORITY_ORDER and type(count) is int and count >= 0}
+    return result
 
 
 def published_chat_sources(final_source_map, tool_sources):
@@ -175,8 +194,8 @@ class ChatContextAssemblyService:
             assembly.attachment_context_result = await asyncio.to_thread(
                 attachment_service.build_context, attachments=assembly.attachments,
                 query=assembly.query, user_id=self.user_id,
-                max_chars=assembly.runtime.budget.max_attachment_chars,
-                max_tokens=assembly.runtime.budget.max_attachment_tokens,
+                max_chars=assembly.attachment_candidate_chars,
+                max_tokens=assembly.attachment_candidate_tokens,
                 count_tokens=assembly.runtime.tokenizer.estimate_text_tokens)
         else:
             assembly.attachment_context_result = attachment_service.build_context(attachments=[], query="", max_chars=0)
@@ -260,7 +279,10 @@ class ChatContextAssemblyService:
             memory_context=None, context_summary=None, summary_boundary_message_id=None, external_context=None,
             attachment_context=None, provider_type=assembly.runtime.provider_type,
             skill_instructions=assembly.skill_context.final_answer_instructions if assembly.skill_context else None)
-        assembly.runtime.governance_service.require_fit(current.messages)
+        chars, tokens = assembly.runtime.governance_service.require_fit(current.messages)
+        budget = assembly.runtime.budget
+        assembly.attachment_candidate_chars = max(0, budget.max_total_chars - chars)
+        assembly.attachment_candidate_tokens = max(0, budget.max_total_tokens - tokens)
         assembly.current_user_payload = current.messages[-1]
 
     async def summary_preflight(self, assembly: ChatAssemblyRuntime) -> None:
@@ -325,7 +347,6 @@ class ChatContextAssemblyService:
             query=assembly.query,
             history_rows=assembly.history_rows,
             web_search_enabled=assembly.web_search_enabled,
-            max_attachment_chars=assembly.runtime.budget.max_attachment_chars,
             runtime=assembly.runtime,
             skill_context=assembly.skill_context,
             tool_run_mode=assembly.tool_run_mode,
@@ -336,7 +357,7 @@ class ChatContextAssemblyService:
             if assembly.resource_notices:
                 status_text += "\n所选MCP资料未成功读取。不要声称已查阅这些资料，相关问题应说明资料不足。"
             section = ExternalContextAssembler.build_section(all_sources,
-                max_chars=assembly.runtime.budget.max_attachment_chars, execution_status=status_text)
+                max_chars=assembly.runtime.budget.max_total_chars, execution_status=status_text)
             assembly.external_context_result = replace(assembly.external_context_result, sources=all_sources,
                 evidence_section=section, context_text=section.render() or None,
                 notices=[*assembly.external_context_result.notices, *assembly.resource_notices])
@@ -421,13 +442,14 @@ class ChatContextAssemblyService:
             evidence_guidance = FINAL_COMPLETION_GUIDANCE
         elif completion.get("status") in {"partial", "clarify", "blocked"}:
             evidence_guidance += "\n工具证据检查未全部满足：仅回答已核实部分，说明缺口，不得声称任务全部完成。等待审批不等于文件已写入。"
-        if any(assembly.attachment_context_result.diagnostics.get(key) for key in (
+        attachments = assembly.attachment_context_result
+        assembly.had_attachment_context = bool(attachments.context_text)
+        partial = any(attachments.diagnostics.get(key) for key in (
             "attachment_truncated_chunks", "attachment_truncated_chars", "attachment_unavailable_count",
-        )):
-            evidence_guidance += "\n附件正文只覆盖部分原文，全篇任务须明确说明缺失范围。"
+        ))
         assembly.memory_bundle.recheck_for_prompt(self.db, user_id=self.user_id,
             project_id=assembly.conversation.project_id)
-        assembly.prompt_result = ContextPromptBuilder().build_chat_messages(
+        prompt_kwargs = dict(
             messages=assembly.history_rows,
             system_prompt=assembly.system_prompt,
             memory_context=assembly.memory_bundle.context_text,
@@ -435,22 +457,42 @@ class ChatContextAssemblyService:
             context_summary=assembly.summary_bundle.summary,
             summary_boundary_message_id=assembly.summary_bundle.boundary_message_id,
             external_context=assembly.external_context_result.context_text,
-            attachment_context=assembly.attachment_context_result.context_text,
+            attachment_context=attachments.context_text,
+            attachment_chunks=getattr(attachments, "chunks", None),
+            attachment_query=assembly.query,
             knowledge_context=assembly.knowledge_context_result.context_text,
             provider_type=assembly.runtime.provider_type,
             model_name=assembly.runtime.resolved_model,
             skill_instructions=(
                 assembly.skill_context.final_answer_instructions if assembly.skill_context else None
             ),
-            evidence_guidance=evidence_guidance,
             current_user_payload=assembly.current_user_payload,
             evidence_sections={section.layer: section for section in (
                 assembly.external_context_result.evidence_section, assembly.knowledge_context_result.evidence_section) if section is not None},
         )
         preferred = self._preferred_reference_layers(assembly)
-        assembly.governed_context = assembly.runtime.governance_service.govern_messages(
-            assembly.prompt_result.messages, preferred_reference_layers=preferred,
-            preserve_history=assembly.coverage_state is not None)
+        # 首次治理若才发现附件缺失，带警告重新计算一次。始终使用原候选，保留真实请求量。
+        for attempt in range(2):
+            guidance = evidence_guidance
+            if partial:
+                guidance += "\n" + PARTIAL_ATTACHMENT_GUIDANCE
+            assembly.prompt_result = ContextPromptBuilder().build_chat_messages(**prompt_kwargs, evidence_guidance=guidance)
+            governed = assembly.runtime.governance_service.govern_messages(
+                assembly.prompt_result.messages, preferred_reference_layers=preferred,
+                preserve_history=assembly.coverage_state is not None)
+            retained = governed.retained_reference_texts.get("attachment_context", "")
+            chunks = getattr(governed, "retained_attachment_chunks", None)
+            if chunks is None:
+                # 旧治理器只返回文本，预览只公开能在最终正文中核实的完整片段。
+                chunks = [chunk for chunk in getattr(attachments, "chunks", ()) if chunk.render().strip() in retained]
+            if partial or attempt or not attachments.context_text or (
+                    attachments.context_text.strip() in retained and list(chunks) == getattr(attachments, "chunks", [])):
+                break
+            partial = True
+        assembly.governed_context = governed
+        if getattr(attachments, "chunks", None):
+            assembly.attachment_context_result = attachments.with_retained_chunks(list(chunks))
+        assembly.prompt_result.diagnostics["prompt_attachment_context_injected"] = int(bool(retained))
         assembly.prompt_result.diagnostics["prompt_preferred_reference_layers"] = ",".join(preferred)
         if spec or agent_requirements:
             self._recheck_final_completion(assembly, spec, agent_requirements)
@@ -486,7 +528,12 @@ class ChatContextAssemblyService:
             layers.append("attachment_context")
         if assembly.knowledge_base_id or assembly.knowledge_base_ids:
             layers.append("knowledge_context")
-        if assembly.web_search_enabled and "external_context" not in layers:
+        external = getattr(assembly, "external_context_result", None)
+        section = getattr(external, "evidence_section", None)
+        auto_evidence = (getattr(assembly, "tool_run_mode", None) == "auto"
+                         and getattr(external, "context_text", None)
+                         and (section.units if section is not None else getattr(external, "sources", None)))
+        if (assembly.web_search_enabled or auto_evidence) and "external_context" not in layers:
             layers.append("external_context")
         if memory_reason == "contextual_follow_up" or assembly.summary_bundle.summary:
             layers.append("conversation_summary")
@@ -552,8 +599,9 @@ class ChatContextAssemblyService:
         summary_compression_ratio = (
             round(summary_tokens / summary_source_tokens, 4) if summary_source_tokens > 0 else 0
         )
-        attachment_context_tokens = assembly.runtime.tokenizer.estimate_text_tokens(assembly.attachment_context_result.context_text or "")
-        knowledge_context_tokens = assembly.runtime.tokenizer.estimate_text_tokens(assembly.knowledge_context_result.context_text or "")
+        retained = assembly.governed_context.retained_reference_texts
+        attachment_context_tokens = assembly.runtime.tokenizer.estimate_text_tokens(retained.get("attachment_context", ""))
+        knowledge_context_tokens = assembly.runtime.tokenizer.estimate_text_tokens(retained.get("knowledge_context", ""))
         original_sources = [*assembly.external_context_result.sources, *assembly.knowledge_context_result.sources]
         final_source_map = assembly.governed_context.final_source_map
         provider_capabilities = resolve_provider_capabilities(
@@ -586,9 +634,23 @@ class ChatContextAssemblyService:
             "evidence_sufficiency": assembly.evidence_sufficiency.to_public_dict(),
         }
 
+        budget = assembly.runtime.budget
+        stats = assembly.governed_context.stats
+        context_budget = public_context_budget({
+            "input_limit": budget.max_total_tokens,
+            "input_used": stats.total_tokens_estimate,
+            "output_reserved": budget.reserved_output_tokens,
+            "window": budget.model_context_window,
+            "input_remaining": max(0, budget.max_total_tokens - stats.total_tokens_estimate),
+            "requested_reference_tokens": getattr(stats, "requested_reference_tokens", None),
+            "retained_reference_tokens": getattr(stats, "retained_reference_tokens", None),
+        })
+        if context_budget is not None:
+            context_details["context_budget"] = context_budget
+
         completion = assembly.external_context_result.details.get("tool_task_completion") or {}
         review_required = bool(combined_public_sources or assembly.resource_selections or
-            assembly.attachment_context_result.context_text or completion.get("status") not in (None, "not_assessed"))
+            assembly.had_attachment_context or retained.get("attachment_context") or completion.get("status") not in (None, "not_assessed"))
 
         return ChatExecutionContext(
             conversation_repo=self.conversation_repo,
@@ -631,8 +693,8 @@ class ChatContextAssemblyService:
                 "budget_model_output_token_limit": assembly.runtime.budget.model_output_token_limit,
                 "budget_max_total_chars": assembly.runtime.budget.max_total_chars,
                 "budget_max_total_tokens": assembly.runtime.budget.max_total_tokens,
-                "budget_max_attachment_chars": assembly.runtime.budget.max_attachment_chars,
-                "budget_max_attachment_tokens": assembly.runtime.budget.max_attachment_tokens,
+                "budget_max_attachment_chars": assembly.attachment_candidate_chars,
+                "budget_max_attachment_tokens": assembly.attachment_candidate_tokens,
                 "total_chars_estimate": assembly.governed_context.stats.total_chars_estimate,
                 "total_tokens_estimate": assembly.governed_context.stats.total_tokens_estimate,
                 "truncated_history_messages": assembly.governed_context.stats.truncated_history_messages,
@@ -643,7 +705,7 @@ class ChatContextAssemblyService:
                 "history_summary_batch_limit": MessageRepository.SUMMARY_BATCH_LIMIT if assembly.bounded_history else 0,
                 "dropped_reference_layers": assembly.governed_context.stats.dropped_reference_layers,
                 "truncated_reference_layers": assembly.governed_context.stats.truncated_reference_layers,
-                "retained_reference_tokens": assembly.governed_context.stats.retained_reference_tokens,
+                **({"retained_reference_tokens": stats.retained_reference_tokens} if hasattr(stats, "retained_reference_tokens") else {}),
                 "summary_chars": len(
                     assembly.summary_bundle.summary or ""
                 ),
@@ -717,7 +779,6 @@ class ChatContextAssemblyService:
         query: str,
         history_rows: list[object],
         web_search_enabled: bool,
-        max_attachment_chars: int,
         runtime: ChatRuntimeConfig,
         skill_context: SkillExecutionContext | None = None,
         tool_run_mode: str = "quick_chat",
@@ -746,18 +807,23 @@ class ChatContextAssemblyService:
         if executor is not None:
             executor.conversation_id = getattr(conversation, "id", None)
             executor.assistant_message_id = getattr(assistant_message, "id", None)
+        current_id = getattr(user_message, "id", None)
+        # 规划请求独立预留自己的输出，累计规划额度仍以回答输入预算为基数。
+        budget = runtime.budget
+        planner_window = min(budget.model_context_window, budget.max_total_tokens + budget.reserved_output_tokens)
         external_context_kwargs = {
             "query": query,
             "enabled": bool(web_search_enabled or skill_context or tool_run_mode == "auto"),
-            "max_chars": max_attachment_chars,
-            "recent_messages": list(history_rows),
+            "max_chars": runtime.budget.max_total_chars,
+            "recent_messages": [row for row in history_rows if current_id is None or getattr(row, "id", None) != current_id],
             "planner_runtime": PlannerRuntime(
                 provider_type=runtime.provider_type,
                 base_url=runtime.base_url,
                 api_key=runtime.provider_api_key,
                 model_name=runtime.resolved_model,
-                max_input_tokens=runtime.budget.max_total_tokens,
-                max_output_tokens=runtime.budget.model_output_token_limit,
+                max_input_tokens=planner_window,
+                max_output_tokens=budget.model_output_token_limit,
+                cumulative_input_basis=budget.max_total_tokens,
             ),
         }
         if tool_run_mode == "auto":

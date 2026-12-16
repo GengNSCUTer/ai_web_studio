@@ -52,3 +52,149 @@ class PlannerProgressTest(unittest.TestCase):
                     self.assertIn(marker, system["content"])
                 self.assertEqual(user["content"].count("task_completion_feedback"), 1)
                 self.assertIn("a.md", user["content"])
+
+    def test_long_history_is_a_contiguous_suffix_in_both_modes(self):
+        planner = LLMToolPlanner()
+        tokenizer = TokenizerEstimator(model_name="test")
+        long_text = '资料"\\' * 240 + '末尾的文件编号'
+        rows = [{"role": "user", "content": "不能跳过中间消息"},
+                {"role": "assistant", "content": "超长记录" * 6000},
+                {"role": "user", "content": long_text}]
+        rows.extend(SimpleNamespace(role="assistant", content=f"回复{i}") for i in range(10))
+        context = SimpleNamespace(query="继续核对", skill_context=None, recent_messages=rows)
+        messages, size, compacted = _messages({"agent_state": {}}, context, [], {"observations": []},
+                                               tokenizer, 4096, "")
+        self.assertTrue(compacted)
+        self.assertLessEqual(size, 4096)
+        self.assertEqual(size, tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0))
+        history = json.loads(messages[1]["content"])["history"]
+        self.assertEqual(history, ["user: " + long_text] + [f"assistant: 回复{i}" for i in range(10)])
+        _, plain = planner._build_planner_messages(query=context.query, recent_messages=rows,
+                                                   candidate_tools=[], observations=[])
+        self.assertIn("\n".join(history), plain["content"])
+        self.assertNotIn("不能跳过", plain["content"])
+
+    def test_pressure_keeps_inspect_and_recent_gaps_before_other_evidence(self):
+        tokenizer = TokenizerEstimator(model_name="test")
+        state = {"agent_state": {"refs": [9], "requirement_report": [{"missing": "日期"}]}}
+        context = SimpleNamespace(query="核对资料", skill_context=None, recent_messages=[])
+        feedback = [{"source_type": "task_completion_feedback", "metadata": {"missing_targets": ["a.md"]}},
+                    {"source_type": "tool_quality_feedback", "metadata": {"reason": "缺日期"}}]
+        core = {"index": [{"ref": 9}], "observations": [{"ref": 9, "excerpt": '日期"待核实"'}],
+                "recent_feedback": feedback, "focus": "核对日期"}
+        def build(data, limit):
+            return _messages(state, context, [], data, tokenizer, limit, "修正字段")
+
+        _, limit, _ = build(core, 4096)
+        context.recent_messages = [{"role": "user", "content": "旧讨论"}]
+        noisy = {**core, "index": core["index"] + [{"ref": 2}],
+                 "observations": [{"ref": 2}] + core["observations"],
+                 "recent_feedback": [{"source_type": "tool_quality_feedback", "text": "过期" * 200}] + feedback}
+        messages, size, compacted = build(noisy, limit)
+        self.assertTrue(compacted)
+        self.assertEqual(size, limit)
+        self.assertIn("修正字段", messages[0]["content"])
+        data = json.loads(messages[1]["content"])
+        self.assertEqual(data["requirements"], state["agent_state"]["requirement_report"])
+        self.assertEqual(data["execution"], core)
+
+    def test_plain_planner_compacts_before_single_provider_call(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.services.tools.planner import PlannerRuntime
+
+        provider = SimpleNamespace(complete_chat=AsyncMock(return_value='{"should_use_tools":false,"calls":[]}'))
+        planner = LLMToolPlanner(chat_provider=provider)
+        runtime = PlannerRuntime("test", "", None, "test", 8192, 512)
+        feedback = {"source_type": "task_completion_feedback", "metadata": {"missing_targets": ["a.md"]}}
+        recent = {"source_type": "web", "metadata": {"call_id": "latest"}}
+        observations = [{"source_type": "web", "metadata": {"text": "旧证据" * 5000}}, feedback, recent]
+        asyncio.run(planner.plan(query="深圳和广州天气怎么样", enabled=True, runtime=runtime, observations=observations))
+        provider.complete_chat.assert_awaited_once()
+        request = provider.complete_chat.await_args.kwargs
+        messages = request["messages"]
+        text = messages[1]["content"].split("【已经获得的工具观察结果】\n")[1].split("\n\n【可用工具 JSON】")[0]
+        self.assertEqual(json.loads(text), [feedback, recent])
+        size = TokenizerEstimator(model_name="test").estimate_messages_tokens(messages, image_equiv_tokens=0)
+        self.assertEqual(request["max_tokens"], 512)
+        self.assertLessEqual(size + request["max_tokens"], runtime.max_input_tokens)
+
+    def test_latest_turn_can_exceed_soft_limit_but_never_leave_an_orphan_reply(self):
+        tokenizer = TokenizerEstimator(model_name="test")
+        long_text = " detail" * 3500 + " END"
+        rows = [{"role": "user", "content": "更早的问题"}, {"role": "user", "content": long_text},
+                {"role": "assistant", "content": "按上述编号继续"}]
+        context = SimpleNamespace(query="继续", skill_context=None, recent_messages=rows)
+
+        def build(limit):
+            return _messages({"agent_state": {}}, context, [], {"observations": []}, tokenizer, limit, "")
+
+        messages, size, _ = build(6000)
+        self.assertEqual(json.loads(messages[1]["content"])["history"],
+                         ["user:" + long_text, "assistant: 按上述编号继续"])
+        tight, _, _ = build(size - 1)
+        self.assertNotIn("history", json.loads(tight[1]["content"]))
+        rows.pop()
+        single, _, _ = build(6000)
+        self.assertEqual(json.loads(single[1]["content"])["history"], ["user:" + long_text])
+
+    def test_large_observation_batch_bounds_full_prompt_tokenizations(self):
+        from unittest.mock import Mock
+
+        tokenizer = TokenizerEstimator(model_name="test")
+        tokenizer.estimate_messages_tokens = Mock(wraps=tokenizer.estimate_messages_tokens)
+        context = SimpleNamespace(query="核对", skill_context=None, recent_messages=[])
+        items = [{"ref": i, "facts": {"text": "过长" * 100}} for i in range(200)] + [{"ref": 201}]
+        _, baseline, _ = _messages({"agent_state": {}}, context, [], {"observations": []}, tokenizer, 4096, "")
+        messages, size, _ = _messages({"agent_state": {}}, context, [], {"observations": items},
+                                      tokenizer, baseline + 40, "")
+        self.assertLess(tokenizer.estimate_messages_tokens.call_count, 20)
+        self.assertEqual(json.loads(messages[1]["content"])["execution"]["observations"], [{"ref": 201}])
+        self.assertLessEqual(size, baseline + 40)
+
+    def test_auto_request_and_cumulative_limits_are_independent(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock, patch
+        from app.services.tools.agent_planning import decide_agent_step
+        from app.services.tools.planner import PlannerRuntime
+
+        provider = SimpleNamespace(complete_chat=AsyncMock(return_value='{"action":"finish"}'))
+        planner = LLMToolPlanner(chat_provider=provider)
+        tool = planner.catalog.get("web.tavily.search")
+        planner.candidate_selector = SimpleNamespace(_eligible=Mock(return_value=[tool]),
+            select_async=AsyncMock(return_value=([tool], {})))
+        service = Mock(db=None, registry=planner.catalog, run_policy=resolve_tool_run_policy())
+        service.executor.action_guard.check.return_value.allowed = True
+        reserve = Mock(side_effect=lambda charge, limit: charge)
+        context = SimpleNamespace(query="查资料", enabled=True, skill_context=None, recent_messages=[],
+            service=service, persistence=SimpleNamespace(reserve_planning_tokens=reserve))
+        agent = {"clock_date": "2026-12-16", "planning_tokens": 0}
+        state = {"agent_state": agent, "routed_query": context.query, "sources": [], "observations": [], "round_index": 1}
+        tokenizer = TokenizerEstimator(model_name="test")
+
+        def decide(runtime):
+            return asyncio.run(decide_agent_step(planner, state, context, runtime))
+
+        legacy = PlannerRuntime("test", "", None, "test", 8192, 512)
+        settings = SimpleNamespace(agent_planner_total_token_limit=50000, agent_planner_output_token_target=512)
+        with patch("app.services.tools.agent_planning.settings", settings):
+            decide(legacy)
+            prompt = tokenizer.estimate_messages_tokens(provider.complete_chat.await_args.kwargs["messages"],
+                                                        image_equiv_tokens=0)
+            charge = prompt + 512
+            reserve.assert_called_once_with(charge, 4 * 8192)
+            # 恰好容纳提示和一次输出预留，累计上限仍以未加回输出的输入为基数。
+            runtime = PlannerRuntime("test", "", None, "test", charge, 512, cumulative_input_basis=prompt)
+            agent["planning_tokens"] = 0
+            decide(runtime)
+            reserve.assert_called_with(charge, 4 * prompt)
+            self.assertEqual(agent["planning_tokens"], charge)
+            agent["planning_tokens"] = 4 * prompt - charge + 1
+            with self.assertRaisesRegex(AgentPlanningBudgetExhausted, "agent_planning_tokens_exhausted"):
+                decide(runtime)
+            self.assertEqual(provider.complete_chat.await_count, 2)
+            self.assertEqual(reserve.call_count, 2)
+            with patch.object(settings, "agent_planner_total_token_limit", charge):
+                agent["planning_tokens"] = 0
+                decide(runtime)
+                reserve.assert_called_with(charge, charge)

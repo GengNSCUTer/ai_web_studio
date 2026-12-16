@@ -1,6 +1,7 @@
 "use client";
 
-import type { ContextAttachmentChunk, ContextDiagnosticDetails } from "@/lib/types";
+import { referenceRows } from "@/lib/context-budget";
+import type { ContextBudget, ContextAttachmentChunk, ContextDiagnosticDetails } from "@/lib/types";
 
 type StatCard = {
   key: string;
@@ -28,6 +29,7 @@ type ContextDiagnosticsPopoverProps = {
   overviewStatCards: StatCard[];
   advancedStatCards: StatCard[];
   attachmentChunks: ContextAttachmentChunk[];
+  contextBudget?: ContextBudget;
   memoryRetrieval?: ContextDiagnosticDetails["memory_retrieval"];
   uiLanguage?: string;
   expandedChunkKeys: string[];
@@ -43,6 +45,7 @@ export function ContextDiagnosticsPopover({
   overviewStatCards,
   advancedStatCards,
   attachmentChunks,
+  contextBudget,
   memoryRetrieval,
   uiLanguage,
   expandedChunkKeys,
@@ -76,6 +79,7 @@ export function ContextDiagnosticsPopover({
           </div>
 
           <div className="min-h-0 overflow-y-auto p-4">
+            {contextBudget && <BudgetOverview budget={contextBudget} english={uiLanguage === "en-US"} />}
             {overviewStatCards.length > 0 ? (
               <StatSection title={text.contextOverviewTitle} cards={overviewStatCards} />
             ) : null}
@@ -190,5 +194,47 @@ function StatGrid({ cards, className = "" }: { cards: StatCard[]; className?: st
         </div>
       ))}
     </div>
+  );
+}
+
+function BudgetOverview({ budget, english }: { budget: ContextBudget; english: boolean }) {
+  const rows = referenceRows(budget, english);
+  const format = new Intl.NumberFormat(english ? "en-US" : "zh-CN").format;
+  return (
+    <section className="mb-3 rounded-2xl border border-[var(--hairline)] bg-[var(--soft-bg)] p-3 text-xs leading-5 tabular-nums text-[var(--ink-soft)]">
+      <h3 className="font-medium text-[var(--ink-strong)]">
+        {english ? "Estimated input / limit" : "预估输入 / 上限"} {format(budget.input_used)} / {format(budget.input_limit)} tokens
+      </h3>
+      <div className="flex flex-wrap gap-x-4">
+        <span>{english ? "Input remaining" : "输入剩余"} {format(budget.input_remaining)}</span>
+        <span>{english ? "Output reserved" : "输出预留"} {format(budget.output_reserved)}</span>
+        <span>{english ? "Context window" : "上下文窗口"} {format(budget.window)}</span>
+      </div>
+      {rows.length > 0 && (
+        <table className="mt-2 w-full text-right">
+          <thead>
+            <tr>
+              <th className="text-left">{english ? "Source" : "参考来源"}</th>
+              <th>{english ? "Candidate" : "候选"}</th>
+              <th>{english ? "Retained" : "保留"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ label, requested, retained }) => (
+              <tr key={label} className="border-t border-[var(--hairline)]">
+                <th scope="row" className="text-left font-normal">{label}</th>
+                <td>{format(requested)}</td>
+                <td className="font-medium text-[var(--ink-strong)]">{format(retained)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="mt-1 text-[var(--ink-muted)]">
+        {english
+          ? "Source counts estimate plain-text tokens only. Actual billing depends on the model provider’s usage records."
+          : "各来源仅估算纯文本 token。实际收费以模型服务商的用量记录为准。"}
+      </p>
+    </section>
   );
 }

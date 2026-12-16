@@ -62,7 +62,7 @@ class SettingService:
     @staticmethod
     def normalize_context_mode(value: str | None) -> str:
         normalized = (value or "").strip() or "balanced"
-        if normalized not in ContextBudgetPlanner.MODE_CHAR_RATIOS:
+        if normalized not in ContextBudgetPlanner.MODE_INPUT_MARGIN_PERCENT:
             return "balanced"
         return normalized
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { showOverviewStat } from "@/lib/context-budget";
 import { toolRunCards } from "@/lib/tool-run-diagnostics";
 import { FormEvent, KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import { subscribeChatRun, runMessageStatus, chatRunFailureMessage, type ChatRunSnapshot } from "@/lib/chat-run-events";
@@ -168,7 +169,6 @@ const THREAD_TEXT = {
     memoryCount: "长期记忆条数",
     memoryChars: "长期记忆字符数",
     budgetMaxTotalChars: "预算总字符上限",
-    budgetMaxAttachmentChars: "附件字符上限",
     promptTemplateVersion: "Prompt 模板版本",
     providerTemplate: "Provider 模板",
     modelFamily: "模型族",
@@ -197,7 +197,6 @@ const THREAD_TEXT = {
     attachmentTruncatedChars: "未注入附件字符数",
     totalTokensEstimate: "本轮估算 Token 数",
     budgetMaxTotalTokens: "预算总 Token 上限",
-    budgetMaxAttachmentTokens: "附件 Token 上限",
     tokenizerEncoding: "Tokenizer 编码",
     summaryTokens: "摘要 Token 数",
     summaryRefreshSourceTokens: "摘要源 Token 数",
@@ -299,7 +298,6 @@ const THREAD_TEXT = {
     memoryCount: "Memory count",
     memoryChars: "Memory chars",
     budgetMaxTotalChars: "Total char budget",
-    budgetMaxAttachmentChars: "Attachment char budget",
     promptTemplateVersion: "Prompt template version",
     providerTemplate: "Provider template",
     modelFamily: "Model family",
@@ -328,7 +326,6 @@ const THREAD_TEXT = {
     attachmentTruncatedChars: "Attachment chars skipped",
     totalTokensEstimate: "Estimated tokens this turn",
     budgetMaxTotalTokens: "Total token budget",
-    budgetMaxAttachmentTokens: "Attachment token budget",
     tokenizerEncoding: "Tokenizer encoding",
     summaryTokens: "Summary tokens",
     summaryRefreshSourceTokens: "Summary source tokens",
@@ -600,6 +597,7 @@ export function ChatThread({
   const attachmentChunkDetails = contextInfo?.details?.attachment_chunks ?? [];
   const formatBooleanStat = (value: string | undefined) =>
     value === "true" || value === "1" ? text.yes : value === "false" || value === "0" ? text.no : value;
+  const contextBudget = contextInfo?.details?.context_budget;
   const overviewStatCards = [
     { key: "context_mode", label: text.contextMode, value: statMap.context_mode },
     ...toolRunCards(contextInfo?.details, uiLanguage),
@@ -680,16 +678,6 @@ export function ChatThread({
       value: statMap.budget_max_total_tokens,
     },
     {
-      key: "budget_max_attachment_chars",
-      label: text.budgetMaxAttachmentChars,
-      value: statMap.budget_max_attachment_chars,
-    },
-    {
-      key: "budget_max_attachment_tokens",
-      label: text.budgetMaxAttachmentTokens,
-      value: statMap.budget_max_attachment_tokens,
-    },
-    {
       key: "attachment_chunks_selected",
       label: text.attachmentChunksSelected,
       value: statMap.attachment_chunks_selected,
@@ -754,7 +742,9 @@ export function ChatThread({
       label: text.knowledgeRetrievalLatency,
       value: statMap.knowledge_retrieval_latency_ms ? `${statMap.knowledge_retrieval_latency_ms}ms` : undefined,
     },
-  ].filter((item) => typeof item.value === "string" && item.value.trim().length > 0);
+  ].filter((item) =>
+    typeof item.value === "string" && item.value.trim().length > 0 && showOverviewStat(item.key, contextBudget)
+  );
   const advancedStatCards = [
     {
       key: "prompt_template_version",
@@ -863,6 +853,7 @@ export function ChatThread({
     },
   ].filter((item) => typeof item.value === "string" && item.value.trim().length > 0);
   const hasContextDiagnostics =
+    Boolean(contextBudget) ||
     overviewStatCards.length > 0 ||
     advancedStatCards.length > 0 ||
     attachmentChunkDetails.length > 0 ||

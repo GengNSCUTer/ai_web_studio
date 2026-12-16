@@ -94,6 +94,7 @@ const TEXT = {
     systemPrompt: "System Prompt",
     modelContextWindow: "模型上下文窗口",
     contextMode: "上下文模式",
+    contextModeHint: "附件、记忆等按本轮可用空间动态分配。保守、均衡、长上下文默认分别预留 15%、5%、2% 的输入安全余量，部署配置可覆盖。",
     memoryEnabled: "启用长期记忆",
     memoryMaxChars: "长期记忆最大注入字符数",
     uiLanguage: "界面语言",
@@ -224,6 +225,7 @@ const TEXT = {
     systemPrompt: "System Prompt",
     modelContextWindow: "Model context window",
     contextMode: "Context mode",
+    contextModeHint: "Attachments, memory and other sources share available space dynamically. Default input safety margins are 15% for Conservative, 5% for Balanced and 2% for Long context. Deployment settings can override these defaults.",
     memoryEnabled: "Enable long-term memory",
     memoryMaxChars: "Max injected chars for memory",
     uiLanguage: "UI language",
@@ -1768,10 +1770,11 @@ export function SettingsCenter({
                       }
                       className="w-full rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-3 outline-none focus:border-[var(--accent-strong)]"
                     >
-                      <option value="conservative">conservative</option>
-                      <option value="balanced">balanced</option>
-                      <option value="long-context">long-context</option>
+                      <option value="conservative">{uiLanguage === "en-US" ? "Conservative" : "保守"}</option>
+                      <option value="balanced">{uiLanguage === "en-US" ? "Balanced" : "均衡"}</option>
+                      <option value="long-context">{uiLanguage === "en-US" ? "Long context" : "长上下文"}</option>
                     </select>
+                    <span className="mt-2 block text-xs leading-5 text-[var(--ink-muted)]">{text.contextModeHint}</span>
                   </label>
                 </div>
               ) : null}

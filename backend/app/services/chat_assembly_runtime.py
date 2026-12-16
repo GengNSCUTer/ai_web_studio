@@ -42,6 +42,9 @@ class ChatAssemblyRuntime:
     history_through_message_id: str | None = None
     history_snapshot: list[tuple[Any, ...]] = field(default_factory=list)
     memory_bundle: Any = None
+    had_attachment_context: bool = False
+    attachment_candidate_chars: int = 0
+    attachment_candidate_tokens: int = 0
     attachment_context_result: Any = None
     resource_sources: list[Any] = field(default_factory=list)
     resource_notices: list[str] = field(default_factory=list)

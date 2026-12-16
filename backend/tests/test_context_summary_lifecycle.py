@@ -22,6 +22,7 @@ from app.models.message import Message
 from app.models.user import User
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.message_repo import MessageRepository
+from app.services.attachment_context_service import PARTIAL_ATTACHMENT_GUIDANCE
 from app.services.chat_context_assembly_service import ChatContextAssemblyService
 from app.services.chat_assembly_runtime import ChatAssemblyRuntime
 from app.services.chat_summary_coverage import ChatSummaryCoverage
@@ -74,7 +75,7 @@ class SummaryLifecycleCases:
             message_service=self.service, tool_trace_repo=None,
         )
         budget = replace(ContextBudgetPlanner.build(model_context_window=16000, context_mode="balanced"),
-                         max_history_messages=2, max_total_tokens=1500, max_total_chars=3200)
+                         max_total_tokens=1500, max_total_chars=3200)
         tokenizer = TokenizerEstimator()
         self.runtime = SimpleNamespace(
             budget=ContextBudgetPlanner.build(model_context_window=32000, context_mode="balanced"),
@@ -139,11 +140,12 @@ class SummaryLifecycleCases:
         self.service.reset_assistant_for_regeneration(self.rows[1])
         self.assert_summary_cleared()
 
-    def _refresh(self):
+    def _refresh(self, attachment=None):
         user = self.rows[-2]
         runtime = ChatAssemblyRuntime(self.conversation, [user], user, self.assistant,
                                       self.runtime, False, None, False)
         self.assembly.snapshot(runtime)
+        runtime.attachment_context_result = attachment
         coverage = ChatSummaryCoverage(self.db)
         asyncio.run(coverage.prepare(runtime))
         coverage.verify(runtime)
@@ -185,6 +187,87 @@ class SummaryLifecycleCases:
             asyncio.run(ChatSummaryCoverage(self.db).prepare(runtime))
         provider.assert_not_awaited()
         self.assertEqual([row.id for row in runtime.history_rows], [row.id for row in self.rows[16:]])
+
+    def test_latest_assistant_alone_overflows_and_queues_through_that_reply(self):
+        self.rows[-3].content = "长。" * 16000
+        self.db.commit()
+        with patch(PROVIDER, new=AsyncMock()) as provider:
+            with self.assertRaises(SummaryRebuildRequired):
+                self._refresh()
+        provider.assert_not_awaited()
+        job = ChatSummaryCoverage(self.db).summaries.active_job(self.conversation)
+        self.assertEqual(job.target_message_id, self.rows[-3].id)
+        self.assertEqual(self.conversation.context_summary_boundary_message_id, self.rows[1].id)
+
+    def test_existing_boundary_inside_last_turn_keeps_fitting_reply(self):
+        self.conversation.context_summary_boundary_message_id = self.rows[-4].id
+        self.db.commit()
+        with patch(PROVIDER, new=AsyncMock()) as provider:
+            result = self._refresh()
+        provider.assert_not_awaited()
+        self.assertEqual([row.id for row in result.history_rows], [row.id for row in self.rows[-3:-1]])
+        self.assertEqual(self.conversation.context_summary_boundary_message_id, self.rows[-4].id)
+
+    def test_large_user_and_its_short_reply_are_summarized_before_many_short_turns(self):
+        self.rows[2].content = "长" * 4100
+        for row in self.rows[3:]:
+            row.content = "短"
+        for index in range(70):
+            self.rows.append(self.repo.create(Message(conversation_id=self.conversation.id,
+                role="assistant" if index % 2 else "user", content="短", status="done")))
+        self.db.commit()
+        budget = replace(self.runtime.budget, max_total_chars=4000, max_total_tokens=10000)
+        self.runtime.governance_service = ContextGovernanceService(budget, self.runtime.tokenizer)
+        with patch(PROVIDER, new=AsyncMock(return_value=test_summary())):
+            result = self._refresh()
+        self.assertEqual(self.conversation.context_summary_boundary_message_id, self.rows[3].id)
+        self.assertEqual(result.summary_bundle.stats["summary_refresh_source_messages"], 2)
+        self.assertEqual([row.id for row in result.history_rows], [row.id for row in self.rows[4:-1]])
+
+    def test_oversized_attachment_leaves_room_for_fitting_history(self):
+        budget = replace(self.runtime.budget, max_total_chars=4000, max_total_tokens=10000,
+                         max_attachment_chars=4000, max_attachment_tokens=10000)
+        self.runtime.governance_service = ContextGovernanceService(budget, self.runtime.tokenizer)
+        with patch(PROVIDER, new=AsyncMock()) as provider:
+            result = self._refresh(SimpleNamespace(context_text="材料" * 2000, diagnostics={}))
+        provider.assert_not_awaited()
+        self.assertEqual(self.conversation.context_summary_boundary_message_id, self.rows[1].id)
+        self.assertEqual([row.id for row in result.history_rows], [row.id for row in self.rows[2:-1]])
+
+    def test_explicit_evidence_reserves_space_but_idle_tools_do_not(self):
+        user = self.rows[-2]
+        runtime = ChatAssemblyRuntime(self.conversation, [user], user, self.assistant,
+                                      self.runtime, False, None, False)
+        self.assembly.snapshot(runtime)
+        coverage = ChatSummaryCoverage(self.db)
+        plain = coverage._history_space(runtime, None)
+        runtime.web_search_enabled = True
+        runtime.tool_run_mode = "auto"
+        self.assertEqual(plain, coverage._history_space(runtime, None))
+        for field, value in (("knowledge_base_ids", ["kb"]), ("resource_selections", [{"id": "doc"}]),
+                             ("attachment_context_result", SimpleNamespace(context_text="正文" * 250)),
+                             ("skill_context", SimpleNamespace(skill_key="review", completion_contract=None,
+                                                               final_answer_instructions="核对"))):
+            with self.subTest(field=field):
+                reserved = coverage._history_space(replace(runtime, **{field: value}), None)
+                for before, after in zip(plain, reserved):
+                    self.assertLess(after, before)
+                    self.assertGreater(after, before // 2)
+
+    def test_only_incomplete_attachment_adds_shared_guidance(self):
+        user = self.rows[-2]
+        runtime = ChatAssemblyRuntime(self.conversation, [user], user, self.assistant,
+                                      self.runtime, False, None, False)
+        self.assembly.snapshot(runtime)
+        coverage = ChatSummaryCoverage(self.db)
+        runtime.attachment_context_result = SimpleNamespace(context_text="正文", diagnostics={})
+        with patch.object(coverage, "_base", wraps=coverage._base) as base:
+            coverage._history_space(runtime, None)
+            complete = base.call_args.args[-1]
+            self.assertNotIn(PARTIAL_ATTACHMENT_GUIDANCE, complete)
+            runtime.attachment_context_result.diagnostics["attachment_truncated_chars"] = 1
+            coverage._history_space(runtime, None)
+            self.assertEqual(base.call_args.args[-1], complete + "\n" + PARTIAL_ATTACHMENT_GUIDANCE)
 
     def test_provider_failure_preserves_safe_boundary_and_registers_job(self):
         with patch(PROVIDER, new=AsyncMock(side_effect=TimeoutError())):
