@@ -585,6 +585,11 @@ class ToolWorkflowTest(unittest.TestCase):
             self.assertEqual(duplicate.error_category, "duplicate_across_run")
             self.assertEqual(duplicate.next_action, "replan")
             self.assertEqual(second_result.aggregate_status, "blocked")
+            feedback = next(item.to_planner_observation(round_index=2) for item in second_result.feedback
+                            if item.error_category == "duplicate_across_run")
+            self.assertEqual(feedback["source_type"], "tool_quality_feedback")
+            self.assertEqual(feedback["error_category"], "duplicate_across_run")
+            self.assertNotIn("深圳", feedback["display_text"])
             self.assertNotIn("深圳", duplicate.call_fingerprint)
             self.assertTrue(duplicate.call_fingerprint.startswith("sha256:"))
 
@@ -1661,40 +1666,34 @@ class ToolWorkflowTest(unittest.TestCase):
             has_sources=True,
             planner_need_more_rounds=False,
             quality_replan_required=False,
-            round_index=1,
-            max_rounds=5,
         )
 
         self.assertEqual(action.action, "finalize_partial")
         self.assertEqual(action.reason, "partial_result_available")
         self.assertIn("部分工具", action.notice)
 
-    def test_workflow_action_allows_bounded_replan_before_round_limit(self) -> None:
+    def test_workflow_action_replans_when_quality_check_fails(self) -> None:
         action = decide_workflow_action(
             aggregate=ToolWorkflowAggregate(status="failed", total_steps=1, failed_steps=1),
             has_sources=False,
             has_error=True,
             planner_need_more_rounds=False,
             quality_replan_required=True,
-            round_index=2,
-            max_rounds=5,
         )
 
         self.assertEqual(action.action, "replan")
         self.assertEqual(action.reason, "tool_result_quality")
 
-    def test_workflow_action_stops_followup_at_round_limit(self) -> None:
-        action = decide_workflow_action(
-            aggregate=ToolWorkflowAggregate(status="partial", total_steps=2, completed_valid_steps=1),
-            has_sources=True,
-            planner_need_more_rounds=True,
-            quality_replan_required=False,
-            round_index=5,
-            max_rounds=5,
-        )
-
-        self.assertEqual(action.action, "stop")
-        self.assertEqual(action.reason, "max_rounds_reached")
+    def test_successful_workflow_follows_planner_request(self) -> None:
+        for followup, expected in ((False, "stop"), (True, "replan")):
+            with self.subTest(followup=followup):
+                action = decide_workflow_action(
+                    aggregate=ToolWorkflowAggregate(status="succeeded", total_steps=1, completed_valid_steps=1),
+                    has_sources=True,
+                    planner_need_more_rounds=followup,
+                    quality_replan_required=False,
+                )
+                self.assertEqual(action.action, expected)
 
     def test_workflow_action_requires_user_clarification_for_blocked_or_approval(self) -> None:
         blocked = decide_workflow_action(
@@ -1707,8 +1706,6 @@ class ToolWorkflowTest(unittest.TestCase):
             has_sources=False,
             planner_need_more_rounds=True,
             quality_replan_required=False,
-            round_index=1,
-            max_rounds=5,
         )
         approval = decide_workflow_action(
             aggregate=ToolWorkflowAggregate(
@@ -1719,8 +1716,6 @@ class ToolWorkflowTest(unittest.TestCase):
             has_sources=False,
             planner_need_more_rounds=False,
             quality_replan_required=False,
-            round_index=5,
-            max_rounds=5,
         )
 
         self.assertEqual(blocked.action, "clarify")

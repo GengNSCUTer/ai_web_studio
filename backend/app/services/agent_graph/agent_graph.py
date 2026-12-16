@@ -137,8 +137,18 @@ def _record(state, node):
 
 async def _reserve(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
-    values = await _read_state(state, context, sources=bool(context.deadline_evidence))
-    target = "plan" if tool_rounds.reserve_round(values, context) else "finalize"
+    values = await _read_state(state, context)
+    values["round_index"] = values["budget"].planning_rounds_used + 1
+    try:
+        values["budget"].begin_round()
+    except ValueError as exc:
+        # 持久化来源可能只有引用。正常路径由 plan 加载，只有提前收口才在此核验证据。
+        if context.persistence is not None and (values["sources"] or context.deadline_evidence):
+            values = await _read_state(values, context, sources=True)
+        tool_rounds.record_reserve_failure(values, context, str(exc))
+        target = "finalize"
+    else:
+        target = "plan"
     return Command(goto=target, update=_changes(state, values, context))
 
 
@@ -242,7 +252,11 @@ async def _execute(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
     values = await _read_state(state, context, sources=True, arguments=True)
     policy = context.service.run_policy
-    limit = policy.max_calls_per_plan if context.persistence else values["budget"].remaining_tool_calls
+    budget = values["budget"]
+    if context.persistence is not None:
+        # 只截断新波次。接管已派发的 wave 时仍逐项对账，已保存结果可在零余额时复用。
+        budget.tool_calls_used = max(budget.tool_calls_used, await asyncio.to_thread(context.persistence.attempts_used))
+    limit = budget.remaining_tool_calls
     values["wave"] = context.workflow.start_round(plan=values["plan"], query=values["routed_query"],
         call_ledger=values["call_ledger"], max_tool_calls=min(policy.max_calls_per_plan, limit),
         max_parallel_calls=policy.max_parallel_calls)
@@ -481,9 +495,20 @@ async def _invoke_chat(graph, config, context, initial):
 
     persistence = context.persistence
     previous = await graph.aget_state(config)
-    values = previous.values if previous.values.get("checkpoint_schema") is not None else None
-    node = previous.next[0] if previous.next else "done" if values else "reserve"
+    values = previous.values
     try:
+        if not values:
+            # 输入已落盘但 START 尚未展开时，公开通道仍为空。沿用原始预算和截止时间。
+            if previous.next == (START,):
+                checkpoint = await graph.checkpointer.aget_tuple(previous.config)
+                values = checkpoint.checkpoint["channel_values"][START]
+                if not isinstance(values, dict):
+                    raise ChatToolStateUnavailable("工具图缺少初始输入")
+            elif previous.metadata is None and not previous.next:
+                values = None
+            else:
+                raise ChatToolStateUnavailable("工具检查点缺少状态")
+        node = previous.next[0] if previous.next else "done" if values else "reserve"
         pending_sources, pending_artifacts = [], []
         if values and node == "wave" and time.perf_counter() >= values["budget"].deadline:
             checkpoint = await graph.checkpointer.aget_tuple(config)
@@ -509,12 +534,18 @@ async def _invoke_chat(graph, config, context, initial):
         if context.wait_resolution is None:
             raise _waiting(await _read_state(values, context, events=True))
         graph_input = Command(resume={item.id: "business_result_ready" for item in previous.interrupts})
+    config = {**config, "recursion_limit": _chat_recursion_limit(context.service.run_policy)}
     result = await _ainvoke(graph, graph_input, context, config, durability="sync")
     if result.get("__interrupt__"):
         raise _waiting(await _read_state(result, context, events=True))
     if not result.get("completed"):
         raise ChatToolStateUnavailable("原生工具图未到达结束节点")
     return result
+
+
+def _chat_recursion_limit(policy):
+    # 按硬轮数覆盖 reserve、plan、execute、串行依赖波次和等待节点，另留收尾空间。
+    return policy.max_planning_rounds * (policy.max_calls_per_plan + 5) + 10
 
 
 async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages, planner_runtime, skill_context,
@@ -533,8 +564,7 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
     if persistence is not None:
         budget.wall_deadline = time.time() + budget.deadline - time.perf_counter()
     initial = tool_rounds.initial_state(context, budget)
-    recursion = service.run_policy.max_planning_rounds * (service.run_policy.max_calls_per_plan + 5) + 10
-    config = {"recursion_limit": recursion}
+    config = {"recursion_limit": _chat_recursion_limit(service.run_policy)}
     with tracing_context(enabled=False):
         if persistence is None:
             result = await _ainvoke(build_agent_graph(), initial, context, config)

@@ -74,16 +74,12 @@
 
 ## 3. GitHub 同步要求
 
-每次完成开发后，若用户尚未授权提交/推送，则主动询问用户：
-
-- “是否现在同步到 GitHub？”
+每次完成开发后确认无误就提交到Github仓库
 
 仓库信息（当前）：
 
 - `git@github.com:GengNSCUTer/ai_web_studio.git`
 - 默认分支：`main`
-
-若用户同意或已有明确授权，执行 `git add/commit/push`；若尚未授权，不自动推送。
 
 ## 4. 安全与提交边界
 

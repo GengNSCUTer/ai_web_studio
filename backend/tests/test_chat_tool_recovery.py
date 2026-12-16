@@ -5,6 +5,7 @@ from copy import deepcopy
 import time
 from collections import Counter
 from datetime import timedelta
+from dataclasses import replace
 import json
 import unittest
 from unittest.mock import patch
@@ -24,6 +25,8 @@ from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUna
 from app.services.external_context_service import ExternalContextService
 from app.services.runtime_lease import utcnow
 from app.services.tools.executor import ToolExecutor
+from app.services.tools.run_policy import ToolRunPolicy, resolve_tool_run_policy
+from app.services.agent_graph.agent_graph import AgentGraphContext, checkpoint_values
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolCallResult, ToolPlan, ToolResultBinding
 from app.services.tools import runtime_codec as codec
 from backend.tests import test_chat_runs as chat_unit
@@ -63,13 +66,13 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         return PlannedToolCall(cid, key, "workspace", "workspace_file", key, 1, "读取已授权资料",
             arguments={"file_id": "f"} if key != "workspace.files.list" else {}, depends_on=depends or [])
 
-    async def context(self, persistence, planner, *, query="仅阅读工作区资料，不联网，汇总已核实内容"):
+    async def context(self, persistence, planner, *, policy=None, query="仅阅读工作区资料，不联网，汇总已核实内容"):
         token = current_tool_persistence.set(persistence)
         try:
             with self.sessions() as db:
                 chat = db.get(ChatRun, persistence.claim.run_id)
                 service = ExternalContextService(db=db, user_id="u", project_id="p", conversation_id="c",
-                    assistant_message_id=chat.assistant_message_id, planner=planner)
+                    assistant_message_id=chat.assistant_message_id, planner=planner, run_policy=policy)
                 return await service.build_context(query=query, enabled=True, max_chars=4000)
         finally:
             current_tool_persistence.reset(token)
@@ -208,6 +211,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_parallel_fast_branch_is_saved_before_slow_branch_finishes(self):
         rid, _, first = self.fixture()
+        policy = replace(resolve_tool_run_policy(), max_total_tool_calls=2, max_calls_per_plan=2, target_tool_calls=1)
         entered = asyncio.Event()
         sessions = {}
         original = ToolExecutor._execute
@@ -230,13 +234,21 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(ToolExecutor, "_execute", execute), patch.object(agent_graph, "_resolve_tool", resolve):
             task = asyncio.create_task(self.context(first, FixedPlanner([
-                self.tool("fast"), self.tool("slow", "workspace.files.list")])))
+                self.tool("fast"), self.tool("slow", "workspace.files.list")]), policy=policy))
             await asyncio.wait_for(entered.wait(), 10)
             await asyncio.wait_for(saved.wait(), 10)
             self.assertIsNot(sessions["fast"], sessions["slow"])
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+
+        self.assertEqual(first.attempts_used(), 2)
+        second = self.expire_and_claim(rid)
+        with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("余额为零，禁止重发")):
+            result = await self.context(second, FixedPlanner([]), policy=policy)
+        self.assertIn("短事务", result.context_text)
+        self.assertEqual(result.diagnostics["external_tool_run_budget"]["tool_calls_used"], 2)
+        self.assertEqual(second.attempts_used(), 2)
 
     async def test_current_tool_revocation_blocks_cached_result(self):
         rid, _, first = self.fixture()
@@ -270,6 +282,125 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ChatToolStateUnavailable, "正文已变化"):
                 await self.context(second, planner)
         self.assertEqual(planner.count, 0)
+
+    async def test_start_only_checkpoint_preserves_legacy_policy_and_deadline(self):
+        from app.services.agent_graph import agent_graph
+        from app.services.chat_tool_checkpoint import ChatToolPostgresSaver
+
+        rid, _, first = self.fixture()
+        legacy = ToolRunPolicy(**resolve_tool_run_policy().legacy_public_dict())
+        saver = ChatToolPostgresSaver if self.engine.dialect.name == "postgresql" else agent_graph.InMemorySaver
+        put = saver.aput
+
+        async def stop_after_input(instance, config, checkpoint, metadata, new_versions):
+            if metadata["source"] != "input":
+                raise ChatLeaseLost()
+            return await put(instance, config, checkpoint, metadata, new_versions)
+
+        with patch.object(saver, "aput", stop_after_input), patch.object(saver, "aput_writes", return_value=None):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.context(first, FixedPlanner([]), policy=legacy)
+        with self.sessions() as db:
+            initial = checkpoint_values(db, f"chat-run:{rid}")[agent_graph.START]
+        second = self.expire_and_claim(rid)
+        result = await self.context(second, FixedPlanner([self.tool("A")]))
+        self.assertEqual(result.diagnostics["external_tool_run_policy"], legacy.to_public_dict())
+        with self.sessions() as db:
+            saved = checkpoint_values(db, f"chat-run:{rid}")
+        self.assertEqual(saved["budget"].wall_deadline, initial["budget"].wall_deadline)
+        self.assertEqual(second.attempts_used(), 1)
+
+    def seed_attempts(self, rid, count):
+        with self.sessions.begin() as db:
+            chat = db.get(ChatRun, rid)
+            progress = json.loads(chat.tool_progress_json or "{}")
+            progress.setdefault("read_attempts", {}).update({f"1:past-{i}:sha256:{i:064x}": 1 for i in range(count)})
+            chat.tool_progress_json = json.dumps(progress)
+
+    async def test_legacy_recovery_limits_next_plan_without_changing_service(self):
+        rid, _, first = self.fixture()
+        current = resolve_tool_run_policy()
+        legacy = ToolRunPolicy(**current.legacy_public_dict())
+
+        class InterruptedPlanner(FixedPlanner):
+            async def plan(self, **kwargs):
+                if self.count:
+                    raise ChatLeaseLost()
+                return await super().plan(**kwargs)
+
+        with self.assertRaises(asyncio.CancelledError):
+            await self.context(first, InterruptedPlanner([self.tool("A")], more=True), policy=legacy)
+        # 账本可能已登记检查点尚未计入的尝试，只剩最后一次调用。
+        self.seed_attempts(rid, legacy.max_total_tool_calls - 2)
+        second = self.expire_and_claim(rid)
+        planner = FixedPlanner([self.tool("B", "workspace.files.list"), self.tool("C", "workspace.files.search")])
+        with self.sessions() as db:
+            service = ExternalContextService(db=db, user_id="u", project_id="p", conversation_id="c", planner=planner)
+            token = current_tool_persistence.set(second)
+            try:
+                with patch.object(service.workflow, "start_round", wraps=service.workflow.start_round) as start:
+                    restored = await service.build_context(query="仅阅读工作区资料，不联网，汇总已核实内容", enabled=True, max_chars=4000)
+                self.assertEqual(start.call_args.kwargs["max_tool_calls"], 1)
+            finally:
+                current_tool_persistence.reset(token)
+            self.assertEqual(service.run_policy, current)
+            self.assertEqual(restored.diagnostics["external_tool_run_policy"], legacy.to_public_dict())
+            self.assertEqual(second.policy, legacy.to_public_dict())
+            self.assertEqual(second.attempts_used(), legacy.max_total_tool_calls)
+            service.planner = FixedPlanner([])
+            fresh = await service.build_context(query="汇总资料", enabled=True, max_chars=4000)
+            self.assertEqual(fresh.diagnostics["external_tool_run_policy"], current.to_public_dict())
+
+    async def test_reject_policy_budget_and_skill_mismatches(self):
+        rid, _, first = self.fixture()
+        await self.context(first, FixedPlanner([self.tool("A")]))
+        with self.sessions() as db:
+            state = checkpoint_values(db, f"chat-run:{rid}")
+            service = ExternalContextService(db=db, user_id="u", project_id="p", conversation_id="c")
+            context = AgentGraphContext(service=service)
+            current = service.run_policy
+            legacy = ToolRunPolicy(**current.legacy_public_dict())
+            changed = replace(legacy, max_total_tool_calls=legacy.max_total_tool_calls + 1)
+            for policy, budget_policy, skill in [
+                (current.to_public_dict(), legacy, None), (legacy.to_public_dict(), current, None),
+                (changed.to_public_dict(), changed, None), (dict(current.to_public_dict(), synchronous=1), current, None),
+                (legacy.to_public_dict(), legacy, {"skill_key": "different"}),
+                (current.to_public_dict(), current, {"skill_key": "different"}),
+            ]:
+                with self.subTest(policy=policy, skill=skill), self.assertRaises(ChatToolStateUnavailable):
+                    first.validate_state(dict(state, policy=policy, budget=replace(state["budget"], policy=budget_policy),
+                        skill=skill), context, next_node="done")
+
+    async def test_recover_after_progress_past_planning_target(self):
+        rid, _, first = self.fixture()
+        target = resolve_tool_run_policy().target_planning_rounds
+        calls = []
+        with self.sessions.begin() as db:
+            for index in range(target + 2):
+                fid = f"doc-{index}"
+                db.add(ProjectFile(id=fid, user_id="u", project_id="p", kind="text", mime_type="text/plain",
+                    file_name=f"{fid}.txt", storage_key=f"tests/{fid}", parsed_text=f"有效资料：第{index}份项目核验记录。"))
+                calls.append(replace(self.tool(fid), arguments={"file_id": fid}))
+
+        class ReadingPlanner(FixedPlanner):
+            async def plan(self, **kwargs):
+                if self.count == target + 1:
+                    raise ChatLeaseLost()
+                self.calls = [calls[self.count]]
+                return await super().plan(**kwargs)
+
+        with self.assertRaises(asyncio.CancelledError):
+            await self.context(first, ReadingPlanner([], more=True))
+        with self.sessions() as db:
+            state = checkpoint_values(db, f"chat-run:{rid}")
+            self.assertTrue(state["agent_state"]["last_progress"])
+            self.assertEqual(state["agent_state"]["stagnant_rounds"], 0)
+            self.assertEqual(state["budget"].tool_calls_used, target + 1)
+        second = self.expire_and_claim(rid)
+        result = await self.context(second, FixedPlanner([calls[-1]]))
+        budget = result.diagnostics["external_tool_run_budget"]
+        self.assertEqual((budget["planning_rounds_used"], budget["tool_calls_used"]), (target + 2, target + 2))
+        self.assertEqual(second.attempts_used(), target + 2)
 
     async def test_resume_next_round_preserves_round_and_call_budgets(self):
         rid, _, first = self.fixture()

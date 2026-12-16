@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import time
+
+from app.core.config import settings
 
 
 TOOL_RUN_MODES = frozenset(
@@ -34,6 +36,8 @@ class ToolRunPolicy:
     max_wall_clock_seconds: int
     max_evidence_chars: int
     synchronous: bool = True
+    target_planning_rounds: int | None = None
+    target_tool_calls: int | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in TOOL_RUN_MODES:
@@ -48,6 +52,10 @@ class ToolRunPolicy:
             "max_evidence_chars": self.max_evidence_chars,
         }
         invalid = [name for name, value in values.items() if not isinstance(value, int) or value < 1]
+        for name in ("target_planning_rounds", "target_tool_calls"):
+            target = getattr(self, name)
+            if target is not None and (type(target) is not int or target < 1):
+                invalid.append(name)
         if invalid:
             raise ValueError(f"Invalid tool run policy fields: {', '.join(invalid)}")
         if self.max_calls_per_plan > self.max_total_tool_calls:
@@ -58,7 +66,7 @@ class ToolRunPolicy:
     def to_public_dict(self) -> dict[str, int | str | bool]:
         """返回安全的预算配置，不包含用户输入、工具参数或 Provider 信息。"""
 
-        return {
+        payload: dict[str, int | str | bool] = {
             "mode": self.mode,
             "max_planning_rounds": self.max_planning_rounds,
             "max_total_tool_calls": self.max_total_tool_calls,
@@ -69,11 +77,22 @@ class ToolRunPolicy:
             "max_evidence_chars": self.max_evidence_chars,
             "synchronous": self.synchronous,
         }
+        if self.target_planning_rounds is not None:
+            payload["target_planning_rounds"] = self.target_planning_rounds
+        if self.target_tool_calls is not None:
+            payload["target_tool_calls"] = self.target_tool_calls
+        return payload
+
+    def legacy_public_dict(self) -> dict[str, int | str | bool]:
+        """仅完整匹配默认同步策略时，允许恢复层比对旧检查点。"""
+        legacy = _LEGACY_POLICIES[self.mode]
+        if legacy.synchronous and self == _default_policy(legacy):
+            return legacy.to_public_dict()
+        return self.to_public_dict()
 
 
 # 这些常量是当前产品的明确能力边界，不从模型输出、请求体或数据库自由读取。
-# quick_chat 保持既有五轮口径；更长的研究链路必须由用户显式选择 guided_research。
-TOOL_RUN_POLICIES: dict[str, ToolRunPolicy] = {
+_LEGACY_POLICIES: dict[str, ToolRunPolicy] = {
     "auto": ToolRunPolicy(
         mode="auto", max_planning_rounds=30, max_total_tool_calls=24,
         max_calls_per_plan=4, max_parallel_calls=3, max_replans=29,
@@ -134,6 +153,27 @@ TOOL_RUN_POLICIES: dict[str, ToolRunPolicy] = {
 }
 
 
+def _default_policy(legacy: ToolRunPolicy) -> ToolRunPolicy:
+    if not legacy.synchronous:
+        return legacy
+
+    def with_headroom(target: int) -> int:
+        return target + target * settings.tool_run_headroom_percent // 100
+
+    rounds = with_headroom(legacy.max_planning_rounds)
+    return replace(
+        legacy,
+        target_planning_rounds=legacy.max_planning_rounds,
+        target_tool_calls=legacy.max_total_tool_calls,
+        max_planning_rounds=rounds,
+        max_total_tool_calls=with_headroom(legacy.max_total_tool_calls),
+        max_replans=rounds - 1,
+    )
+
+
+TOOL_RUN_POLICIES = {mode: _default_policy(policy) for mode, policy in _LEGACY_POLICIES.items()}
+
+
 def resolve_tool_run_policy(mode: str | None = None) -> ToolRunPolicy:
     """解析固定运行模式；缺省保持既有同步 Chat 的 quick_chat 口径。"""
 
@@ -158,6 +198,14 @@ class ToolRunBudget:
     tool_calls_used: int = 0
     replans_used: int = 0
     wall_deadline: float | None = None
+
+    @property
+    def at_target(self) -> bool:
+        rounds = self.policy.target_planning_rounds
+        calls = self.policy.target_tool_calls
+        return (rounds is not None and self.planning_rounds_used >= rounds) or (
+            calls is not None and self.tool_calls_used >= calls
+        )
 
     @property
     def remaining_tool_calls(self) -> int:
@@ -240,20 +288,12 @@ class ToolRunBudget:
 
     def to_trace_payload(self) -> dict[str, int | str | bool]:
         return {
-            "mode": self.policy.mode,
+            **self.policy.to_public_dict(),
             "planning_rounds_used": self.planning_rounds_used,
-            "max_planning_rounds": self.policy.max_planning_rounds,
             "tool_calls_used": self.tool_calls_used,
-            "max_total_tool_calls": self.policy.max_total_tool_calls,
             "remaining_tool_calls": self.remaining_tool_calls,
             "replans_used": self.replans_used,
-            "max_replans": self.policy.max_replans,
             "remaining_replans": self.remaining_replans,
-            "max_calls_per_plan": self.policy.max_calls_per_plan,
-            "max_parallel_calls": self.policy.max_parallel_calls,
             "elapsed_ms": self.elapsed_ms,
             "remaining_wall_clock_ms": self.remaining_wall_clock_ms,
-            "max_wall_clock_seconds": self.policy.max_wall_clock_seconds,
-            "max_evidence_chars": self.policy.max_evidence_chars,
-            "synchronous": self.policy.synchronous,
         }

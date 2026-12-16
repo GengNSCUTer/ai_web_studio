@@ -7,9 +7,9 @@
 ## 选择模式与预算
 
 在[聊天输入区](../frontend/src/components/chat-composer.tsx)开启工具，按任务选择模式。[请求](../backend/app/schemas/message.py)省略 `tool_run_mode` 时使用 `quick_chat`。
-下表列出[工具阶段上限](../backend/app/services/tools/run_policy.py)。轮数包含首轮，证据按字符计，时间不代表整条回答的交付承诺。
+下表列出[同步聊天的工具预算](../backend/app/services/tools/run_policy.py)。常规轮数包含第一次规划。常规轮数或调用数任一达到时，系统会收紧继续调用的条件。每轮调用数、并发数、工具阶段时长和证据字符数仍有独立上限。
 
-| 场景 | 模式 | 轮数 | 总调用 | 每轮 | 并发 | 秒 | 证据字符 |
+| 场景 | 模式 | 常规轮数 | 常规调用数 | 每轮 | 并发 | 秒 | 证据字符 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 快速查一个事实 | `quick_chat` | 5 | 10 | 3 | 2 | 35 | 6000 |
 | 多来源研究 | `guided_research` | 8 | 16 | 3 | 3 | 75 | 8000 |
@@ -17,8 +17,17 @@
 | 准备修改提案 | `edit_proposal` | 4 | 6 | 2 | 1 | 35 | 4000 |
 | 根据每轮结果决定下一步 | `auto` | 30 | 24 | 4 | 3 | 120 | 8000 |
 
-选模式不会扩大权限。预算用尽时停止新增调用，保留已提交且仍可用的证据。被预算拦下的步骤不计实际调用。
-若答案只覆盖部分目标，可缩小文件范围或拆分问题。需要离开页面后跟踪固定计划时，使用任务中心或显式后台交接。
+### 什么时候继续，什么时候结束
+
+以快速对话为例。若只查一个事实，第一轮就能结束。若第 5 轮刚找到新的有效资料，还有文件需要核对，系统可继续第 6 轮。若第 6 轮只取回同一份资料，系统会停止补查，保留已有证据。可在聊天诊断中查看实际用量、结束原因和处理方式。
+
+- [每轮判断](../backend/app/services/agent_graph/tool_rounds.py)会检查去重后的可用证据、已核实的要求和审批结果。常规范围内连续 3 轮没有进展会停止，如果本轮全部是被拦下的重复调用，连续 2 轮没有进展即可停止。达到常规轮数或调用数后，请求续轮时本轮就需要有进展。
+- 自动模式下，模型提出结束时若仍有可核实的缺项，且上轮有进展，系统会在预算内给一次纠错机会。若最后一次调用刚好核实全部已识别要求，工具阶段可正常结束。最终回答还要对照实际进入上下文的证据检查完成度。
+- 等待确认时暂停。拒绝审批或超出授权范围时，停止相关操作。时间或调用额度用尽后不再派发新调用，已取得的有效证据仍可用于部分回答。要跟踪固定计划，可显式交给后台任务。
+
+[后端配置](../backend/.env.example) `TOOL_RUN_HEADROOM_PERCENT` 控制同步聊天可追加的轮数和调用数，取值为 0 到 200 的整数。分别按常规值乘以该百分比向下取整后追加。默认值 `100` 允许快速对话最多规划 10 轮、调用 20 次，仍共用 35 秒。设为 `0` 可关闭追加额度。被预算拦下的步骤不计实际调用，后台任务预算独立。调整前先处理运行中和待审批的会话，策略变化可能阻止[检查点恢复](../backend/app/services/chat_tool_runtime.py)。兼容的旧检查点沿用原上限。
+
+设计参考了 [Anthropic 的智能体终止条件](https://www.anthropic.com/engineering/building-effective-agents)、[AI SDK 的逐步调整和停止条件](https://ai-sdk.dev/docs/agents/loop-control)及 [LangGraph 预构建代理对剩余步数的处理](https://github.com/langchain-ai/langgraph/blob/main/libs/prebuilt/langgraph/prebuilt/chat_agent_executor.py)。本项目按证据进展决定是否续轮，具体阈值由本项目设置。
 
 ### 模型能看到哪些工具
 
@@ -126,6 +135,7 @@ MCP 服务提供远程工具或资料。插件负责安装与版本管理。Skil
 
 | 现象 | 优先核对 | 回归用例 |
 | --- | --- | --- |
+| 工具提前结束或重复查询 | 先看诊断中的结束原因，再对照 `tool_agent_progress` 的新增证据数、连续无进展轮数和预算 | [续轮判断](../backend/tests/test_tool_loop_progress.py)、[自动模式](../backend/tests/test_auto_agent.py) |
 | 工具未出现 | 区分未召回、无权限、Skill 限制和语义回退 | [候选](../backend/tests/test_tool_selector.py) |
 | MCP 能连接却无可用结果 | 对照协议响应、映射样例和审核摘要 | [协议](../backend/tests/test_mcp_protocol_compatibility.py)、[接入](../backend/tests/test_tool_onboarding.py) |
 | 已确认仍在等待 | 检查同轮其他引用、作业终态、聊天截止时间与 Worker 心跳 | [聊天恢复](../backend/tests/test_chat_tool_recovery.py) |

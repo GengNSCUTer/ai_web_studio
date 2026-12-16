@@ -2,13 +2,16 @@
 
 import importlib.util
 from pathlib import Path
+import sys
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/evaluate_tool_budget_experiment.py"
 SPEC = importlib.util.spec_from_file_location("budget_experiment", SCRIPT)
 experiment = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(experiment)
+with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+    SPEC.loader.exec_module(experiment)
 
 
 class ToolBudgetExperimentTests(unittest.TestCase):

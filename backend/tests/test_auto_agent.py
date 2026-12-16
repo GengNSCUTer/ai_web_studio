@@ -1,7 +1,7 @@
 """验证自适应真正根据结果继续，以及已提交的副作用跨调用 ID 恢复。"""
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import unittest
 from unittest.mock import patch
@@ -65,13 +65,13 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
                 runtime_policy_json=json.dumps({"image": "test-image", "limits": asdict(SandboxLimits.configured())})))
             db.commit()
 
-    async def run_agent(self, persistence, model, task):
+    async def run_agent(self, persistence, model, task, *, policy=None):
         token = current_tool_persistence.set(persistence)
         try:
             with self.sessions() as db:
                 chat = db.get(ChatRun, persistence.claim.run_id)
                 service = ExternalContextService(db=db, user_id="u", project_id="p", conversation_id="c",
-                    assistant_message_id=chat.assistant_message_id, run_policy=resolve_tool_run_policy("auto"))
+                    assistant_message_id=chat.assistant_message_id, run_policy=policy or resolve_tool_run_policy("auto"))
                 service.planner.chat_provider = model
                 # 验证真实目录规则、执行器与审批，语义召回用生产规则降级路径。
                 service.planner.candidate_selector.semantic_retriever = None
@@ -79,6 +79,89 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
                     planner_runtime=PlannerRuntime("openai-compatible", "https://api.example.test/v1", None, "test"))
         finally:
             current_tool_persistence.reset(token)
+
+    async def run_with_last_call(self, task):
+        _, _, persistence = self.fixture()
+        policy = replace(resolve_tool_run_policy("auto"), target_tool_calls=1, max_total_tool_calls=2,
+                         max_calls_per_plan=1, max_parallel_calls=1)
+        model = ScriptedModel(plan_call("workspace.files.list"),
+                              plan_call("workspace.files.read", {"file_id": "f"}, "read"))
+        result = await self.run_agent(persistence, model, task, policy=policy)
+        self.assertEqual(result.diagnostics["external_tool_run_budget"]["tool_calls_used"], 2)
+        self.assertEqual(len(model.requests), 2)
+        self.assertIn("短事务", result.context_text)
+        return result.diagnostics
+
+    async def test_model_can_finish_after_verifying_file_at_call_target(self):
+        _, _, persistence = self.fixture()
+        policy = replace(resolve_tool_run_policy("auto"), target_tool_calls=1, max_total_tool_calls=2,
+                         max_calls_per_plan=1, max_parallel_calls=1)
+        model = ScriptedModel(plan_call("workspace.files.read", {"file_id": "f"}), {"action": "finish"})
+        result = await self.run_agent(persistence, model, "请读取工作区文件 notes.txt。", policy=policy)
+
+        self.assertEqual(len(model.requests), 2)
+        self.assertIn("短事务", model.requests[1]["execution"]["observations"][0]["excerpt"])
+        self.assertEqual(result.diagnostics["external_tool_run_budget"]["remaining_tool_calls"], 1)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "completed")
+        self.assertEqual(result.diagnostics["external_tool_task_completion"]["status"], "complete")
+
+    async def test_last_call_verifies_required_file_without_extra_planning(self):
+        diagnostics = await self.run_with_last_call("请列出工作区文件，然后读取 notes.txt。")
+        self.assertEqual(diagnostics["external_agent_terminal_reason"], "completed")
+        self.assertEqual(diagnostics["external_tool_task_completion"]["status"], "complete")
+
+    async def test_last_call_does_not_certify_an_unspecified_goal(self):
+        diagnostics = await self.run_with_last_call("请根据工作区资料给出项目建议。")
+        self.assertEqual(diagnostics["external_agent_terminal_reason"], "tool_call_budget_exhausted")
+        self.assertEqual(diagnostics["external_tool_task_completion"]["status"], "not_assessed")
+
+    async def test_premature_finish_after_progress_gets_only_one_correction(self):
+        _, _, persistence = self.fixture()
+        model = ScriptedModel(plan_call("workspace.files.read", {"file_id": "f"}),
+                              {"action": "finish"}, {"action": "finish"})
+        result = await self.run_agent(persistence, model, "请读取 notes.txt 和 missing.txt。")
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "task_evidence_incomplete")
+        self.assertIn("短事务", result.context_text)
+        self.assertTrue(result.details["execution_status_text"])
+        feedback = model.requests[2]["execution"]["recent_feedback"]
+        self.assertTrue(any(item["source_type"] == "task_completion_feedback" and
+                            "missing.txt" in str(item["metadata"].get("missing_targets", [])) for item in feedback))
+
+    async def test_reused_read_at_target_stops_without_an_extra_plan(self):
+        _, _, persistence = self.fixture()
+        policy = replace(resolve_tool_run_policy("auto"), target_planning_rounds=2,
+                         max_planning_rounds=4, max_replans=3)
+        model = ScriptedModel(plan_call("workspace.files.read", {"file_id": "f"}),
+                              plan_call("workspace.files.read", {"file_id": "f"}, "again"))
+        result = await self.run_agent(persistence, model, "请读取 notes.txt 和 missing.txt。", policy=policy)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_no_progress")
+        self.assertEqual(len(model.requests), 2)
+        self.assertIn("短事务", result.context_text)
+
+    async def test_discovery_without_evidence_stops_after_three_rounds_without_tool_calls(self):
+        _, _, persistence = self.fixture()
+        model = ScriptedModel(*({"action": "discover", "focus": focus}
+                                for focus in ("工作区文件列表", "文件搜索", "文件读取")))
+        result = await self.run_agent(persistence, model, "请读取工作区文件 notes.txt。")
+
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_no_progress")
+        budget = result.diagnostics["external_tool_run_budget"]
+        self.assertEqual(budget["planning_rounds_used"], 3)
+        self.assertEqual(budget["tool_calls_used"], 0)
+        self.assertEqual(persistence.attempts_used(), 0)
+        self.assertEqual(result.sources, [])
+
+    async def test_three_reused_reads_do_not_count_as_new_progress(self):
+        _, _, persistence = self.fixture()
+        model = ScriptedModel(*(plan_call("workspace.files.read", {"file_id": "f"}, f"read-{i}")
+                                for i in range(4)))
+        result = await self.run_agent(persistence, model, "请读取 notes.txt 和 missing.txt。")
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_no_progress")
+        self.assertEqual(len(model.requests), 4)
+        self.assertEqual(persistence.attempts_used(), 1)
+        self.assertIn("短事务", result.context_text)
+        self.assertTrue(result.details["execution_status_text"])
 
     async def test_observes_tool_result_reuses_same_read_and_finishes_from_model_feedback(self):
         _, _, persistence = self.fixture()

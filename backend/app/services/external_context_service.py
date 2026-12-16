@@ -6,6 +6,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy.orm import Session
 
+from app.services.evidence_validation import usable_evidence
 from app.services.skill_catalog import SkillExecutionContext
 from app.services.tools.credentials import ToolCredentialResolver
 from app.services.tools.catalog import ToolCatalog
@@ -192,21 +193,25 @@ class ExternalContextService:
     def _merge_sources(target: list, incoming: list) -> tuple[list, int]:
         """合并同一请求内重复的 evidence，并返回新增来源与重复数量。"""
 
-        seen = {
-            ExternalContextService._source_identity(source)
-            for source in target
-        }
-        newly_added: list = []
-        duplicate_count = 0
+        def available(source):
+            return usable_evidence(source) and not source.metadata.get("agent_evidence_stale")
+
+        seen = {ExternalContextService._source_identity(source): index
+                for index, source in enumerate(target)}
+        changed = {}
         for source in incoming:
             identity = ExternalContextService._source_identity(source)
-            if identity in seen:
-                duplicate_count += 1
+            index = seen.get(identity)
+            if index is None:
+                index = seen[identity] = len(target)
+                target.append(source)
+            elif available(source) and not available(target[index]):
+                # 失效或空结果不能占住后续有效正文的引用位置。
+                target[index] = source
+            else:
                 continue
-            target.append(source)
-            newly_added.append(source)
-            seen.add(identity)
-        return newly_added, duplicate_count
+            changed[index] = source
+        return list(changed.values()), len(incoming) - len(changed)
 
     @staticmethod
     def _source_identity(source: object) -> tuple[str, ...]:

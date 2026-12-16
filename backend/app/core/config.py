@@ -1,7 +1,7 @@
 # 系统环境变量读取模块
 import os
 # 不可变数据类，用于存放全局配置参数
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 # 路径处理工具
 from pathlib import Path
 
@@ -21,6 +21,15 @@ def _env_bool(name: str, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _tool_run_headroom_percent() -> int:
+    raw = os.getenv("TOOL_RUN_HEADROOM_PERCENT", "100")
+    if raw.isascii() and raw.isdecimal():
+        digits = raw.lstrip("0") or "0"
+        if len(digits) <= 3 and int(digits) <= 200:
+            return int(digits)
+    raise ValueError("TOOL_RUN_HEADROOM_PERCENT 必须是 0..200 范围内的整数")
 
 
 def _env_csv(name: str, default: str) -> tuple[str, ...]:
@@ -73,6 +82,7 @@ class Settings:
     chat_run_max_output_tokens: int = int(os.getenv("CHAT_RUN_MAX_OUTPUT_TOKENS", "8192"))
     provider_model_token_limits: str = os.getenv("PROVIDER_MODEL_TOKEN_LIMITS", "[]")
     summary_source_token_target: int = int(os.getenv("SUMMARY_SOURCE_TOKEN_TARGET", "8192"))
+    tool_run_headroom_percent: int = field(default_factory=_tool_run_headroom_percent)
     agent_planner_output_token_target: int = int(os.getenv("AGENT_PLANNER_OUTPUT_TOKEN_TARGET", "1400"))
     agent_planner_total_token_limit: int = int(os.getenv("AGENT_PLANNER_TOTAL_TOKEN_LIMIT", "524288"))
     memory_query_embedding_chars: int = int(os.getenv("MEMORY_QUERY_EMBEDDING_CHARS", "2000"))

@@ -2,6 +2,7 @@
 
 import asyncio
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from app.services.chat_run_service import ChatLeaseLost, ChatRunService
 from app.services.runtime_lease import aware, utcnow
 from app.services.tools import runtime_codec as codec
 from app.services.tools.business_receipt import current_business_invocation, restore_business_receipt
+from app.services.tools.run_policy import ToolRunBudget, ToolRunPolicy
 from app.services.tools.quality import is_usable_tool_result
 from app.services.tools.schemas import tool_execution_snapshot, ExternalSource, ToolTraceEvent, PlannedToolCall, ToolCallResult, redact_sensitive_arguments
 from app.services.tool_invocation_runtime import (
@@ -40,6 +42,17 @@ CHECKPOINT_SCHEMA = 7
 
 class ChatToolStateUnavailable(ValueError):
     """没有可安全继续执行的工具状态。"""
+
+
+def _same_public_state(saved, expected):
+    # Python 的普通相等比较会把 True、1 和 1.0 视为同一个值。
+    if type(saved) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return saved.keys() == expected.keys() and all(_same_public_state(saved[k], v) for k, v in expected.items())
+    if isinstance(expected, list):
+        return len(saved) == len(expected) and all(_same_public_state(a, b) for a, b in zip(saved, expected))
+    return saved == expected
 
 
 class ChatToolPersistence:
@@ -75,7 +88,8 @@ class ChatToolPersistence:
     def validate_state(self, state, context, *, next_node, pending_sources=(), pending_artifacts=()):
         """接管前核对业务事实，模型预算仍以已登记消耗为准。"""
         executor = context.service.executor
-        self.policy = context.service.run_policy.to_public_dict()
+        current = context.service.run_policy
+        self.policy = current.to_public_dict()
         self.skill = context.skill_context.to_public_dict() if context.skill_context else None
         with self.sessions() as db:
             chat = self._lock(db)
@@ -87,8 +101,19 @@ class ChatToolPersistence:
                 return planning_tokens, []
             if state.get("checkpoint_schema") != CHECKPOINT_SCHEMA:
                 raise ChatToolStateUnavailable("不支持的工具检查点版本")
-            if state["policy"] != self.policy or state["skill"] != self.skill:
+            budget = state.get("budget")
+            if not isinstance(budget, ToolRunBudget) or not isinstance(budget.policy, ToolRunPolicy):
+                raise ChatToolStateUnavailable("工具检查点缺少有效预算")
+            saved = budget.policy.to_public_dict()
+            if (not _same_public_state(state.get("policy"), saved)
+                    or "skill" not in state or not _same_public_state(state["skill"], self.skill)
+                    or not (_same_public_state(saved, self.policy) or _same_public_state(saved, current.legacy_public_dict()))):
                 raise ChatToolStateUnavailable("工具策略、Skill 或预算已变化，不能继续旧计划")
+            if saved != self.policy:
+                # 仅本次图使用旧硬限，调用方复用的服务仍按当前策略启动新任务。
+                context.service = copy(context.service)
+                context.service.run_policy = budget.policy
+                self.policy = saved
             executing = next_node in {"execute", "wave"}
             verify = self._evidence_verifier(db, chat, executor)
             sources = self._hydrate_evidence(state["sources"], verify, allow_stale=context.adaptive or next_node == "wait")

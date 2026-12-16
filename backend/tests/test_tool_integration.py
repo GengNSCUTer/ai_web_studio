@@ -431,17 +431,15 @@ class ToolIntegrationTest(unittest.TestCase):
         )
 
         self.assertEqual(result.diagnostics["external_tool_workflow_aggregate_status"], "failed")
-        self.assertEqual(result.diagnostics["external_tool_next_action"], "stop")
-        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "max_rounds_reached")
+        self.assertEqual(result.diagnostics["external_tool_next_action"], "clarify")
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_no_progress")
         self.assertEqual(result.sources, [])
         self.assertEqual(set(executor.calls[:2]), {"weather", "search"})
         # 每轮模型可复用局部ID，但实际失败尝试仍需独立审计，不能覆盖前一轮。
-        self.assertEqual(len(executor.calls),len(set(executor.calls)))
-        self.assertLessEqual(len(executor.calls),result.diagnostics["external_tool_run_budget"]["max_total_tool_calls"])
-        self.assertEqual(
-            result.diagnostics["external_tool_run_budget"]["planning_rounds_used"],
-            result.diagnostics["external_tool_run_budget"]["max_planning_rounds"],
-        )
+        self.assertEqual(len(executor.calls), len(set(executor.calls)))
+        budget = result.diagnostics["external_tool_run_budget"]
+        self.assertEqual(budget["planning_rounds_used"], 3)
+        self.assertEqual(budget["tool_calls_used"], len(executor.calls))
 
     def test_external_context_waits_for_confirmation_and_blocks_dependent_tool(self) -> None:
         """确认前只展示草案，并阻断依赖步骤与后续自动执行。"""

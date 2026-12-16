@@ -466,6 +466,13 @@ export type ToolTraceEvent = {
     | "tool_planner_start"
     | "tool_planner_llm_output"
     | "tool_planner_end"
+    | "tool_agent_budget_start"
+    | "tool_agent_budget_timeout"
+    | "tool_agent_terminal"
+    | "tool_agent_progress"
+    | "tool_agent_decision"
+    | "tool_agent_replan_required"
+    | "tool_agent_wait_resolved"
     | "tool_agent_round_start"
     | "tool_agent_round_end"
     | "tool_candidate_selection"
@@ -488,6 +495,11 @@ export type ToolTraceEvent = {
     | "tool_query_rewrite"
     | "tool_persistence"
     | "tool_result_reused";
+  budget?: ContextDiagnosticDetails["tool_run_budget"];
+  next_action?: string;
+  need_more_rounds?: boolean;
+  decision?: string;
+  new_usable_sources?: number;
   plan?: ToolPlanPayload;
   call_id?: string;
   tool_key?: string;
@@ -586,6 +598,10 @@ export type ContextDiagnosticDetails = {
   } | null;
   tool_run_budget?: {
     mode?: string;
+    target_planning_rounds?: number;
+    target_tool_calls?: number;
+    terminal_reason?: string;
+    next_action?: string;
     planning_rounds_used?: number;
     max_planning_rounds?: number;
     tool_calls_used?: number;

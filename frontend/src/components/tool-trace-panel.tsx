@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import type { UILanguage } from "@/lib/settings";
+import { shouldReplan, toolRunCards, traceReason } from "@/lib/tool-run-diagnostics";
 import type { ExternalSource, ToolTraceEvent } from "@/lib/types";
 import { citationAnchorId, revealCitationTarget } from "@/lib/citations";
 
@@ -37,6 +38,23 @@ export function toolEventKey(event: ToolTraceEvent, index: number) {
 
 export function formatToolEvent(event: ToolTraceEvent, uiLanguage: UILanguage) {
   const isChinese = uiLanguage === "zh-CN";
+  switch (event.type) {
+    case "tool_agent_progress": {
+      const continuing = event.decision === "replan";
+      const count = event.new_usable_sources;
+      const label = isChinese
+        ? (continuing ? "根据进展继续补证" : "核查进展")
+        : (continuing ? "Continuing to gather evidence" : "Evidence check");
+      if (count == null) return label;
+      return isChinese ? `${label} · 新增可用来源 ${count} 个` : `${label} · New usable sources: ${count}`;
+    }
+    case "tool_agent_terminal": return isChinese ? "工具运行结束" : "Tool run ended";
+    case "tool_agent_budget_start": return isChinese ? "开始工具任务" : "Tool run started";
+    case "tool_agent_budget_timeout": return isChinese ? "工具运行超时" : "Tool run timed out";
+    case "tool_agent_decision": return isChinese ? "评估任务进展" : "Assessing progress";
+    case "tool_agent_replan_required": return isChinese ? "按进展调整计划" : "Adjusting the plan based on progress";
+    case "tool_agent_wait_resolved": return isChinese ? "等待结束" : "Wait resolved";
+  }
   if (event.type === "tool_persistence") {
     return isChinese
       ? event.recovered ? "已恢复工具运行，复用已保存结果并继续未完成步骤" : "本轮工具计划和结果将持久化保存，支持Worker接管"
@@ -59,9 +77,10 @@ export function formatToolEvent(event: ToolTraceEvent, uiLanguage: UILanguage) {
       : `Tool round ${valueToText(event.round)} started with ${valueToText(event.observations_count)} observation(s)`;
   }
   if (event.type === "tool_agent_round_end") {
+    const followUp = shouldReplan(event) ? (isChinese ? " · 继续规划" : " · Replanning") : "";
     return isChinese
-      ? `工具规划第 ${valueToText(event.round)} 轮结束，来源 ${valueToText(event.sources_count)} 个，继续规划：${valueToText(event.need_more_rounds)}`
-      : `Tool round ${valueToText(event.round)} finished, ${valueToText(event.sources_count)} source(s), continue: ${valueToText(event.need_more_rounds)}`;
+      ? `工具规划第 ${valueToText(event.round)} 轮结束，来源 ${valueToText(event.sources_count)} 个${followUp}`
+      : `Tool round ${valueToText(event.round)} finished, ${valueToText(event.sources_count)} source(s)${followUp}`;
   }
   if (event.type === "tool_candidate_selection") {
     return isChinese
@@ -129,8 +148,8 @@ export function formatToolEvent(event: ToolTraceEvent, uiLanguage: UILanguage) {
   }
   if (event.type === "tool_workflow_step_skipped") {
     return isChinese
-      ? `跳过工具步骤 ${valueToText(event.step)}：${event.reason ?? "重复或无效调用"}`
-      : `Skipped tool step ${valueToText(event.step)}: ${event.reason ?? "duplicate or invalid call"}`;
+      ? `跳过工具步骤 ${valueToText(event.step)}：${event.reason ? traceReason(event.reason, uiLanguage, event.budget?.tool_calls_used) : "重复或无效调用"}`
+      : `Skipped tool step ${valueToText(event.step)}: ${event.reason ? traceReason(event.reason, uiLanguage, event.budget?.tool_calls_used) : "duplicate or invalid call"}`;
   }
   if (event.type === "tool_workflow_end") {
     return isChinese
@@ -160,14 +179,21 @@ export function formatToolEvent(event: ToolTraceEvent, uiLanguage: UILanguage) {
       ? `工具回退：${event.from_tool_key ?? "原工具"} -> ${event.to_tool_key ?? "备用工具"}`
       : `Tool fallback: ${event.from_tool_key ?? "primary"} -> ${event.to_tool_key ?? "fallback"}`;
   }
-  return isChinese ? `执行事件：${event.type}` : `Execution event: ${event.type}`;
+  return isChinese ? "工具执行记录" : "Tool activity";
 }
 
 function toolEventDetails(event: ToolTraceEvent, uiLanguage: UILanguage) {
   const isChinese = uiLanguage === "zh-CN";
   const rows: Array<[string, unknown]> = [];
-  if (event.reason) {
-    rows.push([isChinese ? "原因" : "Reason", event.reason]);
+  if (event.type === "tool_agent_terminal") {
+    const cards = toolRunCards({ tool_run_budget: {
+      ...event.budget,
+      terminal_reason: event.reason ?? event.budget?.terminal_reason,
+      next_action: event.next_action ?? event.budget?.next_action,
+    } }, uiLanguage);
+    for (const card of cards) rows.push([card.label, card.value]);
+  } else if (event.reason && event.type !== "tool_workflow_step_skipped" && event.decision !== "replan") {
+    rows.push([isChinese ? "原因" : "Reason", traceReason(event.reason, uiLanguage, event.budget?.tool_calls_used)]);
   }
   if (event.planner) {
     rows.push([isChinese ? "规划器" : "Planner", event.planner]);
@@ -656,9 +682,6 @@ export function ToolTracePanel({
             className="rounded-xl border border-[var(--hairline)] bg-[var(--control-bg)] px-3 py-2 leading-5"
           >
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-[var(--soft-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-strong)]">
-                {event.type}
-              </span>
               <span>{formatToolEvent(event, uiLanguage)}</span>
               {event.call_id && sourceTargets.has(event.call_id) && (event.type === "tool_call_end" || event.type === "tool_call_error") ? (
                 <a

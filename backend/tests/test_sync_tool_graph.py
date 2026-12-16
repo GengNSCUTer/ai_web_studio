@@ -138,15 +138,22 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(planning_db, sessions)
         engine.dispose()
 
-    async def test_eight_round_budget_is_not_graph_recursion_limit(self):
+    async def test_guided_research_progress_reaches_policy_limit_without_graph_recursion(self):
         policy = resolve_tool_run_policy("guided_research")
-        plans = [make_plan([make_call(str(i))], continue_planning=True) for i in range(8)]
+        limit = policy.max_planning_rounds
+        plans = [make_plan([make_call(str(i))], continue_planning=True) for i in range(limit)]
         planner = SequencePlanner(plans)
         service, executor, _ = self.service(planner=planner, policy=policy)
         result = await self.run_service(service)
-        self.assertEqual(planner.calls, 8)
-        self.assertEqual(len(executor.started), 8)
-        self.assertEqual(result.diagnostics["external_tool_run_budget"]["planning_rounds_used"], 8)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "tool_round_budget_exhausted")
+        self.assertEqual(result.diagnostics["external_tool_run_budget"]["planning_rounds_used"], limit)
+        self.assertEqual(planner.calls, limit)
+        self.assertEqual(len(set(executor.finished)), limit)
+        progress = [e.payload for e in result.tool_events if e.type == "tool_agent_progress"]
+        self.assertEqual([step["new_usable_sources"] for step in progress], [1] * limit)
+        if limit > policy.target_planning_rounds:
+            self.assertTrue(progress[policy.target_planning_rounds - 1]["at_target"])
+            self.assertGreater(progress[-1]["round"], policy.target_planning_rounds)
 
     async def test_zero_remaining_budget_never_runs_planner(self):
         service, executor, planner = self.service()

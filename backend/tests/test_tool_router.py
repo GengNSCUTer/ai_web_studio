@@ -872,8 +872,13 @@ class ToolRouterTest(unittest.TestCase):
             # Round 1 reaches the real executor and fails the quality gate.
             # Round 2 uses the same Tool + canonical arguments with a fresh
             # call_id, so it is blocked before a second external execution.
-            # Round 3 is the planner's normal no-tool stop response.
-            self.assertEqual(planner.calls, 3)
+            self.assertEqual(planner.calls, 2)
+            self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_no_progress")
+            self.assertEqual(result.diagnostics["external_tool_run_budget"]["tool_calls_used"], 1)
+            progress = [event.payload for event in result.tool_events if event.type == "tool_agent_progress"]
+            self.assertTrue(progress)
+            self.assertEqual(progress[-1]["reason"], "agent_no_progress")
+            self.assertNotIn("深圳", str(progress))
             self.assertEqual([call.call_id for call in executor.calls], ["weather-1"])
             duplicate = [
                 event
@@ -899,67 +904,36 @@ class ToolRouterTest(unittest.TestCase):
                 result.diagnostics["external_tool_workflow_aggregate"],
                 aggregate,
             )
-            feedback = next(
-                observation
-                for observation in planner.observations_seen[2]
-                if observation.get("error_category") == "duplicate_across_run"
-            )
-            self.assertEqual(feedback["source_type"], "tool_quality_feedback")
-            self.assertEqual(feedback["error_category"], "duplicate_across_run")
-            self.assertNotIn("深圳", feedback["display_text"])
 
         import asyncio
 
         asyncio.run(run_test())
 
-    def test_fifth_round_continuation_is_observable_but_not_executed(self) -> None:
-        async def run_test() -> None:
-            service = ExternalContextService(planner=AlwaysContinuePlanner(), executor=FakeLoopExecutor())
-            result = await service.build_context(
-                query="深圳到汕头的路线和服务区",
-                enabled=True,
-                max_chars=2000,
-                recent_messages=[],
-            )
+    def test_repeated_route_stops_after_three_stagnant_rounds(self) -> None:
+        planner = AlwaysContinuePlanner()
+        service = ExternalContextService(planner=planner, executor=FakeLoopExecutor())
+        result = asyncio.run(service.build_context(query="深圳到汕头的路线和服务区", enabled=True, max_chars=2000))
 
-            self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "max_rounds_reached")
-            self.assertTrue(any("轮次上限" in notice for notice in result.notices))
-            terminal = [event for event in result.tool_events if event.type == "tool_agent_terminal"]
-            self.assertEqual(len(terminal), 1)
-            self.assertEqual(terminal[0].payload["round"], 5)
-            self.assertEqual(terminal[0].payload["max_rounds"], 5)
+        self.assertEqual(planner.calls, 4)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_no_progress")
+        self.assertEqual(len(result.sources), 1)
+        self.assertIn("3 小时 44 分钟", result.context_text)
+        terminal = [event for event in result.tool_events if event.type == "tool_agent_terminal"]
+        self.assertEqual(len(terminal), 1)
+        self.assertEqual(terminal[0].payload["reason"], "agent_no_progress")
 
-        import asyncio
-
-        asyncio.run(run_test())
-
-    def test_guided_research_can_use_eight_bounded_rounds(self) -> None:
-        async def run_test() -> None:
-            planner = AlwaysContinuePlanner()
-            service = ExternalContextService(
-                planner=planner,
-                executor=FakeLoopExecutor(),
-                run_policy=resolve_tool_run_policy("guided_research"),
-            )
-
-            result = await service.build_context(
-                query="持续收集公开资料",
-                enabled=True,
-                max_chars=2000,
-            )
-
-            self.assertEqual(planner.calls, 8)
-            self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "max_rounds_reached")
-            self.assertEqual(result.diagnostics["external_tool_next_action"], "stop")
-            policy = result.diagnostics["external_tool_run_policy"]
-            budget = result.diagnostics["external_tool_run_budget"]
-            self.assertEqual(policy["mode"], "guided_research")
-            self.assertEqual(policy["max_planning_rounds"], 8)
-            self.assertEqual(budget["planning_rounds_used"], 8)
-            terminal = [event for event in result.tool_events if event.type == "tool_agent_terminal"]
-            self.assertEqual(terminal[-1].payload["budget"]["max_planning_rounds"], 8)
-
-        asyncio.run(run_test())
+    def test_synchronous_run_targets_and_hard_limits(self) -> None:
+        for mode, rounds, calls in (
+            ("quick_chat", 5, 10), ("guided_research", 8, 16), ("workspace_review", 6, 12),
+            ("edit_proposal", 4, 6), ("auto", 30, 24),
+        ):
+            with self.subTest(mode=mode):
+                policy = resolve_tool_run_policy(mode).to_public_dict()
+                self.assertEqual(policy["target_planning_rounds"], rounds)
+                self.assertEqual(policy["target_tool_calls"], calls)
+                self.assertEqual(policy["max_planning_rounds"], rounds * 2)
+                self.assertEqual(policy["max_total_tool_calls"], calls * 2)
+                self.assertEqual(policy["max_replans"], rounds * 2 - 1)
 
     def test_tool_wall_clock_budget_stops_workflow_before_followup(self) -> None:
         async def run_test() -> None:

@@ -200,8 +200,6 @@ def decide_workflow_action(
     has_error: bool = False,
     planner_need_more_rounds: bool,
     quality_replan_required: bool,
-    round_index: int,
-    max_rounds: int,
     completion_replan_required: bool = False,
 ) -> ToolWorkflowAction:
     """把工具聚合状态映射为同步 Chat 的下一步动作。
@@ -223,18 +221,6 @@ def decide_workflow_action(
             action="clarify",
             reason="dependency_blocked",
             notice="工具依赖未满足，相关下游操作未执行；请补充必要信息后重试。",
-        )
-
-    followup_requested = (
-        planner_need_more_rounds
-        or quality_replan_required
-        or completion_replan_required
-    )
-    if followup_requested and round_index >= max_rounds:
-        return ToolWorkflowAction(
-            action="stop",
-            reason="max_rounds_reached",
-            notice="工具观察已达到同步对话轮次上限；如需更长的只读任务，请显式发起可恢复工作流。",
         )
 
     if quality_replan_required:
