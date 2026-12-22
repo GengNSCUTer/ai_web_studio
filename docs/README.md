@@ -16,6 +16,7 @@
 
 ## 按工作查找
 
+- 规划云端工作区合并、统一执行与 OpenClaw 退役时，查阅[AI 工作空间与 Agent Harness 改造方案](../plan/architecture-ai-workspace-1.md)。各阶段列出依赖、验收和回退方法，当前服务行为仍以上面的使用与架构文档为准。
 - 开发页面、代理转发或 API，分别看[前端入口](../frontend/README.md)和[后端入口](../backend/README.md)。
 - 安装、升级、备份、恢复或检查进程，按[部署手册](../deploy/README.md)操作。需要执行代码时另查[沙箱手册](../deploy/SANDBOX.md)。
 - 修改项目说明前先看[文档维护规则](../AGENTS.md#2-文档维护)。
