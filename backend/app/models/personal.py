@@ -1,0 +1,117 @@
+"""个人助手的任务和执行回执。"""
+
+from datetime import datetime
+from uuid import uuid4
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+
+
+class Owned:
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PersonalTask(Owned, Base):
+    __tablename__ = "personal_tasks"
+
+    title: Mapped[str] = mapped_column(String(200))
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    key: Mapped[str] = mapped_column(String(200))
+    thread_id: Mapped[str | None] = mapped_column(String(64))
+    goal: Mapped[str] = mapped_column(Text)
+    project_id: Mapped[str | None] = mapped_column(String(36))
+    status: Mapped[str] = mapped_column(String(24), default="active")
+    schedule: Mapped[str] = mapped_column(String(16))
+    timezone: Mapped[str] = mapped_column(String(128))
+    at: Mapped[str | None] = mapped_column(String(5))
+    once_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    file_ids: Mapped[list] = mapped_column(JSON)
+    urls: Mapped[list] = mapped_column(JSON)
+    report_file_id: Mapped[str | None] = mapped_column(String(36))
+    notify_feishu: Mapped[bool]
+    progress: Mapped[str] = mapped_column(Text, default="")
+
+    __table_args__ = (
+        Index("ux_personal_task_key", "user_id", "key", unique=True),
+        Index("ix_personal_task_due", "user_id", "status", "next_run_at"),
+    )
+
+
+class TaskChild(Owned):
+    task_id: Mapped[str] = mapped_column(ForeignKey("personal_tasks.id", ondelete="CASCADE"))
+
+
+ACTIVE = ("queued", "running", "approval", "tool")
+_live = text("status IN ('queued','running','approval','tool')")
+
+
+class PersonalRun(TaskChild, Base):
+    __tablename__ = "personal_runs"
+
+    status: Mapped[str] = mapped_column(String(24), default="queued")
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease: Mapped[str | None] = mapped_column(String(36))
+    turn: Mapped[int] = mapped_column(default=0)
+    attempts: Mapped[int] = mapped_column(default=0)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    usage: Mapped[dict] = mapped_column(JSON, default=dict)
+    calls: Mapped[dict] = mapped_column(JSON, default=dict)
+    pending: Mapped[str | None] = mapped_column(String(200))
+
+    __table_args__ = (
+        Index("ux_personal_running", "task_id", unique=True, postgresql_where=_live, sqlite_where=_live),
+        Index("ux_personal_occurrence", "task_id", "scheduled_at", unique=True),
+        Index("ix_personal_claim", "user_id", "status", "lease_until"),
+    )
+
+
+class PersonalGrant(TaskChild, Base):
+    __tablename__ = "personal_grants"
+
+    recipient: Mapped[str | None] = mapped_column(String(128))
+    action: Mapped[str] = mapped_column(String(32))
+    resource_id: Mapped[str] = mapped_column(String(512))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    used: Mapped[int] = mapped_column(default=0)
+    max_uses: Mapped[int]
+
+
+class PersonalInbox(TaskChild, Base):
+    __tablename__ = "personal_inbox"
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("personal_runs.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(24))
+    status: Mapped[str] = mapped_column(String(24))
+    title: Mapped[str] = mapped_column(String(240))
+    body: Mapped[str] = mapped_column(Text)
+    call_id: Mapped[str | None] = mapped_column(String(200))
+    deliver_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(default=0)
+    recipient: Mapped[str | None] = mapped_column(String(128))
+    grant_id: Mapped[str | None] = mapped_column(String(36))
+    delivery_id: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (Index("ix_personal_delivery", "user_id", "deliver_at"),)
+
+
+class PersonalWorkerState(Base):
+    __tablename__ = "personal_worker_state"
+
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    heartbeat: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PersonalEvent(Base):
+    __tablename__ = "personal_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

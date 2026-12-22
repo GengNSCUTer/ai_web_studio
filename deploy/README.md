@@ -36,6 +36,7 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 退出日志跟随后运行 `backend/.venv/bin/python deploy/check_services.py`。默认检查 API `127.0.0.1:32007` 和前端 `127.0.0.1:32008`，可用 `--backend`、`--frontend` 传入完整基础 URL。全部通过退出 0，失败退出 1。
 
 - `/health/live` 仅表示 API 可响应。`/health/ready` 检查 PostgreSQL 与知识库 Redis。巡检还访问前端首页和 `/api/health/ready`，验证转发。
+- `/health/runtime` 返回进程导入时的代码版本、迁移头、实际库版本及沙箱和个人助手心跳。部署包没有 Git 元数据时，可用 `AIWS_CODE_VERSION` 指定提交 ID。未提交的源码变更不会体现在提交 ID 中。检查响应中的版本和状态，不能仅凭 HTTP 200 判断可用。
 - `/health/workers` 检查 `chat_worker` 和 `durable_worker` 两项心跳，统一由 `agent-worker` 覆盖。异常退出后旧心跳最多可保留 90 秒。就绪或心跳检查失败返回 503。
 - [巡检脚本](check_services.py) 要求 `backend`、`frontend`、`agent-worker`、`knowledge-worker`、`memory-worker`、`summary-worker` 均为 RUNNING。知识索引、记忆和摘要只检查进程状态。可选 Redis 和沙箱需另查，探针不调用模型或工具。
 
@@ -43,11 +44,12 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 
 ## 升级
 
-当前迁移头为 `20261208_01`。先核对旧库版本、旧应用与配置，保留可恢复的旧发布包。检查跨越的[迁移脚本](../backend/migrations/versions/)，安排停写窗口。
+当前迁移头为 `20261222_01`。先核对旧库版本、旧应用与配置，保留可恢复的旧发布包。检查跨越的[迁移脚本](../backend/migrations/versions/)，安排停写窗口。
 
 - `20261118_01` 清理旧聊天快照。`20261126_01` 遇到重复非空消息序号会阻断升级，先核对会话、摘要和记忆游标。
 - `20261129_02` 起迁移聊天归属和检查点。后续迁移拒绝未收口的旧任务或审批。`20261130_03` 至 `_05` 转移结果并移除旧产物、步骤表。旧应用无法直接复用新状态。
 - `20261203_03` 校验并转存旧沙箱副本，仍有旧命令运行会拒绝迁移。`20261208_01` 合并工具权限、更新审核快照和提交配额。迁移时必须能访问原上传目录。
+- `20261222_01` 新增个人助手的任务、运行、授权、收件箱、事件和心跳表。启用前请读[个人助手指南](../docs/assistant.md)。已有助手实例应先停用飞书入口、暂停调度，待执行和外发收口后停止 `personal-agent-worker` 和 `openclaw-gateway`。另行保护 Gateway 的配置、私有会话和模型凭据，数据库备份不包含这些文件。
 
 **停写。** 暂停新请求，让旧 Worker 排空聊天、后台工具、文档保存和沙箱任务，处理待审批项。记录 `ctl status`，保持 Supervisor 控制端可用。先手动停止已启用的 `sandbox-worker`、其他实例和独立写入脚本。旧部署按实际状态停止 `chat-worker`、`durable-worker`。当前六个必需角色可这样暂停。
 
@@ -98,8 +100,9 @@ Supervisor 通过 `AIWS_DB_ROLE` 选择每个进程的默认预算。[池配置]
 | Memory Worker | 2 + 1 | 0 | 3 |
 | Summary Worker | 2 + 1 | 0 | 3 |
 | Sandbox Worker（启用时） | 2 + 0 | 0 | 2 |
+| Personal Agent Worker（启用时） | 2 + 1 | 0 | 3 |
 
-单实例每角色一个进程时，正常业务默认上限合计为 33，开启沙箱后为 35。连接按需打开。开启 `CHAT_SSE_NOTIFY_ENABLED` 后每个 API 进程另计一个监听连接。诊断用 Chat AsyncSession 如果启用，另计每进程 2 个连接且无溢出。独立维护脚本、其他实例、数据库保留连接和共享客户端也需单独计入。启动多个进程时按实际数量乘算。池满时默认等待最多 10 秒。
+单实例每角色一个进程时，正常业务默认上限合计为 33，开启沙箱后为 35，同时启用个人助手后为 38。OpenClaw Gateway 不直接连接业务库。连接按需打开。开启 `CHAT_SSE_NOTIFY_ENABLED` 后每个 API 进程另计一个监听连接。诊断用 Chat AsyncSession 如果启用，另计每进程 2 个连接且无溢出。独立维护脚本、其他实例、数据库保留连接和共享客户端也需单独计入。启动多个进程时按实际数量乘算。池满时默认等待最多 10 秒。
 
 在 `backend/.env` 中可以用 `POSTGRES_<ROLE>_<KEY>` 修改单个角色，角色名转大写并将连字符改为下划线，例如 `POSTGRES_AGENT_WORKER_GRAPH_POOL_SIZE=4`。通用 `POSTGRES_<KEY>` 次之，最终使用角色默认。可配置项为 `POOL_SIZE`、`MAX_OVERFLOW`、`POOL_TIMEOUT_SECONDS`、`ASYNC_POOL_SIZE`、`GRAPH_POOL_SIZE`。修改后重启对应角色。直接用 Python 启动长期进程时，显式设置 `AIWS_DB_ROLE`。迁移和临时脚本默认 `cli`。
 

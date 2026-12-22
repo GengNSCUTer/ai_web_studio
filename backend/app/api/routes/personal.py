@@ -1,0 +1,235 @@
+"""个人助手的用户入口和独立认证的本机工具回调。"""
+
+import asyncio
+import hmac
+import os
+from datetime import timedelta
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, get_db
+from app.models.personal import PersonalGrant, PersonalInbox, PersonalRun, PersonalTask, PersonalWorkerState, PersonalEvent
+from app.models.user import User
+from app.schemas.personal import Grant, Message, Task, ToolCall
+from app.services.personal_bridge import PREFIX, SCRIPT, decide, dispatch
+from app.services.personal_tasks import change, create, now, owned, owner_id, utc, validate, occurrence, changed, lock_owner
+
+router = APIRouter(tags=["personal"])
+DB = Annotated[Session, Depends(get_db)]
+Current = Annotated[User, Depends(get_current_user)]
+
+
+def require_owner(user: Current):
+    if not owner_id() or user.id != owner_id():
+        raise HTTPException(404, "个人助手未启用")
+    return user.id
+
+
+Owner = Annotated[str, Depends(require_owner)]
+
+
+def public(obj):
+    return {col.name: getattr(obj, col.name) for col in obj.__table__.columns
+            if col.name not in ("user_id", "key", "call_id", "delivery_id", "grant_id", "recipient")}
+
+
+def save(db, obj):
+    changed(db, obj.user_id)
+    db.flush()
+    data = public(obj)
+    db.commit()
+    return data
+
+
+@router.get("/assistant/status")
+def status(db: DB, uid: Owner):
+    from app.services.personal_gateway import gateway_configured, feishu_configured
+    state = db.get(PersonalWorkerState, uid)
+    last = db.scalar(select(func.max(PersonalEvent.id)).where(PersonalEvent.user_id == uid))
+    return dict(enabled=True, gateway_configured=gateway_configured(), feishu_configured=feishu_configured(),
+                last_event_id=last or 0, worker_online=bool(state and utc(state.heartbeat) > now() - timedelta(seconds=45)))
+
+
+@router.post("/assistant/messages")
+def post_message(payload: Message, db: DB, uid: Owner):
+    lock_owner(db, uid)
+    project = payload.project_id
+    if payload.thread_id:
+        first = db.scalar(select(PersonalTask).filter_by(user_id=uid, thread_id=payload.thread_id))
+        if first:
+            if project and project != first.project_id:
+                raise HTTPException(409, "不能跨项目续聊")
+            project = first.project_id
+    task = create(db, uid, Task(title=payload.content[:80], goal=payload.content, project_id=project, file_ids=payload.file_ids,
+                  idempotency_key=payload.idempotency_key), thread=payload.thread_id or str(uuid4()), source="chat")
+    rid = db.scalar(select(PersonalRun.id).filter_by(task_id=task.id))
+    result = dict(task_id=task.id, thread_id=task.thread_id, run_id=rid)
+    changed(db, uid)
+    db.commit()
+    return result
+
+
+@router.get("/assistant/messages")
+def history(db: DB, uid: Owner, thread_id: str | None = None):
+    query = select(PersonalTask.id, PersonalTask.thread_id, PersonalTask.goal, PersonalTask.project_id,
+        PersonalTask.file_ids, PersonalTask.created_at, PersonalTask.updated_at, PersonalRun.id.label("run_id"),
+        PersonalRun.status, PersonalRun.summary, PersonalRun.error).join(PersonalRun).where(
+        PersonalTask.user_id == uid, PersonalTask.thread_id.is_not(None))
+    if thread_id:
+        query = query.where(PersonalTask.thread_id == thread_id)
+    result = []
+    for task in db.execute(query.order_by(PersonalTask.created_at)):
+        common = dict(thread_id=task.thread_id, run_id=task.run_id, project_id=task.project_id, file_ids=task.file_ids, run_status=task.status)
+        result.append(dict(**common, id=task.id, role="user", content=task.goal, created_at=task.created_at))
+        if task.summary or task.error:
+            result.append(dict(**common, id=task.run_id, role="assistant", content=task.error or task.summary,
+                               created_at=task.updated_at))
+    return result
+
+
+@router.get("/assistant/events")
+def events(uid: Owner, db: DB, after: int = 0, before: int | None = None):
+    # 有限页面只发送刷新标识，连接关闭后客户端按最后标识重新鉴权。
+    query = select(PersonalEvent.id).where(PersonalEvent.user_id == uid, PersonalEvent.id > after)
+    if before is not None:
+        query = query.where(PersonalEvent.id < before)
+    ids = db.scalars(query.order_by(PersonalEvent.id).limit(100)).all()
+    db.rollback()
+    page = ["retry: 3000\n\n", *(f"id: {key}\ndata: {{}}\n\n" for key in ids)]
+    return StreamingResponse(iter(page), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@router.post("/personal-tasks")
+def new_task(payload: Task, db: DB, uid: Owner):
+    return save(db, create(db, uid, payload))
+
+
+@router.get("/personal-tasks")
+def tasks(db: DB, uid: Owner):
+    return [public(t) for t in db.scalars(select(PersonalTask).filter_by(user_id=uid, thread_id=None)
+                                          .order_by(PersonalTask.created_at.desc()))]
+
+
+def receipt(call):
+    result = call["result"]
+    keys = ("revision_id", "file_id", "job_id", "download_url", "content_hash", "unchanged")
+    return dict(group=call["group"], action=call["action"], status=result["status"],
+                **{k: result["data"][k] for k in ("revision_id", "job_id", "unchanged") if k in result["data"]},
+                data={k: result["data"][k] for k in keys if k in result["data"]})
+
+
+@router.get("/personal-tasks/{task_id}")
+def detail(task_id: str, db: DB, uid: Owner):
+    task = owned(db, PersonalTask, uid, task_id, lock=False)
+    runs = db.scalars(select(PersonalRun).filter_by(user_id=uid, task_id=task.id)
+                      .order_by(PersonalRun.created_at.desc()).limit(100))
+    return dict(**public(task), runs=[dict(id=r.id, status=r.status, summary=r.summary, error=r.error,
+                scheduled_at=r.scheduled_at, created_at=r.created_at, usage=r.usage,
+                receipts=[receipt(c) for c in r.calls.values()]) for r in runs])
+
+
+@router.post("/personal-tasks/{task_id}/confirm")
+def confirm(task_id: str, payload: Task, db: DB, uid: Owner):
+    task = owned(db, PersonalTask, uid, task_id)
+    if task.status != "draft":
+        raise HTTPException(409, "任务不是草稿")
+    validate(db, uid, payload)
+    for key, value in payload.model_dump(exclude={"idempotency_key"}).items():
+        setattr(task, key, value)
+    task.status = "active"
+    task.updated_at = now()
+    task.next_run_at = occurrence(task, task.updated_at, 1)
+    return save(db, task)
+
+
+@router.post("/personal-tasks/{task_id}/{action}")
+def control(task_id: str, action: str, db: DB, uid: Owner):
+    task = owned(db, PersonalTask, uid, task_id)
+    abort = change(db, task, action)
+    result = save(db, task)
+    if abort:
+        from app.services.personal_gateway import abort_agent
+        try:
+            asyncio.run(asyncio.wait_for(abort_agent(session_key=PREFIX + abort), timeout=5))
+        except Exception:
+            # 本地租约已作废，即使网关离线也拒绝后续工具回调和完成回执。
+            result["abort_unconfirmed"] = True
+    return result
+
+
+@router.get("/permission-grants")
+def grants(db: DB, uid: Owner):
+    return [public(g) for g in db.scalars(select(PersonalGrant).filter_by(user_id=uid)
+                                          .order_by(PersonalGrant.created_at.desc()))]
+
+
+@router.post("/permission-grants")
+def grant(payload: Grant, db: DB, uid: Owner):
+    task = owned(db, PersonalTask, uid, payload.task_id)
+    valid = {"report.write": payload.resource_id == task.report_file_id,
+             "feishu.notify": task.notify_feishu and payload.resource_id == "self",
+             "sandbox.script": bool(task.project_id and SCRIPT.fullmatch(payload.resource_id))}
+    if not valid[payload.action] or payload.expires_at <= now() or task.status == "cancelled":
+        raise HTTPException(422, "授权范围或有效期无效")
+    item = PersonalGrant(**payload.model_dump(), user_id=uid, created_at=now())
+    if task.status == "draft":
+        raise HTTPException(409, "请先确认任务")
+    if payload.action == "sandbox.script":
+        from app.services.sandbox_service import SandboxService
+        from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
+
+        skill, version = payload.resource_id.split("@", 1)
+        release, path = version.split(":", 1)
+        sandbox = SandboxService(db)
+        try:
+            sandbox.check_execution_policy(uid, task.project_id, SANDBOX_EXECUTE, "script")
+            current, *_ = sandbox._script(uid, task.project_id, skill, path)
+        except ValueError:
+            raise HTTPException(422, "工作区未启用该脚本或脚本不可用") from None
+        if current != release:
+            raise HTTPException(422, "脚本版本不匹配")
+    if payload.action == "feishu.notify":
+        item.recipient = os.getenv("AIWS_FEISHU_OPEN_ID", "").strip()
+        if not item.recipient:
+            raise HTTPException(422, "未配置飞书接收人")
+    db.add(item)
+    return save(db, item)
+
+
+@router.post("/permission-grants/{key}/revoke")
+def revoke(key: str, db: DB, uid: Owner):
+    item = owned(db, PersonalGrant, uid, key)
+    item.revoked_at = item.revoked_at or now()
+    return save(db, item)
+
+
+@router.get("/inbox")
+def inbox(db: DB, uid: Owner):
+    return [public(i) for i in db.scalars(select(PersonalInbox).filter_by(user_id=uid)
+                                          .order_by(PersonalInbox.created_at.desc()))]
+
+
+@router.post("/inbox/{key}/{action}")
+def decision(key: str, action: str, db: DB, uid: Owner):
+    return save(db, decide(db, uid, key, action))
+
+
+@router.post("/internal/assistant/tools/{group}", include_in_schema=False)
+def tools(group: str, payload: ToolCall, request: Request, db: DB):
+    token = os.getenv("AIWS_STUDIO_BRIDGE_TOKEN", "").strip()
+    gateway = os.getenv("AIWS_OPENCLAW_TOKEN", "").strip()
+    if (not owner_id() or not token or not gateway or token == gateway
+            or not request.client or request.client.host not in ("127.0.0.1", "::1")
+            or any(k in request.headers for k in ("origin", "forwarded", "x-forwarded-for", "cookie"))
+            or not hmac.compare_digest(request.headers.get("authorization", "").encode(), ("Bearer " + token).encode())):
+        raise HTTPException(403)
+    result = dispatch(db, owner_id(), group, payload)
+    changed(db, owner_id())
+    db.commit()
+    return result

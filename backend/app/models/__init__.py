@@ -1,3 +1,4 @@
+from app.models.personal import PersonalRun, PersonalTask, PersonalGrant, PersonalInbox, PersonalWorkerState, PersonalEvent
 from app.models.attachment import Attachment
 from app.models.agent_runtime import (
     AgentApproval,
@@ -54,6 +55,10 @@ from app.core.memory_search_schema import after_create as _install_memory_search
 event.listen(Base.metadata, "after_create", _install_memory_search)
 
 __all__ = [
+    "PersonalRun",
+    "PersonalEvent",
+    "PersonalGrant", "PersonalInbox", "PersonalWorkerState",
+    "PersonalTask",
     "Attachment",
     "AgentRun",
     "AgentRunAuditEvent",

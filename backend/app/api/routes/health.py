@@ -31,3 +31,9 @@ async def worker_readiness_check() -> JSONResponse:
     result = await worker_readiness()
     return JSONResponse(result, status_code=200 if result["status"] == "ready" else 503,
                         headers={"Cache-Control": "no-store"})
+
+
+@router.get("/health/runtime")
+def runtime_check() -> JSONResponse:
+    from app.services.personal_health import runtime
+    return JSONResponse(runtime(), headers={"Cache-Control": "no-store"})

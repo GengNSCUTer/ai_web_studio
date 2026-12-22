@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 
+import { publicApiPath } from "@/lib/public-api";
 import { AUTH_COOKIE_NAME } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -8,7 +9,9 @@ const backendBaseUrl =
   process.env.BACKEND_BASE_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:32007";
 
 async function proxy(request: NextRequest, path: string[]) {
-  const upstreamUrl = new URL(`${backendBaseUrl}/api/${path.join("/")}`);
+  const route = publicApiPath(path);
+  if (!route) return new Response(null, { status: 404 });
+  const upstreamUrl = new URL(backendBaseUrl + route);
   const query = request.nextUrl.searchParams.toString();
   if (query) {
     upstreamUrl.search = query;

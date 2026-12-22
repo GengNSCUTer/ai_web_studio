@@ -18,6 +18,7 @@ from app.api.routes import (
     knowledge,           # 知识库管理接口
     memories,            # 记忆库管理接口
     messages,            # 单条消息CRUD接口
+    personal,            # 个人助手
     prompt_templates,    # 提示词模板接口
     projects,            # 项目管理接口
     plugins,             # 审核插件与独立沙箱授权控制面
@@ -93,6 +94,7 @@ app.include_router(memories.router, prefix="/api")
 # 注册消息记录路由
 app.include_router(messages.router, prefix="/api")
 # 注册提示词模板路由
+app.include_router(personal.router, prefix="/api")
 app.include_router(prompt_templates.router, prefix="/api")
 # 注册项目管理路由
 app.include_router(projects.router, prefix="/api")

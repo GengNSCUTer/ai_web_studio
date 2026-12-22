@@ -150,7 +150,7 @@ class SandboxService:
         return installation.release_id, validate_code(code), files, runtime
 
     def submit_execution(self, user_id, payload, *, tool_key=SANDBOX_EXECUTE, task_id=None,
-                         for_tool=False, independent_approval=False):
+                         for_tool=False, independent_approval=False, flush_only=False):
         from app.services.tools.business_receipt import link_business_receipt, lock_business_receipt
 
         execution = payload.execution
@@ -271,7 +271,10 @@ class SandboxService:
         self.db.add(row)
         self.db.flush()
         link_business_receipt(receipt, "sandbox", row.id)
-        self.db.commit()
+        if flush_only:
+            self.db.flush()
+        else:
+            self.db.commit()
         return self.public(row)
 
     def _check_submission_quota(self, user_id, submission_kind, policy):
@@ -353,7 +356,7 @@ class SandboxService:
                 "oldest_queued_seconds": max(0, (utcnow() - queue).total_seconds()) if queue else None,
                 "runtime_ready": sandbox_availability(self.db)["available"]}
 
-    def confirm(self, user_id, job_id):
+    def confirm(self, user_id, job_id, *, flush_only=False):
         row = self.get(user_id, job_id, lock=True)
         if row.status != "awaiting_approval":
             return self.public(row)
@@ -370,7 +373,10 @@ class SandboxService:
             self.db.scalar(select(User.id).where(User.id == user_id).with_for_update())
             self.workspace.create(row, plan, runtime["policy"])
         row.status = "queued"
-        self.db.commit()
+        if flush_only:
+            self.db.flush()
+        else:
+            self.db.commit()
         return self.public(row)
 
     @staticmethod

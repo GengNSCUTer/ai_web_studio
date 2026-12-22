@@ -1,0 +1,7 @@
+{
+  "id": "studio-bridge",
+  "name": "AI Web Studio",
+  "activation": {"onStartup":true},
+  "contracts": {"tools":["studio_project","studio_knowledge","studio_memory","studio_web","studio_sandbox","studio_document","studio_task"]},
+  "configSchema": {"type":"object","additionalProperties":false,"properties":{}}
+}

@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.core.config import settings
 
 # 切换 Supervisor 前旧实例也需要暂停，避免数据库备份与文件快照不一致。
-WRITERS = ("backend", "knowledge-worker", "memory-worker", "summary-worker", "agent-worker", "durable-worker", "chat-worker")
+WRITERS = ("personal-agent-worker", "openclaw-gateway", "backend", "knowledge-worker", "memory-worker", "summary-worker", "agent-worker", "durable-worker", "chat-worker")
 
 
 def pg_env(url):
@@ -50,7 +50,7 @@ def quiesce():
                 raise RuntimeError(f"无法暂停 {name}，备份取消")
         yield
     finally:
-        failed = [name for name in running if ctl("start", name).returncode]
+        failed = [name for name in reversed(running) if ctl("start", name).returncode]
         if failed:
             raise RuntimeError("备份结束后部分服务未启动：" + ", ".join(failed))
 

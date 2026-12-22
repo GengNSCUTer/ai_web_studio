@@ -2,6 +2,8 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import type { ReactNode } from "react";
 
+import { Assistant } from "@/components/assistant/assistant";
+import type { Connection } from "@/lib/assistant";
 import { AuthScreen } from "@/components/auth-screen";
 import { AUTH_COOKIE_NAME } from "@/lib/auth";
 import { fetchBackendJson, fetchBackendJsonOrNull } from "@/lib/server-backend";
@@ -22,7 +24,7 @@ function formatDateTime(value: string | null) {
   }).format(new Date(value));
 }
 
-export default async function Home() {
+export default async function Home({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
   const cookieStore = await cookies();
   const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
 
@@ -35,6 +37,13 @@ export default async function Home() {
     currentUser = await fetchBackendJson<User>("/api/auth/me", token);
   } catch {
     return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
+  }
+
+  const connection = await fetchBackendJsonOrNull<Connection>("/api/assistant/status", token);
+  if (connection?.enabled && (await searchParams).view !== "studio") {
+    const projects = await fetchBackendJsonOrNull<Project[]>("/api/projects", token);
+    return <Assistant initial={connection} user={currentUser.username || currentUser.email || "我"}
+      projects={projects?.map(({ id, name }) => ({ id, name })) ?? null} />;
   }
 
   const [providerInfo, conversations, projects, knowledgeBases] = await Promise.all([
@@ -51,6 +60,7 @@ export default async function Home() {
   return (
     <main className="min-h-screen bg-[var(--app-bg)] px-4 py-5 text-[var(--ink-strong)] sm:px-6">
       <div className="mx-auto flex min-h-[calc(100vh-2.5rem)] max-w-7xl flex-col gap-4">
+        {connection?.enabled && <Link className="text-sm text-[var(--accent-strong)]" href="/">← 返回个人助手</Link>}
         <header className="overflow-hidden rounded-[34px] border border-[var(--panel-border)] bg-[var(--panel-bg)] shadow-[var(--panel-shadow)]">
           <div className="grid gap-6 p-6 lg:grid-cols-[1.12fr_0.88fr] lg:p-8">
             <section className="rounded-[28px] border border-[var(--control-border)] bg-[linear-gradient(135deg,rgba(21,44,35,0.96),rgba(55,72,48,0.88),rgba(168,125,43,0.72))] p-7 text-white shadow-[0_24px_80px_rgba(18,29,23,0.22)]">

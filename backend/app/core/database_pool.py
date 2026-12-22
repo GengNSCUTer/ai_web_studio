@@ -26,6 +26,7 @@ class DatabasePoolBudget:
 # 同步常驻额、同步溢出额、图检查点。
 ROLE_DEFAULTS = {
     "api": (5, 3, 2),
+    "personal-agent-worker": (2, 1, 1),
     "agent-worker": (7, 4, 4),
     "knowledge-worker": (3, 1, 1),
     "memory-worker": (2, 1, 1),
