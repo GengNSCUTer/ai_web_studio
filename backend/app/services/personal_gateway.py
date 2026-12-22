@@ -42,11 +42,55 @@ async def _request(ws, method, params):
         if frame.get("type") != "res" or frame.get("id") != request_id:
             continue
         if frame.get("ok") is not True:
+            error = frame.get("error") or {}
+            if (method == "agent" and error.get("code") == "UNAVAILABLE"
+                    and error.get("message") == "Input completion retry conflicts with the committed input"):
+                return await _committed_result(ws, params["sessionKey"], params["idempotencyKey"])
             raise GatewayError(f"OpenClaw 拒绝 {method} 请求")
         payload = frame["payload"]
         # agent 的首个响应仅表示已入队，最终结果复用请求 ID。
         if method != "agent" or payload.get("status") != "accepted":
             return payload
+
+
+async def _committed_result(ws, session, key):
+    """网关重启后内存回执可能丢失，只读恢复此轮唯一的已完成回答。"""
+    history = await _request(ws, "chat.history", {"sessionKey": session, "limit": 200})
+    messages = history.get("messages", [])
+    starts = [i for i, m in enumerate(messages) if m.get("role") == "user"
+              and m.get("idempotencyKey") == key + ":user"]
+    if history.get("sessionKey") != session or len(starts) != 1:
+        raise GatewayError("无法确认网关会话或本轮输入")
+    answers = []
+    for message in messages[starts[0] + 1:]:
+        if message.get("role") == "user":
+            break
+        if message.get("role") == "assistant":
+            if (message.get("__openclaw") or {}).get("runId") != key:
+                raise GatewayError("网关历史含其他运行")
+            answers.append(message)
+    if not answers or answers[-1].get("stopReason") != "stop" or any(
+            m.get("stopReason") != "toolUse" for m in answers[:-1]):
+        raise GatewayError("本轮没有唯一的完整回答")
+    # 历史页可能截断正文。绑定物理会话、消息标识和运行标识读取全文。
+    message_id = answers[-1]["__openclaw"]["id"]
+    full = await _request(ws, "chat.message.get", {
+        "sessionKey": session, "sessionId": history["sessionId"], "messageId": message_id, "maxChars": 8000000,
+    })
+    final = full.get("message") or {}
+    identity = final.get("__openclaw") or {}
+    if (not full.get("ok") or final.get("role") != "assistant" or final.get("stopReason") != "stop"
+            or identity.get("id") != message_id or identity.get("runId") != key):
+        raise GatewayError("网关历史回答无法核实")
+    usage = {}
+    for message in answers:
+        for name, count in (message.get("usage") or {}).items():
+            if name in ("input", "output", "cacheRead", "cacheWrite", "totalTokens") and isinstance(count, int):
+                field = "total" if name == "totalTokens" else name
+                usage[field] = usage.get(field, 0) + count
+    meta = {"provider": final.get("provider"), "model": final.get("model"), "usage": usage}
+    parts = [part for part in final["content"] if part.get("type") == "text"]
+    return {"status": "ok", "result": {"payloads": parts, "meta": {"agentMeta": meta}}}
 
 
 async def _rpc(method, params):

@@ -45,6 +45,7 @@ gateway_env="${AIWS_RUN_DIR:-$PWD/.runtime}/personal-gateway.env"
 | `AIWS_OPENCLAW_TOKEN` | 两份文件 | Worker 调用 Gateway 的令牌。 |
 | `AIWS_STUDIO_BRIDGE_TOKEN` | 两份文件 | Gateway 调用工具的独立令牌。 |
 | `AIWS_STUDIO_BRIDGE_URL` | `personal-gateway.env` | 默认部署填 `http://127.0.0.1:32007`，不加路径。 |
+| `AIWS_OPENCLAW_TMPDIR` | `personal-gateway.env`，可选 | 默认使用 Gateway 状态目录下的 `tmp`。若上传恢复或 SQLite 快照清理报目录可被组写入，指定长期存在的专用临时目录。要求绝对路径、无符号链接、当前用户所有、权限 `0700`，上级目录也须安全。 |
 | `AIWS_OPENCLAW_USE_OWNER_PROVIDER` | `personal-gateway.env` | 填 `true` 时，[启动器](../integrations/openclaw/launch.py)从数据库只读加载本人现有的 `openai-compatible` 模型配置，解密后仅将模型所需参数和网关配置交给 Node。切换模型或更新凭据后重启 Gateway。 |
 | `AIWS_OPENCLAW_BASE_URL`、`AIWS_OPENCLAW_MODEL`、`AIWS_OPENCLAW_API_KEY` | `personal-gateway.env` | 绑定本人模型时必须省略这三项。独立模式须提供支持工具调用的 OpenAI 兼容 Chat Completions 接口根地址（通常以 `/v1` 结尾）、供应商模型 ID 和密钥。远端使用 HTTPS，本机允许回环 HTTP。 |
 | `AIWS_FEISHU_OPEN_ID` | 两份文件，可选 | 此应用下本人的 `ou_` 开头的 Open ID。 |
@@ -68,6 +69,7 @@ curl -fsS http://127.0.0.1:32007/health/runtime
 
 - 核对数据库版本与迁移头一致、`personal_worker` 为 `ready`。需要沙箱时另查 `sandbox_worker`。已配置仅代表参数存在，需发一条无副作用的消息确认实际模型可用，再按[第一次交付报告](#第一次交付报告)验证真实业务。
 - [调度器](../backend/app/services/personal_worker.py)按任务避免重叠，停止数日后合并补跑最近一次错过的计划。等待本人或沙箱时保留进度。暂停会停止新的执行和工具操作，恢复后继续调度。取消会使待处理的审批、授权和本地执行失效。已提交的沙箱作业或已发出的网络请求可能继续完成。
+- 如果网关在完成回答后重启，本轮重试可能遇到输入已提交的冲突。[网关客户端](../backend/app/services/personal_gateway.py)只从同一会话、同一轮次的历史恢复唯一完整回答。历史缺失或状态无法核实时，先检查运行回执、当前报告版本和沙箱作业，再决定是否重新执行。
 - 任务结果和通知投递分别记录。通知连接失败可以重试，发送后缺少确认时标为状态未知，先核对飞书，避免重复发送。更换接收人后需重新核对授权。
 - 排查时先查 `ctl status`、`ctl tail personal-agent-worker` 和 `ctl tail openclaw-gateway`。回调 403 时检查两个令牌的用途、回环来源和当前会话。写入失败时检查目标是否仍属该工作区、文件版本是否变化、工作区是否只读。停用时先暂停任务，停止两个可选角色，移除本人绑定并重启后端。旧工作台和历史仍保留。
 

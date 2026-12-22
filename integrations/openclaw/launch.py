@@ -2,6 +2,7 @@
 
 import os
 import sys
+import stat
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -36,6 +37,18 @@ def owner_provider():
     return row[0], row[1], SecretService().decrypt(row[2])
 
 
+def temporary_directory(config, state):
+    if "AIWS_OPENCLAW_TMPDIR" not in config:
+        return str(state / "tmp")
+    path = Path(config["AIWS_OPENCLAW_TMPDIR"] or "")
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise ValueError("临时目录须为无软链的绝对路径")
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("临时目录须由当前用户拥有且权限为 0700")
+    return str(path)
+
+
 def gateway_env(config, state):
     mode = config.get("AIWS_OPENCLAW_USE_OWNER_PROVIDER", "false")
     if mode not in ("true", "false"):
@@ -51,8 +64,11 @@ def gateway_env(config, state):
     env = {key: config[key] for key in GATEWAY_KEYS if config.get(key)}
     env.update(zip(PROVIDER, values, strict=True))
     env.update(PATH=f"{state}/node_modules/node-linux-x64/bin:/usr/bin:/bin", HOME=str(state / "home"),
-               TMPDIR=str(state / "tmp"), OPENCLAW_STATE_DIR=str(state),
+               TMPDIR=temporary_directory(config, state), OPENCLAW_STATE_DIR=str(state),
                OPENCLAW_CONFIG_PATH=str(state / "openclaw.json"))
+    if "AIWS_OPENCLAW_TMPDIR" in config:
+        # 官方 SQLite 快照按 XDG 缓存目录分配，单设 TMPDIR 不影响其位置。
+        env["XDG_CACHE_HOME"] = env["TMPDIR"]
     return env
 
 

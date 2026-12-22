@@ -1,5 +1,6 @@
 import os
 import unittest
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest.mock import patch
 
@@ -43,3 +44,22 @@ class GatewayLaunchTest(unittest.TestCase):
             self.assertIn("openai-compatible", db.execute.call_args.args[0])
             db.execute.return_value.fetchone.return_value = ("base", "model", SecretService().encrypt("test"))
             self.assertEqual(launch.owner_provider(), ("base", "model", "test"))
+
+    def test_private_temporary_directory(self):
+        state = Path("/state")
+        self.assertEqual(launch.temporary_directory({}, state), "/state/tmp")
+        with TemporaryDirectory() as directory:
+            path = Path(directory).resolve()
+            config = {"AIWS_OPENCLAW_TMPDIR": str(path)}
+            env = launch.gateway_env({**config, **dict.fromkeys(launch.PROVIDER, "test")}, state)
+            self.assertEqual((env["TMPDIR"], env["XDG_CACHE_HOME"]), (str(path), str(path)))
+            with patch.object(launch.os, "getuid", return_value=-1), self.assertRaises(ValueError):
+                launch.temporary_directory(config, state)
+            link = path / "link"
+            link.symlink_to(path)
+            for invalid in (str(link), "relative", ""):
+                with self.assertRaises(ValueError):
+                    launch.temporary_directory({"AIWS_OPENCLAW_TMPDIR": invalid}, state)
+            path.chmod(0o750)
+            with self.assertRaises(ValueError):
+                launch.temporary_directory(config, state)
