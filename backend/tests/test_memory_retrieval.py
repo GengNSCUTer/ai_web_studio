@@ -33,6 +33,48 @@ V = [1.0] + [0.0] * 127
 ORTHOGONAL = [0.0, 1.0] + [0.0] * 126
 
 
+class MemoryApprovalTest(unittest.IsolatedAsyncioTestCase):
+    async def test_revocation_while_parked_filters_selected_memory_after_resume(self):
+        from backend.tests.test_chat_tool_recovery import ChatToolRecoveryTest, FixedPlanner
+        from app.services.agent_runtime_service import AgentRuntimeService
+        from app.services.chat_agent_wait import ChatAgentWait
+        from app.services.chat_tool_runtime import ChatToolPersistence
+
+        fixture = ChatToolRecoveryTest()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        rid, claim, first = fixture.fixture()
+        with fixture.sessions() as db:
+            memory = UserMemory(user_id="u", project_id="p", title="项目偏好", content="项目采用短事务", memory_type="fact")
+            db.add(memory)
+            db.commit()
+        retrieval = MemoryRetrievalService(session_factory=fixture.sessions,
+            embedding_service=SimpleNamespace(embed_texts=AsyncMock(return_value=[V, V])))
+        selected = await retrieval.retrieve(user_id="u", project_id="p", query="项目采用何种事务", max_chars=1000)
+        self.assertEqual([item["id"] for item in selected.records], [memory.id])
+        query = "读取工作区 notes.txt，将项目采用替换为项目使用，等我确认后写入。"
+        edit = fixture.tool("edit", "workspace.files.apply_edit", depends=["read"])
+        edit.arguments.update(old_string="项目采用", new_string="项目使用")
+        with self.assertRaises(ChatAgentWait) as paused:
+            await fixture.context(first, FixedPlanner([fixture.tool("read"), edit]), query=query)
+        self.assertTrue(fixture.call("park_for_tools", claim, paused.exception))
+        self.assertEqual(fixture.snapshot(rid)["status"], "waiting_tool")
+        approval = paused.exception.refs[0]["id"]
+        with fixture.sessions() as db:
+            repo = UserMemoryRepository(db)
+            MemoryService(repo).revoke_memory(memory=repo.get_by_user(memory.id, "u"))
+            runtime = AgentRuntimeService(db)
+            challenge = runtime.issue_approval_challenge(approval_id=approval, user_id="u")
+            runtime.apply_approved_file_edit(approval_id=approval, user_id="u", approval_token=challenge)
+        second = ChatToolPersistence(fixture.sessions, fixture.call("claim_next", "B"))
+        result = await fixture.context(second, FixedPlanner([]), query=query)
+        self.assertEqual([item.source_type for item in result.sources], ["workspace_file_revision"])
+        with fixture.sessions() as db:
+            selected.recheck_for_prompt(db, user_id="u", project_id="p")
+        self.assertIsNone(selected.context_text)
+        self.assertEqual(selected.diagnostics["dropped_at_prompt_recheck"], 1)
+
+
 class MemoryReadPolicyTest(unittest.TestCase):
     def test_only_clear_definition_or_principle_questions_use_behavior_only(self):
         for query in ("TCP 三次握手是什么？", "解释一下 Redis 的工作原理", "请解释 TCP", "What is Kafka?",
@@ -129,6 +171,43 @@ class MemoryRetrievalTest(unittest.TestCase):
         again = self.retrieve("冬季滑雪目的地")
         self.assertEqual(again.diagnostics["embedding_cache_hits"], 1)
         self.assertEqual(len(self.adapter.embed_texts.call_args.kwargs["texts"]), 1)
+
+    def test_withdrawn_while_waiting_and_between_review_calls(self):
+        from fastapi import HTTPException
+        from app.services.agent_answer_review import review_agent_answer
+        from app.services.memory_retrieval_service import memory_guard
+        from app.services.chat_stream_service import _public_stream_error
+
+        key = self.memory()
+        selected = self.retrieve("冬季滑雪目的地")
+        self.assertEqual(selected.records[0]["reason"], "semantic")
+        with self.sessions() as db:
+            conversation = Conversation(user_id=self.user, project_id=self.a, title="审批期间", model_name="offline")
+            db.add(conversation)
+            db.commit()
+            injected = selected.after_governance(selected.context_text, "")["injected"]
+            guard = memory_guard(db, user_id=self.user, conversation_id=conversation.id,
+                                 project_id=self.a, injected=injected)
+        asyncio.run(guard())
+
+        async def revoke(**kwargs):
+            with self.sessions() as db:
+                repo = UserMemoryRepository(db)
+                MemoryService(repo).revoke_memory(memory=repo.get_by_user(key, self.user))
+            return '{"supported":false,"revision":"复核第二稿"}'
+
+        context = SimpleNamespace(resolved_model="offline", max_tokens=512, provider_type="ollama",
+            external_sources=[], context_details={}, context_stats={}, verify_memory=guard, base_url="", api_key=None)
+        provider = SimpleNamespace(complete_chat=AsyncMock(side_effect=revoke))
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(review_agent_answer(context, provider, query="滑雪", draft="初稿"))
+        self.assertEqual(_public_stream_error(caught.exception)[0], "memory_scope_changed")
+        self.assertEqual(provider.complete_chat.await_count, 1)
+        with self.sessions() as db:
+            selected.recheck_for_prompt(db, user_id=self.user, project_id=self.a)
+        self.assertEqual(selected.diagnostics["dropped_at_prompt_recheck"], 1)
+        self.assertIsNone(selected.context_text)
+        self.assertEqual(selected.records, [])
 
     def test_filters_other_users_projects_states_expiry_before_external_api(self):
         for changes in ({"user_id": self.other}, {"project_id": self.b}, {"status": "pending"},

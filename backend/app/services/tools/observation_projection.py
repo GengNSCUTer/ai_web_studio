@@ -235,6 +235,12 @@ class PlannerObservationProjection:
             for key, value in raw_metadata.items()
             if key in cls.COMMON_FACT_KEYS and isinstance(value, (str, int, float, bool))
         }
+        checkpoint = getattr(source, "_checkpoint_ref", None)
+        if (checkpoint and checkpoint[0] == raw_metadata.get("read_reference")
+                and type(raw_metadata.get("read_chars")) is int):
+            facts.update(artifact_id=checkpoint[0], total_chars=str(raw_metadata["read_chars"]),
+                         read_method="agent.artifacts.read(artifact_id,offset,max_chars)",
+                         coverage="excerpt_only")
         if (
             profile is None
             or profile_status != "eligible"

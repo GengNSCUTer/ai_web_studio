@@ -30,13 +30,14 @@ from app.services.file_edit_response import build_file_edit_response
 from app.services.knowledge_read_runtime import run_knowledge_db
 from app.services.knowledge_context_service import KnowledgeContextResult, KnowledgeContextService
 from app.services.message_service import MessageService
-from app.services.memory_retrieval_service import MemoryRetrievalResult, MemoryRetrievalService
+from app.services.memory_retrieval_service import MemoryRetrievalResult, MemoryRetrievalService, memory_guard
 from app.services.memory_injection_policy import MemoryReadDecision, decide_memory_read, is_memory_continuation
 from app.services.memory_working_set import PreviousMemoryTurn, read_memory_working_set
 from app.services.prompt_builder_service import ContextPromptBuilder
 from app.services.provider_capabilities import resolve_provider_capabilities
 from app.services.skill_catalog import SkillExecutionContext
 from app.services.tools.planner import PlannerRuntime
+from app.services.summary_output import merge_summary_facts, render_summary
 from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.citation_audit_service import is_smalltalk_query
 from app.services.mcp_resource_service import McpResourceService
@@ -258,7 +259,7 @@ class ChatContextAssemblyService:
         assembly.history_rows = [
             SimpleNamespace(
                 id=row.id, role=row.role, content=row.content, generation_id=row.generation_id,
-                status=row.status,
+                status=row.status, sequence=getattr(row, "sequence", None), origin=getattr(row, "origin", "chat"),
                 attachments=[SimpleNamespace(
                     kind=attachment.kind, storage_path=attachment.storage_path, mime_type=attachment.mime_type,
                 ) for attachment in row.attachments],
@@ -299,8 +300,9 @@ class ChatContextAssemblyService:
             assembly.memory_bundle = MemoryRetrievalResult(diagnostics={"mode": "skipped", "read_decision": "skipped",
                 "read_reason": "current_turn_only", "read_rows": 0, "embedding_calls": 0})
             return
-        prior_user_text = next((content for message_id, role, content, _ in reversed(assembly.history_snapshot)
-                                if role == "user" and message_id != user_message_id and content), "")
+        prior_user_text = next((row.content for row in reversed(assembly.history_rows)
+                                if row.role == "user" and getattr(row, "origin", "chat") == "chat"
+                                and row.id != user_message_id and row.content), "")
         continuation = not (assembly.attachments or assembly.resource_selections or assembly.knowledge_base_id
                             or assembly.knowledge_base_ids) and is_memory_continuation(assembly.query)
         previous_turn = None
@@ -350,6 +352,8 @@ class ChatContextAssemblyService:
             runtime=assembly.runtime,
             skill_context=assembly.skill_context,
             tool_run_mode=assembly.tool_run_mode,
+            summary=getattr(assembly.summary_bundle, "summary", None), system_prompt=assembly.system_prompt,
+            planner_stats=assembly.planner_stats,
         )
         if assembly.resource_selections:
             all_sources = [*assembly.external_context_result.sources, *assembly.resource_sources]
@@ -442,6 +446,17 @@ class ChatContextAssemblyService:
             evidence_guidance = FINAL_COMPLETION_GUIDANCE
         elif completion.get("status") in {"partial", "clarify", "blocked"}:
             evidence_guidance += "\n工具证据检查未全部满足：仅回答已核实部分，说明缺口，不得声称任务全部完成。等待审批不等于文件已写入。"
+        # 只传服务端归一化的结果，不让回执随大段工具正文一起被裁剪。
+        for event in reversed(getattr(assembly.external_context_result, "tool_events", ())):
+            if event.type != "tool_agent_wait_resolved":
+                continue
+            statuses = {"consumed", "succeeded", "failed", "rejected", "expired", "cancelled", "approved"}
+            receipts = [("审批" if item.get("kind") == "approval" else "沙箱") + "=" + (
+                item["status"] if item.get("status") in statuses else "未确认")
+                for item in event.payload.get("results", [])]
+            if receipts:
+                evidence_guidance += "\n最近操作回执（仅表示本次状态，不授权后续操作）：" + "，".join(receipts)
+            break
         attachments = assembly.attachment_context_result
         assembly.had_attachment_context = bool(attachments.context_text)
         partial = any(attachments.diagnostics.get(key) for key in (
@@ -700,6 +715,15 @@ class ChatContextAssemblyService:
                 "truncated_history_messages": assembly.governed_context.stats.truncated_history_messages,
                 # 裁剪计数针对本轮已加载窗口，不冒充整段会话的总消息统计。
                 "history_rows_loaded": len(assembly.history_rows),
+                "history_first_sequence": getattr(assembly.history_rows[0], "sequence", None) or -1,
+                "history_last_sequence": getattr(assembly.history_rows[-1], "sequence", None) or -1,
+                "history_complete_turns": sum(a.role == "user" and b.role == "assistant"
+                    for a, b in zip(assembly.history_rows, assembly.history_rows[1:])),
+                "history_gap": {"complete": "none", "current_turn_only": "current_turn_only"}.get(
+                    assembly.summary_bundle.stats.get("history_coverage"), "unknown"),
+                "summary_through_sequence": assembly.summary_bundle.stats.get("summary_through_sequence", 0),
+                "memory_revoked_count": assembly.memory_diagnostics.get("dropped_at_prompt_recheck", 0),
+                **assembly.planner_stats,
                 "history_read_bounded": int(assembly.bounded_history),
                 "history_recent_read_limit": MessageRepository.RECENT_CONTEXT_LIMIT if assembly.bounded_history else 0,
                 "history_summary_batch_limit": MessageRepository.SUMMARY_BATCH_LIMIT if assembly.bounded_history else 0,
@@ -761,6 +785,8 @@ class ChatContextAssemblyService:
             context_details=context_details,
             verified_file_edit_answer=verified_file_edit_answer,
             review_required=review_required,
+            verify_memory=memory_guard(self.db, user_id=self.user_id, conversation_id=assembly.conversation.id,
+                project_id=assembly.project_id, injected=assembly.memory_diagnostics.get("injected", [])),
             verify_tool_evidence=getattr(assembly.external_context_result, "verify_tool_evidence", None),
             context_summary=assembly.summary_bundle.summary,
             thinking_enabled=assembly.thinking_enabled,
@@ -782,6 +808,9 @@ class ChatContextAssemblyService:
         runtime: ChatRuntimeConfig,
         skill_context: SkillExecutionContext | None = None,
         tool_run_mode: str = "quick_chat",
+        summary: str | None = None,
+        system_prompt: str | None = None,
+        planner_stats: dict | None = None,
     ) -> object:
         # 工具层的输入不只是当前 query，还包含 recent_messages 和 planner_runtime。
         # 这让 LLM planner 可以根据上下文判断是否需要多工具调用，而不是纯正则匹配。
@@ -811,17 +840,27 @@ class ChatContextAssemblyService:
         # 规划请求独立预留自己的输出，累计规划额度仍以回答输入预算为基数。
         budget = runtime.budget
         planner_window = min(budget.model_context_window, budget.max_total_tokens + budget.reserved_output_tokens)
+        rows = [row for row in history_rows if current_id is None or getattr(row, "id", None) != current_id]
+        enabled = bool(web_search_enabled or skill_context or tool_run_mode == "auto")
+        facts = merge_summary_facts([], (row for row in rows if getattr(row, "origin", "chat") == "chat"
+            and getattr(row, "role", None) == "user" and getattr(row, "id", None))) if enabled else []
+        protected = {key: value for key, value in (
+            ("system_prompt", system_prompt), ("summary", summary), ("constraints", render_summary(None, facts))
+        ) if value}
         external_context_kwargs = {
             "query": query,
-            "enabled": bool(web_search_enabled or skill_context or tool_run_mode == "auto"),
+            "enabled": enabled,
             "max_chars": runtime.budget.max_total_chars,
-            "recent_messages": [row for row in history_rows if current_id is None or getattr(row, "id", None) != current_id],
+            "recent_messages": rows,
             "planner_runtime": PlannerRuntime(
                 provider_type=runtime.provider_type,
                 base_url=runtime.base_url,
                 api_key=runtime.provider_api_key,
                 model_name=runtime.resolved_model,
-                max_input_tokens=planner_window,
+                max_input_tokens=planner_window, max_chars=budget.max_total_chars,
+                constraints=json.dumps(protected, ensure_ascii=False) if protected else "",
+                history_sequences=tuple(getattr(row, "sequence", None) or -1 for row in rows),
+                diagnostics=planner_stats if planner_stats is not None else {},
                 max_output_tokens=budget.model_output_token_limit,
                 cumulative_input_basis=budget.max_total_tokens,
             ),

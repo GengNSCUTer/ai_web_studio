@@ -93,9 +93,11 @@ export async function request<T>(path: string, body?: object): Promise<T> {
     throw Error(
       typeof data?.detail === "string"
         ? data.detail
-        : res.status === 401
-          ? "登录已过期，请刷新页面。"
-          : `请求失败（${res.status}），请检查输入后重试。`,
+        : typeof data?.detail?.message === "string"
+          ? data.detail.message
+          : res.status === 401
+            ? "登录已过期，请刷新页面。"
+            : `请求失败（${res.status}），请检查输入后重试。`,
     );
   if (!body && data === null) throw Error("服务暂时不可用，请稍后重试。");
   return data;

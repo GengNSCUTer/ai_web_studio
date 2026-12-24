@@ -112,7 +112,7 @@ class MemoryMaintenanceService:
         if not source_rows:
             return {}
         messages = {message.id: message for message in self.db.scalars(select(Message).where(
-            Message.id.in_(set().union(*(source_message_ids(row) for row in source_rows))), Message.role == "user"))}
+            Message.id.in_(set().union(*(source_message_ids(row) for row in source_rows))), Message.origin == "chat", Message.role == "user"))}
         quotes = {}
         for row in source_rows:
             for source_id in sorted(source_message_ids(row)):

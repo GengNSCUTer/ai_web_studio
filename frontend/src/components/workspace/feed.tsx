@@ -153,19 +153,20 @@ export async function WorkspaceFeed({
                   原任务
                 </Link>
               )}
-              {row.downloadable_ids?.map((id, i) => (
-                <a
-                  key={id}
-                  download
-                  href={
-                    "/api/backend/artifacts/" +
-                    encodeURIComponent(id) +
-                    "/download"
-                  }
-                >
-                  下载成果 {i + 1}
-                </a>
-              ))}
+              {!exact &&
+                row.downloadable_ids?.map((id, i) => (
+                  <a
+                    key={id}
+                    download
+                    href={
+                      "/api/backend/artifacts/" +
+                      encodeURIComponent(id) +
+                      "/download"
+                    }
+                  >
+                    下载成果 {i + 1}
+                  </a>
+                ))}
             </div>
           </article>
         ))
@@ -185,7 +186,7 @@ function RunDetails({ row }: { row: Row }) {
   return (
     <div className="grid gap-2 text-sm">
       <p>运行编号 · {row.id}</p>
-      {!!row.artifact_ids?.length && (
+      {row.kind !== "chat" && !!row.artifact_ids?.length && (
         <p>成果编号 · {row.artifact_ids.join("、")}</p>
       )}
       {!!row.revision_ids?.length && (

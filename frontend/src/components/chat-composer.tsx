@@ -418,7 +418,7 @@ export function ChatComposer({
                 <ContextDiagnosticsPopover
                   isOpen={isContextPanelOpen}
                   text={text}
-                  notices={contextInfo.notices}
+                  notices={contextInfo.notices ?? []}
                   overviewStatCards={overviewStatCards}
                   advancedStatCards={advancedStatCards}
                   attachmentChunks={attachmentChunkDetails}

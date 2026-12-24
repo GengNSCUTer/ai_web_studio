@@ -83,7 +83,8 @@ def remember_body(text: str) -> str:
 def source_fragments(messages: list[object]):
     """对完整原文脱敏后按稳定边界分片。保留跨边界的事实和引文。"""
     for message in messages:
-        if message.role != "user" or not message.content.strip() or requests_no_persistence(message.content):
+        if (message.role != "user" or getattr(message, "origin", "chat") != "chat"
+                or not message.content.strip() or requests_no_persistence(message.content)):
             continue
         text = normalize(redact_source(message.content))
         start = 0
@@ -132,7 +133,7 @@ def verify_evidence(suggestion: MemorySuggestion, messages: list[object], *,
     if fragments is None:
         fragments = {
             str(item.id): [normalize(redact_source(item.content))] for item in messages
-            if item.role == "user" and not requests_no_persistence(item.content)}
+            if item.role == "user" and getattr(item, "origin", "chat") == "chat" and not requests_no_persistence(item.content)}
     quote = normalize(suggestion.evidence_quote)
     if (len(quote) < 4 or REDACTED in quote
             or contains_credential("", quote) or _PRIVATE_ID.search(quote)
@@ -144,7 +145,8 @@ def verify_evidence(suggestion: MemorySuggestion, messages: list[object], *,
 
 def allows_automatic(suggestion: MemorySuggestion, source: object | None) -> bool:
     """只接受完整原文直接支持的明确陈述，无法验证的语义改写留待审核。"""
-    if (not suggestion.evidence_verified or source is None or suggestion.risk_level != "safe"
+    if (not suggestion.evidence_verified or source is None or getattr(source, "origin", "chat") != "chat"
+            or suggestion.risk_level != "safe"
             or suggestion.confidence != "high" or _FORGET.search(source.content) or requests_no_persistence(source.content)
             or lifetime("", source.content) != "durable" or _CONTROL.search(source.content)
             or _UNCERTAIN.search(source.content)):

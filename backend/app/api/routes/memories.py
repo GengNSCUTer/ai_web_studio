@@ -1,5 +1,4 @@
 import asyncio
-from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
@@ -129,7 +128,7 @@ def enqueue_extraction_job(
     if not ConversationRepository(db).get_by_user(conversation_id, current_user.id):
         raise HTTPException(status_code=404, detail="Conversation not found")
     assistant = db.scalar(select(Message).where(Message.conversation_id == conversation_id,
-        Message.role == "assistant", Message.status == "done").order_by(
+        Message.role == "assistant", Message.origin == "chat", Message.status == "done").order_by(
             *MessageRepository.order_columns(descending=True)).limit(1))
     if not assistant:
         raise HTTPException(status_code=400, detail="Conversation has no completed assistant turn")
@@ -339,11 +338,15 @@ async def suggest_memories(
         if not conversation:
             raise HTTPException(404, 'Conversation not found')
         project_id = conversation.project_id
-        rows = MessageRepository(db).list_by_conversation(conversation.id)
-        messages = [SimpleNamespace(id=row.id, role=row.role, content=row.content) for row in rows]
-        recent_text, fragments = bounded_source_text(messages[-24:], max_chars=12000)
+        rows = db.execute(select(Message.id, Message.role, Message.content, Message.origin).where(
+            Message.conversation_id == conversation.id, Message.origin == "chat", Message.role == "user",
+            Message.status == "done").order_by(*MessageRepository.order_columns(descending=True)).limit(24)).all()
+        recent_text, fragments = bounded_source_text(rows[::-1], max_chars=12000)
         settings_service = SettingService(UserSettingRepository(db))
         setting = settings_service.get_or_create_user_settings(user_id)
+        if not setting.memory_enabled or not fragments:
+            db.commit()
+            return project_id, {}, None
         existing = MemoryService(UserMemoryRepository(db), ConversationRepository(db)).build_existing_memory_text(user_id, project_id=project_id)
         call = dict(provider_type=setting.provider_type,
             base_url=resolve_provider_base_url(provider_type=setting.provider_type,

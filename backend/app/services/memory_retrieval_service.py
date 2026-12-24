@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from typing import Any
 import numpy as np
 
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -539,3 +541,29 @@ class MemoryRetrievalService:
         diagnostics["snapshot_hashes"] = hashes
         return await asyncio.to_thread(self._finalize, user_id, project_id, query, max_chars,
             signature, generated, semantic, ranking, diagnostics, cache_state, candidate_ids, turn_query=turn_query)
+
+
+def memory_guard(db, *, user_id, conversation_id, project_id, injected):
+    """仅持有实际注入的 ID 和版本。每次外送使用独立短事务，不重查或保留其他记忆。"""
+    if not injected:
+        return None
+    versions = tuple((item["id"], item["version"]) for item in injected)
+    bind = db.get_bind()
+
+    def verify():
+        with Session(bind, autoflush=False) as session:
+            visible = session.scalar(select(Conversation.id).where(Conversation.id == conversation_id,
+                Conversation.user_id == user_id, Conversation.project_id == project_id))
+            result = MemoryRetrievalResult(records=[{"id": key, "version": version, "line": ""}
+                                                     for key, version in versions])
+            result.recheck_for_prompt(session, user_id=user_id, project_id=project_id)
+            if not visible or result.count != len(versions):
+                raise HTTPException(409, "长期记忆已变化")
+
+    async def check():
+        if bind.dialect.name == "postgresql":
+            await asyncio.to_thread(verify)
+        else:
+            verify()
+
+    return check

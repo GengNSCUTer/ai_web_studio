@@ -45,6 +45,8 @@ def _previous_injection(db, turn: PreviousMemoryTurn, user_id: str, project_id: 
         .join(assistant, assistant.id == ChatRun.assistant_message_id)
         .join(current_message, current_message.id == turn.current_user_message_id)
         .where(
+            ChatRun.source == "chat", previous_user.origin == "chat",
+            assistant.origin == "chat", current_message.origin == "chat",
             ChatRun.user_id == user_id, ChatRun.project_id == project_id,
             Conversation.id == turn.conversation_id, Conversation.user_id == user_id,
             Conversation.project_id == project_id,

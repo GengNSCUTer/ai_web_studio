@@ -185,6 +185,10 @@ def build_evidence_section(layer: str, sources: list[ExternalSource], *, intro: 
         if public.get("url"):
             header += f"\nURL: {public['url']}"
         meta = public["metadata"]
+        reference = getattr(source, "_checkpoint_ref", None)
+        if (reference and reference[0] == meta.get("read_reference") and type(meta.get("read_chars")) is int):
+            header += (f"\n大结果引用：{reference[0]}，共 {meta['read_chars']} 字符。"
+                       "使用 agent.artifacts.read(artifact_id,offset,max_chars) 分段回读。")
         if body != source.display_text.strip() and "evidence_child_spans" in meta:
             # 脱敏可能改变坐标，无法核对的区间不公开为实际保留范围。
             meta.update(evidence_child_spans=[], retained_child_ids=[], retained_ranges=[])

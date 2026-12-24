@@ -496,7 +496,7 @@ class ChatToolPersistence:
 
     async def _native_reply(self, round_index, response, events, access):
         result = codec.sanitize((response, events))
-        payload = json.dumps(codec.encode({"round": round_index, "access": codec.sanitize(access), "result": result}),
+        payload = json.dumps(codec.encode({"round": round_index, "access": codec.sanitize({**access, "projection_skill": self.skill}), "result": result}),
             ensure_ascii=False, allow_nan=False)
         if len(payload.encode()) <= INLINE_READ_BYTES:
             return {"response": result[0], "events": result[1]}
@@ -554,9 +554,44 @@ class ChatToolPersistence:
             raise ChatToolStateUnavailable("大结果引用与工具调用或参数不匹配。")
         return result, access
 
+    @classmethod
+    def read_public_body(cls, db, chat, artifact):
+        """仅复核历史读取来源，不获取执行租约，不允许再次执行。"""
+        from app.services.artifact_projection import projected_body
+        from app.services.tools.catalog import ToolCatalog
+        from app.services.tools.executor import ToolExecutor
+
+        result, access = cls._decode_large_read(chat, artifact)
+        if "projection_skill" not in access:
+            return None  # 旧快照没有当时的技能边界，只可由原运行恢复。
+        body = projected_body(result[0])
+        if not body:
+            return None
+        verifier = cls(None, None)
+        verifier.skill = access["projection_skill"]
+        verifier._verify_skill(db, chat)
+        catalog = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id)
+        message = db.get(Message, chat.user_message_id, populate_existing=True)
+        if not message or message.conversation_id != chat.conversation_id or message.role != "user":
+            return None
+        executor = ToolExecutor(db=db, catalog=catalog, user_id=chat.user_id, project_id=chat.project_id,
+                                original_task=message.content)
+        verifier._verify_read_access(db, chat, executor, catalog, access, sources=result[0].sources)
+        return body
+
     def _verify_large_read(self, db, chat, executor, catalog, artifact, **identity):
         result, access = self._decode_large_read(chat, artifact, **identity)
         self._verify_read_access(db, chat, executor, catalog, access, sources=result[0].sources)
+        if "projection_skill" in access and chat.project_id:
+            from app.services.artifact_projection import projected_body, redact_body
+            content = projected_body(result[0])
+            if content:
+                for source in result[0].sources:
+                    source.display_text = redact_body(source.display_text)
+                    if len(source.display_text.strip()) > 1200:
+                        source.metadata.update(evidence_pretruncated=True, coverage_complete=False)
+                    source.metadata["read_reference"] = artifact.id
+                    source.metadata["read_chars"] = len(content)
         return result
 
     def _verify_skill(self, db, chat):

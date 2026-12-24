@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, type RefObject } from "react";
 
+import { Deliveries, useArtifactMessages } from "./deliveries/deliveries";
 import { ExternalSourceCard } from "@/components/external-source-card";
 import { MessageMarkdown } from "@/components/message-markdown";
 import { ToolTracePanel } from "@/components/tool-trace-panel";
@@ -153,6 +154,9 @@ export function ChatMessageList({
     ? messages.find((message) => message.id === activeStreamingAssistantMessageId)?.content ?? ""
     : "";
 
+  const latest = messages.findLast((message) => message.role === "assistant")?.id;
+  const artifacts = useArtifactMessages(conversationId, latest, isGenerating || isLoadingMessages);
+
   function handleScroll() {
     const container = scrollContainerRef.current;
     if (!container) {
@@ -199,6 +203,8 @@ export function ChatMessageList({
           <MessageItem
             key={message.id}
             message={message}
+            hasArtifacts={artifacts.ids?.has(message.id)}
+            isLatest={latest === message.id}
             text={text}
             uiLanguage={uiLanguage}
             isGenerating={isGenerating}
@@ -251,6 +257,7 @@ export function ChatMessageList({
           </article>
         ) : null}
 
+        {artifacts.unavailable && <p role="alert" className="text-xs text-[var(--danger-text)]">本次未能核对历史成果。请从运行详情查看。</p>}
         <div ref={messageEndRef} />
       </div>
       {!isAtLatest ? (
@@ -267,7 +274,7 @@ export function ChatMessageList({
 }
 
 function MessageItem({
-  message,
+  message, hasArtifacts, isLatest,
   text,
   uiLanguage,
   isGenerating,
@@ -303,6 +310,8 @@ function MessageItem({
   onConversationMessagesChanged,
 }: Omit<ChatMessageListProps, "messages" | "isLoadingMessages" | "messageEndRef"> & {
   message: ThreadMessage;
+  hasArtifacts?: boolean;
+  isLatest: boolean;
 }) {
   const isUser = message.role === "user";
   const evidenceSources = visibleEvidenceSources(message.externalSources);
@@ -428,18 +437,14 @@ function MessageItem({
         />
       ) : null}
 
-      {!isUser && fileSources.length > 0 ? (
-        <div className="mt-3 grid gap-2">
-          {fileSources.map((source, index) => (
-            <ExternalSourceCard
-              key={String(source.metadata?.artifact_id ?? index)}
-              source={source}
-              canSaveArtifact={Boolean(projectId) && message.status === "done"}
-              index={index}
-              sourceId={source.citation_label ? citationAnchorId(message.id, source.citation_label) : undefined}
-            />
-          ))}
-        </div>
+      {!isUser && !isStreamingAssistant && (fileSources.length > 0 || hasArtifacts) ? (
+        <Deliveries
+          key={JSON.stringify([message.id,projectId])}
+          project={projectId}
+          message={message.id}
+          collapsed={!isLatest}
+          expected={fileSources.map((source) => String(source.metadata?.artifact_id ?? ""))}
+        />
       ) : null}
 
       {!isUser && referenceSources.length > 0 ? (

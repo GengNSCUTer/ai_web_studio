@@ -47,6 +47,34 @@ class MemoryCandidateRuntimeTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.engine.dispose()
 
+    def test_explicit_and_automatic_extraction_ignore_non_chat_user_rows(self):
+        from unittest.mock import patch
+        from app.api.routes.memories import suggest_memories
+        from app.models.user_setting import UserSetting
+        from app.schemas.memory import MemorySuggestRequest
+        from app.services.memory_extraction_policy import bounded_source_text
+
+        with self.SessionLocal() as db, patch("app.api.routes.memories.ChatProviderService.complete_chat",
+                                             new_callable=AsyncMock) as provider:
+            user = db.get(User, self.user_id)
+            assistant = db.query(Message).filter_by(role="assistant").one()
+            original = db.query(Message).filter_by(role="user").one()
+            payload = MemorySuggestRequest(conversation_id=self.conversation_id)
+            for origin in ("schedule", "import", "tool", "subagent"):
+                original.origin = origin
+                db.commit()
+                self.assertEqual(bounded_source_text([original], max_chars=500), ("", {}))
+                result = asyncio.run(suggest_memories(payload, db=db, current_user=user))
+                self.assertFalse(result.suggestions)
+                self.assertIsNone(MemoryExtractionJobService(db).enqueue_after_turn(user_id=user.id,
+                    conversation_id=self.conversation_id, assistant_message_id=assistant.id, force=True))
+            original.origin = "chat"
+            db.query(UserSetting).filter_by(user_id=user.id).one().memory_enabled = False
+            db.commit()
+            result = asyncio.run(suggest_memories(payload, db=db, current_user=user))
+            self.assertFalse(result.suggestions)
+            provider.assert_not_called()
+
     def test_worker_only_creates_pending_candidate_and_is_idempotent(self) -> None:
         with self.SessionLocal() as db:
             assistant = db.query(Message).filter_by(role="assistant").one()

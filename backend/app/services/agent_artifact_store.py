@@ -43,7 +43,7 @@ POLICIES = {
     "chat_generation_partial": ArtifactPolicy("generation_partial", False),
 }
 LOGICAL_VISIBLE_TYPES = tuple(sorted({p.logical_type for p in POLICIES.values() if p.visible_to_tools}))
-VISIBLE_STORAGE_TYPES = tuple(key for key, policy in POLICIES.items() if policy.visible_to_tools)
+VISIBLE_STORAGE_TYPES = tuple(key for key, policy in POLICIES.items() if policy.visible_to_tools) + ("chat_large_read",)
 
 
 def artifact_namespace(user_id, project_id=None):
@@ -235,7 +235,7 @@ class AgentArtifactStore:
             scope = " AND s.value->>'owner'=:run_id" if run_id else ""
             records = self._stored_rows(self.db.execute(text("""SELECT s.prefix,s.key,s.value,s.created_at,s.updated_at
                 FROM aiws_graph.store s WHERE s.prefix COLLATE "C"=:prefix
-                AND s.value->>'kind' IN ('tool_result','document_evidence','document_draft',
+                AND s.value->>'kind' IN ('chat_large_read','tool_result','document_evidence','document_draft',
                     'rendered_file','document_export','document_delivery')
                 AND s.value->>'kind'=ANY(:kinds)""" + scope + """
                 AND (EXISTS (SELECT 1 FROM public.agent_runs r WHERE s.value->>'owner_type'='agent'
@@ -279,6 +279,9 @@ class AgentArtifactStore:
         budget[0] -= 1
         if budget[0] < 0:
             return False
+        if artifact.artifact_type == "chat_large_read":
+            from app.services.artifact_projection import authorized_body
+            return authorized_body(self.db, run, artifact, max_age_hours=max_age_hours) is not None
         policy = POLICIES.get(artifact.artifact_type)
         if not policy or not policy.visible_to_tools:
             return False

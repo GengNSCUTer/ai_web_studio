@@ -73,6 +73,110 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[chat_subscription_capacity] = lambda: None
         return TestClient(app)
 
+    @staticmethod
+    def offline_settings(db, window, output):
+        from app.models.user_setting import UserSetting
+        setting = db.scalar(select(UserSetting).where(UserSetting.user_id == "u")) or UserSetting(user_id="u")
+        setting.memory_enabled = False
+        setting.model_context_window, setting.max_tokens = window, output
+        setting.default_model, setting.system_prompt = "offline", "仅使用内部材料"
+        setting.ollama_base_url = "http://127.0.0.1:1"
+        db.add(setting)
+
+    async def test_bounded_window_preserves_constraints_turns_and_receipts(self):
+        from app.models.conversation import Conversation
+        from app.repositories.message_repo import MessageRepository
+        from app.services.conversation_summary_service import ConversationSummaryService
+        from app.services.external_context_service import ExternalContextService
+        from app.services.summary_output import merge_summary_facts
+        from app.services.tokenizer_service import TokenizerEstimator
+        from app.services.tools.agent_planning import _messages
+        from app.services.tools.planner import LLMToolPlanner
+        from app.services.tools.schemas import ToolTraceEvent
+
+        with self.sessions() as db:
+            self.offline_settings(db, 8192, 768)
+            conv = Conversation(user_id="u", title="合成历史", model_name="offline")
+            db.add(conv)
+            db.flush()
+            repo = MessageRepository(db)
+            rows = [repo.create(Message(conversation_id=conv.id, role="assistant" if i % 2 else "user",
+                content="禁止修改样本A。" if i == 0 else f"材料 {i} " + "采样复核" * 20, status="done"))
+                for i in range(224)]
+            conv.context_summary = "历史讨论样本采集。"
+            conv.context_summary_updated_at = utcnow()
+            conv.context_summary_boundary_message_id = rows[199].id
+            ConversationSummaryService(db).save_checkpoint(conv, facts=merge_summary_facts([], rows[:200]))
+            db.commit()
+        run = self.create(conversation_id=conv.id)
+        captured = {}
+        original = ExternalContextService.build_context
+        tokenizer = TokenizerEstimator(model_name="offline")
+
+        async def inspect_context(service, **kwargs):
+            result = await original(service, **kwargs)
+            runtime, recent = kwargs["planner_runtime"], kwargs["recent_messages"]
+            receipts = [{"kind": "approval", "status": "rejected"}, {"kind": "sandbox", "status": "succeeded"}]
+            result.tool_events.append(ToolTraceEvent("tool_agent_wait_resolved", {"results": receipts}))
+            observation = [{"source_type": "agent_wait_result", "round": 4, "metadata": item} for item in receipts]
+            observation.append({"source_type": "sample", "text": "材料。 " * 5000})
+            captured["ordinary"] = LLMToolPlanner()._build_planner_messages(query=kwargs["query"],
+                candidate_tools=[], recent_messages=recent, observations=observation, runtime=runtime)
+            context = SimpleNamespace(query=kwargs["query"], recent_messages=recent, skill_context=None)
+            captured["adaptive"], _, _ = _messages({"agent_state": {}}, context, [], {"observations": observation},
+                tokenizer, 1300, "", runtime=runtime)
+            return result
+
+        class Provider:
+            async def stream_chat_events(self, **kwargs):
+                captured["answer"] = kwargs["messages"]
+                yield ChatStreamEvent("answer_delta", "合成回答")
+
+        with patch.object(ExternalContextService, "build_context", inspect_context):
+            await ChatRunWorker(session_factory=self.sessions, provider_factory=Provider).run_once()
+        snap = self.snapshot(run)
+        self.assertEqual(snap["status"], "succeeded", snap["error_code"])
+        stats = snap["context_info"]["stats"]
+        self.assertEqual(stats["history_gap"], "none")
+        self.assertEqual(int(stats["summary_through_sequence"]), rows[199].sequence)
+        self.assertEqual(int(stats["history_complete_turns"]), 12)
+        self.assertEqual(int(stats["history_last_sequence"]), rows[-1].sequence + 1)
+        dropped = int(stats["planner_history_dropped"])
+        self.assertGreater(dropped, 0)
+        self.assertEqual(dropped % 2, 0)
+        self.assertEqual(int(stats["planner_dropped_from_sequence"]), rows[200].sequence)
+        self.assertEqual(int(stats["planner_dropped_through_sequence"]), rows[199 + dropped].sequence)
+        self.assertEqual(set(captured), {"ordinary", "adaptive", "answer"})
+        for stage, messages in captured.items():
+            body = json.dumps(messages, ensure_ascii=False)
+            for requirement in ("禁止修改样本A", "仅使用内部材料", "介绍事务", "rejected", "succeeded"):
+                self.assertIn(requirement, body, stage)
+            self.assertLessEqual(tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0),
+                                 1300 if stage == "adaptive" else 8192 - 768)
+        self.assertEqual([m["role"] for m in captured["answer"] if m["role"] != "system"][-25:],
+                         ["user", "assistant"] * 12 + ["user"])
+
+    async def test_history_gap_prevents_provider_on_uncovered_long_conversation(self):
+        from app.models.conversation import Conversation
+        from app.repositories.message_repo import MessageRepository
+
+        with self.sessions() as db:
+            self.offline_settings(db, 4096, 512)
+            conv = Conversation(user_id="u", title="摘要缺口", model_name="offline")
+            db.add(conv)
+            db.flush()
+            repo = MessageRepository(db)
+            for i in range(224):
+                repo.create(Message(conversation_id=conv.id, role="assistant" if i % 2 else "user",
+                    content=f"记录 {i} " + "应保留的对话材料。 " * 16, status="done"))
+            db.commit()
+        run = self.create(conversation_id=conv.id)
+        with patch("app.services.chat_summary_coverage.ChatProviderService.complete_chat") as model:
+            await ChatRunWorker(session_factory=self.sessions).run_once()
+            model.assert_not_called()
+        snap = self.snapshot(run)
+        self.assertEqual((snap["error_code"], snap["model_attempts"]), ("context_summary_rebuilding", 0))
+
     def test_tool_invocation_details_use_chat_id_and_expose_no_parameters(self):
         run = self.create()
         self.call("claim_next", "A")
@@ -360,13 +464,31 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"type": "run_snapshot"', events[0])
         self.assertEqual(self.snapshot(run)["model_attempts"], 0)
 
-    def fake_prepare(self, *, review_required=False):
+    def fake_prepare(self, *, review_required=False, verify_memory=None):
         async def prepare(service, data):
             return ChatExecutionContext(service.conversation_repo, service.message_service,
                 data.conversation, data.user_message, data.assistant_message, [], "test", "openai-compatible",
                 "http://not-used.invalid", None, .2, 1, 100, [], {}, {}, None, False, None, [], [],
-                generation_id=data.assistant_message.generation_id, review_required=review_required)
+                generation_id=data.assistant_message.generation_id, review_required=review_required, verify_memory=verify_memory)
         return patch("app.services.chat_execution_service.ChatExecutionService.prepare_existing_turn_execution", prepare)
+
+    async def test_memory_guard_stops_assembled_prompt_before_provider(self):
+        run = self.create()
+        calls = []
+
+        async def revoked():
+            raise HTTPException(409, "长期记忆已变化")
+
+        class Provider:
+            async def stream_chat_events(self, **kwargs):
+                calls.append(kwargs)
+                yield ChatStreamEvent("answer_delta", "不应发送")
+
+        with self.fake_prepare(verify_memory=revoked):
+            await ChatRunWorker(session_factory=self.sessions, provider_factory=Provider).run_once()
+        self.assertFalse(calls)
+        snap = self.snapshot(run)
+        self.assertEqual((snap["status"], snap["error_code"]), ("failed", "memory_scope_changed"))
 
     async def test_close_subscription_worker_continues_and_replay_calls_model_once(self):
         run = self.create()

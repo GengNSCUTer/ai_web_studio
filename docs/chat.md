@@ -99,7 +99,9 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 3. 有压力时先回收低优先级参考资料。多个本轮优先来源共用[剩余预算](../backend/app/services/context_allocation.py)，先满足需求小的来源，再把余量分给仍能提供内容的来源。字符数和 Token 数同时生效。极小窗口可能放不下所有来源。
 4. 附件按相关性重新选段，记忆按完整条目保留，知识库和工具按证据单元保留或标注节选。最终复算实际发送的消息，引用卡片和附件预览按保留结果生成。若候选存在而保留为零，缩小资料范围或拆分问题后重试。
 
-[工具规划](../backend/app/services/tools/agent_planning.py)单独核算请求。模型先看到当前目标、工具定义和必要约束，空间不足时优先保留最近的任务缺口、质量反馈和指定引用。近期历史按连续轮次加入。最终回答与规划各自预留本次输出，自动模式仍受累计规划额度约束。
+[工具规划](../backend/app/services/tools/agent_planning.py)与最终回答共用本轮模型窗口和计量方式，按各自的实际请求预留输出。规划时还要计入工具定义。受保护的原文限制、当前目标、待决动作和最新回执优先占用预算，剩余空间再分配给可选证据和连续完整的历史轮次。规划器看到的历史摘要只提供参考，不会授予工具权限。自动模式仍受累计规划额度约束。
+
+检查长任务时，对照[历史覆盖检查](../backend/app/services/chat_summary_coverage.py)和实际发送的输入。记录摘要覆盖到哪里、最近保留了哪些轮次及哪些资料被裁剪。早期上下文有缺口时先走摘要恢复。保留的必要内容本身已超窗时，缩小目标或输入范围再试。
 
 设计参考了 [Anthropic 的上下文工程实践](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)中按需选择资料和压缩旧历史的做法，以及 [LangChain 摘要中间件](https://github.com/langchain-ai/langchain/blob/master/libs/langchain_v1/langchain/agents/middleware/summarization.py)将触发条件与保留目标分开的实现。本项目的分配算法和默认余量见[分配测试](../backend/tests/test_context_allocation.py)及[窗口边界测试](../backend/tests/test_context_budget_boundaries.py)。
 

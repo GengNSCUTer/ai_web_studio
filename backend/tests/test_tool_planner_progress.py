@@ -181,6 +181,8 @@ class PlannerProgressTest(unittest.TestCase):
             decide(legacy)
             prompt = tokenizer.estimate_messages_tokens(provider.complete_chat.await_args.kwargs["messages"],
                                                         image_equiv_tokens=0)
+            self.assertEqual((legacy.diagnostics["planner_input_tokens"], legacy.diagnostics["planner_output_reserved"],
+                              legacy.diagnostics["planner_window"]), (prompt, 512, 8192))
             charge = prompt + 512
             reserve.assert_called_once_with(charge, 4 * 8192)
             # 恰好容纳提示和一次输出预留，累计上限仍以未加回输出的输入为基数。

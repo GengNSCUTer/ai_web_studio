@@ -530,6 +530,7 @@ class ChatRunService:
                 "context_summary_rebuild_failed": "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。",
             }
             public_errors = {**summary_errors,
+                "memory_scope_changed": "长期记忆已变化，请重试本轮回答。",
                 "schedule_scope_changed": "计划资料或范围已变化，请重新核对计划。",
                 ContextBudgetExceeded.code: ContextBudgetExceeded.public_message,
                 "tool_state_unavailable": "工具执行状态无法安全恢复，请重新发起任务。",

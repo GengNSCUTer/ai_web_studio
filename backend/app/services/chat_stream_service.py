@@ -40,6 +40,8 @@ class ChatOutputLimitError(RuntimeError):
 
 
 def _public_stream_error(exc: Exception) -> tuple[str, str]:
+    if isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "长期记忆已变化":
+        return "memory_scope_changed", "长期记忆已变化，请重试本轮回答。"
     if isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "计划资料或范围已变化":
         return "schedule_scope_changed", "计划资料或范围已变化，请重新核对计划。"
     if isinstance(exc, ChatOutputLimitError):
@@ -361,6 +363,7 @@ def generate_chat_events(
     conversation_id = str(context.conversation.id)
     user_id = str(context.conversation.user_id)
     assistant_message_id = str(context.assistant_message.id)
+    verify_memory = getattr(context, "verify_memory", None)
     verify_tool_evidence = getattr(context, "verify_tool_evidence", None)
     review_required = getattr(context, "review_required", False) and not getattr(context, "verified_file_edit_answer", None)
     query = str(getattr(context.user_message, "content", "") or "") if review_required else ""
@@ -410,6 +413,8 @@ def generate_chat_events(
             else:
                 if verify_tool_evidence:
                     await verify_tool_evidence()
+                if verify_memory:
+                    await verify_memory()
                 provider_events = provider_service.stream_chat_events(
                     provider_type=context.provider_type,
                     base_url=context.base_url,
@@ -497,6 +502,8 @@ def generate_chat_events(
                     draft="".join(draft_parts))
                 if verify_tool_evidence:
                     await verify_tool_evidence()
+                if verify_memory:
+                    await verify_memory()
                 context.context_stats["answer_review_status"] = status_value
                 if status_value == "budget_exhausted":
                     raise ChatOutputLimitError("review")

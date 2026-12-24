@@ -118,6 +118,9 @@ class ExternalSource:
     _checkpoint_access: dict[str, Any] | None = field(default=None, repr=False)
 
     def to_public_dict(self) -> dict[str, Any]:
+        if self._checkpoint_ref and self._checkpoint_ref[0] == self.metadata.get("read_reference"):
+            from app.services.artifact_projection import public_source
+            return public_source(self)
         payload = asdict(self)
         payload.pop("_checkpoint_ref")
         payload.pop("_checkpoint_access")

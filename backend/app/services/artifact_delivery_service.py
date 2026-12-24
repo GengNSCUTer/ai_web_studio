@@ -40,6 +40,12 @@ def private_artifact(db, user_id, artifact_id):
     if (not conversation or (conversation.user_id, conversation.project_id) != (user_id, run.project_id)
             or run.project_id and (not project or project.user_id != user_id)):
         return None
+    try:
+        # 派生附件不得脱离上游来源的可见性、版本与时效。
+        if json.loads(item.content_json).get("sources") and not store.reusable(run, item):
+            return None
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return None
     return item
 
 
@@ -82,6 +88,10 @@ class ArtifactDeliveryService:
         if not chat or chat.status != "succeeded" or chat.user_id != user_id or not chat.project_id:
             raise ArtifactDeliveryError("请选择工作区会话中已完成的文件产物。")
         self._verify_workspace(chat.project_id)
+        try:
+            artifact_payload(artifact)
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            raise ArtifactDeliveryError("文件产物无法校验。") from exc
         run = self.db.scalar(select(AgentRun).where(AgentRun.chat_run_id == chat.id).with_for_update())
         if run is None:
             run = AgentRun(user_id=chat.user_id, project_id=chat.project_id, chat_run_id=chat.id,
@@ -147,11 +157,17 @@ class ArtifactDeliveryService:
             payload, mime, data = artifact_payload(artifact)
             item = store_workspace_artifact(self.db, upload_dir=settings.upload_dir,
                 delivery_id=f"aiws-artifact-delivery:{approval.step_id}", project_id=run.project_id, user_id=run.user_id,
-                file_name=payload["file_name"], mime_type=mime, text=payload["text"], data=data)
+                file_name=payload["file_name"], mime_type=mime,
+                text=data.decode() if payload["format"] in {"text", "markdown"} else payload["text"], data=data)
+            from app.services.workspace_file_provenance import ensure_current_revision
+            revision = ensure_current_revision(db=self.db, project_file=item)
+            revision.source_run_id, revision.source_step_id = run.id, approval.step_id
+            if payload["format"] in {"text", "markdown"}:
+                revision.created_by = "artifact_create"
         except (ValueError, TypeError, KeyError, OSError) as exc:
             raise ArtifactDeliveryError("文件产物无法保存。") from exc
         approval.status, approval.consumed_at = "consumed", utcnow()
-        approval.result_json = json.dumps({"file_id": item.id, "file_name": item.file_name})
+        approval.result_json = json.dumps({"file_id": item.id, "file_name": item.file_name, "revision_id": revision.id})
 
     def _audit(self, run, approval, event):
         run.state_version += 1

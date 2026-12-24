@@ -92,11 +92,13 @@ class AgentRuntimeService:
         old_string: str,
         new_string: str,
         expected_revision_id: str | None,
-        binary_restore=None,
+        binary_restore=None, artifact_source=None,
     ) -> str:
         arguments = {"user_id": user_id, "project_id": project_id, "tool_key": "workspace.files.apply_edit",
             "file_id": file_id, "old_string": old_string, "new_string": new_string,
             "expected_revision_id": expected_revision_id}
+        if artifact_source is not None:
+            arguments["artifact_source"] = artifact_source
         if binary_restore is not None:
             arguments["binary_restore"] = binary_restore
         payload = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -118,6 +120,7 @@ class AgentRuntimeService:
         expected_revision_id: str | None = None,
         expected_content_hash: str | None = None,
         restore_revision_id: str | None = None,
+        artifact_source: dict | None = None,
     ) -> FileEditProposal:
         if not project_id:
             raise AgentRuntimeError("project_required", "文件写入必须关联当前工作区。")
@@ -179,7 +182,7 @@ class AgentRuntimeService:
             file_id=file_id,
             old_string=old_string,
             new_string=new_string,
-            expected_revision_id=expected_revision_id, binary_restore=binary_restore,
+            expected_revision_id=expected_revision_id, binary_restore=binary_restore, artifact_source=artifact_source,
         )
         # call_id 由 Planner 生成，跨请求重试时可能变化，不能作为幂等主键。
         # 参数哈希 + 当前基线内容哈希把“同一版本上的同一修改”稳定绑定在一起；
@@ -188,6 +191,14 @@ class AgentRuntimeService:
         existing_run = self.db.scalars(
             select(AgentRun).where(AgentRun.idempotency_key == idempotency_key).limit(1)
         ).first()
+        if existing_run and artifact_source:
+            previous = self.db.scalar(select(AgentApproval).where(AgentApproval.run_id == existing_run.id))
+            if previous and (previous.status in {"rejected", "expired"} or
+                    (previous.status == "pending" and self._as_utc(previous.expires_at) <= utcnow())):
+                # 明确再次提议时保留原审批与拒绝记录，不复活旧挑战。
+                existing_run.idempotency_key = f"closed-artifact-edit:{existing_run.id}"
+                self.db.flush()
+                existing_run = None
         if existing_run:
             proposal = self._proposal_for_run(existing_run, user_id)
             if invocation_step is not None:
@@ -217,7 +228,8 @@ class AgentRuntimeService:
             conversation_id=conversation_id,
             assistant_message_id=assistant_message_id,
             status="waiting_approval",
-            input_json=json.dumps({"file_id": file_id, "tool_key": "workspace.files.apply_edit"}),
+            input_json=json.dumps({"file_id": file_id, "tool_key": "workspace.files.apply_edit",
+                                   **({"artifact_source": artifact_source} if artifact_source else {})}),
             planner_state_json=json.dumps({"call_id": call_id, "depends_on": depends_on or [],
                 "runtime_engine": FILE_APPROVAL_VERSION,
                 "tool_snapshot": tool_execution_snapshot(ToolCatalog().get("workspace.files.apply_edit"))}),
@@ -250,6 +262,7 @@ class AgentRuntimeService:
             step_id=draft_id,
             user_id=user_id,
             action="workspace.files.apply_edit",
+            target_id=artifact_source["artifact_id"] if artifact_source else None,
             arguments_hash=arguments_hash,
             status="pending",
             expires_at=expires_at,
@@ -345,6 +358,8 @@ class AgentRuntimeService:
         ).first()
         if not approval:
             raise AgentRuntimeError("approval_not_found", "审批不存在。")
+        if approval.target_id:
+            raise AgentRuntimeError("approval_required", "附件写回需要用户明确确认。")
         if approval.status == "consumed":
             return self.apply_approved_file_edit(
                 approval_id=proposal.approval_id,
@@ -444,9 +459,11 @@ class AgentRuntimeService:
         if draft.restore_revision_id:
             restore, binary_restore = self._binary_restore(project_file, self.db.get(FileRevision, latest_revision),
                                                            draft.restore_revision_id)
+        source = json.loads(run.input_json or "{}").get("artifact_source")
         if self._arguments_hash(user_id=user_id, project_id=run.project_id, file_id=draft.project_file_id,
                 old_string=draft.old_string, new_string=draft.new_string,
-                expected_revision_id=draft.expected_revision_id, binary_restore=binary_restore) != approval.arguments_hash:
+                expected_revision_id=draft.expected_revision_id, binary_restore=binary_restore,
+                artifact_source=source) != approval.arguments_hash:
             raise AgentRuntimeError("arguments_changed", "提案原始参数已变化，拒绝写入。")
         if restore:
             updated = restore.parsed_text
@@ -455,20 +472,38 @@ class AgentRuntimeService:
                 raise AgentRuntimeError("edit_no_longer_unique", "old_string 已不再唯一，拒绝写入。")
             updated = current.replace(draft.old_string, draft.new_string, 1)
         else:
-            # 只有历史版本恢复可以创建空 old_string 的完整替换提案；
+            # 历史版本恢复和已校验的附件写回可创建完整替换提案；
             # base_content_hash 与 proposed_content_hash 仍提供双重 CAS 校验。
             updated = draft.new_string
         if self._hash_text(updated) != draft.proposed_content_hash:
             raise AgentRuntimeError("proposed_hash_mismatch", "提案内容哈希不一致，拒绝写入。")
 
+        managed_text = self.db.get(FileRevision, latest_revision).created_by in {
+            "artifact_create", "artifact_replace", "artifact_text_edit"}
+        if source or approval.target_id:
+            from app.services.artifact_edit import publish_replace
+            publish_replace(self.db, run, approval, draft, source)
+        elif managed_text and not restore:
+            from app.services.artifact_edit import publish_text, target_bytes_match
+            try:
+                if not target_bytes_match(self.db, project_file):
+                    raise ValueError()
+                publish_text(self.db, project_file, updated.encode())
+            except (OSError, ValueError) as exc:
+                raise AgentRuntimeError("file_revision_conflict", "目标原件已变化或无法保存。") from exc
         if restore:
             project_file.storage_key, project_file.file_size = restore.binary_storage_key, restore.binary_size
         revision = record_file_revision(self.db, project_file, updated,
-            created_by=("binary_revision_restore" if restore else "agent_trusted_workspace_edit"
+            created_by=("binary_revision_restore" if restore else "artifact_replace" if source else
+                        "artifact_text_edit" if managed_text else "agent_trusted_workspace_edit"
                         if approval.decision_mode == "full_workspace_policy" else "agent_approved_edit"),
             binary_digest=restore.binary_digest if restore else None,
             binary_storage_key=restore.binary_storage_key if restore else None,
             binary_size=restore.binary_size if restore else None, source_run_id=run.id, source_step_id=draft.step_id)
+        if source:
+            self.db.flush()
+            approval.result_json = json.dumps({"file_id": project_file.id, "file_name": project_file.file_name,
+                                               "revision_id": revision.id})
         revision_number = revision.revision_number
         draft.status = "applied"
         draft.applied_at = utcnow()

@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.services.workspace_artifact_delivery import (
     confirm_export_cleanup_reservation, private_file_key, reserve_export_cleanup, write_private_file,
 )
+from app.services.artifact_projection import authorized_body, read_page
 from app.services.artifact_rendering import render_text_artifact
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolExecutionFeedbackError
 from app.services.agent_artifact_store import AgentArtifactStore, POLICIES
@@ -124,8 +125,19 @@ class AgentArtifactToolProvider:
             run_id = linked.chat_run_id
         kinds = [key for key, policy in POLICIES.items() if policy.logical_type == logical_type] if logical_type else None
         candidates = store.visible(self.user_id, self.project_id, run_id=run_id, kinds=kinds)
+        counts = {}
+        def readable(artifact, run):
+            if artifact.artifact_type == "chat_large_read":
+                body = authorized_body(self.db, run, artifact, max_age_hours=max_age)
+                if body is None:
+                    return False
+                counts[artifact.id] = len(body)
+                return True
+            counts[artifact.id] = artifact.char_count
+            return store.reusable(run, artifact, max_age_hours=max_age)
+
         ranked = [(self._query_score(query, artifact.preview), -index, artifact, run)
-            for index, (artifact, run) in enumerate(candidates) if store.reusable(run, artifact, max_age_hours=max_age)]
+            for index, (artifact, run) in enumerate(candidates) if readable(artifact, run)]
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
         retrieval = "bounded_local_query_and_recency"
         if query and ranked and call.arguments.get("semantic", False):
@@ -135,6 +147,8 @@ class AgentArtifactToolProvider:
             release_read_transaction(self.db)
             scores, retrieval = await ArtifactSemanticRanker().rank(user_id=self.user_id, query=query, previews=previews)
             store = AgentArtifactStore(self.db)
+            # 语义排序期间释放过读事务，仅该路径需要重查来源。
+            ranked = [entry for entry in ranked if store.reusable(entry[3], entry[2], max_age_hours=max_age)]
             semantic_order = {key: index for index, key in enumerate(sorted(scores, key=lambda key: -scores[key]), 1)
                 if scores[key] >= .35}
             ranked = sorted([(1/(60+index) + (1/(60+semantic_order[item[2].id]) if item[2].id in semantic_order else 0),
@@ -142,7 +156,7 @@ class AgentArtifactToolProvider:
                 if item[0] > 0 or item[2].id in semantic_order], key=lambda item: (item[0], item[1]), reverse=True)
         elif query:
             ranked = [item for item in ranked if item[0] > 0]
-        rows = [(item[2], item[3]) for item in ranked[:limit] if store.reusable(item[3], item[2], max_age_hours=max_age)]
+        rows = [(item[2], item[3]) for item in ranked[:limit]]
         if not rows:
             return (
                 [
@@ -169,7 +183,7 @@ class AgentArtifactToolProvider:
         lines = [
             f"- artifact_id={artifact.id}; run_id={artifact.chat_run_id or artifact.run_id}; type={artifact.artifact_type}; "
             f"kind={POLICIES[artifact.artifact_type].logical_type}; snapshot_at={artifact.created_at.isoformat()}; "
-            f"chars={artifact.char_count}; preview={artifact.preview[:240]}"
+            f"chars={counts[artifact.id]}; preview={artifact.preview[:240]}"
             for artifact, _ in rows
         ]
         return (
@@ -187,7 +201,7 @@ class AgentArtifactToolProvider:
                                     "run_id": artifact.chat_run_id or artifact.run_id,
                                     "step_id": artifact.step_id,
                                     "content_hash": artifact.content_hash,
-                                    "char_count": artifact.char_count,
+                                    "char_count": counts[artifact.id],
                                     "access_scope": self.ACCESS_SCOPE,
                                     "artifact_type": POLICIES[artifact.artifact_type].logical_type,
                                     "format_version": 1,
@@ -226,10 +240,13 @@ class AgentArtifactToolProvider:
         run = store.owner(artifact) if artifact else None
         if not run or (run.user_id, run.project_id) != (self.user_id, self.project_id):
             raise ToolExecutionFeedbackError("当前工作区中未找到该 Artifact。")
-        if not store.reusable(run, artifact,
-                max_age_hours=self._bounded_int(call.arguments.get("max_age_hours"), default=168, lower=1, upper=720)):
+        age = self._bounded_int(call.arguments.get("max_age_hours"), default=168, lower=1, upper=720)
+        if artifact.artifact_type == "chat_large_read":
+            visible = authorized_body(self.db, run, artifact, max_age_hours=age)
+        else:
+            visible = artifact.content_json if store.reusable(run, artifact, max_age_hours=age) else None
+        if visible is None:
             raise ToolExecutionFeedbackError("该产物已过期、来源变化或当前范围不再允许使用；请重新取得证据。")
-        visible = artifact.content_json
         if artifact.artifact_type in {"document_export", "rendered_file"}:
             # 二进制文档供下载；工具按需读取正文与来源，避免把 base64 当证据送给模型。
             payload = json.loads(visible)
@@ -237,13 +254,10 @@ class AgentArtifactToolProvider:
         elif artifact.artifact_type == "tool_result":
             visible = json.dumps({k: v for k, v in json.loads(visible).items() if k != "events"}, ensure_ascii=False)
         offset = call.arguments.get("offset", 0)
-        if type(offset) is not int or offset < 0 or (offset and offset >= len(visible)):
-            raise ToolExecutionFeedbackError("产物读取偏移超出正文范围。")
-        content = visible[offset:offset + max_chars]
-        end = offset + len(content)
-        has_more = end < len(visible)
-        page = {"offset": offset, "next_offset": end if has_more else None, "total_chars": len(visible),
-                "truncated": bool(offset or has_more)}
+        try:
+            content, page = read_page(visible, offset, max_chars)
+        except ValueError as exc:
+            raise ToolExecutionFeedbackError(str(exc)) from exc
         return (
             [
                 ExternalSource(

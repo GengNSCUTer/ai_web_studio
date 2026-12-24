@@ -56,11 +56,11 @@
 
 ## 任务如何运行与恢复
 
-[Agent Worker](../backend/app/services/agent_worker.py)在同一进程中调度两类任务，聊天使用可配置的并发槽，后台固定计划有一个独立槽。
+[Agent Worker](../backend/app/services/agent_worker.py)在同一进程中调度两类任务，交互聊天使用可配置的并发槽。转到后台的对话、计划触发的对话与旧固定计划共用一个[后台槽](../backend/app/services/background_slot.py)。
 两者复用[工具图](../backend/app/services/agent_graph/agent_graph.py)。[Sandbox Worker](../backend/scripts/run_sandbox_worker.py)单独领取隔离作业。排查时按下图找到对应记录。
 
 ```text
-聊天请求 → ChatRun  → agent-worker → 动态规划 → 回答
+聊天请求或计划触发 → ChatRun → agent-worker → 上下文组装与按需规划 → 回答
                          ↑    ↓ 等待审批或 SandboxJob
                          └── 业务结果就绪后重新排队
 任务中心 → AgentRun → agent-worker → 固定计划 → 任务结果
@@ -96,6 +96,14 @@
 [质量规则](../backend/app/services/tools/quality.py)给出继续、重试、回退、重规划、澄清或阻断建议。[完成条件](../backend/app/services/tools/completion_verifier.py)和[回答审核](../backend/app/services/agent_answer_review.py)用于核对结论是否有依据。
 [聊天运行时](../backend/app/services/chat_tool_runtime.py)对只读回执按完整序列化大小判断，超过 128 KiB 时转存并在检查点保留引用。受保护参数单独加密，公开跟踪只保留脱敏值。
 [产物存储](../backend/app/services/agent_artifact_store.py)按用户和项目隔离。重新绑定结果、生成回答或恢复任务时要复核来源权限、工具配置和文件版本。撤权后历史引用可能失效。
+
+## 查看成果和写回原件
+
+在对话或任务详情打开同一次运行。临时分析可按范围回读。私有附件可下载，保存到工作区另有审批。检查交付时，分开核对运行是否结束、附件能否下载、正式文件是否已有对应的可验证版本。
+
+- 读取大结果时，按引用和字符偏移请求下一段。`offset` 从 0 开始，按响应的 `next_offset` 续读。正文只包括允许回读的内容，不能把摘要或单页当作全文。[回读服务](../backend/app/services/artifact_projection.py)只提供工具可展示的正文，页面默认可回读最近 7 天的大结果。无原始技能范围的旧检查点只供原任务恢复。若授权被撤回或来源发生变化，需重新取得资料。
+- 另存文件先核对附件的名称与内容。用非空纯文本或 Markdown 附件替换已有 `.txt` 或 `.md` 文件时，选定工作区中的目标，核对原件版本和差异后再确认。[替换前](../backend/app/services/artifact_edit.py)需核对可下载原件与预览正文，字节不一致时先检查编码或上传版本。审批等待期间目标发生变化，应重新预览。拒绝替换会保留原件。
+- 若[写入回执](../backend/app/services/artifact_receipts.py)无法与当前版本或下载内容相互核对，先检查项目文件和修订历史。重复批准、重新生成或重新下载都不能替代对原写入结果的核对。
 
 ## 接入 MCP、插件和 Skill
 

@@ -41,6 +41,8 @@ export function chatRunFailureMessage(code?: string | null): string | null {
     return "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。";
   if (code === "context_budget_exceeded")
     return "系统提示、当前问题或图片超过本轮输入预算。请缩短问题或系统提示、减少图片，或将大段材料作为文件附件上传。";
+  if (code === "memory_scope_changed")
+    return "记忆范围已变化，请核对授权后重试。";
   if (code === "schedule_scope_changed")
     return "计划资料或范围已变化，请重新核对计划。";
   if (code === "output_token_limit")
@@ -63,6 +65,8 @@ export type ProgressView = Pick<
   ChatRunSnapshot,
   | "id"
   | "status"
+  | "context_info"
+  | "error_code"
   | "source"
   | "execution_mode"
   | "progress"
@@ -81,6 +85,13 @@ export function updateProgress(
     return current;
   if (event.type === "run_snapshot") return event.run as ChatRunSnapshot;
   const next = { ...current, last_event_id: Number(event.event_id) };
+  if (event.type === "context_info")
+    next.context_info = event.info as ContextGovernanceInfo;
+  if (
+    (event.type === "model_error" || event.type === "run_status") &&
+    typeof event.error_code === "string"
+  )
+    next.error_code = event.error_code;
   if (event.type === "run_mode" && event.execution_mode === "background")
     next.execution_mode = "background";
   if (event.type === "run_progress")

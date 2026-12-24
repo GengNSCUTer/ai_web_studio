@@ -872,7 +872,7 @@ export function ChatThread({
     overviewStatCards.length > 0 ||
     advancedStatCards.length > 0 ||
     attachmentChunkDetails.length > 0 ||
-    contextInfo?.notices.length;
+    contextInfo?.notices?.length;
 
   const activeConversationId = localConversationId ?? initialConversationId;
   const latestAssistantMessage = [...threadMessages].reverse().find((message) => message.role === "assistant");
@@ -922,6 +922,7 @@ export function ChatThread({
         } : message));
       };
       setProgress(run);
+      onContextInfoChange(run.context_info?.stats ? run.context_info : null, run.conversation_id);
       restore(run.content, run.reasoning_content, run.external_sources, run.citation_audit, runMessageStatus(run.status), run.waiting_tools);
       const recoveryMessage = chatRunFailureMessage(run.error_code);
       if (recoveryMessage) setLocalError(recoveryMessage);
@@ -1368,7 +1369,7 @@ export function ChatThread({
     let canAnswerCurrentTurn = false;
     let currentTurnOnly = run.history_mode === "current_turn_only";
     await subscribeChatRun(run.id, signal, (raw) => {
-      if (["run_status","run_snapshot","run_mode","run_progress","done","model_error"].includes(String(raw.type))) {
+      if (["context_info", "run_status","run_snapshot","run_mode","run_progress","done","model_error"].includes(String(raw.type))) {
         setProgress(old => old?.id === run.id ? updateProgress(old,raw) : old);
       }
       if (raw.type === "run_progress" || raw.type === "run_mode") return;
@@ -1405,7 +1406,7 @@ export function ChatThread({
         agentWaiting = event.run.status === "waiting_tool";
         answerReview = event.run.phase === "review";
         events = event.run.waiting_tools ?? [];
-        onContextInfoChange(event.run.context_info, run.conversation_id);
+        onContextInfoChange(event.run.context_info?.stats ? event.run.context_info : null, run.conversation_id);
       } else if (isToolTraceEvent(event)) {
         const isWaitEvent = event.type === "tool_confirmation_required" || event.type === "sandbox_confirmation_required" || event.type === "tool_execution_pending";
         events = [...events.filter((item) => !isWaitEvent || item.type !== event.type || item.call_id !== event.call_id), event];

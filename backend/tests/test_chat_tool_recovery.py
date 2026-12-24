@@ -746,3 +746,168 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "缺少恢复数据"):
             await self.context(first, planner)
         self.assertEqual(planner.count, 0)
+
+    async def test_large_read_projection_and_tail_permissions(self):
+        from app.api.routes.artifacts import read_artifact
+        from app.services.artifact_receipts import deliveries
+        from app.services.tools.observation_projection import PlannerObservationProjection
+        from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
+        from app.services.tools.schemas import ToolExecutionFeedbackError
+        from fastapi import Response, HTTPException
+        from types import SimpleNamespace
+
+        rid, claim, persistence = self.fixture()
+        original = ToolExecutor._execute
+
+        async def large(executor, call):
+            result, events = await original(executor, call)
+            result.sources[0].display_text += "\nAuthorization: Bearer synthetic-secret-marker\n" + "参考资料" * 15000 + "尾段标记"
+            result.sources[0].metadata["private_marker"] = "forbidden-internal"
+            return result, events
+
+        with patch.object(ToolExecutor, "_execute", large):
+            await self.context(persistence, FixedPlanner([self.tool("A")]))
+        self.assertTrue(self.call("finish", claim, status="succeeded", content="已阅读"))
+        with self.sessions() as db:
+            chat = db.get(ChatRun, rid)
+            saved, = AgentArtifactStore(db).for_run(chat, kind="chat_large_read")
+            result, _ = persistence._verify_large_read(db, chat, ToolExecutor(db=db, user_id="u", project_id="p"),
+                                                       ToolExecutor().catalog, saved)
+            persistence._link_evidence(saved.id, result.sources)
+            observation, = PlannerObservationProjection.project_sources(round_index=1, sources=result.sources)
+            self.assertEqual(observation["metadata"]["artifact_id"], saved.id)
+            self.assertNotIn("尾段标记", str(observation))
+            from app.services.evidence_context import build_evidence_section
+            result.sources[0].citation_label = "[T1]"
+            section = build_evidence_section("external", result.sources, intro="证据")
+            self.assertIn(saved.id, section.units[0].render())
+            self.assertTrue(section.units[0].truncated)
+            self.assertNotIn("尾段标记", section.units[0].render())
+            self.assertNotIn("forbidden-internal", str(result.sources[0].to_public_dict()))
+            provider = AgentArtifactToolProvider(db=db, user_id="u", project_id="p")
+            listing, _ = await provider.run(call=self.tool("L", "agent.artifacts.list"))
+            info, = listing[0].metadata["raw"]["artifacts"]
+            self.assertEqual(info["artifact_id"], saved.id)
+            count = info["char_count"]
+            self.assertEqual(int(observation["metadata"]["total_chars"]), count)
+            call = self.tool("R", "agent.artifacts.read")
+            call.arguments = {"artifact_id": saved.id, "offset": count - 200, "max_chars": 200}
+            sources, _ = await provider.run(call=call)
+            self.assertTrue(sources[0].display_text.endswith("尾段标记"))
+            detail, = deliveries(db, "u", run_id=rid)
+            self.assertEqual((detail["kind"], detail["total_chars"]), ("analysis", count))
+            def first_page(user="u"):
+                return read_artifact(saved.id, Response(), 0, 200, db, SimpleNamespace(id=user))
+            self.assertEqual(first_page()["next_offset"], 200)
+            for marker in ("forbidden-internal", "synthetic-secret-marker", "checkpoint", "access", "events"):
+                self.assertNotIn(marker, str(first_page()))
+            with self.assertRaises(HTTPException):
+                first_page("v")
+            db.add(WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False))
+            db.commit()
+            with self.assertRaises(ToolExecutionFeedbackError):
+                await provider.run(call=call)
+            with self.assertRaises(HTTPException):
+                first_page()
+
+    async def test_artifact_replacement_receipts_conflicts_and_readback(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from app.core.config import settings
+        from app.models.agent_runtime import AgentApproval, FileRevision
+        from app.services.agent_runtime_service import AgentRuntimeError, AgentRuntimeService
+        from app.services.artifact_delivery_service import ArtifactDeliveryService, ArtifactDeliveryError
+        from app.services.artifact_edit import prepare_replace
+        from app.services.artifact_receipts import deliveries, message_ids
+
+        rid, claim, persistence = self.fixture()
+        call = PlannedToolCall("export", "agent.artifacts.render", "agent_runtime", "agent_artifact", "生成文件", 1,
+            "导出回答", arguments={"file_name": "报告.txt", "format": "text", "text": "交付正文"})
+        from contextlib import ExitStack
+        with TemporaryDirectory() as root, ExitStack() as mocks, self.sessions() as db:
+            for module in ("artifact_delivery_service", "tools.providers.agent_artifacts", "artifact_edit", "document_delivery_service"):
+                mocks.enter_context(patch(f"app.services.{module}.settings", replace(settings, upload_dir=root)))
+            await self.context(persistence, FixedPlanner([call]), query="生成可下载 TXT 文件，不联网。")
+            self.assertTrue(self.call("finish", claim, status="succeeded", content="已生成附件"))
+            chat = db.get(ChatRun, rid)
+            self.assertEqual(message_ids(db, "u", "c"), [chat.assistant_message_id])
+            self.assertEqual(message_ids(db, "v", "c"), [])
+            self.assertEqual(deliveries(db, "v", run_id=rid), [])
+            artifact, = AgentArtifactStore(db).for_run(chat, kind="rendered_file")
+            source_path = Path(root) / json.loads(artifact.content_json)["storage_key"]
+            data = source_path.read_bytes()
+            self.assertEqual(data, "交付正文\n".encode())
+            item = db.get(ProjectFile, "f")
+            item.storage_key = "u/notes.txt"
+            original = item.parsed_text.encode()
+            before = Path(root) / item.storage_key
+            before.write_bytes(original)
+            db.commit()
+            service = AgentRuntimeService(db)
+            def status(approval_id):
+                result, = deliveries(db, "u", assistant_message_id=chat.assistant_message_id)
+                self.assertEqual([result], deliveries(db, "u", run_id=rid))
+                return next(x["status"] for x in result["deliveries"] if x["approval_id"] == approval_id)
+            def propose():
+                return prepare_replace(db, "u", artifact.id, "f", baseline)
+            def apply(proposal):
+                token = service.issue_approval_challenge(user_id="u", approval_id=proposal.approval_id)
+                return service.apply_approved_file_edit(user_id="u", approval_id=proposal.approval_id, approval_token=token)
+            delivery = ArtifactDeliveryService(db)
+            create = delivery.prepare("u", artifact.id)["approval_id"]
+            token = service.issue_approval_challenge(user_id="u", approval_id=create)
+            self.assertTrue(delivery.decide("u", create, token=token)["revision_id"])
+            self.assertEqual(status(create), "verified")
+            baseline = prepare_replace(db, "u", artifact.id, "f")["revision_id"]
+            rejected = propose()
+            self.assertEqual(status(rejected.approval_id), "pending")
+            service.reject_approval(user_id="u", approval_id=rejected.approval_id)
+            self.assertEqual(status(rejected.approval_id), "rejected")
+            self.assertEqual(before.read_bytes(), original)
+            conflict = propose()
+            item.parsed_text = "并发更新"
+            db.commit()
+            with self.assertRaises(AgentRuntimeError):
+                apply(conflict)
+            self.assertEqual(status(conflict.approval_id), "conflict")
+            with self.assertRaises(ArtifactDeliveryError):
+                prepare_replace(db, "u", artifact.id, "f")
+            db.rollback()
+            before.write_bytes(item.parsed_text.encode())
+            baseline = prepare_replace(db, "u", artifact.id, "f")["revision_id"]
+            proposal = propose()
+            self.assertEqual(proposal.approval_id, propose().approval_id)
+            with self.assertRaises(AgentRuntimeError):
+                service.apply_trusted_workspace_file_edit(user_id="u", proposal=proposal)
+            db.rollback()
+            for path in [source_path, before]:
+                good = path.read_bytes()
+                path.write_bytes(b"changed")
+                with self.assertRaises(AgentRuntimeError):
+                    apply(proposal)
+                db.rollback()
+                path.write_bytes(good)
+            denied = WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False)
+            db.add(denied)
+            db.commit()
+            with self.assertRaises(AgentRuntimeError):
+                apply(proposal)
+            db.rollback()
+            db.delete(denied)
+            db.commit()
+            applied = apply(proposal)
+            self.assertEqual(status(proposal.approval_id), "verified")
+            self.assertEqual(db.get(FileRevision, applied.revision_id).source_step_id, proposal.step_id)
+            again = service.apply_approved_file_edit(user_id="u", approval_id=proposal.approval_id, approval_token="")
+            self.assertEqual(again.revision_id, applied.revision_id)
+            path = Path(root) / item.storage_key
+            self.assertEqual(path.read_bytes(), data)
+            path.write_bytes(b"changed")
+            self.assertEqual(status(proposal.approval_id), "unverified")
+            path.write_bytes(data)
+            approval = db.get(AgentApproval, proposal.approval_id)
+            approval.result_json = "{}"
+            db.commit()
+            self.assertEqual(status(proposal.approval_id), "unverified")
+            apply(service.propose_file_restore(user_id="u", file_id="f", revision_id=baseline))
+            self.assertEqual((Path(root) / item.storage_key).read_text(), "并发更新")

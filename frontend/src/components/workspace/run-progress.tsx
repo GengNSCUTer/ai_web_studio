@@ -10,6 +10,8 @@ import {
   type ChatRunSnapshot,
   type ProgressView,
 } from "@/lib/chat-run-events";
+import { Deliveries } from "../deliveries/deliveries";
+import { contextReport } from "@/lib/run-context";
 import { taskLink } from "@/lib/workspace";
 
 const states: Record<string, string> = {
@@ -41,6 +43,7 @@ export function RunProgressPanel({
   const background = run.execution_mode === "background";
   const progress = run.progress;
   const usage = progress?.usage;
+  const { warnings, lines } = contextReport(run.context_info, run.error_code);
   async function act(mode: "cancel" | "background") {
     if (
       busy ||
@@ -92,7 +95,7 @@ export function RunProgressPanel({
           {states[wait.status] || wait.status}
         </p>
       ))}
-      {!!progress?.artifact_ids?.length && (
+      {active && !!progress?.artifact_ids?.length && (
         <p>成果 · {progress.artifact_ids.join("、")}</p>
       )}
       {usage && (usage.input_tokens != null || usage.output_tokens != null) && (
@@ -100,6 +103,22 @@ export function RunProgressPanel({
           Token{usage.estimated ? " 估算" : ""} · 输入{" "}
           {usage.input_tokens ?? "—"} · 输出 {usage.output_tokens ?? "—"}
         </p>
+      )}
+      {lines.length > 0 && (
+        <div className="grid gap-1 border-t border-[var(--hairline)] pt-2">
+          <h4 className="font-medium">上下文范围</h4>
+          {lines.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+          {!run.schedule_id && (
+            <Link
+              className="text-[var(--accent-strong)]"
+              href="/settings?tab=memory"
+            >
+              管理长期记忆 →
+            </Link>
+          )}
+        </div>
       )}
       <p>已同步至事件 {run.last_event_id}</p>
     </div>
@@ -111,7 +130,10 @@ export function RunProgressPanel({
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span role="status">
-          {background ? "后台" : "对话"} · {states[run.status] || run.status}
+          {background ? "后台" : "对话"} ·{" "}
+          {run.status === "succeeded"
+            ? "运行已完成"
+            : states[run.status] || run.status}
         </span>
         {active &&
           !background &&
@@ -156,10 +178,15 @@ export function RunProgressPanel({
           </Link>
         )}
       </div>
+      {warnings.map((warning) => (
+        <p key={warning} className="mt-1 text-[var(--danger-text)]">
+          {warning}
+        </p>
+      ))}
       {inline ? (
         <details className="mt-1">
           <summary className="cursor-pointer">
-            步骤与用量
+            步骤、上下文与用量
             {progress?.steps?.length
               ? " · " + progress.steps.length + " 步"
               : ""}
@@ -168,6 +195,14 @@ export function RunProgressPanel({
         </details>
       ) : (
         detail
+      )}
+      {!inline && runMessageStatus(run.status) !== "streaming" && (
+        <Deliveries
+          key={run.id}
+          project={project}
+          run={run.id}
+          expected={progress?.artifact_ids}
+        />
       )}
       {error && <p role="alert">{error}</p>}
     </section>

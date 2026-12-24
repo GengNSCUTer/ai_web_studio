@@ -43,7 +43,8 @@ class MessageRepository:
     def freeze_context_history(rows):
         """提交前复制值，避免 expire_on_commit 把有界批次变成逐条 ORM 重读。"""
         frozen = ContextHistory(SimpleNamespace(id=row.id, role=row.role, content=row.content,
-            generation_id=row.generation_id, status=row.status,
+            generation_id=row.generation_id, status=row.status, sequence=getattr(row, "sequence", None),
+            origin=getattr(row, "origin", "chat"),
             attachments=[SimpleNamespace(kind=item.kind, storage_path=item.storage_path,
                 mime_type=item.mime_type) for item in row.attachments]) for row in rows)
         frozen.through_message_id = getattr(rows, "through_message_id", None)
@@ -82,7 +83,7 @@ class MessageRepository:
         if exclude_message_id:
             stmt = stmt.where(Message.id != exclude_message_id)
         stmt = stmt.options(load_only(Message.id, Message.conversation_id, Message.role, Message.content, Message.generation_id,
-                                     Message.status, Message.created_at, Message.sequence))
+                                     Message.status, Message.created_at, Message.sequence, Message.origin))
         if attachments:
             stmt = stmt.options(selectinload(Message.attachments))
         recent = list(self.db.scalars(stmt.order_by(*self.order_columns(descending=True)).limit(self.RECENT_CONTEXT_LIMIT)))

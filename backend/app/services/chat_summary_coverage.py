@@ -146,12 +146,13 @@ class ChatSummaryCoverage:
                 # 既有边界可能位于轮内。全量可放时保留原文，仅新裁剪需要对齐轮次。
                 return MessageRepository.freeze_context_history(reversed(selected)), None
 
-    def _ready(self, assembly, conversation, user, rows, summary, started, *, mode, **stats):
+    def _ready(self, assembly, conversation, user, rows, summary, started, *, boundary, mode, **stats):
         assembly.history_rows = [*rows, assembly.user_message]
         assembly.history_snapshot = signature(assembly.history_rows)
         assembly.coverage_state = self._state(conversation)
         assembly.coverage_through = self.repo._order_key(user)
         assembly.summary_bundle = SummaryRefreshBundle(summary=summary, boundary_message_id=None, stats={
+            "summary_through_sequence": (boundary.sequence or -1) if boundary else 0,
             "summary_mode": mode, "summary_repair_status": "ready", "history_coverage": "complete",
             "summary_preflight_ms": round((perf_counter() - started) * 1000, 2), **stats,
         })
@@ -192,7 +193,7 @@ class ChatSummaryCoverage:
         query = self.repo.summary_history(conversation.id, through=user, boundary=boundary, attachments=True)
         rows, target = self._suffix(assembly, query, summary)
         if target is None:
-            self._ready(assembly, conversation, user, rows, summary, started,
+            self._ready(assembly, conversation, user, rows, summary, started, boundary=boundary,
                         mode=checkpoint.mode if checkpoint and boundary else "none")
             return
         pending = query.where(self.repo._sql_order_key() <= self.repo._order_key(target)).order_by(
@@ -237,7 +238,7 @@ class ChatSummaryCoverage:
         rows, target = self._suffix(assembly, query, summary)
         if target is not None:
             self._block(conversation, target, started)
-        self._ready(assembly, conversation, user, rows, summary, started, mode="model",
+        self._ready(assembly, conversation, user, rows, summary, started, boundary=boundary, mode="model",
                     summary_refresh_triggered=1, summary_refresh_model_used=1,
                     summary_refresh_source_messages=len(frozen_sources), summary_refresh_source_tokens=batch.tokens,
                     summary_refresh_source_chars=sum(len(row.content or "") for row in batch.rows),
@@ -253,7 +254,7 @@ class ChatSummaryCoverage:
             if signature([user_message]) != assembly.history_snapshot:
                 self._changed()
             return
-        if conversation.context_history_revision != assembly.coverage_state[0]:
+        if self._state(conversation) != assembly.coverage_state:
             self._changed()
         boundary = self.repo.message_key(conversation.id, assembly.coverage_state[1]) if assembly.coverage_state[1] else None
         if assembly.coverage_state[1] and boundary is None:

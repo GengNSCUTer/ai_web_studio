@@ -164,10 +164,10 @@ flowchart TB
 
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
-| TASK-012 | 在 [ChatContextAssemblyService.assemble / govern_prompt](../backend/app/services/chat_context_assembly_service.py) 统一规划与回答的预算输入，复用 [ContextGovernanceService](../backend/app/services/context_governance_service.py)。保留系统限制、当前目标、待处理动作与最新回执，按可用窗口分配资料、记忆和完整历史轮次。记录裁剪范围、摘要覆盖和缺口。 | | |
-| TASK-013 | 通过 [MemoryRetrievalService.retrieve](../backend/app/services/memory_retrieval_service.py) 处理显式回忆和按需召回，注入前重新复核。仅真实用户输入可按开关进入[候选提取](../backend/app/services/memory_candidate_runtime.py)。调度器生成的消息、导入历史、工具结果和子任务输出均须带来源，排除自动提取。保留本人拒存、审核、纠错和遗忘。 | | |
-| TASK-014 | 在 [AgentArtifactStore.create / get](../backend/app/services/agent_artifact_store.py) 和 [观察结果投影](../backend/app/services/tools/observation_projection.py) 沿用既有大小限制保存大结果。模型只接收来源、摘要、覆盖范围、引用和回读方法。复用已有产物列表与读取工具，按范围分页，失效后拒绝回读。新路径不再重写整份 run.calls。 | | |
-| TASK-015 | 在 [交付服务](../backend/app/services/workspace_artifact_delivery.py) 区分临时分析、可下载附件和正式写回。接入项目修订、版本冲突和下载校验。对话与任务详情显示同一交付状态及证据缺口。依赖 TASK-014。 | | |
+| TASK-012 | 在 [ChatContextAssemblyService.assemble / govern_prompt](../backend/app/services/chat_context_assembly_service.py) 统一规划与回答的预算输入，复用 [ContextGovernanceService](../backend/app/services/context_governance_service.py)。保留系统限制、当前目标、待处理动作与最新回执，按可用窗口分配资料、记忆和完整历史轮次。记录裁剪范围、摘要覆盖和缺口。 | [✅](../backend/tests/test_chat_runs.py) | 2026-12-24 |
+| TASK-013 | 通过 [MemoryRetrievalService.retrieve](../backend/app/services/memory_retrieval_service.py) 处理显式回忆和按需召回，注入前重新复核。仅真实用户输入可按开关进入[候选提取](../backend/app/services/memory_candidate_runtime.py)。调度器生成的消息、导入历史、工具结果和子任务输出均须带来源，排除自动提取。保留本人拒存、审核、纠错和遗忘。 | [✅](../backend/tests/test_memory_retrieval.py) | 2026-12-24 |
+| TASK-014 | 在 [AgentArtifactStore.create / get](../backend/app/services/agent_artifact_store.py) 和 [观察结果投影](../backend/app/services/tools/observation_projection.py) 沿用既有大小限制保存大结果。模型只接收来源、摘要、覆盖范围、引用和回读方法。复用已有产物列表与读取工具，按范围分页，失效后拒绝回读。新路径不再重写整份 run.calls。 | [✅](../backend/tests/test_chat_tool_recovery.py) | 2026-12-24 |
+| TASK-015 | 在 [交付服务](../backend/app/services/workspace_artifact_delivery.py) 区分临时分析、可下载附件和正式写回。接入项目修订、版本冲突和下载校验。对话与任务详情显示同一交付状态及证据缺口。依赖 TASK-014。 | [✅](../backend/tests/test_chat_tool_recovery.py) | 2026-12-24 |
 
 **回退**　停用新投影或候选入口，保留旧存储和已审核数据。读回失败时展示缺口，禁止将摘要替换成原件。
 

@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { decideApproval, previewApproval, type Draft } from "@/lib/approval";
 import { useFeedback } from "./feedback";
 import { useRouter } from "next/navigation";
 import { request, time, type Letter } from "@/lib/assistant";
@@ -18,25 +19,6 @@ type Job = {
   code: string | null;
   files: { name: string; id: string; bytes: number }[];
   status: string;
-};
-type Approval = {
-  id: string;
-  step_id: string;
-  status: string;
-  action: string;
-  arguments_hash: string;
-};
-type Draft = {
-  step_id: string;
-  arguments_hash: string;
-  diff_text: string;
-  project_file_id: string;
-  base_revision_id: string;
-};
-type Snapshot = {
-  run: { id: string; project_id: string | null };
-  approvals: Approval[];
-  drafts: Draft[];
 };
 type Preview =
   | { letter: Letter }
@@ -68,25 +50,13 @@ async function preview(row: Row): Promise<Preview> {
     return { job };
   }
   if (row.kind !== "agent_approval" || !row.agent_run_id) throw error;
-  const data = await request<Snapshot>(
-    "agent-runtime/runs/" + encode(row.agent_run_id),
+  const { approval, draft } = await previewApproval(
+    row.agent_run_id,
+    row.project_id,
+    row.id,
   );
-  const approval = data.approvals.find(
-    (a) => a.id === row.id && a.status === "pending",
-  );
-  if (
-    !approval ||
-    data.run.id !== row.agent_run_id ||
-    data.run.project_id !== row.project_id
-  )
-    throw error;
   if (approval.action === "agent.artifacts.save_to_workspace" && row.target_id)
     return { file: row.target_id, hash: approval.arguments_hash };
-  const draft = data.drafts.find(
-    (d) =>
-      d.arguments_hash === approval.arguments_hash &&
-      d.step_id === approval.step_id,
-  );
   if (!draft?.diff_text) throw error;
   return { draft };
 }
@@ -96,16 +66,7 @@ async function decide(row: Row, approve: boolean) {
       "plugins/sandbox/" + encode(row.id) + (approve ? "/confirm" : "/cancel"),
       approve ? { approved: true } : {},
     );
-  const path = "agent-runtime/approvals/" + encode(row.id);
-  if (!approve) return request(path + "/reject", {});
-  const challenge = await request<{
-    approval_token: string;
-    state_version: number;
-  }>(path + "/challenge", {});
-  return request(path + "/apply", {
-    approval_token: challenge.approval_token,
-    expected_state_version: challenge.state_version,
-  });
+  return decideApproval(row.id, approve);
 }
 function useAction() {
   const [busy, lock] = useState(false);

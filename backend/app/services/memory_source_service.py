@@ -43,7 +43,7 @@ def source_issues(db, memories, *, lock=False):
         ) if postgres else (Message.generation_id, Message.content)
         query = select(Message.id, Message.conversation_id, *message_fields,
                        Conversation.user_id, Conversation.project_id).join(Conversation).where(
-            Message.id.in_(set().union(*(source_message_ids(row) for row in batch))), Message.role == "user",
+            Message.id.in_(set().union(*(source_message_ids(row) for row in batch))), Message.origin == "chat", Message.role == "user",
             Conversation.user_id.in_({row.user_id for row in batch}),
         )
         if lock and postgres:
