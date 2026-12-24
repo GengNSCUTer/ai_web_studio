@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from contextvars import ContextVar
 from contextlib import aclosing, asynccontextmanager
 import base64
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from app.services.provider_capabilities import ProviderOutputLimit, resolve_prov
 from app.services.provider_client_pool import ProviderClientPool, get_provider_client_pool
 
 
+# 并行分析的每次模型请求均须占用父任务预算，不允许 SDK 在账外重试。
+bounded_requests = ContextVar("bounded_requests", default=False)
 OPENAI_COMPATIBLE_PROVIDER_TYPES = frozenset({"openai-compatible", "vllm"})
 ANTHROPIC_LENGTH_STOPS = frozenset({"max_tokens", "model_context_window_exceeded"})
 
@@ -64,9 +67,10 @@ class ChatProviderService:
         pool = self._client_pool or get_provider_client_pool()
         if pool is not None:
             async with pool.acquire_openai(provider_type=provider_type, base_url=base_url, api_key=api_key) as client:
-                yield client
+                yield client.with_options(max_retries=0) if bounded_requests.get() else client
         else:
-            client = AsyncOpenAI(api_key=api_key or "sk-placeholder", base_url=base_url)
+            client = AsyncOpenAI(api_key=api_key or "sk-placeholder", base_url=base_url,
+                                 **({"max_retries": 0} if bounded_requests.get() else {}))
             try:
                 yield client
             finally:

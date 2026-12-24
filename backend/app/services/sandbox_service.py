@@ -446,6 +446,14 @@ class SandboxService:
     def cancel(self, user_id, job_id):
         row = self.get(user_id, job_id, lock=True)
         if row.status not in TERMINAL:
+            self.cancel_locked(row)
+            wake_chat_agent(self.db, user_id, "sandbox", row.id)
+            self.db.commit()
+        return self.public(row)
+
+    def cancel_locked(self, row):
+        """由本次业务事务持有行锁，在提交时一并撤销执行租约。"""
+        if row.status not in TERMINAL:
             row.status, row.error = "cancelled", "用户取消，迟到产物不予交付。"
             row.lease_version += 1
             if row.session_id and row.remote_sandbox_id:
@@ -454,9 +462,7 @@ class SandboxService:
                 session = self.db.get(SandboxSession, row.session_id, with_for_update=True, populate_existing=True)
                 if session and session.remote_id == row.remote_sandbox_id:
                     session.remote_id = None
-            wake_chat_agent(self.db, user_id, "sandbox", row.id)
-            self.db.commit()
-        return self.public(row)
+            row.lease_owner = row.lease_expires_at = None
 
     def public(self, row):
         plan = json.loads(row.plan_json)

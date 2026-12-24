@@ -89,6 +89,16 @@ PYTHONPATH=backend backend/.venv/bin/python scripts/evaluate_agent_tasks.py \
 - [沙箱会话测试](../backend/tests/test_sandbox_sessions.py)检查审批、撤权、并发版本冲突和历史下载。[部署条件](../deploy/SANDBOX.md)满足后另验真实容器取消、超时、接管和文件摘要。
 - `b1cc8a4:docs/264_OpenSandbox流式文件与版本恢复_2026-12-03.md` 记录隔离 PostgreSQL、真实 OpenSandbox 与浏览器的 4 MB 下载和 XLSX 审批恢复，恢复字节与原版一致。
 
+## 并行分析是否值得开启
+
+准备允许创建临时数据库的隔离 PostgreSQL，设置 `TEST_POSTGRES_URL`。在仓库根目录运行[同题对照](../backend/tests/test_branch_analysis.py)，确认实际执行且没有跳过。
+
+```bash
+PYTHONPATH=backend backend/.venv/bin/python -m unittest -v backend.tests.test_branch_analysis.BranchPostgres.test_same_topic
+```
+
+两组应使用同样的账号权限、题目、资料修订和交付目标。对比引用能否定位原文、实际下载内容、正式写回次数及端到端耗时。请求数和模型用量覆盖规划、纠错、子任务与最终生成。保留超时和失败样本。模拟服务可复核执行和计量，不能预测真实模型的质量、延迟或账单。扩大启用前，在获得授权的实际模型上复测并核对计费用量，确认预算内能稳定提升质量或缩短耗时。
+
 ## 尚未证明的范围
 
 - **重复稳定性**。固定同一版本、模型和题本独立跑多轮，报告逐题翻转、均值和离散度。跨版本复测或同答案重评无法估计生成波动。

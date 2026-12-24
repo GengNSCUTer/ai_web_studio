@@ -9,8 +9,10 @@ flowchart LR
     UI[浏览器] -->|请求与事件订阅| Web[Next.js]
     Web --> API[FastAPI]
     API --> DB[(PostgreSQL + pgvector)]
-    Personal[personal-agent-worker] <--> DB
-    Personal <-->|本机 RPC| Gateway[OpenClaw Gateway]
+    subgraph Legacy[迁移期间可选]
+    Personal[personal-agent-worker] <-->|本机 RPC| Gateway[OpenClaw Gateway]
+    end
+    Personal <--> DB
     Feishu[飞书私聊] <--> Gateway
     Gateway -->|Studio 插件| API
     Agent[agent-worker] <--> DB
@@ -53,6 +55,14 @@ flowchart LR
 [计划服务](../backend/app/services/schedule_service.py)只领取归属工作区调度的计划。确认后，同一计划使用独立会话，每次触发建立新的 ChatRun。登记 `schedule_id` 和 `scheduled_at`、创建消息与运行、推进下次时间在同一事务提交。数据库唯一约束阻止重复定时触发。手动运行使用请求键去重。计划状态与单次运行结果分别读取。
 
 计划的调度归属由 `personal_tasks.scheduler` 决定。[交接命令](../backend/scripts/workspace_handoff.py)保留原任务 ID，记录移交前的状态、下次触发时间和专属会话。历史运行仍从原表读取。交接不会把旧授权变成工作区预授权。只有[完成盘点](../deploy/README.md#移交旧计划与回退)并停止旧领取后才可切换。
+
+## 主任务怎样委派资料分析
+
+[按次启用并行分析](chat.md#什么时候使用并行分析)后，Agent Worker 先按原有流程准备工具结果和最终回答所需的证据。每个子任务只处理一份已选证据，最多三份，不能继续委派。父运行沿用已有的等待和唤醒机制，等待期间释放执行槽。预留一个交互槽，子任务在剩余槽位按全局和账号限额领取。从分派起，排队与调用合计最多 60 秒，并在父截止时间前至少 30 秒停止子任务。失去租约的子请求不会重发。恢复时读取已提交的子任务状态并复核来源。不会为子任务建立新会话或另起调度进程。
+
+[子任务](../backend/app/services/branch_service.py)只返回可以核对的摘录。不能调用工具、申请审批、另行外发或生成长期记忆。主任务在本轮共享预算内按原有权限处理完整证据、决定如何回答，并负责唯一的正式交付。取消父任务会撤销子任务的执行资格，已经提交的外部操作仍须核对实际回执。
+
+在任务中心打开父运行，页面通过 `GET /api/chat/runs/{run_id}/branches` 读取状态、共享预算、依据和产物引用。来源授权变化后重新核对可见范围。历史引用本身不授予下载权限。
 
 ## 旧个人任务如何持续运行
 

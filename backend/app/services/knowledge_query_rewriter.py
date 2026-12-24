@@ -145,6 +145,8 @@ class KnowledgeQueryRewriteService:
             },
         ]
         try:
+            from app.services.chat_tool_runtime import charge_auxiliary_request
+            await charge_auxiliary_request()
             response = await asyncio.wait_for(
                 (provider_service or ChatProviderService()).complete_chat(
                     provider_type=provider_type,

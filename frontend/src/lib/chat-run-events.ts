@@ -12,6 +12,7 @@ export type RunProgress = {
   usage: { input_tokens?: number; output_tokens?: number; estimated?: boolean };
 };
 export type ChatRunSnapshot = {
+  parallel_analysis?: boolean;
   execution_mode?: "interactive" | "background";
   source?: "chat" | "schedule";
   schedule_id?: string | null;
@@ -41,6 +42,8 @@ export function chatRunFailureMessage(code?: string | null): string | null {
     return "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。";
   if (code === "context_budget_exceeded")
     return "系统提示、当前问题或图片超过本轮输入预算。请缩短问题或系统提示、减少图片，或将大段材料作为文件附件上传。";
+  if (code === "branch_budget_exhausted")
+    return "本次并行审阅已达到模型请求、工具调用或时间上限。";
   if (code === "tool_runtime_changed")
     return "工具运行版本已变更，旧执行已中断，请核对原有成果后重新发起。";
   if (code === "memory_scope_changed")
@@ -70,6 +73,7 @@ export type ProgressView = Pick<
   | "context_info"
   | "error_code"
   | "source"
+  | "parallel_analysis"
   | "execution_mode"
   | "progress"
   | "schedule_id"

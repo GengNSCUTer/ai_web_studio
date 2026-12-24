@@ -1,4 +1,6 @@
 "use client";
+import { canReviewPlan } from "@/lib/parallel-analysis";
+import { ParallelChoice } from "./parallel-choice";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -26,11 +28,13 @@ function runUrl(project: string, id: string) {
   return taskLink("runs", project, { source: "chat", run: id });
 }
 export function SchedulePanel({
+  parallelEnabled,
   project,
   id,
   cursor,
   projects,
 }: {
+  parallelEnabled: boolean;
   project: string;
   id?: string;
   cursor?: string;
@@ -82,7 +86,12 @@ export function SchedulePanel({
         ) : !page ? (
           <p>加载中…</p>
         ) : id ? (
-          <ScheduleDetail plan={page.items[0]} name={name(page.items[0])} />
+          <ScheduleDetail
+            key={page.items[0].id}
+            parallelEnabled={parallelEnabled}
+            plan={page.items[0]}
+            name={name(page.items[0])}
+          />
         ) : (
           <>
             {!page.items.length && <p>当前范围内暂无计划。</p>}
@@ -116,7 +125,17 @@ export function SchedulePanel({
     </div>
   );
 }
-function ScheduleDetail({ plan, name }: { plan: Plan; name: string }) {
+function ScheduleDetail({
+  plan,
+  name,
+  parallelEnabled,
+}: {
+  plan: Plan;
+  name: string;
+  parallelEnabled: boolean;
+}) {
+  const parallelChoice = useRef<HTMLInputElement>(null);
+  const allowParallel = canReviewPlan(parallelEnabled, plan) && !inFlight(plan);
   const files = useFiles(plan.project_id || "");
   const manualKey = useRef("");
   const [busy, lock] = useState(false);
@@ -129,6 +148,8 @@ function ScheduleDetail({ plan, name }: { plan: Plan; name: string }) {
   const once = draft && plan.schedule === "once";
   async function act(action: string) {
     if (busy) return;
+    const parallel =
+      action === "run" && allowParallel && parallelChoice.current?.checked;
     if (
       action === "cancel" &&
       !confirm("确定取消计划？将停止未来触发，在途运行需单独停止。")
@@ -136,9 +157,14 @@ function ScheduleDetail({ plan, name }: { plan: Plan; name: string }) {
       return;
     if (
       action === "run" &&
-      !confirm("立即在后台运行一次？本次试跑不会改变下一次触发时间。")
+      !confirm(
+        parallel
+          ? "确认仅本次并行审阅？最多增加 3 次模型请求，可能产生费用。"
+          : "立即在后台运行一次？本次试跑不会改变下一次触发时间。",
+      )
     )
       return;
+    if (parallelChoice.current) parallelChoice.current.checked = false;
     lock(true);
     fail("");
     const url = path + "/" + encodeURIComponent(plan.id) + "/" + action;
@@ -147,6 +173,7 @@ function ScheduleDetail({ plan, name }: { plan: Plan; name: string }) {
         manualKey.current ||= newKey();
         const data = await request<{ run_id: string }>(url, {
           idempotency_key: manualKey.current,
+          ...(parallel && { parallel_analysis: true }),
         });
         router.push(runUrl(scope, data.run_id));
         return;
@@ -244,6 +271,9 @@ function ScheduleDetail({ plan, name }: { plan: Plan; name: string }) {
           <p role="alert">如果确认时已过单次执行时间，系统将立即补跑一次。</p>
         )}
         {error && <p role="alert">{error}</p>}
+        {allowParallel && !busy && (
+          <ParallelChoice input={parallelChoice} trial />
+        )}
         <div className="tools" inert={busy}>
           {draft && (
             <button className="primary" onClick={() => act("confirm")}>

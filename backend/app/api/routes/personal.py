@@ -38,10 +38,11 @@ def save(db, obj):
 @router.get("/assistant/status")
 def status(db: DB, uid: Owner):
     from app.services.personal_gateway import gateway_configured, feishu_configured
+    from app.services.branch_service import enabled
     legacy = legacy_execution()
     state = db.get(PersonalWorkerState, uid) if legacy else None
     last = db.scalar(select(func.max(PersonalEvent.id)).where(PersonalEvent.user_id == uid))
-    return dict(enabled=True, legacy_execution=legacy,
+    return dict(enabled=True, legacy_execution=legacy, parallel_analysis=enabled(uid),
                 gateway_configured=gateway_configured(), feishu_configured=feishu_configured(),
                 last_event_id=last or 0, worker_online=bool(state and utc(state.heartbeat) > now() - timedelta(seconds=45)))
 

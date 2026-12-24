@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, CheckConstraint, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -40,6 +40,9 @@ class ChatRun(Base):
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     public_progress_json: Mapped[str | None] = mapped_column(Text)
     request_json: Mapped[str] = mapped_column(Text)
+    # NULL 表示未请求并行，旧运行无需回填或重新生成指纹。
+    branch_requests: Mapped[int | None]
+    branch_tools: Mapped[int | None]
     phase: Mapped[str] = mapped_column(String(32), default="queued")
     content: Mapped[str] = mapped_column(Text, default="")
     reasoning_content: Mapped[str] = mapped_column(Text, default="")
@@ -62,6 +65,28 @@ class ChatRun(Base):
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ChatBranch(Base):
+    """仅绑定 ChatRun，不能作为父运行，也没有独立的工具或消息入口。"""
+    __tablename__ = "chat_branches"
+    __table_args__ = (
+        CheckConstraint("position BETWEEN 1 AND 3", name="ck_chat_branch_position"),
+        UniqueConstraint("run_id", "position", name="uq_chat_branch_position"),
+        Index("ix_chat_branches_claim", "status", "created_at", "id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    run_id: Mapped[str] = mapped_column(ForeignKey("chat_runs.id", ondelete="CASCADE"))
+    position: Mapped[int]
+    payload: Mapped[dict] = mapped_column(JSON)
+    result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    lease_owner: Mapped[str | None] = mapped_column(String(128))
+    lease_version: Mapped[int] = mapped_column(default=0)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ChatRunEvent(Base):

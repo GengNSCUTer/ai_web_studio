@@ -1,3 +1,5 @@
+import { parallelAvailable } from "@/lib/parallel-analysis";
+import type { Connection } from "@/lib/assistant";
 import { cookies } from "next/headers";
 
 import { AuthScreen } from "@/components/auth-screen";
@@ -48,7 +50,7 @@ export default async function ChatPage({
     fetchBackendJsonOrNull<Conversation[]>("/api/conversations", token),
     fetchBackendJsonOrNull<Project[]>("/api/projects", token),
     fetchBackendJsonOrNull<KnowledgeBase[]>("/api/knowledge-bases", token),
-    fetchBackendJsonOrNull<{ enabled: boolean }>("/api/assistant/status", token),
+    fetchBackendJsonOrNull<Connection>("/api/assistant/status", token),
   ]);
 
   initialProviderInfo = providerInfoResult;
@@ -72,6 +74,7 @@ export default async function ChatPage({
   return (
     <ChatApp
       key={requestedId || thread || "default"}
+      parallelEnabled={parallelAvailable(assistant)}
       personal={!!assistant?.enabled}
       initialThread={typeof thread === "string" ? thread : undefined}
       initialScope={initialConversations.find((c) => c.id === requestedId)?.project_id || "all"}

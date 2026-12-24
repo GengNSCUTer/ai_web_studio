@@ -4,6 +4,8 @@ import { showOverviewStat } from "@/lib/context-budget";
 import { toolRunCards } from "@/lib/tool-run-diagnostics";
 import { FormEvent, KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import Link from "next/link";
+import { ParallelChoice } from "./workspace/parallel-choice";
+import { canReviewChat } from "@/lib/parallel-analysis";
 import { taskLink } from "@/lib/workspace";
 import { RunProgressPanel } from "./workspace/run-progress";
 import { ChatResearch } from "./workspace/public-research";
@@ -42,6 +44,7 @@ type UILanguage = "zh-CN" | "en-US";
 
 type ChatThreadProps = {
   scheduleId?: string | null;
+  parallelEnabled: boolean;
   personal: boolean;
   projectName?: string;
   onConversationStarted:(id:string)=>void;
@@ -527,7 +530,7 @@ type ChatStreamEvent =
   | { type: "done"; assistant_message_id?: string };
 
 export function ChatThread({
-  personal, projectName, onConversationStarted, scheduleId,
+  parallelEnabled, personal, projectName, onConversationStarted, scheduleId,
   initialConversationId,
   initialMessages,
   isLoadingMessages,
@@ -551,6 +554,7 @@ export function ChatThread({
   const [progress, setProgress] = useState<ProgressView>();
   const schedule = scheduleId || progress?.schedule_id;
   const [creatingSchedule, setCreatingSchedule] = useState(false);
+  const parallelChoice = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
   const [topic, setTopic] = useState<{scope: string; query: string}>();
   const [composer, setComposer] = useState("");
@@ -878,6 +882,7 @@ export function ChatThread({
 
   const activeConversationId = localConversationId ?? initialConversationId;
   const topicScope = JSON.stringify([projectId, activeConversationId]);
+  const allowParallel = canReviewChat(parallelEnabled, projectId, toolRunMode);
   const publicQuery = topic?.scope === topicScope ? topic.query : "";
   const latestAssistantMessage = [...threadMessages].reverse().find((message) => message.role === "assistant");
   const latestUserMessage = [...threadMessages].reverse().find((message) => message.role === "user");
@@ -1642,6 +1647,8 @@ export function ChatThread({
     didSyncAfterRequestRef.current = false;
     shouldSelectAfterFinishRef.current = false;
 
+    const parallel = allowParallel && parallelChoice.current?.checked;
+    if (parallelChoice.current) parallelChoice.current.checked = false;
     let conversationId = activeConversationIdRef.current;
     if (!conversationId) {
       try {
@@ -1704,6 +1711,7 @@ export function ChatThread({
         body: JSON.stringify({
           client_request_id: crypto.randomUUID(), conversation_id: requestConversationId,
           public_query: projectId && isWebSearchEnabled ? publicQuery.trim() || null : null,
+          ...(parallel && { parallel_analysis: true }),
           ...(background && {execution_mode:"background",background_confirmed:true}),
           content, model_name: selectedModel, system_prompt: systemPrompt,
           title: buildDraftTitle(content, uiLanguage), attachments: pendingUploads,
@@ -1945,6 +1953,13 @@ export function ChatThread({
                       change={(query) => setTopic({ scope: topicScope, query })}
                     />
                   )}
+                {allowParallel && !creatingSchedule && !isGenerating && !editingUserMessageId && (
+                  <ParallelChoice
+                    key={"review:" + topicScope}
+                    input={parallelChoice}
+                    english={uiLanguage === "en-US"}
+                  />
+                )}
                 <McpResourcePicker
                   key={projectId || "user"}
                   projectId={projectId}

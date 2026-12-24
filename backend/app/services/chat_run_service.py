@@ -36,8 +36,8 @@ def _run_options(run):
     return json.loads(run.request_json).get("payload", {})
 
 
-def _plain_chat(options):
-    return options.get("tool_run_mode", "quick_chat") == "quick_chat" and not any(options.get(key) for key in (
+def _plain_chat(options, *, mode="quick_chat"):
+    return options.get("tool_run_mode", "quick_chat") == mode and not any(options.get(key) for key in (
         "public_query", "web_search_enabled", "knowledge_base_id", "knowledge_base_ids", "skill_key", "mcp_resources"))
 
 
@@ -70,13 +70,15 @@ class ChatRunService:
 
     def create(self, *, user, payload, request_id=None, kind="new", schedule_id=None, scheduled_at=None, commit=True):
         mode = getattr(payload, "execution_mode", "interactive")
+        parallel = getattr(payload, "parallel_analysis", False)
         if getattr(payload, "public_query", None) is not None:
             from app.services.research_scope import safe_topic
             if not payload.web_search_enabled or not safe_topic(payload.public_query):
                 raise HTTPException(422, "请启用联网并单独填写不含隐私信息的公开检索主题。")
         if schedule_id is not None:
             if (mode != "background" or kind != "new" or not schedule_id or not payload.conversation_id
-                    or not _plain_chat(payload.model_dump()) or payload.attachments or payload.system_prompt):
+                    or not _plain_chat(payload.model_dump(), mode="auto" if parallel else "quick_chat")
+                    or payload.attachments or payload.system_prompt):
                 raise HTTPException(422, "计划来源或执行范围无效")
             if scheduled_at is not None:
                 if scheduled_at.tzinfo is None:
@@ -93,6 +95,8 @@ class ChatRunService:
             raise HTTPException(422, "请求标识长度不合法")
         request = {"kind": kind, "payload": payload.model_dump(mode="json", exclude={"client_request_id", "background_confirmed"})}
         # 默认值和确认动作不进入旧请求指纹，转后台也不改写原始请求。
+        if not parallel:
+            request["payload"].pop("parallel_analysis", None)
         if request["payload"].get("public_query") is None:
             request["payload"].pop("public_query", None)
         if mode == "interactive":
@@ -105,7 +109,7 @@ class ChatRunService:
         service = ChatExecutionService(db=self.db, current_user=user)
         # 默认设置可能首次创建并提交，必须先完成，再进入消息/Run原子事务。
         defaults = (service.setting_service.get_or_create_user_settings(user.id)
-                    if kind == "new" and not payload.conversation_id else None)
+                    if kind == "new" and not payload.conversation_id and not parallel else None)
         quota_lock(self.db, user.id)
         previous = self.db.scalar(select(ChatRun).where(ChatRun.user_id == user.id,
             ChatRun.client_request_id == request_id))
@@ -113,6 +117,16 @@ class ChatRunService:
             if previous.request_json != encoded:
                 raise HTTPException(409, "相同请求标识不能用于不同任务")
             return previous
+        if parallel:
+            from app.services.branch_service import enabled as parallel_enabled
+            from app.models.project import Project
+            if not parallel_enabled(user.id):
+                raise HTTPException(403, "并行分析未开放")
+            project = self.db.scalar(select(Project.id).join(Conversation, Conversation.project_id == Project.id)
+                .where(Conversation.id == payload.conversation_id, Conversation.user_id == user.id,
+                       Project.user_id == user.id))
+            if kind != "new" or scheduled_at is not None or not project or payload.tool_run_mode != "auto":
+                raise HTTPException(422, "仅支持工作区自动模式或手动研究计划")
         if request["payload"].get("public_query"):
             from app.services.research_scope import enabled, forbids_network
             project = self.db.scalar(select(Conversation.project_id).where(Conversation.id == payload.conversation_id,
@@ -120,13 +134,15 @@ class ChatRunService:
             if not enabled(self.db, user.id, project) or forbids_network(getattr(payload, "content", "") or ""):
                 raise HTTPException(409, "公开检索须在当前工作区启用并符合本次联网要求。")
         if schedule_id:
-            linked = self.db.scalar(select(PersonalTask.id).join(Conversation,
+            linked = self.db.scalar(select(PersonalTask).join(Conversation,
                 Conversation.id == PersonalTask.conversation_id).where(PersonalTask.id == schedule_id,
                 PersonalTask.scheduler == "workspace", PersonalTask.user_id == user.id, PersonalTask.status == "active",
                 Conversation.user_id == user.id, Conversation.id == payload.conversation_id,
                 PersonalTask.project_id.is_not_distinct_from(Conversation.project_id)))
             if not linked:
                 raise HTTPException(404, "计划会话不存在")
+            if parallel and (len(linked.file_ids) < 2 or not linked.public_query and linked.delivery == "conversation"):
+                raise HTTPException(422, "并行分析需要选择至少两份计划资料")
         elif payload.conversation_id:
             from app.services.schedule_service import require_interactive
             require_interactive(self.db, payload.conversation_id, uid=user.id)
@@ -179,10 +195,14 @@ class ChatRunService:
                 user_message_id=user_message.id,
                 assistant_message_id=assistant.id, generation_id=assistant.generation_id,
                 client_request_id=request_id, request_json=encoded, status="queued", phase="queued",
+                branch_requests=0 if parallel else None, branch_tools=0 if parallel else None,
                 max_output_tokens=settings.chat_run_max_output_tokens,
                 queued_expires_at=utcnow() + timedelta(seconds=settings.chat_run_queue_seconds))
             self.db.add(run)
             self.db.flush()
+            if parallel:
+                from app.services.branch_analysis import pin_provider
+                pin_provider(self.db, run)
             self._event(run, {"type": "run_status", "status": "queued", "run_id": run.id})
             if commit:
                 self.db.commit()
@@ -214,6 +234,7 @@ class ChatRunService:
         return {"id": run.id, "conversation_id": run.conversation_id,
             "execution_mode": run.execution_mode, "source": run.source, "schedule_id": run.schedule_id,
             "scheduled_at": aware(run.scheduled_at).isoformat() if run.scheduled_at else None,
+            "parallel_analysis": run.branch_requests is not None,
             "progress": public_progress(run),
             "assistant_message_id": run.assistant_message_id, "user_message_id": run.user_message_id,
             "status": run.status, "phase": run.phase, "content": run.content,
@@ -280,6 +301,9 @@ class ChatRunService:
         run = self.owned(run_id, user_id, lock=True)
         if run.status not in TERMINAL and run.status != "cancel_requested":
             run.cancel_requested_at = utcnow()
+            if run.branch_requests is not None:
+                from app.services.branch_service import cancel_submissions
+                cancel_submissions(self.db, run)
             if run.status in {"queued", "waiting_tool"}:
                 self._terminal(run, "cancelled", "user_cancelled")
             else:
@@ -311,19 +335,24 @@ class ChatRunService:
 
     def claim_next(self, owner, execution_mode="interactive"):
         now = utcnow()
-        run = self.db.scalar(select(ChatRun).where(ChatRun.status == "queued",
-                             ChatRun.execution_mode == execution_mode, ChatRun.queued_expires_at > now)
-                             .order_by(ChatRun.created_at, ChatRun.id).with_for_update(skip_locked=True).limit(1))
+        queue = select(ChatRun).where(ChatRun.status == "queued", ChatRun.execution_mode == execution_mode,
+                    ChatRun.queued_expires_at > now).order_by(ChatRun.created_at, ChatRun.id).with_for_update(
+                    skip_locked=True).limit(1)
+        run = self.db.scalar(queue)
         if not run:
-            self.db.commit()
-            return None
-        if self._reject_old_runtime(run):
             self.db.commit()
             return None
         quota_lock(self.db, "__chat_claim_global__")
         now = utcnow()
-        running = self.db.scalar(select(func.count()).select_from(ChatRun).where(ChatRun.status.in_(
-            ("running", "cancel_requested")))) or 0
+        from app.services.branch_service import occupancy
+        slots = occupancy(self.db, now)
+        running = sum(slots.values())
+        if slots.get(run.user_id, 0) >= settings.user_chat_concurrency:
+            blocked = [uid for uid, count in slots.items() if count >= settings.user_chat_concurrency]
+            run = self.db.scalar(queue.where(ChatRun.user_id.not_in(blocked)))
+        if not run or self._reject_old_runtime(run):
+            self.db.commit()
+            return None
         if execution_mode == "background":
             from app.services.background_slot import slot_available
             if not slot_available(self.db, now):
@@ -387,7 +416,8 @@ class ChatRunService:
         self.progress(run, waits=states)
         if not states or not all(item["ready"] for item in states):
             # 排队截止字段在等待状态用于限频补偿，平常由业务状态变化立即唤醒。
-            run.queued_expires_at = min(aware(run.deadline_at), now + timedelta(seconds=15))
+            delay = 2 if any(item["kind"] == "branch" for item in states) else 15
+            run.queued_expires_at = min(aware(run.deadline_at), now + timedelta(seconds=delay))
             return False
         waiting["ready_at"] = now.isoformat()
         run.agent_wait_json = json.dumps(waiting, ensure_ascii=False)
@@ -417,6 +447,9 @@ class ChatRunService:
         if run.model_attempts >= MAX_GENERATION_ATTEMPTS:
             self.db.rollback()
             return False
+        if uses_model and run.branch_requests is not None:
+            from app.services.branch_service import _charge
+            _charge(run, requests=1, final=True)
         if run.model_attempts:
             from app.services.chat_tool_runtime import archive_partial_generation
             archive_partial_generation(self.db, run)
@@ -557,6 +590,9 @@ class ChatRunService:
         run.finished_at, run.lease_owner, run.lease_expires_at = utcnow(), None, None
         from app.services.chat_tool_runtime import close_tool_run
         close_tool_run(self.db, run, status)
+        if run.branch_requests is not None:
+            from app.services.branch_service import cancel_children
+            cancel_children(self.db, run, status)
         if write_message:
             self._message(run, self._message_status(status))
         if status not in {"succeeded", "cancelled"}:
@@ -565,6 +601,7 @@ class ChatRunService:
                 "context_summary_rebuild_failed": "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。",
             }
             public_errors = {**summary_errors,
+                "branch_budget_exhausted": "本次并行分析已达到请求、工具或时间上限。",
                 "memory_scope_changed": "长期记忆已变化，请重试本轮回答。",
                 "schedule_scope_changed": "计划资料或范围已变化，请重新核对计划。",
                 ContextBudgetExceeded.code: ContextBudgetExceeded.public_message,

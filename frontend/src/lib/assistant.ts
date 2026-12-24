@@ -1,6 +1,7 @@
 import type { Evidence } from "./assistant-evidence";
 export type Connection = {
   enabled: boolean;
+  parallel_analysis?: boolean;
   legacy_execution?: boolean;
   last_event_id?: number;
   gateway_configured: boolean;

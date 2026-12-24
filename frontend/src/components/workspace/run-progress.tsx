@@ -10,6 +10,7 @@ import {
   type ChatRunSnapshot,
   type ProgressView,
 } from "@/lib/chat-run-events";
+import { Branches } from "./branches";
 import { Deliveries } from "../deliveries/deliveries";
 import { contextReport } from "@/lib/run-context";
 import { taskLink } from "@/lib/workspace";
@@ -25,11 +26,13 @@ export function RunProgressPanel({
   run,
   project,
   inline = false,
+  branch,
   onChange,
 }: {
   run: ProgressView;
   project: string | null;
   inline?: boolean;
+  branch?: string;
   onChange: (run: ProgressView) => void;
 }) {
   const [busy, lock] = useState(false);
@@ -50,7 +53,9 @@ export function RunProgressPanel({
       !active ||
       !confirm(
         mode === "cancel"
-          ? "停止这次运行？已提交的操作仍需核对。"
+          ? run.parallel_analysis
+            ? "停止父任务及所有子任务？请核对已提交的作业。"
+            : "停止这次运行？已提交的操作仍需核对。"
           : "将本次运行转到后台？运行不会重新开始，关闭页面后可在任务中心继续查看。",
       )
     )
@@ -96,8 +101,12 @@ export function RunProgressPanel({
       ))}
       {progress?.waits?.map((wait) => (
         <p key={wait.kind + wait.id}>
-          {wait.kind === "approval" ? "审批" : "沙箱"} · {wait.id} ·{" "}
-          {states[wait.status] || wait.status}
+          {wait.kind === "approval"
+            ? "审批"
+            : wait.kind === "branch"
+              ? "子任务"
+              : "沙箱"}{" "}
+          · {wait.id} · {states[wait.status] || wait.status}
         </p>
       ))}
       {active && !!progress?.artifact_ids?.length && (
@@ -135,6 +144,7 @@ export function RunProgressPanel({
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span role="status">
+          {run.parallel_analysis && "父任务 · "}
           {background ? "后台" : "对话"} ·{" "}
           {run.status === "succeeded"
             ? run.schedule_id
@@ -162,10 +172,10 @@ export function RunProgressPanel({
             disabled={busy}
             onClick={() => act("cancel")}
           >
-            停止运行
+            {run.parallel_analysis ? "停止父任务" : "停止运行"}
           </button>
         )}
-        {active && !!progress?.waits?.length && (
+        {active && progress?.waits?.some((wait) => wait.kind !== "branch") && (
           <Link
             className="text-[var(--accent-strong)]"
             href={taskLink("pending", project || "none")}
@@ -190,6 +200,15 @@ export function RunProgressPanel({
           {warning}
         </p>
       ))}
+      {!inline && run.parallel_analysis && (
+        <Branches
+          key={run.id}
+          run={run.id}
+          project={project}
+          active={runMessageStatus(run.status) === "streaming"}
+          selected={branch}
+        />
+      )}
       {!inline && runMessageStatus(run.status) !== "streaming" && (
         <Deliveries
           key={run.id}
@@ -217,9 +236,11 @@ export function RunProgressPanel({
 }
 export function LiveRun({
   id,
+  branch,
   project,
 }: {
   id: string;
+  branch?: string;
   project: string | null;
 }) {
   const [run, setRun] = useState<ProgressView>();
@@ -260,6 +281,7 @@ export function LiveRun({
   return run ? (
     <RunProgressPanel
       run={run}
+      branch={branch}
       project={project}
       onChange={(next) =>
         setRun((old) =>

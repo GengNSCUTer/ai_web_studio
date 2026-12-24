@@ -25,6 +25,11 @@ const labels: Record<string, string> = {
   waiting_tool: "等待工具",
   interrupted: "已中断",
   cancel_requested: "正在取消",
+  user_cancelled: "用户已停止运行",
+  branch_budget_exhausted: "本次并行审阅已达到请求、工具或时间上限",
+  tool_runtime_changed: "工具版本已变化",
+  source_unavailable: "来源已失效或不可访问",
+  branch_timeout: "审阅超时",
 };
 type Props = {
   legacy: boolean;
@@ -106,7 +111,7 @@ export async function WorkspaceFeed({
             {pending ? (
               <Review row={row} legacy={legacy} />
             ) : exact ? (
-              <RunDetails row={row} />
+              <RunDetails row={row} branch={params.branch} />
             ) : null}
             <div className="run-links">
               {!exact && (!pending || row.run_id) && (
@@ -186,7 +191,7 @@ export async function WorkspaceFeed({
     </div>
   );
 }
-function RunDetails({ row }: { row: Row }) {
+function RunDetails({ row, branch }: { row: Row; branch?: string }) {
   return (
     <div className="grid gap-2 text-sm">
       <p>运行编号 · {row.id}</p>
@@ -197,7 +202,12 @@ function RunDetails({ row }: { row: Row }) {
         <p>文件修订 · {row.revision_ids.join("、")}</p>
       )}
       {row.kind === "chat" && (
-        <LiveRun key={row.id} id={row.id} project={row.project_id} />
+        <LiveRun
+          branch={branch}
+          key={row.id}
+          id={row.id}
+          project={row.project_id}
+        />
       )}
     </div>
   );

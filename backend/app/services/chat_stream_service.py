@@ -40,6 +40,9 @@ class ChatOutputLimitError(RuntimeError):
 
 
 def _public_stream_error(exc: Exception) -> tuple[str, str]:
+    from app.services.branch_service import BranchBudgetExceeded
+    if isinstance(exc, BranchBudgetExceeded):
+        return exc.code, "该任务的共享请求预算已用尽。"
     if isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "长期记忆已变化":
         return "memory_scope_changed", "长期记忆已变化，请重试本轮回答。"
     if isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "计划资料或范围已变化":

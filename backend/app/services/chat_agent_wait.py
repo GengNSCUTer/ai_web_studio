@@ -27,7 +27,11 @@ def wait_states(db, run, refs, now):
         Conversation.user_id == run.user_id))
     states = []
     for ref in refs:
-        if ref["kind"] == "approval":
+        if ref["kind"] == "branch":
+            from app.services.branch_service import wait_state
+            state = wait_state(db, run, ref["id"], now)
+            ready = state not in {"queued", "running"}
+        elif ref["kind"] == "approval":
             row = db.get(AgentApproval, ref["id"], populate_existing=True)
             action = db.get(AgentRun, row.run_id) if row else None
             if (action and row.user_id == action.user_id == run.user_id and action.project_id == project_id

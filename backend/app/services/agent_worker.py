@@ -67,6 +67,20 @@ class AgentWorker:
                 return True
         return False
 
+    async def _interactive_or_branch(self):
+        if await self.chat.run_once() or self.stopping.is_set():
+            return True
+        from app.services.branch_service import enabled, run_once
+        from app.services.personal_tasks import owner_id
+        if not enabled(owner_id()):
+            return False
+        task = asyncio.create_task(run_once(self.sessions, self.owner, self.chat.provider_factory))
+        self.chat.active.add(task)
+        try:
+            return await task
+        finally:
+            self.chat.active.discard(task)
+
     async def run_forever(self):
         instance = await asyncio.to_thread(self._registry, "register")
         loop = asyncio.get_running_loop()
@@ -78,8 +92,8 @@ class AgentWorker:
             (self.background.RECONCILE_INTERVAL_SECONDS, self.background.reconcile),
         )
         due = [0.0] * len(maintenance)
-        slots = [asyncio.create_task(self._dispatch(self.chat.run_once, .5))
-                 for _ in range(settings.chat_worker_concurrency)]
+        slots = [asyncio.create_task(self._dispatch(self.chat.run_once if i == 0 else self._interactive_or_branch, .5))
+                 for i in range(settings.chat_worker_concurrency)]
         slots.append(asyncio.create_task(self._dispatch(self._background_once, self.background_poll_seconds)))
         try:
             while not self.stopping.is_set():

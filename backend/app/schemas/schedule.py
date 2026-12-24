@@ -9,6 +9,7 @@ from app.schemas.personal import Goal, Id, Input, Key
 
 
 class Trigger(Input):
+    parallel_analysis: bool = Field(False, strict=True)
     idempotency_key: Annotated[str, Field(min_length=1, max_length=80)]
 
 

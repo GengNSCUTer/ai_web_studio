@@ -186,6 +186,11 @@ class ChatExecutionService:
         # 会话上的 model_name 优先于用户默认模型；provider/base_url/api_key 来自用户设置。
         settings = self.setting_service.get_or_create_user_settings(self.current_user.id)
         provider_api_key = self.setting_service.resolve_provider_api_key(self.current_user.id)
+        return self.runtime_from_settings(conversation, settings, provider_api_key, output_token_limit)
+
+    @staticmethod
+    def runtime_from_settings(conversation, settings, provider_api_key, output_token_limit):
+        """复核既有提供方和预算时允许传入只读设置，避免创建或更新设置记录。"""
         resolved_model = clean_optional_str(conversation.model_name) or clean_optional_str(settings.default_model)
         provider_type = clean_optional_str(getattr(settings, "provider_type", "ollama")) or "ollama"
         base_url = resolve_provider_base_url(

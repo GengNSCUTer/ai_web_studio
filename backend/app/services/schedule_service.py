@@ -1,5 +1,6 @@
 """计划保存日历和范围。触发、实际执行与结果均沿用 ChatRun。"""
 
+import json
 import logging
 
 from fastapi import HTTPException
@@ -193,13 +194,14 @@ def control(db, uid, key, action):
     return _save(db, task)
 
 
-def _enqueue(db, task, *, request_id, scheduled_at):
+def _enqueue(db, task, *, request_id, scheduled_at, parallel_analysis=False):
     from app.services.chat_run_service import ChatRunService
     if task.status != 'active':
         raise HTTPException(409, '请先确认或恢复计划')
     if db.scalar(select(Plan.id).where(Plan.id == task.id, _active())):
         raise HTTPException(409, '该计划已有在途运行')
-    payload = ChatStreamRequest(conversation_id=task.conversation_id, content=task.goal, execution_mode='background')
+    payload = ChatStreamRequest(conversation_id=task.conversation_id, content=task.goal, execution_mode='background',
+        **(dict(tool_run_mode='auto', parallel_analysis=True) if parallel_analysis else {}))
     return ChatRunService(db).create(user=db.get(User, task.user_id), payload=payload, request_id=request_id,
                                     schedule_id=task.id, scheduled_at=scheduled_at, commit=False)
 
@@ -212,7 +214,9 @@ def manual(db, uid, key, payload):
         ChatRun.client_request_id == request_id))
     if run is None:
         check_scope(db, task)
-        run = _enqueue(db, task, request_id=request_id, scheduled_at=None)
+        run = _enqueue(db, task, request_id=request_id, scheduled_at=None, parallel_analysis=payload.parallel_analysis)
+    elif json.loads(run.request_json)['payload'].get('parallel_analysis', False) != payload.parallel_analysis:
+        raise HTTPException(409, '请为不同的运行方式提供新的请求标识')
     result = dict(schedule_id=key, run_id=run.id, conversation_id=run.conversation_id)
     db.commit()
     return result

@@ -1,3 +1,4 @@
+import { parallelAvailable } from "@/lib/parallel-analysis";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { DocumentTasks, type DocumentTask } from "@/components/document-tasks";
@@ -164,6 +165,7 @@ export default async function TasksPage({
           <main>
             {personal?.enabled && view === "schedules" ? (
               <SchedulePanel
+                parallelEnabled={parallelAvailable(personal)}
                 project={project}
                 projects={projects}
                 id={params.schedule}

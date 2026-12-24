@@ -59,6 +59,12 @@ def get_chat_run(run_id: str, db=Depends(get_db), user=Depends(get_current_user)
     return ChatRunService.snapshot(ChatRunService(db).owned(run_id, user.id))
 
 
+@router.get("/{run_id}/branches")
+def branches(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.branch_service import detail
+    return detail(db, ChatRunService(db).owned(run_id, user.id))
+
+
 @router.get("/{run_id}/tool-invocations")
 def get_chat_tool_invocations(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     run = ChatRunService(db).owned(run_id, user.id)

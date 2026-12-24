@@ -44,6 +44,21 @@ class ChatToolStateUnavailable(ValueError):
     """没有可安全继续执行的工具状态。"""
 
 
+async def charge_auxiliary_request():
+    """计入同一轮的摘要、知识改写和回答复核，外部请求前结束事务。"""
+    runtime = current_tool_persistence.get()
+    if not isinstance(runtime, ChatToolPersistence) or not runtime.parallel:
+        return
+
+    def charge():
+        with runtime.sessions() as db:
+            runtime._lock(db)
+            runtime._charge(db, requests=1)
+            db.commit()
+
+    await asyncio.to_thread(charge)
+
+
 def _same_public_state(saved, expected):
     # Python 的普通相等比较会把 True、1 和 1.0 视为同一个值。
     if type(saved) is not type(expected):
@@ -59,8 +74,17 @@ class ChatToolPersistence:
     def __init__(self, sessions, claim):
         self.sessions, self.claim = sessions, claim
         self.policy = self.skill = None
+        self.parallel = False
         # 同一Run的短写入排队；网络调用仍并行。SQLite测试也不依赖无效的FOR UPDATE。
         self.write_lock = asyncio.Lock()
+
+    def _charge(self, db, *, requests=0, tools=0):
+        if self.parallel:
+            from app.services.branch_service import reserve
+            if requests:
+                from app.services.branch_analysis import verify_parent
+                verify_parent(db, db.get(ChatRun, self.claim.run_id))
+            reserve(db, self.claim.run_id, requests=requests, tools=tools)
 
     def _lock(self, db):
         chat = ChatRunService(db)._locked_claim(self.claim)
@@ -243,6 +267,7 @@ class ChatToolPersistence:
             total = state.get("planning_tokens", 0) + tokens
             if total > maximum:
                 return None
+            self._charge(db, requests=1)
             state["planning_tokens"] = total
             chat.tool_progress_json = json.dumps(state)
             db.commit()
@@ -489,6 +514,7 @@ class ChatToolPersistence:
                     return "reuse", self._large_read_receipt(artifact_id, result[0])
             if attempts >= 3 or (self.policy and self._attempts(db, chat.id) >= self.policy["max_total_tool_calls"]):
                 return "skip", access
+            self._charge(db, tools=1)
             counts[key] = attempts + 1
             chat.tool_progress_json = json.dumps(progress)
             db.commit()
@@ -972,6 +998,7 @@ class ChatToolPersistence:
                     lease_version=self.claim.version, lease_expires_at=chat.lease_expires_at)
             except InvocationRuntimeError as exc:
                 return "blocked", str(exc)
+            self._charge(db, tools=1)
             step_id = step.id
             save_operation(step)
             db.commit()

@@ -60,6 +60,8 @@ async def review_agent_answer(context, provider, *, query, draft):
                 await context.verify_tool_evidence()
             if getattr(context, "verify_memory", None):
                 await context.verify_memory()
+            from app.services.chat_tool_runtime import charge_auxiliary_request
+            await charge_auxiliary_request()
             raw = await asyncio.wait_for(provider.complete_chat(provider_type=context.provider_type,
                 base_url=context.base_url, api_key=context.api_key, model_name=context.resolved_model,
                 messages=messages, temperature=0.0, top_p=0.1, max_tokens=reserve), timeout=45)

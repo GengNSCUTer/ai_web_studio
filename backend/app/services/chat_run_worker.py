@@ -82,9 +82,10 @@ class ChatRunWorker:
             await asyncio.to_thread(self._call, "interrupt", claim, error_code="worker_interrupted",
                 content=partial["content"], reasoning=partial["reasoning"])
         except Exception as exc:
+            from app.services.branch_service import BranchBudgetExceeded
             from app.services.conversation_summary_service import SummaryRebuildRequired
             from app.services.context_governance_service import ContextBudgetExceeded
-            if isinstance(exc, (SummaryRebuildRequired, ContextBudgetExceeded)):
+            if isinstance(exc, (SummaryRebuildRequired, ContextBudgetExceeded, BranchBudgetExceeded)):
                 code = exc.code
             elif isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "计划资料或范围已变化":
                 code = "schedule_scope_changed"
@@ -110,6 +111,7 @@ class ChatRunWorker:
         token = current_chat_guard.set(lambda: self._guard(claim))
         persistence = ChatToolPersistence(self.sessions, claim)
         persistence_token = current_tool_persistence.set(persistence)
+        retry_token = None
         try:
             await asyncio.to_thread(persistence.verify)
             with self.sessions() as db:
@@ -117,6 +119,12 @@ class ChatRunWorker:
                 if not run:
                     return
                 request = json.loads(run.request_json)["payload"]
+                if request.get("parallel_analysis") is True:
+                    from app.services.chat_provider_service import bounded_requests
+                    retry_token = bounded_requests.set(True)
+                    persistence.parallel = True
+                    from app.services.branch_analysis import guard_generation, verify_parent
+                    verify_parent(db, run)
                 user = db.get(User, run.user_id)
                 conversation = db.get(Conversation, run.conversation_id)
                 user_message = db.get(Message, run.user_message_id)
@@ -140,6 +148,12 @@ class ChatRunWorker:
                     output_token_limit=run.max_output_tokens, schedule_id=run.schedule_id, **options))
                 context.context_stats.update(chat_run_id=claim.run_id, chat_run_lease_version=claim.version,
                                              chat_run_output_token_limit=context.max_tokens)
+                if persistence.parallel:
+                    from app.services.branch_service import prepare_branches
+                    verify_parent(db, run, context=context)
+                    if prepare_branches(db, run, context, claim):
+                        return
+                    guard_generation(self.sessions, claim.run_id, context)
                 if not await asyncio.to_thread(self._call, "start_generation", claim,
                     uses_model=context.verified_file_edit_answer is None):
                     raise ChatLeaseLost()
@@ -209,6 +223,8 @@ class ChatRunWorker:
                             next_chunk.cancel()
                             await asyncio.gather(next_chunk, return_exceptions=True)
         finally:
+            if retry_token is not None:
+                bounded_requests.reset(retry_token)
             current_tool_persistence.reset(persistence_token)
             current_chat_guard.reset(token)
 
