@@ -151,7 +151,7 @@ class SandboxService:
         return installation.release_id, validate_code(code), files, runtime
 
     def submit_execution(self, user_id, payload, *, tool_key=SANDBOX_EXECUTE, task_id=None,
-                         for_tool=False, independent_approval=False, flush_only=False, personal_call_id=None):
+                         for_tool=False, independent_approval=False, flush_only=False, personal_call_id=None, expected_release=None):
         from app.services.tools.business_receipt import link_business_receipt, lock_business_receipt
 
         execution = payload.execution
@@ -199,6 +199,8 @@ class SandboxService:
                     raise PluginError("该 stdio MCP 工具未列入已审核版本的权限清单。")
                 plan["mcp"] = {"server": script_path, "tool": execution.tool, "arguments": execution.arguments}
             release, code, bundle, skill_runtime = self._script(user_id, payload.project_id, skill_key, script_path)
+            if kind == "script" and for_tool and release != expected_release:
+                raise PluginError("脚本版本不再匹配当前已授权技能。")
             runtime_name = runtime_name if scope else payload.runtime or skill_runtime
             if runtime_name != skill_runtime:
                 raise PluginError("任务选择的运行环境与已审核 Skill 不一致。")

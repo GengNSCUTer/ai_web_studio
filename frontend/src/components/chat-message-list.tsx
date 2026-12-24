@@ -372,6 +372,16 @@ function MessageItem({
         </span>
       </div>
 
+      {!isUser && !isStreamingAssistant && (fileSources.length > 0 || hasArtifacts) ? (
+        <Deliveries
+          key={JSON.stringify([message.id,projectId])}
+          project={projectId}
+          message={message.id}
+          collapsed={!isLatest}
+          expected={fileSources.map((source) => String(source.metadata?.artifact_id ?? ""))}
+        />
+      ) : null}
+
       {isEditingThisUser ? (
         <MessageEditPanel
           text={text}
@@ -434,16 +444,6 @@ function MessageItem({
           finalSources={evidenceSources}
           openForApproval={message.agentWaiting}
           onConversationMessagesChanged={onConversationMessagesChanged}
-        />
-      ) : null}
-
-      {!isUser && !isStreamingAssistant && (fileSources.length > 0 || hasArtifacts) ? (
-        <Deliveries
-          key={JSON.stringify([message.id,projectId])}
-          project={projectId}
-          message={message.id}
-          collapsed={!isLatest}
-          expected={fileSources.map((source) => String(source.metadata?.artifact_id ?? ""))}
         />
       ) : null}
 

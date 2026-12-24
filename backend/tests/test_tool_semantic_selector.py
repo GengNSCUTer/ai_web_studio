@@ -169,7 +169,7 @@ class ToolSemanticSelectorTest(unittest.IsolatedAsyncioTestCase):
                 query='路线天气文件', enabled=True)
             self.assertLessEqual(len(tools), capacity)
             self.assertEqual(len(tools), len({tool.tool_key for tool in tools}))
-            self.assertIn('web.tavily.search', {tool.tool_key for tool in tools})
+            self.assertNotIn('web_search', {tool.category for tool in tools})
 
     async def test_online_config_missing_or_ollama_never_loads_model(self):
         scores, trace = await self.retriever(replace(self.config, provider='ollama')).scores(query='天气', definitions=[])

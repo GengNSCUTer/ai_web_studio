@@ -2,7 +2,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { newKey, request } from "@/lib/assistant";
 import { taskLink } from "@/lib/workspace";
-import { days, frequencies, type Frequency, type Plan } from "@/lib/schedules";
+import { ResearchPolicy } from "./public-research";
+import {
+  deliveries,
+  researchInput,
+  days,
+  frequencies,
+  type Frequency,
+  type Plan,
+} from "@/lib/schedules";
 import { useFiles } from "../assistant/tasks";
 
 const field =
@@ -15,6 +23,7 @@ type Props = {
   project: string | null;
   projectName?: string;
   close: () => void;
+  onDisableResearch: () => void;
 };
 export function ScheduleDialog({
   goal,
@@ -22,9 +31,12 @@ export function ScheduleDialog({
   project,
   projectName,
   close,
+  onDisableResearch,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const files = useFiles(project || "");
+  const [network, connect] = useState(false);
+  const [delivery, choose] = useState("conversation");
   const [frequency, change] = useState<Frequency>("manual");
   const [busy, lock] = useState(false);
   const [error, fail] = useState("");
@@ -44,8 +56,7 @@ export function ScheduleDialog({
       const payload = {
         title: data.get("title"),
         goal: data.get("goal"),
-        delivery: "conversation",
-        network: false,
+        ...researchInput(data, file_ids),
         project_id: project,
         source_conversation_id: conversation,
         file_ids,
@@ -111,9 +122,7 @@ export function ScheduleDialog({
         </label>
         <div className="rounded-xl bg-[var(--soft-bg)] p-3 leading-6">
           <strong>{projectName || "无项目"}</strong>
-          <p>
-            只读取下方勾选的工作区文本。不继承聊天附件、工具或联网权限。结果发送到专属会话，不写回文件。
-          </p>
+          <p>只读取勾选的工作区文本。聊天附件、公开主题和权限不会自动带入。</p>
           {project && (
             <details>
               <summary className="cursor-pointer">选择输入文件</summary>
@@ -135,6 +144,84 @@ export function ScheduleDialog({
             </details>
           )}
         </div>
+        {project && (
+          <ResearchPolicy
+            key={project}
+            project={project}
+            onDisable={() => {
+              connect(false);
+              onDisableResearch();
+            }}
+          >
+            <label>
+              <input
+                type="checkbox"
+                name="network"
+                checked={network}
+                onChange={(e) => connect(e.target.checked)}
+              />{" "}
+              本计划使用公开来源
+            </label>
+            {network && (
+              <>
+                <label>
+                  允许检索的公开主题
+                  <input
+                    className={field}
+                    required
+                    name="public_query"
+                    maxLength={160}
+                  />
+                </label>
+                <label>
+                  补充公开链接（可选）
+                  <textarea
+                    className={field}
+                    name="urls"
+                    rows={2}
+                    placeholder="每行一个 HTTPS 链接，最多 8 个"
+                  />
+                </label>
+              </>
+            )}
+          </ResearchPolicy>
+        )}
+        <label>
+          交付方式
+          <select
+            name="delivery"
+            className={field}
+            value={delivery}
+            onChange={(e) => choose(e.target.value)}
+          >
+            {Object.entries(deliveries).map(
+              ([key, label]) =>
+                (key !== "report" || project) && (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ),
+            )}
+          </select>
+        </label>
+        {delivery === "report" && (
+          <label>
+            替换目标（需审批或有效预授权）
+            <select required name="target" className={field} defaultValue="">
+              <option value="">请选择已有的 .md 报告</option>
+              {files
+                ?.filter((f) => /\.md$/i.test(f.file_name))
+                .map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.file_name} · {f.id.slice(0, 8)}
+                  </option>
+                ))}
+            </select>
+            <small>
+              缺少目标时，请先在工作区上传 Markdown 文件。目标不能同时用作输入。
+            </small>
+          </label>
+        )}
         <div className={frequency === "weekly" ? "grid grid-cols-2 gap-3" : ""}>
           <label>
             执行频率

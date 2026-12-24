@@ -557,10 +557,13 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
         recent_messages=recent_messages, planner_runtime=planner_runtime, skill_context=skill_context,
         task_spec=build_task_spec(query=query, skill_context=skill_context), persistence=persistence,
         rewrite=service.query_rewriter.rewrite(query=query, recent_messages=recent_messages), workflow=service.workflow)
-    selected = (frozenset(skill_context.allowed_tool_keys) if skill_context and
+    explicit = skill_context and getattr(skill_context, "activation_mode", "explicit") == "explicit"
+    selected = (frozenset(skill_context.allowed_tool_keys) if explicit and
         (context.adaptive or skill_context.source_kind.startswith("market_")) else frozenset())
     service.executor.action_guard = ToolActionGuard(ActionScope(query, selected, allow_external, context.adaptive,
-        sandbox_script_and_code_only=bool(skill_context)))
+        sandbox_script_and_code_only=bool(skill_context), skill_key=getattr(skill_context, "skill_key", None),
+        skill_release_id=getattr(skill_context, "release_id", None), script_paths=getattr(skill_context, "script_paths", ()),
+        research_scope=getattr(service.executor, "research_scope", None)))
     if persistence is not None:
         budget.wall_deadline = time.time() + budget.deadline - time.perf_counter()
     initial = tool_rounds.initial_state(context, budget)
@@ -592,7 +595,7 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
                 "recovered": persistence.claim.version > 1, "checkpoint_source": "langgraph"}))
     answer = tool_rounds.finish(await _read_state(result, context, sources=True, events=True,
         allow_stale=context.adaptive), context)
-    if persistence is not None and answer.sources:
+    if persistence is not None and (answer.sources or skill_context):
         entries = deepcopy(persistence.encode_evidence(answer.sources))
         answer.verify_tool_evidence = partial(asyncio.to_thread, persistence.verify_answer_evidence, entries, service.executor)
     return answer

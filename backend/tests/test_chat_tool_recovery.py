@@ -89,6 +89,34 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         persistence.verify()
         return persistence
 
+    def test_v7_waiting_cannot_resume_under_changed_planner(self):
+        rid, _, _ = self.fixture()
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            run.tool_runtime_version = "langgraph_chat_tools_v7"
+            run.status = "waiting_tool"
+            run.queued_expires_at = utcnow() - timedelta(seconds=1)
+            run.agent_wait_json = json.dumps({"refs": [{"kind": "approval", "id": "old"}]})
+            db.commit()
+        self.assertEqual(self.call("reconcile"), 1)
+        self.assertIsNone(self.call("claim_next", "B"))
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            self.assertEqual((run.status, run.error_code, run.lease_version), ("interrupted", "tool_runtime_changed", 1))
+
+    def test_v7_expired_lease_cannot_transfer(self):
+        rid, _, _ = self.fixture()
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            run.tool_runtime_version = "langgraph_chat_tools_v7"
+            run.lease_expires_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+        self.assertEqual(self.call("reconcile"), 1)
+        self.assertIsNone(self.call("claim_next", "B"))
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            self.assertEqual((run.status, run.error_code), ("interrupted", "tool_runtime_changed"))
+
     def test_protected_arguments_are_immutable_and_bound_to_call_identity(self):
         rid, _, persistence = self.fixture()
 

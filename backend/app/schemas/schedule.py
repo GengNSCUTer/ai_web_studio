@@ -19,10 +19,11 @@ class Draft(Input):
     project_id: Id | None = None
     source_conversation_id: Id | None = None
     file_ids: list[Id] = Field(default_factory=list, max_length=64)
-    urls: list[str] = Field(default_factory=list, max_length=0)
-    report_file_id: None = None
-    delivery: Literal['conversation'] = 'conversation'
-    network: Literal[False] = False
+    urls: list[str] = Field(default_factory=list, max_length=8)
+    report_file_id: Id | None = None
+    public_query: str | None = Field(None, min_length=1, max_length=160)
+    delivery: Literal['conversation', 'report', 'attachment'] = 'conversation'
+    network: bool = Field(False, strict=True)
     schedule: Literal['manual', 'once', 'daily', 'weekdays', 'weekly']
     timezone: Key = 'Asia/Shanghai'
     once_at: AwareDatetime | None = None
@@ -41,4 +42,25 @@ class Draft(Input):
             raise ValueError('请按日历类型指定时间和星期')
         if len(set(self.file_ids)) != len(self.file_ids) or self.file_ids and not self.project_id:
             raise ValueError('请在当前项目中选择不重复的资料')
+        from app.services.research_scope import safe_topic, safe_link, forbids_network
+        if self.network != bool(self.public_query) or self.network and (
+                not self.project_id or not safe_topic(self.public_query) or forbids_network(self.goal)):
+            raise ValueError('联网需要工作区和明确公开主题，不能与禁网要求冲突')
+        if self.urls and (not self.network or not all(safe_link(u) for u in self.urls)):
+            raise ValueError('仅限无凭据和查询参数的公开 HTTPS 链接')
+        if ((self.delivery == 'report') != bool(self.report_file_id) or self.report_file_id in self.file_ids
+                or self.delivery != 'conversation' and not self.project_id):
+            raise ValueError('报告需要同工作区的独立原件')
         return self
+
+
+class Policy(Input):
+    public_research_enabled: bool = Field(strict=True)
+
+
+class Grant(Input):
+    action: Literal['report.replace']
+    recipient: Literal['self']
+    resource_id: Id
+    max_uses: int = Field(ge=1, le=100, strict=True)
+    expires_at: AwareDatetime

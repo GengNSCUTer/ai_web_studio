@@ -75,6 +75,8 @@ PYTHONPATH=backend backend/.venv/bin/python scripts/evaluate_agent_tasks.py \
 ## 工具、记忆与运行时
 
 - 工具用[开发集](../backend/evals/tool_candidate_gold_set.json)和[留出集](../backend/evals/tool_candidate_holdout.json)分别传给[候选评测](../scripts/evaluate_tool_candidates.py)的 `--gold`，另设 `--output`。
+- 要检查自动模式按需展开工具的范围，在项目根目录为上面的两个数据集分别加 `--offline-auto`。例如 `python scripts/evaluate_tool_candidates.py --offline-auto --gold backend/evals/tool_candidate_holdout.json --output .runtime/auto-holdout.json`。使用已有后端 Python 环境，选择未使用的输出路径。
+- 对比首轮完整参数定义和目录能继续展开的必需能力组。后者用标准答案中的精确工具标识请求 `discover`，反映理论可达上限。它不能证明模型会选对工具、账号已有凭据或正式交付成功。分别报告开发与留出集，并检查禁用项是否泄露。涉及真实执行时再用[市场测试](../backend/tests/test_plugin_market.py)、[恢复测试](../backend/tests/test_chat_tool_recovery.py)和[周报测试](../backend/tests/test_schedule_research.py)核对版本、权限和实际交付。
 - [开发结果](../backend/evals/results/tool_candidates_index_dev_20261103_r2.json)与[留出结果](../backend/evals/results/tool_candidates_index_holdout_20261103_r2.json)合计 58 例，粗召回 60/60 必需能力组，最终六候选 59/60。目录仅 20 个工具。
 - [任务评测](../scripts/evaluate_tool_tasks.py)可用 `--rescore --output` 指向轨迹副本。分别核对调用成功、事实、来源和越权副作用。审批另查[真实文件流程](../scripts/file_edit_approval_browser_e2e.py)。
 - 记忆用[触发样本](../backend/evals/memory_trigger_cases.json)、[混合输入](../backend/evals/memory_trigger_mixed_cases.json)检查拒存与显式操作。[规则回放](../scripts/evaluate_memory_trigger_policy.py)默认用[标注集](../backend/evals/memory_trigger_labeled_cases.json)，指定新 `--output`。

@@ -254,6 +254,9 @@ class ToolInvocationRuntime:
         """复用同样受当前动作范围、项目配置、凭据与文件ACL约束。"""
         from app.models.project_file import ProjectFile
         from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
+        from app.services.research_scope import check_execution
+        if not check_execution(db, executor, call, replay=True):
+            return False
         if not definition.enabled_by_default or not executor.action_guard.check(definition, call.arguments).allowed:
             return False
         if (not definition.read_only and not definition.private_artifact_output

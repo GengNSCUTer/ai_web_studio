@@ -72,7 +72,13 @@ def check_scope(db, task):
     from app.services.personal_tools import check_enabled, validate_resources
     if task.scheduler != WORKSPACE or task.user_id != owner_id():
         raise HTTPException(404, '计划未启用')
-    if task.urls or task.report_file_id or task.notify_feishu or task.delivery != 'conversation':
+    from app.services.research_scope import enabled, safe_topic, safe_link, forbids_network
+    if task.public_query and (not enabled(db, task.user_id, task.project_id) or not safe_topic(task.public_query)
+                               or forbids_network(task.goal)):
+        raise HTTPException(409, '公开检索未启用或主题不符合授权范围')
+    if (task.notify_feishu or task.delivery not in ('conversation', 'attachment', 'report')
+            or (task.delivery == 'report') != bool(task.report_file_id) or task.report_file_id in task.file_ids
+            or task.urls and (not task.public_query or not all(safe_link(u) for u in task.urls))):
         raise HTTPException(409, '该交付方式不可用')
     if task.source_conversation_id:
         source = db.scalar(select(Conversation.id).where(Conversation.user_id == task.user_id,
@@ -86,8 +92,8 @@ def check_scope(db, task):
         raise HTTPException(409, '计划会话不可用或已移动')
     try:
         validate_resources(db, user_id=task.user_id, project_id=task.project_id,
-                           file_ids=task.file_ids, urls=[], report_file_id=None)
-        if task.file_ids:
+                           file_ids=task.file_ids, urls=task.urls, report_file_id=task.report_file_id)
+        if task.file_ids or task.report_file_id:
             check_enabled(db, task, 'workspace.files.read')
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
@@ -101,7 +107,7 @@ def describe(task):
     for key in ('once_at', 'next_run_at', 'created_at', 'updated_at'):
         if result[key]:
             result[key] = utc(result[key])
-    return dict(network=False, **result)
+    return dict(network=bool(task.public_query), public_query=task.public_query, **result)
 
 
 def page(db, uid, project_id, cursor, limit):

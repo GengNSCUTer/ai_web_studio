@@ -30,6 +30,8 @@ export function contextReport(
     warnings.push("仅使用本轮问题，未纳入此前对话。");
   else if (s.history_gap === "unknown" || s.history_coverage === "unknown")
     warnings.push("历史覆盖范围未知。");
+  if (error === "tool_runtime_changed")
+    warnings.push("工具版本已变化，执行已中断。请先核对现有成果再重新发起。");
   if (error === "memory_scope_changed")
     warnings.push("记忆权限已变化，已停止使用原有内容。");
   if (Number(s.memory_revoked_count) > 0)

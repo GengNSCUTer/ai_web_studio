@@ -34,8 +34,15 @@
 1. [工具目录](../backend/app/services/tools/catalog.py)汇集内置定义和当前范围的动态工具。工作区开关和所选 Skill 的允许列表共同限制候选。
 2. [候选选择](../backend/app/services/tools/selector.py)结合问题、近期文件线索、规则和语义召回。明确不用工具或限定只用知识库时，先检查是否跳过了召回。
 3. 语义检索未配置或分数不足时可退回规则。排查漏选先看跟踪中的 `reason`、`retrieval` 和 `fallback_reason`，再查[索引](../backend/app/services/tools/search_index.py)。
-4. 规划器提交 `tool_key`、`arguments` 和调用标识 `call_id`。`depends_on` 表示先后关系，`result_bindings` 从上游结构化结果填入下游参数。
-5. [调用运行时](../backend/app/services/tool_invocation_runtime.py)检查依赖和回执。[参数绑定](../backend/app/services/tools/bindings.py)完成后仍要校验输入。上游失败会阻断依赖分支，独立调用可继续。
+4. 在自动模式中，[规划器](../backend/app/services/tools/agent_planning.py)只展开部分候选的完整参数定义，其余可发现的能力先提供标识、摘要和只读属性。可用 `discover` 请求下一批定义。每轮只能调用已展开的工具，查目录不会执行工具。
+5. 规划器提交 `tool_key`、`arguments` 和调用标识 `call_id`。`depends_on` 表示先后关系，`result_bindings` 从上游结构化结果填入下游参数。
+6. [调用运行时](../backend/app/services/tool_invocation_runtime.py)检查依赖和回执。[参数绑定](../backend/app/services/tools/bindings.py)完成后仍要校验输入。上游失败会阻断依赖分支，独立调用可继续。
+
+## 工作区公开检索
+
+在聊天输入区打开「公开研究」，为当前工作区设置[公开检索权限](../backend/app/services/research_scope.py)。工作区默认关闭公开检索。启用前先确认可发送到外部服务的内容。将公开检索词单独写入公开主题，资料文件和私人说明只放在工作区或任务要求中。模型可以选择检索工具和进一步读取公开来源，网页内容不能授予新的权限。明确要求仅用本地资料时，即使开关已打开也禁止联网。发送通知、写入项目、执行脚本都需各自的授权。
+
+检索命中与取得全文分开判断。Tavily 或 Exa 返回的摘要、摘录可用于定位来源，不能据此判断两份原件相同。[公开文档工具](../backend/app/services/tools/public_document.py)只读取指定或本轮合规检索返回的公开 HTTPS 链接，拒绝凭据、查询串、私网与重定向。要核实全文，来源需直接返回长度明确、未压缩且不超过 8,000 字符的 UTF-8 纯文本、Markdown 或 JSON。访问受限、只返回摘要或正文被截断时，须检查证据缺口。
 
 ## 授权与审批
 
@@ -120,9 +127,9 @@ MCP 服务提供远程工具或资料。插件负责安装与版本管理。Skil
 ### 插件与 Skill 发行
 
 - 在 `/plugins` 查看[预检和安装接口](../backend/app/api/routes/plugins.py)，确认发行版本、权限和依赖，安装后检查目标项目开关。升级或回滚后重新测试原任务。
-- [市场](../backend/app/services/plugin_market.py)区分账号私有内容和公开发行。私有说明型 Skill 不自带工具权限。公开发行由独立审核员批准或驳回，作者可撤回。
+- [市场](../backend/app/services/plugin_market.py)区分账号私有内容和公开发行。私有说明型 Skill 不自带工具权限。本人在原收件箱批准的[历史说明](../backend/app/services/skill_guides.py)在原范围内作为说明型 Skill 使用，撤回仍在原收件箱操作。公开发行由独立审核员批准或驳回，作者可撤回。
 - 导入[资源包](../backend/app/services/skill_bundle.py)时检查路径和可执行脚本。[GitHub 导入](../backend/app/services/skill_github.py)固定提交和文件摘要。审核时核对实际资源及脚本内容。
-- [Skill 目录](../backend/app/services/skill_catalog.py)在运行时解析当前发行和允许列表。排查「能安装但不能执行」时，分别核对发行状态、项目授权、所需工具和凭据。
+- [Skill 目录](../backend/app/services/skill_catalog.py)在运行时解析当前发行和允许列表。显式选择优先。自动模式只匹配当前可用且名称、标识或示例明确命中的唯一技能。匹配有歧义时请直接选择。自动匹配不会开启联网、写入权限或脚本授权。排查「能安装但不能执行」时，分别核对发行状态、项目授权、所需工具和凭据。
 
 ## 沙箱执行、交付与版本恢复
 

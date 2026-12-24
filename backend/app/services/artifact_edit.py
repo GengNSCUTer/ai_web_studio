@@ -52,6 +52,9 @@ def _replacement(db, user_id, artifact_id, target_id):
         if not target_bytes_match(db, item):
             raise ArtifactDeliveryError("目标原件与预览正文不一致或不可下载。")
         payload, _, data = artifact_payload(artifact)
+        if chat.schedule_id:
+            from app.services.schedule_delivery import require_schedule_delivery
+            require_schedule_delivery(db, chat, payload, target_id)
         if payload["format"] not in {"text", "markdown"} or not data.decode().strip():
             raise ValueError()
     except ArtifactDeliveryError:
@@ -63,7 +66,7 @@ def _replacement(db, user_id, artifact_id, target_id):
     return chat, item, source, data
 
 
-def prepare_replace(db, user_id, artifact_id, target_id, expected_revision_id=None):
+def prepare_replace(db, user_id, artifact_id, target_id, expected_revision_id=None, *, commit=True):
     from app.services.agent_runtime_service import AgentRuntimeService
 
     chat, item, source, data = _replacement(db, user_id, artifact_id, target_id)
@@ -77,7 +80,7 @@ def prepare_replace(db, user_id, artifact_id, target_id, expected_revision_id=No
     return AgentRuntimeService(db).propose_file_edit(user_id=user_id, project_id=chat.project_id,
         call_id=artifact_id, file_id=target_id, old_string="", new_string=data.decode(), replace_entire_content=True,
         expected_revision_id=expected_revision_id, conversation_id=chat.conversation_id,
-        assistant_message_id=chat.assistant_message_id, artifact_source=source)
+        assistant_message_id=chat.assistant_message_id, artifact_source=source, commit=commit)
 
 
 def publish_text(db, item, data):

@@ -85,7 +85,8 @@ class ToolCandidateSelector:
     def _eligible(self, query: str, allowed_tool_keys: set[str] | None) -> list[ToolDefinition]:
         """两路召回共用前置范围，语义排名不能复活被排除的工具。"""
         return [tool for tool in self.catalog.list_definitions()
-            if tool.enabled_by_default and (allowed_tool_keys is None or tool.tool_key in allowed_tool_keys)
+            if tool.enabled_by_default and self.catalog.visible_for_planning(tool.tool_key)
+            and (allowed_tool_keys is None or tool.tool_key in allowed_tool_keys)
             and not (tool.category in {'web_search', 'web_fetch', 'documentation', 'github_read', 'feishu_document'}
                      and (self.WEB_EXCLUSION_PATTERN.search(query) or self.EXTERNAL_TOOL_EXCLUSION_PATTERN.search(query)))
             and not (self.EXTERNAL_TOOL_EXCLUSION_PATTERN.search(query)
@@ -100,6 +101,18 @@ class ToolCandidateSelector:
                              ARTIFACT_OUTPUT.search(query) or (allowed_tool_keys and tool.tool_key in allowed_tool_keys)))
                          or (tool.adapter_type == 'sandbox'
                          and self.CATEGORY_PATTERNS['sandbox'].search(query))))]
+
+    @staticmethod
+    def disclose(eligible, ranked, *, focus, limit=4):
+        """先限制可发现范围，再按标识或排序选择本轮可直接调用的定义。"""
+        visible = {item.tool_key: item for item in eligible}
+        requested = [key.strip() for key in focus.split(",") if key.strip()]
+        exact = requested and len(requested) <= limit and all(key in visible for key in requested)
+        order = requested if exact else [tool.tool_key for tool in ranked]
+        keys = list(dict.fromkeys(key for key in order if key in visible))[:limit]
+        # 模型可按精确标识申请本轮没有展开的公开能力。目录不传原始 schema。
+        other = [key for key in dict.fromkeys([*order, *sorted(visible)]) if key in visible and key not in keys]
+        return [visible[key] for key in keys], [ToolCatalog.discovery_summary(visible[key]) for key in other[:24]]
 
     async def select_async(self, *, query: str, enabled: bool,
                            allowed_tool_keys: set[str] | None = None,
@@ -147,9 +160,6 @@ class ToolCandidateSelector:
         if coarse_keys is None:
             coarse_keys = sorted(semantic, key=lambda key: (-semantic[key], key))[:30]
         coarse_keys = list(dict.fromkeys(key for key in coarse_keys if key in by_key))[:30]
-        web = by_key.get('web.tavily.search')
-        if web and web.tool_key not in coarse_keys:
-            coarse_keys = coarse_keys[:29] + [web.tool_key]
         diagnostics['coarse_tool_keys'] = coarse_keys
         if allowed_tool_keys is not None and len(definitions) <= self.max_candidates:
             # 明确审核的小Skill保留全部已过滤能力；语义排序不能丢掉后续读取。
@@ -175,20 +185,7 @@ class ToolCandidateSelector:
                 fused.append(ToolCandidate(candidate.definition, score,
                     candidate.reasons + ([f'semantic_rank:{semantic_ranks[key]}'] if key in semantic_ranks else [])))
         fused.sort(key=lambda c: (-c.score, c.definition.tool_key))
-        capacity = self.max_candidates - int(web is not None)
-        selected = []
-        # 不为类别多样性强塞无关工具：搜索→读取、库定位→查正文可以同类共存。
-        for candidate in fused:
-            tool = candidate.definition
-            if len(selected) >= capacity:
-                break
-            if tool.tool_key == 'web.tavily.search' or (
-                web and allowed_tool_keys is None and tool.category == 'web_search'
-            ):
-                continue
-            selected.append(candidate)
-        if web:
-            selected.append(ToolCandidate(web, 0.0, ['web_search_fallback']))
+        selected = fused[:self.max_candidates]
         if not selected:
             return rule_fallback({**diagnostics, 'fallback_reason': 'semantic_below_threshold'})
         result_trace = self._trace(query=query, candidates=selected, reason='ranked_by_rule_and_semantic_rrf',
@@ -237,72 +234,8 @@ class ToolCandidateSelector:
                                    skill_scope=allowed_tool_keys is not None) for tool in definitions]
         scored.sort(key=lambda candidate: (-candidate.score, candidate.definition.tool_key))
 
-        # 先固定专业工具容量，再保留联网兜底；满额后不得先添加再截断。
-        web_fallback = self.catalog.get_or_none("web.tavily.search")
-        reserve_web_slot = bool(
-            web_fallback
-            and any(tool.tool_key == web_fallback.tool_key for tool in definitions)
-        )
-        # 普通任务保留一个搜索兜底，避免新增搜索服务挤占专业工具候选。
-        # 用户显式选 Skill 时，由该 Skill 的范围决定是否提供多个搜索工具。
-        def is_reserved_search(candidate: ToolCandidate) -> bool:
-            return candidate.definition.tool_key == "web.tavily.search" or bool(
-                reserve_web_slot and allowed_tool_keys is None
-                and candidate.definition.category == "web_search"
-            )
-
-        specialized_budget = max(0, self.max_candidates - int(reserve_web_slot))
-        selected: list[ToolCandidate] = []
-        seen: set[str] = set()
-        seen_categories: set[str] = set()
-        for candidate in scored:
-            if len(selected) >= specialized_budget:
-                break
-            if candidate.score <= 0 or is_reserved_search(candidate):
-                continue
-            if candidate.definition.category in seen_categories:
-                continue
-            selected.append(candidate)
-            seen.add(candidate.definition.tool_key)
-            seen_categories.add(candidate.definition.category)
-        for candidate in scored:
-            if len(selected) >= specialized_budget:
-                break
-            if (
-                candidate.score <= 0
-                or candidate.definition.tool_key in seen
-                or is_reserved_search(candidate)
-            ):
-                continue
-            selected.append(candidate)
-            seen.add(candidate.definition.tool_key)
-
-        # 兜底只进入候选，不代表一定调用；Planner 可以返回无需工具。
-        if reserve_web_slot and web_fallback:
-            web_score = next(
-                (candidate.score for candidate in scored if candidate.definition.tool_key == web_fallback.tool_key),
-                0.35,
-            )
-            selected.append(
-                ToolCandidate(
-                    definition=web_fallback,
-                    score=max(web_score, 0.35),
-                    reasons=["web_search_fallback"],
-                )
-            )
-            seen.add(web_fallback.tool_key)
-
-        # 无联网工具的目录只暴露一个低风险只读兜底。
-        if not selected:
-            fallback = next(
-                (tool for tool in definitions if tool.read_only and tool.risk_level != "high"),
-                None,
-            )
-            selected = (
-                [ToolCandidate(definition=fallback, score=0.2, reasons=["generic_enabled_tool"])]
-                if fallback
-                else []
-            )
+        # 不预留供应商席位。零分的能力仅通过目录按需发现。
+        selected = [candidate for candidate in scored if candidate.score > 0][:self.max_candidates]
 
         return [candidate.definition for candidate in selected], self._trace(
             query=query,

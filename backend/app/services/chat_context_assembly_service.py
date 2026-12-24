@@ -337,7 +337,10 @@ class ChatContextAssemblyService:
             assembly.external_context_result = ExternalContextResult(context_text=None, sources=[], notices=[], diagnostics={}, details={})
             assembly.evidence_sufficiency = assess_evidence_sufficiency(query=assembly.query, sources=[])
             return
-        if assembly.resource_selections:
+        from app.services.research_scope import forbids_network
+        if assembly.resource_selections and forbids_network(assembly.query):
+            assembly.resource_notices = ["本轮要求仅用本地资料，未访问所选 MCP 资源。"]
+        elif assembly.resource_selections:
             resource_project_id = getattr(assembly.conversation, "project_id", None)
             self.db.commit()
             assembly.resource_service = McpResourceService(user_id=self.user_id, project_id=resource_project_id)
@@ -836,6 +839,10 @@ class ChatContextAssemblyService:
         if executor is not None:
             executor.conversation_id = getattr(conversation, "id", None)
             executor.assistant_message_id = getattr(assistant_message, "id", None)
+            if getattr(conversation, "project_id", None) and hasattr(executor, "research_scope"):
+                from app.services.research_scope import current_scope
+                executor.research_scope = current_scope(self.db, self.user_id, conversation.project_id,
+                                                        executor.assistant_message_id)
         current_id = getattr(user_message, "id", None)
         # 规划请求独立预留自己的输出，累计规划额度仍以回答输入预算为基数。
         budget = runtime.budget
@@ -866,7 +873,8 @@ class ChatContextAssemblyService:
             ),
         }
         if tool_run_mode == "auto":
-            external_context_kwargs["allow_external"] = bool(web_search_enabled or skill_context)
+            external_context_kwargs["allow_external"] = bool(web_search_enabled or (
+                skill_context and getattr(skill_context, "activation_mode", "explicit") == "explicit"))
         if skill_context:
             external_context_kwargs["skill_context"] = skill_context
         external_context_result = await external_service.build_context(

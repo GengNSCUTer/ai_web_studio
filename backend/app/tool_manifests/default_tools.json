@@ -729,6 +729,18 @@
     "evidence_projection": {"version": "evidence_projection_v1", "mode": "bounded_excerpt", "allowed_source_types": ["web"], "fact_paths": {"title": "/metadata/raw/title", "url": "/metadata/raw/url"}, "content_paths": ["/metadata/raw/content"], "max_sources": 3, "max_chars_per_source": 1600, "max_total_chars": 4800}
   },
   {
+    "tool_key": "web.public.document", "provider": "public_document", "category": "web_fetch",
+    "display_name": "完整读取公开短文档",
+    "description": "仅按用户指定或本轮授权搜索实际返回的 HTTPS 链接读取 UTF-8 纯文本、Markdown、JSON 全文，最多 8000 字，不支持 HTML 和重定向。",
+    "when_to_use": ["需要核验指定公开短文档或搜索返回的公开发布记录全文时使用。"],
+    "when_not_to_use": ["不得发送凭据、私有材料或自行推测 URL。"],
+    "input_schema": {"type":"object", "additionalProperties":false, "properties":{"url":{"type":"string","minLength":1,"maxLength":2048}},"required":["url"]},
+    "output_schema": {}, "adapter_type": "public_document", "adapter": {"type":"public_document", "auth_type":"none"},
+    "source_type":"local_manifest", "risk_level":"low", "read_only":true, "enabled_by_default":true,
+    "quality_contract":{"min_sources":1},
+    "evidence_projection":{"version":"evidence_projection_v1", "mode":"bounded_excerpt", "allowed_source_types":["web"], "fact_paths":{"url":"/metadata/raw/url", "coverage_complete":"/metadata/coverage_complete"}, "content_paths":["/metadata/raw/content"], "max_sources":1, "max_chars_per_source":1600, "max_total_chars":1600}
+  },
+  {
     "tool_key": "web.exa.fetch", "provider": "exa", "category": "web_fetch",
     "display_name": "Exa 网页正文读取",
     "description": "读取用户提供或搜索确认的公开 URL，获取限长正文摘录；urls 为 1 至 3 个 URL，maxCharacters 是每页请求字符上限。仅接受与请求 URL 对应的来源，不访问私网或带凭据的地址。",

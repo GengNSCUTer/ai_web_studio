@@ -25,7 +25,7 @@ from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvid
 from app.services.tools.providers.sandbox import SandboxToolProvider
 from app.services.tools.providers.skill_resources import SkillResourceProvider
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
-from app.services.tools.file_edit_intent import approval_requested
+from app.services.tools.file_edit_intent import needs_confirmation
 from app.services.tools.db_boundary import release_read_transaction
 from app.services.tools.mcp_client import McpResponseError, McpTransportError
 
@@ -65,6 +65,7 @@ class ToolExecutor:
         self.db = db
         self.conversation_id = conversation_id
         self.assistant_message_id = assistant_message_id
+        self.research_scope = None
         self.action_guard = ToolActionGuard(ActionScope(original_task) if original_task is not None else None)
 
     async def execute(self, call: PlannedToolCall) -> tuple[ToolCallResult, list[ToolTraceEvent]]:
@@ -80,6 +81,7 @@ class ToolExecutor:
             conversation_id=self.conversation_id, assistant_message_id=self.assistant_message_id,
             catalog=ToolCatalog(self.catalog.manifest_path, db=db, user_id=self.user_id, project_id=self.project_id))
         executor.action_guard = deepcopy(self.action_guard)
+        executor.research_scope = self.research_scope
         return executor
 
     async def _execute(self, call: PlannedToolCall) -> tuple[ToolCallResult, list[ToolTraceEvent]]:
@@ -134,8 +136,7 @@ class ToolExecutor:
         permission_mode = permission_resolver(project_id=self.project_id) if callable(permission_resolver) else "ask"
         original_task = self.action_guard.scope.original_task if self.action_guard.scope else ''
         if (call.tool_key == 'workspace.files.apply_edit' and permission_mode == 'full_workspace'
-                and (approval_requested(original_task)
-                     or re.search(r'未确认前|未经(?:我|用户)?确认|等待.{0,12}(?:确认|审批)|等我确认|先.{0,8}确认', original_task))):
+                and needs_confirmation(original_task)):
             # 全局允许自动应用不能覆盖本次明确的等待确认要求；只收紧本次执行，不改设置。
             permission_mode = 'ask'
         events.append(
@@ -211,6 +212,9 @@ class ToolExecutor:
                 return result, [*events, *skipped_events]
         if requires_confirmation and not definition.managed_authorization:
             if call.tool_key == "workspace.files.apply_edit" and self.db and self.user_id:
+                from app.services.research_scope import check_execution
+                if not check_execution(self.db, self, call):
+                    return self._skipped(call, "计划不允许直接写入。")
                 await check_chat_execution()
                 read_hash = None
                 if self.action_guard.scope and self.action_guard.scope.require_read_before_write:
@@ -407,6 +411,11 @@ class ToolExecutor:
             )
             return result, [*events, *skipped_events]
 
+        from app.services.research_scope import check_execution
+        if not check_execution(self.db, self, call):
+            result, skipped = self._skipped(call, "当前工作区、公开主题或所选资料不允许此操作。")
+            return result, [*events, *skipped]
+
         credential = (
             self.credential_resolver.resolve(
                 user_id=self.user_id,
@@ -470,6 +479,8 @@ class ToolExecutor:
             # 不能提交尚未保存的业务写入；文件审批有独立的原有提交入口。
             release_read_transaction(self.db)
             await check_chat_execution()
+            if call.arguments.get("execution_type") == "script" and definition.adapter_type == "sandbox":
+                self.adapter_runner.sandbox_provider.expected_release = self.action_guard.scope.skill_release_id
             adapter_result = await self.adapter_runner.run(
                 definition=definition,
                 call=call,

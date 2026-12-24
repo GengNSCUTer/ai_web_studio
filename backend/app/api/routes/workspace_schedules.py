@@ -2,7 +2,9 @@
 
 from fastapi import APIRouter, Query
 
-from app.api.personal_access import DB, Owner
+from app.api.personal_access import DB, Owner, Current
+from app.services import workspace_authorization as auth
+from app.schemas.schedule import Grant, Policy
 from app.schemas.schedule import Draft, Trigger
 from app.services import schedule_service
 
@@ -28,6 +30,31 @@ def schedule_draft(payload: Draft, db: DB, uid: Owner):
 @router.post("/workspace/schedules/{key}/run")
 def schedule_run(key: str, payload: Trigger, db: DB, uid: Owner):
     return schedule_service.manual(db, uid, key, payload)
+
+
+@router.get("/workspace/research-policy")
+def research_policy(db: DB, user: Current, project_id: str):
+    return auth.policy(db, user.id, project_id)
+
+
+@router.patch("/workspace/research-policy")
+def update_research_policy(db: DB, user: Current, project_id: str, payload: Policy):
+    return auth.policy(db, user.id, project_id, payload)
+
+
+@router.get("/workspace/schedules/{key}/grants")
+def schedule_grants(key: str, db: DB, uid: Owner):
+    return auth.grants(db, uid, key)
+
+
+@router.post("/workspace/schedules/{key}/grants")
+def grant_schedule(key: str, db: DB, uid: Owner, payload: Grant):
+    return auth.grants(db, uid, key, payload=payload)
+
+
+@router.post("/workspace/schedules/{key}/grants/{grant_id}/revoke")
+def revoke_schedule(key: str, grant_id: str, db: DB, uid: Owner):
+    return auth.grants(db, uid, key, revoke=grant_id)
 
 
 @router.post("/workspace/schedules/{key}/{action}")

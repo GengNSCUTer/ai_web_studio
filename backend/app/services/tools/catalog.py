@@ -39,12 +39,16 @@ class ToolCatalog:
     ) -> None:
         self.manifest_path = manifest_path or self._default_manifest_path()
         self._definitions = self._load_definitions(self.manifest_path)
+        self._hidden: set[str] = set()
         if db and user_id:
             self._definitions.update(
                 self._load_db_mcp_definitions(db=db, user_id=user_id, project_id=project_id)
             )
             if project_id:
                 self._apply_workspace_tool_settings(db=db, project_id=project_id)
+                from app.services.research_scope import RESEARCH_KEYS, enabled
+                if not enabled(db, user_id, project_id):
+                    self._hidden.update(RESEARCH_KEYS)
             from app.services.sandbox_service import sandbox_availability
             sandbox_tools = [tool for tool in self._definitions.values() if tool.requires_sandbox_worker]
             if sandbox_tools and not sandbox_availability(db)["available"]:
@@ -52,9 +56,22 @@ class ToolCatalog:
                     tool.enabled_by_default = False
             disabled_providers = {row.provider_key for row in ToolConfigRepository(db).list_credentials(user_id)
                                   if not row.is_enabled}
+            from app.services.tools.credentials import ToolCredentialResolver
+            resolver = ToolCredentialResolver(db)
+            available = {}
             for definition in self._definitions.values():
                 if (definition.credential_required or definition.credential_optional) and definition.credential_provider in disabled_providers:
                     definition.enabled_by_default = False
+                if definition.enabled_by_default and definition.credential_required:
+                    provider = definition.credential_provider
+                    if provider not in available:
+                        credential = resolver.resolve(user_id=user_id, provider_key=provider)
+                        available[provider] = bool(credential.is_enabled and credential.api_key)
+                    if not available[provider]:
+                        self._hidden.add(definition.tool_key)
+
+    def visible_for_planning(self, key: str) -> bool:
+        return key not in self._hidden
 
     @staticmethod
     def _default_manifest_path() -> Path:
@@ -68,6 +85,50 @@ class ToolCatalog:
 
     def list_definitions(self) -> list[ToolDefinition]:
         return list(self._definitions.values())
+
+    @staticmethod
+    def discovery_summary(definition: ToolDefinition) -> dict:
+        """目录只给模型能力摘要。参数、适配器、默认值和固定值留在服务端。"""
+        from app.services.tools.schemas import redact_sensitive_text
+
+        title = " ".join((definition.description or definition.display_name).split())
+        return {"tool_key": definition.tool_key, "summary": redact_sensitive_text(title)[:120],
+                "read_only": definition.read_only}
+
+    @staticmethod
+    def planner_schema(definition: ToolDefinition, skill=None) -> dict:
+        """仅披露本次绑定的脚本入口。执行器仍按原始合同及实时权限复核。"""
+        from copy import deepcopy
+
+        if definition.tool_key not in {"sandbox.execute", "skills.resources.read"}:
+            return definition.input_schema
+        result = deepcopy(definition.input_schema)
+        props = result["properties"]
+        if skill and "skill_key" in props:
+            props["skill_key"]["enum"] = [skill.skill_key]
+        if definition.tool_key == "skills.resources.read":
+            return result
+        modes = ["code"]
+        if not skill:
+            modes.append("command")
+        if getattr(skill, "release_id", None) and skill.script_paths:
+            modes.append("script")
+            props["script_path"]["enum"] = list(skill.script_paths)
+        else:
+            for key in ("skill_key", "script_path", "script_arguments"):
+                props.pop(key, None)
+        if skill:
+            props.pop("program", None)
+            props.pop("arguments", None)
+        props["execution_type"]["enum"] = modes
+        result["oneOf"] = [rule for rule in result["oneOf"] if rule["properties"]["execution_type"]["const"] in modes]
+        for rule in result["oneOf"]:
+            exclusions = [entry for entry in rule["not"]["anyOf"] if entry["required"][0] in props]
+            if exclusions:
+                rule["not"]["anyOf"] = exclusions
+            else:
+                rule.pop("not")
+        return result
 
     @staticmethod
     def prompt_description(definition: ToolDefinition) -> str:

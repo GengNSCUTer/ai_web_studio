@@ -86,6 +86,73 @@ def summary(rows: list[dict]) -> dict:
             'embedding_timeout','embedding_unavailable','index_or_embedding_unavailable'} for row in rows))
 
 
+async def offline_auto_case(case):
+    """捕获 Auto 真正渲染的请求。用目录中的精确标识测试可达性，不执行任何工具。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.services.tools.action_guard import ActionScope, ToolActionGuard
+    from app.services.tools.agent_planning import decide_agent_step
+    from app.services.tools.planner import LLMToolPlanner, PlannerRuntime
+    from app.services.tools.run_policy import resolve_tool_run_policy
+
+    query, catalog = case['query'], catalog_for(case)
+    allowed = set(case['allowed']) if 'allowed' in case else None
+    provider = SimpleNamespace(complete_chat=AsyncMock(return_value='{"action":"finish"}'))
+    planner = LLMToolPlanner(catalog=catalog, chat_provider=provider)
+    scope = ActionScope(query, confirmed_tool_keys=frozenset(allowed or ()))
+    service = SimpleNamespace(db=None, registry=catalog, run_policy=resolve_tool_run_policy('auto'),
+                              executor=SimpleNamespace(action_guard=ToolActionGuard(scope)))
+    skill = SimpleNamespace(allowed_tool_keys=allowed, planner_instructions=()) if allowed is not None else None
+    context = SimpleNamespace(query=query, enabled=case.get('enabled', True), skill_context=skill,
+                              recent_messages=case.get('history', []), service=service, persistence=None)
+    start = time.perf_counter()
+    tools, trace = await planner.candidate_selector.select_async(query=query, enabled=context.enabled,
+        allowed_tool_keys=allowed, recent_messages=context.recent_messages)
+    rules = measure(case, tools, trace, (time.perf_counter() - start) * 1000)
+
+    async def render(focus=''):
+        provider.complete_chat.reset_mock()
+        agent = dict(clock_date='2026-12-24', planning_tokens=0, compactions=0, focus=focus)
+        state = dict(agent_state=agent, routed_query=query, sources=[], observations=[], round_index=1)
+        await decide_agent_step(planner, state, context, PlannerRuntime('test', '', None, 'test', 8192, 512))
+        if not provider.complete_chat.await_count:
+            return [], []
+        payload = json.loads(provider.complete_chat.await_args.kwargs['messages'][-1]['content'])
+        return [[row['tool_key'] for row in payload.get(section, [])] for section in ('tools', 'catalog')]
+
+    start = time.perf_counter()
+    schemas, directory = await render()
+    initial = measure(case, [catalog.get(k) for k in schemas], {}, (time.perf_counter() - start) * 1000)
+    expanded = []
+    for key in directory:
+        if any(key in group and not set(schemas).intersection(group) for group in case.get('required', [])):
+            disclosed, _ = await render(key)
+            if key not in disclosed:
+                raise RuntimeError(f"{case['id']}: 目录中的目标能力不能按需展开")
+            expanded.append(key)
+    upper = measure(case, [catalog.get(k) for k in schemas + directory], {}, (time.perf_counter() - start) * 1000)
+    return dict(rules_fallback=rules, initial_schema=initial, directory_upper_bound=dict(upper, expanded=expanded))
+
+
+async def evaluate_offline_auto(output, gold_path):
+    gold = json.loads(gold_path.read_text())
+    results = [await offline_auto_case(case) for case in gold['cases']]
+    rows = {name: [row[name] for row in results] for name in results[0]}
+    totals = {name: summary(values) for name, values in rows.items()}
+    for name, values in rows.items():
+        totals[name]['covered_groups'] = sum(row['hits'] for row in values)
+        totals[name]['covered_cases'] = sum(row['complete'] and bool(row['required_groups']) for row in values)
+        if name != 'rules_fallback':
+            totals[name].pop('tool_group_recall_at_6')
+    result = dict(version=gold['version'], gold_sha256=hashlib.sha256(gold_path.read_bytes()).hexdigest(),
+        mode='offline_auto', annotation='仅使用测试目录与原问题权限，未连接账户、数据库、模型或网络。'
+        '目录项由已知目标精确展开，表示可达性上限，不能推断真实模型命中率、任务成功率或联网授权。',
+        summaries=totals, cases=rows)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    print(json.dumps(totals, ensure_ascii=False))
+
+
 async def evaluate(output: Path, gold_path: Path, comparison_commit: str | None = None):
     gold = json.loads(gold_path.read_text())
     old_class = baseline_class(gold['baseline_commit'])
@@ -126,8 +193,16 @@ async def evaluate(output: Path, gold_path: Path, comparison_commit: str | None 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--output', type=Path, default=ROOT/'backend/evals/results/tool_candidate_v3_2026-10-11.json')
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--offline-auto', action='store_true', help='离线检查首轮 Schema 和目录可达上限，不调用模型或工具')
     parser.add_argument('--gold', type=Path, default=ROOT/'backend/evals/tool_candidate_gold_set.json')
     parser.add_argument('--comparison-commit', help='额外执行此版本的真实旧语义检索，与本轮同题对照')
     arguments = parser.parse_args()
-    asyncio.run(evaluate(arguments.output, arguments.gold, arguments.comparison_commit))
+    if arguments.offline_auto:
+        if arguments.comparison_commit:
+            parser.error('--offline-auto 不使用在线语义基线，不能指定 --comparison-commit')
+        target = arguments.output or ROOT/'.runtime'/f'{arguments.gold.stem}-offline-auto.json'
+        asyncio.run(evaluate_offline_auto(target, arguments.gold))
+    else:
+        target = arguments.output or ROOT/'backend/evals/results/tool_candidate_v3_2026-10-11.json'
+        asyncio.run(evaluate(target, arguments.gold, arguments.comparison_commit))

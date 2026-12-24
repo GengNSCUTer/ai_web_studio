@@ -9,7 +9,14 @@ import {
   time,
   type ProjectChoice,
 } from "@/lib/assistant";
-import { calendar, nextTime, inFlight, type Plan } from "@/lib/schedules";
+import { ReportGrants } from "./report-grants";
+import {
+  deliveries,
+  calendar,
+  nextTime,
+  inFlight,
+  type Plan,
+} from "@/lib/schedules";
 import { taskLink, query, belongs } from "@/lib/workspace";
 import { useFiles } from "../assistant/tasks";
 import { useFeedback } from "./feedback";
@@ -174,8 +181,37 @@ function ScheduleDetail({ plan, name }: { plan: Plan; name: string }) {
           </small>
         ))}
         <p>
-          结果仅发送到专属会话。不开启联网或文件写回。启用计划不会授予额外权限。
+          {plan.network
+            ? "公开主题 · " + plan.public_query
+            : "仅本地资料 · 不联网"}
         </p>
+        {plan.urls?.map((url, i) => (
+          <small key={i}>
+            来源 {i + 1} · {url.split(/[?#]/)[0]}
+          </small>
+        ))}
+        <p>
+          交付 · {deliveries[plan.delivery]}
+          {plan.report_file_id &&
+            " · " +
+              (files?.find((f) => f.id === plan.report_file_id)?.file_name ||
+                "目标待核对") +
+              " · " +
+              plan.report_file_id}
+        </p>
+        <small>
+          启用计划不会授予额外权限。
+          {plan.delivery === "report"
+            ? "替换前需审批或有效预授权。请在运行详情核对缺失来源、审批和写回回执。"
+            : "不会写入工作区文件。"}
+        </small>
+        {plan.report_file_id && !draft && (
+          <ReportGrants
+            key={plan.id}
+            plan={plan}
+            file={files?.find((f) => f.id === plan.report_file_id)?.file_name}
+          />
+        )}
         <div className="flex gap-4 text-[var(--accent-strong)]">
           {!plan.source_conversation_id && <span>来源 · 新对话草稿</span>}
           {plan.source_conversation_id && (

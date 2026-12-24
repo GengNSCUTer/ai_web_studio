@@ -94,6 +94,11 @@ class ChatExecutionService:
             if getattr(execution_input, "schedule_id", None):
                 from app.services.schedule_context import prepare_schedule
                 try:
+                    from app.services.schedule_service import get
+                    plan = get(self.db, self.current_user.id, execution_input.schedule_id)
+                    if plan.public_query or plan.delivery != 'conversation':
+                        from app.services.schedule_research import prepare_research
+                        return await prepare_research(self, execution_input, plan)
                     return prepare_schedule(self, execution_input)
                 except HTTPException:
                     raise HTTPException(409, "计划资料或范围已变化") from None
@@ -124,6 +129,10 @@ class ChatExecutionService:
             except ValueError as exc:
                 raise ContextBudgetExceeded() from exc
         skill = self._resolve_skill_execution_context(skill_key=payload.skill_key, conversation=turn.conversation)
+        if (not payload.skill_key and payload.tool_run_mode == "auto" and isinstance(self.db, Session)
+                and getattr(turn.user_message, "origin", "chat") == "chat"):
+            skill = SkillCatalog().match_installed(db=self.db, user_id=self.current_user.id,
+                project_id=turn.conversation.project_id, query=turn.user_message.content)
         return await self.context_assembly_service.build_execution_context(
             conversation=turn.conversation, history_rows=history_rows if history_rows is not None else [],
             user_message=turn.user_message, assistant_message=turn.assistant_message, runtime=runtime,

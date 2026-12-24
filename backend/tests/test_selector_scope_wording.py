@@ -17,6 +17,7 @@ class SelectorScopeWordingTest(unittest.TestCase):
         ]
         self.selector = ToolCandidateSelector(catalog=SimpleNamespace(
             list_definitions=lambda: definitions,
+            visible_for_planning=lambda key: True,
             get_or_none=lambda key: next((tool for tool in definitions if tool.tool_key == key), None),
         ))
 

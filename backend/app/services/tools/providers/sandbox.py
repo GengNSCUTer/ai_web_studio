@@ -14,6 +14,7 @@ class SandboxToolProvider:
     def __init__(self, *, db, user_id, project_id):
         self.db, self.user_id, self.project_id = db, user_id, project_id
         self.run_id = None
+        self.expected_release = None
 
     def service(self):
         if not self.db or not self.user_id or not self.project_id:
@@ -47,7 +48,8 @@ class SandboxToolProvider:
             request = {**scope, "execution": {"kind": kind, **params}}
         payload = SandboxExecutionRequest(project_id=self.project_id, **request)
         job = self.service().submit_execution(self.user_id, payload, tool_key=call.tool_key,
-            task_id=task_id, for_tool=True, independent_approval=definition.independent_approval)
+            task_id=task_id, for_tool=True, independent_approval=definition.independent_approval,
+            expected_release=self.expected_release)
         return sandbox_job_outcome(call, job["id"], job["status"], job["session_id"])
 
     def run(self, call, definition):

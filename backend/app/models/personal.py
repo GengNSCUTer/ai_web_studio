@@ -16,6 +16,7 @@ class Owned:
 
 
 class PersonalTask(Owned, Base):
+    public_query: Mapped[str | None] = mapped_column(String(160))
     __tablename__ = "personal_tasks"
 
     title: Mapped[str] = mapped_column(String(200))
@@ -82,6 +83,8 @@ class PersonalRun(TaskChild, Base):
 
 
 class PersonalGrant(TaskChild, Base):
+    project_id: Mapped[str | None] = mapped_column(String(36))
+    tool_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     __tablename__ = "personal_grants"
 
     recipient: Mapped[str | None] = mapped_column(String(128))

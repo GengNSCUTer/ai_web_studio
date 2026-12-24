@@ -214,6 +214,7 @@ def fetch(db, task, args, cid):
     # 只给凭据解析器读取会话，避免执行器在网络请求前提交调用方事务。
     executor = ToolExecutor(user_id=task.user_id, project_id=task.project_id,
                             credential_resolver=ToolCredentialResolver(db), original_task=task.goal + "\n读取网页 " + url)
+    executor.legacy_url = url  # 旧入口仅沿用已批准的单一 URL，不能自主检索。
     definition = executor.catalog.get("web.exa.fetch")
     call = PlannedToolCall(cid, definition.tool_key, definition.provider, definition.category,
                            definition.display_name, 1.0, "读取用户指定网页", {"urls": [url]})

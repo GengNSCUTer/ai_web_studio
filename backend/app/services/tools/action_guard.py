@@ -21,9 +21,14 @@ INTENT_PATTERNS = {
     "map_poi": r"附近|周边|地点|地址|地图|位置|服务区|景点|酒店|餐厅|医院|车站|\b(?:nearby|place|location|restaurant|hotel|map)\b",
     "map_geo": r"经纬度|坐标|地理编码|地址|路线|驾车|开车|步行|距离|\b(?:geocode|coordinate|address|route|distance)\b",
 }
-NO_WEB = re.compile(r"(?:不要|不用|无需|禁止|别)(?:使用|调用|进行)?(?:联网|上网|网页搜索|外部网站)|\b(?:do not|don't|never|no)\s+(?:(?:use|search|browse|access)\s+)?(?:the\s+)?(?:web|internet|online)\b", re.I)
+NO_WEB = re.compile(
+    r"(?:不要|不允许|不用|无需|禁止|严禁|不得|请勿|勿|别|不)\s*(?:再|使用|调用|进行|访问|用|连接)?\s*"
+    r"(?:联网|上网|网络|网页搜索|外部网站|公开检索|外发|互联网|外网)|禁网|断网|离线模式"
+    r"|(?:只|仅)(?:允许|使用|根据|依据|基于|限|用|从|读|看){0,3}(?:本地|工作区文件|项目文件|所选资料|已选文件|附件|内部资料|上传的文件)"
+    r"|\b(?:do not|don't|never|no)\s+(?:(?:use|search|browse|access)\s+)?(?:the\s+)?(?:web|internet|online|network)\b"
+    r"|\b(?:offline|local only|only (?:use )?local)\b", re.I)
 NO_EXTERNAL_TOOLS = re.compile(
-    r"(?:不要|不用|别|无需|不)(?:使用|用|调用|进行)?(?:外部工具|联网工具|外部服务|远程工具)"
+    r"(?:禁止|严禁|不得|请勿|不要|不用|别|无需|不)(?:使用|用|调用|进行)?(?:外部工具|联网工具|外部服务|远程工具|MCP)"
     r"|\b(?:do not|don't|never|no)\s+(?:(?:use|call)\s+)?(?:external|remote)\s+tools\b", re.I)
 NO_TOOLS = re.compile(r"(?:不要|不用|别|无需|不)(?:再|去)?(?:调用|使用)(?:任何|所有)?工具"
                       r"|\b(?:do not|don't|never)\s+(?:use|call)\s+(?:any\s+)?tools\b", re.I)
@@ -44,6 +49,10 @@ class ActionScope:
     allow_external: bool = True
     require_read_before_write: bool = False
     sandbox_script_and_code_only: bool = False
+    skill_key: str | None = None
+    skill_release_id: str | None = None
+    script_paths: tuple[str, ...] = ()
+    research_scope: object | None = None
 
 
 @dataclass(frozen=True)
@@ -98,12 +107,20 @@ NO_ARTIFACT_OUTPUT = re.compile(
 class ToolActionGuard:
     def __init__(self, scope: ActionScope | None = None):
         self.scope = scope
+        self.public_urls = {}
         self._protected: list[str] = []
         self.read_revisions: dict[tuple[str, str | None], str] = {}
 
     def remember_sources(self, sources):
         """当前已读工作区/产物正文只作为保护材料，绝不作为动作授权输入。"""
+        from app.services.research_scope import SEARCH, safe_link
         for source in sources:
+            if (self.scope and self.scope.research_scope and getattr(source, "provider", "") in {"exa", "tavily"}
+                    and source.metadata.get("tool_key") in SEARCH and source.metadata.get("quality_status") == "valid"
+                    and not source.metadata.get("agent_evidence_stale") and safe_link(source.url)):
+                proof = getattr(source, "_checkpoint_access", None)
+                if proof and proof.get("call") and proof["call"].tool_key == source.metadata["tool_key"]:
+                    self.public_urls[source.url] = proof
             kind = source.get("source_type") if isinstance(source, dict) else getattr(source, "source_type", "")
             if kind not in {"workspace_file_read", "artifact_read", "agent_artifact_read"}:
                 continue
@@ -130,15 +147,26 @@ class ToolActionGuard:
         if (definition.tool_key == SANDBOX_EXECUTE and self.scope and self.scope.sandbox_script_and_code_only
                 and arguments.get("execution_type") == "command"):
             return GuardDecision(False, "skill_scope_allows_only_code_and_reviewed_scripts")
+        if definition.tool_key == SANDBOX_EXECUTE and arguments.get("execution_type") == "script":
+            if (not self.scope or not self.scope.skill_release_id or arguments.get("skill_key") != self.scope.skill_key
+                    or arguments.get("script_path") not in self.scope.script_paths):
+                return GuardDecision(False, "skill_script_scope_mismatch")
         network = self.is_network_tool(definition)
+        research = self.scope.research_scope if self.scope else None
+        if research and not research.allows(definition.tool_key):
+            return GuardDecision(False, "outside_research_scope")
         if self.scope and NO_TOOLS.search(self.scope.original_task):
             return GuardDecision(False, "original_task_forbids_tools")
         if network and self.scope:
             original = self.scope.original_task
             if not self.scope.allow_external or NO_EXTERNAL_TOOLS.search(original):
                 return GuardDecision(False, "original_task_forbids_external_tools")
-            if (self.scope.require_read_before_write or self.scope.confirmed_tool_keys) and NO_WEB.search(original):
+            if NO_WEB.search(original):
                 return GuardDecision(False, "original_task_forbids_web")
+        if self.scope and definition.tool_key == 'workspace.files.apply_edit':
+            from app.services.tools.file_edit_intent import write_forbidden
+            if write_forbidden(self.scope.original_task):
+                return GuardDecision(False, 'original_task_forbids_write')
         if not network:
             if definition.external_network_side_effect and (not self.scope or not self.scope.allow_external
                     or NO_WEB.search(self.scope.original_task) or NO_EXTERNAL_TOOLS.search(self.scope.original_task)):
@@ -162,7 +190,12 @@ class ToolActionGuard:
         if scope is None:
             return GuardDecision(False, "original_task_missing")
         task = scope.original_task
+        from app.services.research_scope import RESEARCH_KEYS, forbids_network
         explicit = definition.tool_key in scope.confirmed_tool_keys
+        if research and definition.tool_key in RESEARCH_KEYS:
+            if forbids_network(task) or (arguments and not research.arguments_ok(definition.tool_key, arguments, self.public_urls)):
+                return GuardDecision(False, "unapproved_public_topic_or_url")
+            explicit = True
         category = definition.category
         if category in {"web_search", "web_fetch", "documentation", "github_read", "feishu_document"} and NO_WEB.search(task):
             return GuardDecision(False, "original_task_forbids_web")

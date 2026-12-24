@@ -74,12 +74,12 @@ export type Letter = {
   created_at: string;
 };
 
-export async function request<T>(path: string, body?: object): Promise<T> {
+export async function request<T>(path: string, body?: object, method = "POST"): Promise<T> {
   const res = await fetch("/api/backend/" + path, {
     cache: "no-store",
     signal: AbortSignal.timeout(20000),
     ...(body && {
-      method: "POST",
+      method,
       ...(body instanceof FormData
         ? { body }
         : {

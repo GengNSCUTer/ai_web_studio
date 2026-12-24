@@ -128,6 +128,7 @@ class PluginService:
             items.append({**definition, "is_installed": bool(installation),
                           "installed_release_id": release.id if release else None,
                           "installed_version": release.version if release else None,
+                          "installed_scripts": installed.get("scripts", []) if release and skill_defs else [],
                           "is_project_enabled": bool(active and active.is_enabled and self.skill_definitions(user_id, installed)),
                           "update_available": bool(offered and release and comparison != definition),
                           "tool_keys": sorted({k for s in skill_defs for k in s["required_tool_keys"] + s["optional_tool_keys"]}),
@@ -208,12 +209,15 @@ class PluginService:
         return item, manifest
 
     def rollback(self, user_id: str, key: str):
-        item, _ = self.installed_release(user_id, key)
+        item = self.installation(user_id, key)
+        current = self.db.get(PluginRelease, item.release_id) if item else None
+        if not current or current.user_id != user_id or current.plugin_key != key:
+            raise PluginError("插件尚未安装或版本记录缺失。")
         releases = list(self.db.scalars(select(PluginRelease).where(
             PluginRelease.user_id == user_id, PluginRelease.plugin_key == key)
             .order_by(PluginRelease.created_at.desc(), PluginRelease.id.desc())))
         previous = next((r for r in releases if r.id != item.release_id and
-                         r.manifest_json != self.db.get(PluginRelease, item.release_id).manifest_json), None)
+                         r.manifest_json != current.manifest_json), None)
         if not previous:
             raise PluginError("暂无可回滚的不同审核版本。")
         manifest = json.loads(previous.manifest_json)
@@ -246,11 +250,16 @@ class PluginService:
 def require_plugin_skill_scope(db: Session, user_id: str, project_id: str | None, skill_key: str):
     """仅约束通过插件安装的技能；历史直接安装不被强制迁移。"""
     if skill_key.startswith("market."):
-        active = PluginMarket(db).installed_skills(user_id)
+        active = PluginMarket(db).installed_skills(user_id, key=skill_key)
         enabled = db.scalar(select(ProjectPlugin.id).where(ProjectPlugin.project_id == project_id,
             ProjectPlugin.user_id == user_id, ProjectPlugin.plugin_key == skill_key, ProjectPlugin.is_enabled.is_(True)))
         if skill_key not in active or not enabled:
             raise SkillCatalogError("该发行版本不可用，或在当前工作区尚未启用。")
+        return
+    if skill_key.startswith("guide."):
+        from app.services.skill_guides import approved_guides
+        if not approved_guides(db, user_id, project_id, key=skill_key):
+            raise SkillCatalogError("本人批准的说明已失效。")
         return
     releases = list(db.scalars(select(PluginRelease).where(PluginRelease.user_id == user_id)))
     managed_keys = {r.plugin_key for r in releases if skill_key in json.loads(r.manifest_json).get("skills", [])}

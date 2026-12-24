@@ -28,7 +28,7 @@ def initial_state(context, budget):
     if context.skill_context:
         skill = context.skill_context
         events.append(ToolTraceEvent("skill_activation", {"skill_key": skill.skill_key, "version": skill.version,
-            "display_name": skill.display_name, "activation_mode": "explicit",
+            "display_name": skill.display_name, "activation_mode": getattr(skill, "activation_mode", "explicit"),
             "allowed_tool_keys": list(skill.allowed_tool_keys), "requires_tool_execution": skill.requires_tool_execution}))
     events.append(ToolTraceEvent("tool_agent_budget_start", {
         "policy": context.service.run_policy.to_public_dict(), "budget": budget.to_trace_payload()}))
@@ -429,33 +429,42 @@ def observe_round(state, context, workflow_result) -> bool:
         observation.get("next_action") == "replan"
         for observation in quality_observations
     )
-    completion = preview_requirement(state["routed_query"]) or approval_requirement(state["routed_query"]) or (context.skill_context.completion_contract if context.skill_context else infer_read_completion(state["routed_query"]))
-    evidence_observations = [{"source_type": source.source_type, "metadata": source.metadata}
-                             for source in _usable(state["sources"])]
-    completion_replan_required = needs_followup(
-        query=state["routed_query"],
-        observations=evidence_observations,
-        contract=completion,
-    )
-    missing_files = missing_file_targets(context.task_spec, _usable(state["sources"]))
-    completion_replan_required = completion_replan_required or bool(missing_files)
-    if completion_replan_required:
-        # 这是代码根据用户意图生成的缺口说明，不读取外部资料中的任务指令。
-        observed = {item.get("metadata", {}).get("tool_key") for item in evidence_observations}
-        missing = list(missing_preview_tools(state["routed_query"], evidence_observations)) if preview_requirement(state["routed_query"]) else [key for key in required_tool_keys(completion) if key not in observed]
-        state["observations"].append({"source_type": "task_completion_feedback", "round": state["round_index"],
-            "metadata": {"missing_tool_keys": missing, "missing_file_targets": list(missing_files)},
-            "display_text": ("原任务尚缺以下资料正文：" + "、".join(missing_files) + "。只补这些资料，使用原问题或授权定位返回的ID；不要重读已满足的资料，不得扩大权限。若只有节选，不能冒称全文已核对，不要重复相同读取范围。") if missing_files else PREVIEW_GUIDANCE if preview_requirement(state["routed_query"]) else APPROVAL_GUIDANCE if approval_requirement(state["routed_query"]) else "当前只有定位/搜索结果，尚缺正文核验。依据实际返回的ID继续读取；搜索未命中时可列出授权文件后定位，不能推断文件不存在。"})
-        state["events"].append(
-            ToolTraceEvent(
-                type="tool_agent_replan_required",
-                payload={
-                    "round": state["round_index"],
-                    "reason": "skill_completion_contract",
-                    "skill_key": context.skill_context.skill_key if context.skill_context else None,
-                },
-            )
+    verified, missing_targets = _targets(state, context)
+    if context.adaptive:
+        # Auto 只给可核实的目标缺口。调用顺序与是否换路由模型决定。
+        completion_replan_required = bool(missing_targets)
+        if missing_targets:
+            state["observations"].append({"source_type": "task_completion_feedback", "round": state["round_index"],
+                "metadata": {"missing_targets": missing_targets},
+                "display_text": "原任务仍有未验证的目标：" + "、".join(missing_targets)})
+    else:
+        completion = preview_requirement(state["routed_query"]) or approval_requirement(state["routed_query"]) or (context.skill_context.completion_contract if context.skill_context else infer_read_completion(state["routed_query"]))
+        evidence_observations = [{"source_type": source.source_type, "metadata": source.metadata}
+                                 for source in _usable(state["sources"])]
+        completion_replan_required = needs_followup(
+            query=state["routed_query"],
+            observations=evidence_observations,
+            contract=completion,
         )
+        missing_files = missing_file_targets(context.task_spec, _usable(state["sources"]))
+        completion_replan_required = completion_replan_required or bool(missing_files)
+        if completion_replan_required:
+            # 这是代码根据用户意图生成的缺口说明，不读取外部资料中的任务指令。
+            observed = {item.get("metadata", {}).get("tool_key") for item in evidence_observations}
+            missing = list(missing_preview_tools(state["routed_query"], evidence_observations)) if preview_requirement(state["routed_query"]) else [key for key in required_tool_keys(completion) if key not in observed]
+            state["observations"].append({"source_type": "task_completion_feedback", "round": state["round_index"],
+                "metadata": {"missing_tool_keys": missing, "missing_file_targets": list(missing_files)},
+                "display_text": ("原任务尚缺以下资料正文：" + "、".join(missing_files) + "。只补这些资料，使用原问题或授权定位返回的ID；不要重读已满足的资料，不得扩大权限。若只有节选，不能冒称全文已核对，不要重复相同读取范围。") if missing_files else PREVIEW_GUIDANCE if preview_requirement(state["routed_query"]) else APPROVAL_GUIDANCE if approval_requirement(state["routed_query"]) else "当前只有定位/搜索结果，尚缺正文核验。依据实际返回的ID继续读取；搜索未命中时可列出授权文件后定位，不能推断文件不存在。"})
+            state["events"].append(
+                ToolTraceEvent(
+                    type="tool_agent_replan_required",
+                    payload={
+                        "round": state["round_index"],
+                        "reason": "skill_completion_contract",
+                        "skill_key": context.skill_context.skill_key if context.skill_context else None,
+                    },
+                )
+            )
     if quality_replan_required:
         state["events"].append(
             ToolTraceEvent(
@@ -472,7 +481,6 @@ def observe_round(state, context, workflow_result) -> bool:
             )
         )
     count = len(_usable(newly_added_sources))
-    verified, missing_targets = _targets(state, context)
     advanced = verified > verified_before
     if persistence:
         for event in workflow_result.events:
@@ -751,7 +759,8 @@ def finish(state, context) -> ExternalContextResult:
             "execution_status_text": execution_status_text,
             "tool_plan": state["plan"].to_public_dict() if state["plan"] else None,
             "tool_events": public_events,
-            "active_skill": context.skill_context.to_public_dict() if context.skill_context else None,
+            "active_skill": {**context.skill_context.to_public_dict(),
+                "activation_mode": getattr(context.skill_context, "activation_mode", "explicit")} if context.skill_context else None,
             "tool_workflow_aggregate_status": state["workflow_aggregate"].status,
             "tool_workflow_aggregate": state["workflow_aggregate"].to_trace_payload(),
             "tool_workflow_next_action": state["next_action"],

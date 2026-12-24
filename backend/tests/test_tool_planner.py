@@ -207,18 +207,18 @@ class ToolPlannerTest(unittest.TestCase):
         )
 
         tool_keys = {tool.tool_key for tool in candidates}
-        self.assertEqual(tool_keys, {"amap.maps.weather", "web.tavily.search"})
+        self.assertEqual(tool_keys, {"amap.maps.weather", "web.tavily.search", "web.exa.search"})
         self.assertNotIn("amap.maps.direction.driving", tool_keys)
         self.assertNotIn("amap.maps.distance", tool_keys)
 
-    def test_candidate_selector_reserves_web_fallback_slot(self) -> None:
+    def test_candidate_selector_uses_all_slots_for_relevant_tools(self) -> None:
         candidates, _ = ToolCandidateSelector(ToolCatalog(), max_candidates=4).select(
             query="深圳到汕头怎么去，路上有哪些服务区",
             enabled=True,
         )
 
         self.assertLessEqual(len(candidates), 4)
-        self.assertIn("web.tavily.search", {tool.tool_key for tool in candidates})
+        self.assertNotIn("web_search", {tool.category for tool in candidates})
 
     def test_candidate_selector_never_leaks_outside_skill_allowlist(self) -> None:
         allowed = {"workspace.files.list", "workspace.files.search", "workspace.files.read"}
@@ -604,6 +604,7 @@ class ToolPlannerTest(unittest.TestCase):
     def test_llm_planner_parses_dependencies_and_continue_flag(self) -> None:
         async def run_test() -> None:
             planner = LLMToolPlanner(
+                candidate_selector=ToolCandidateSelector(max_candidates=12),
                 chat_provider=FakeChatProvider(
                     """
                     {
@@ -633,7 +634,7 @@ class ToolPlannerTest(unittest.TestCase):
             )
 
             plan = await planner.plan(
-                query="深圳到汕头路上有哪些服务区",
+                query="请同时搜索官网，深圳到汕头路上有哪些服务区",
                 enabled=True,
                 runtime=PlannerRuntime(
                     provider_type="openai-compatible",
@@ -842,6 +843,7 @@ class ToolPlannerTest(unittest.TestCase):
     def test_llm_planner_handles_complex_route_weather_poi_query(self) -> None:
         async def run_test() -> None:
             planner = LLMToolPlanner(
+                candidate_selector=ToolCandidateSelector(max_candidates=12),
                 chat_provider=FakeChatProvider(
                     """
                     {
@@ -900,7 +902,7 @@ class ToolPlannerTest(unittest.TestCase):
             )
 
             plan = await planner.plan(
-                query="深圳到汕头路上有哪些服务区，顺便看天气和预计耗时",
+                query="请同时搜索官网，深圳到汕头路上有哪些服务区，顺便看天气和预计耗时",
                 enabled=True,
                 runtime=PlannerRuntime(
                     provider_type="openai-compatible",

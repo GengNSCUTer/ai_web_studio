@@ -14,10 +14,12 @@ export function Scope({
 }) {
   const router = useRouter();
   const [busy, start] = useTransition();
+  const current = projects.find((p) => p.id === project);
   return (
-    <div className="mb-5 flex items-center justify-between gap-3 text-sm">
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-3 text-sm">
       <select
         aria-label="筛选工作区"
+        title={current?.name}
         value={project}
         onChange={(e) => router.push(taskLink(view, e.currentTarget.value))}
         className="min-w-0 max-w-[70%] rounded-xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2"
@@ -43,6 +45,11 @@ export function Scope({
         >
           {busy ? "刷新中…" : "刷新"}
         </button>
+      )}
+      {current && current.name.length > 14 && (
+        <small className="w-full break-all text-[var(--ink-muted)]">
+          {current.name}
+        </small>
       )}
     </div>
   );

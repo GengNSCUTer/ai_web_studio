@@ -57,6 +57,70 @@ class PluginMarketTest(unittest.TestCase):
             self.skill_context(key)
         self.plugins.uninstall("u", key)
 
+    @patch.dict(os.environ, {"AIWS_PERSONAL_USER_ID": "u"})
+    def test_legacy_instructions_are_scoped_and_revocable_without_tool_rights(self):
+        from app.models.personal import PersonalInbox, PersonalRun, PersonalTask
+        from app.services.personal_bridge import decide
+        from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable
+        from types import SimpleNamespace
+
+        now = utcnow()
+        self.db.add_all([PersonalTask(id="legacy", user_id="u", created_at=now, updated_at=now, project_id="p",
+            key="old", title="旧任务", goal="归纳", schedule="once", timezone="UTC", file_ids=[], urls=[], notify_feishu=False),
+            PersonalRun(id="oldrun", task_id="legacy", user_id="u", created_at=now),
+            PersonalInbox(id="method", task_id="legacy", run_id="oldrun", user_id="u", created_at=now,
+                kind="skill", status="approved", title="审阅说明", body="请按证据日期排序。")])
+        self.db.commit()
+        catalog = SkillCatalog()
+        key = "guide.method"
+        def match(query):
+            return catalog.match_installed(db=self.db, user_id="u", project_id="p", query=query)
+        for user, project in (("other", "x"), ("u", "q"), ("u", None)):
+            with self.assertRaises(SkillCatalogError):
+                self.skill_context(key, user=user, project=project)
+        rows = catalog.list_for_user(db=self.db, user_id="u", project_id="p")
+        self.assertEqual([r["source_run_id"] for r in rows if r["skill_key"] == key], ["oldrun"])
+        self.assertIsNone(match("不用技能审阅说明"))
+        self.assertIsNone(match("审阅"))
+        auto = match("按照审阅说明整理")
+        self.assertEqual((auto.activation_mode, auto.allowed_tool_keys), ("automatic", ()))
+        self.assertEqual(self.skill_context(key).activation_mode, "explicit")
+        verification = ChatToolPersistence(None, None)
+        verification.skill = auto.to_public_dict()
+        chat = SimpleNamespace(user_id="u", project_id="p")
+        verification._verify_skill(self.db, chat)
+        decide(self.db, "u", "method", "revoke")
+        self.db.commit()
+        self.assertIsNone(match("按照审阅说明整理"))
+        with self.assertRaises(ChatToolStateUnavailable):
+            verification._verify_skill(self.db, chat)
+
+    def test_market_upgrade_and_rollback_require_project_reenable(self):
+        from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable
+        from types import SimpleNamespace
+        market = PluginMarket(self.db)
+        key = market.submit("u", manifest(visibility="private", tool_keys=[]))["plugin_key"]
+        self.plugins.install("u", key)
+        self.plugins.enable("u", key, "p", True)
+        original = self.skill_context(key)
+        auto = SkillCatalog().match_installed(db=self.db, user_id="u", project_id="p", query="按报告助手整理")
+        self.assertEqual(auto.release_id, original.release_id)
+        verification = ChatToolPersistence(None, None)
+        verification.skill = original.to_public_dict()
+        market.submit("u", manifest(visibility="private", version="2.0.0", tool_keys=[], instructions="新方法"))
+        self.plugins.install("u", key)
+        with self.assertRaises(SkillCatalogError):
+            self.skill_context(key)
+        self.plugins.enable("u", key, "p", True)
+        self.assertNotEqual(original.release_id, self.skill_context(key).release_id)
+        with self.assertRaises(ChatToolStateUnavailable):
+            verification._verify_skill(self.db, SimpleNamespace(user_id="u", project_id="p"))
+        self.plugins.rollback("u", key)
+        with self.assertRaises(SkillCatalogError):
+            self.skill_context(key)
+        self.plugins.enable("u", key, "p", True)
+        self.assertEqual(original, self.skill_context(key))
+
     def test_private_skill_has_no_tools_and_is_account_scoped(self):
         market = PluginMarket(self.db)
         entry = market.submit("u", manifest(visibility="private", tool_keys=[]))
@@ -81,6 +145,47 @@ class PluginMarketTest(unittest.TestCase):
         self.plugins.install("u", key)
         self.plugins.enable("u", key, "p", True)
         self.assertIn("skills.resources.read", self.skill_context(key).allowed_tool_keys)
+
+    def test_reviewed_mcp_install_requires_workspace_bound_contract(self):
+        from app.services.tools.catalog import ToolCatalog
+        from backend.tests.test_tool_catalog import _approve_dynamic_mcp_tool
+        from app.services.tools.selector import ToolCandidateSelector
+
+        server = McpServer(id="m", user_id="u", project_id="p", name="MCP", server_key="lookup",
+            url="https://example.test/mcp", transport_type="streamable_http", auth_type="none", is_enabled=True)
+        self.db.add(server)
+        self.db.flush()
+        tool = McpTool(id="t", server_id="m", raw_name="read", tool_key="mcp.lookup.read", display_name="Read",
+            description="Search public records", category="web_search", risk_level="low", read_only=True,
+            risk_reviewed=True, is_enabled=True, input_schema_json=json.dumps({"type":"object", "properties":{
+                "query":{"type":"string"}}}), fixed_arguments_json=json.dumps({"limit": 7}))
+        self.db.add(tool)
+        self.db.flush()
+        _approve_dynamic_mcp_tool(tool=tool, server=server)
+        self.db.commit()
+        market = PluginMarket(self.db)
+        key = market.submit("u", manifest(kind="mcp", visibility="private", tool_keys=[tool.tool_key]))["plugin_key"]
+        self.plugins.install("u", key)
+        with self.assertRaises(SkillCatalogError):
+            self.skill_context(key)
+        self.plugins.enable("u", key, "p", True)
+        skill = self.skill_context(key)
+        self.assertEqual(skill.allowed_tool_keys, (tool.tool_key,))
+        catalog = ToolCatalog(db=self.db, user_id="u", project_id="p")
+        selector = ToolCandidateSelector(catalog)
+        eligible = selector._eligible("查询官网", set(skill.allowed_tool_keys))
+        expanded, entries = selector.disclose(eligible, [], focus="")
+        self.assertEqual(expanded, [])
+        self.assertEqual(entries[0]["tool_key"], tool.tool_key)
+        self.assertNotIn("limit", json.dumps(entries))
+        selected, entries = selector.disclose(eligible, [], focus=tool.tool_key)
+        self.assertIn("query", catalog.planner_schema(selected[0])["properties"])
+        self.assertIsNone(ToolCatalog(db=self.db, user_id="u", project_id="q").get_or_none(tool.tool_key))
+        tool.fixed_arguments_json = json.dumps({"limit": 20})
+        self.db.commit()
+        self.assertIsNone(ToolCatalog(db=self.db, user_id="u", project_id="p").get_or_none(tool.tool_key))
+        with self.assertRaises(SkillCatalogError):
+            self.skill_context(key)
 
     def test_mcp_import_is_private_and_fails_on_configuration_change(self):
         server = McpServer(id="m", user_id="u", project_id="p", name="MCP", server_key="lookup", url="https://example.test/mcp")
@@ -122,6 +227,15 @@ class PluginMarketTest(unittest.TestCase):
             self.plugins.install("u", key)
             self.plugins.enable("u", key, "p", True)
             self.assertIn("skills.resources.read", self.skill_context(key).allowed_tool_keys)
+            from app.services.tools.catalog import ToolCatalog
+            active = self.skill_context(key)
+            self.assertEqual(active.script_paths, ("scripts/run.py",))
+            definition = ToolCatalog().get("sandbox.execute")
+            schema = ToolCatalog.planner_schema(definition, active)["properties"]
+            self.assertEqual(schema["script_path"]["enum"], ["scripts/run.py"])
+            self.assertEqual(schema["skill_key"]["enum"], [key])
+            self.assertNotIn("command", schema["execution_type"]["enum"])
+            self.assertNotIn("script_path", ToolCatalog.planner_schema(definition)["properties"])
             service = SandboxService(self.db)
             job = service.submit_execution("u", SandboxCodePreviewCreate(project_id="p", skill_key=key, script_path="scripts/run.py").execution_request())
             self.assertEqual(job["code"], "print(123)")

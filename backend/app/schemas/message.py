@@ -68,6 +68,7 @@ class ChatStreamRequest(BaseModel):
     thinking_enabled: bool = False
     thinking_budget: int | None = None
     web_search_enabled: bool = False
+    public_query: str | None = Field(None, min_length=1, max_length=160)
     knowledge_base_id: str | None = Field(default=None, max_length=36)
     knowledge_base_ids: list[str] = Field(default_factory=list, max_length=10)
     skill_key: str | None = Field(default=None, max_length=128)
@@ -93,6 +94,7 @@ class ChatRegenerateRequest(BaseModel):
     thinking_enabled: bool = False
     thinking_budget: int | None = None
     web_search_enabled: bool = False
+    public_query: str | None = Field(None, min_length=1, max_length=160)
     knowledge_base_id: str | None = Field(default=None, max_length=36)
     knowledge_base_ids: list[str] = Field(default_factory=list, max_length=10)
     skill_key: str | None = Field(default=None, max_length=128)
@@ -112,6 +114,7 @@ class ChatEditLastUserRequest(BaseModel):
     thinking_enabled: bool = False
     thinking_budget: int | None = None
     web_search_enabled: bool = False
+    public_query: str | None = Field(None, min_length=1, max_length=160)
     knowledge_base_id: str | None = Field(default=None, max_length=36)
     knowledge_base_ids: list[str] = Field(default_factory=list, max_length=10)
     skill_key: str | None = Field(default=None, max_length=128)

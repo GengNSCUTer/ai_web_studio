@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/assistant";
-import { privateFile, type Artifact } from "@/lib/deliveries";
+import { reportState, privateFile, type Artifact } from "@/lib/deliveries";
 import { ArtifactReader } from "./reader";
 import { WorkspaceWrite } from "./workspace-write";
 
@@ -150,11 +150,29 @@ export function Deliveries({
           {items.map((item) => {
             const available = item.status === "available";
             const attachment = item.kind === "attachment";
+            const outcome = reportState(item);
             return (
               <section
                 key={item.artifact_id}
                 className="grid min-w-0 grid-cols-1 gap-2 rounded-xl bg-[var(--soft-bg)] p-3"
               >
+                {outcome && (
+                  <div
+                    role="status"
+                    className={
+                      "rounded-lg border-l-4 bg-[var(--control-bg)] p-3 " +
+                      (outcome === "报告写回已核验"
+                        ? "border-emerald-500"
+                        : "border-amber-500")
+                    }
+                  >
+                    <strong className="text-sm">{outcome}</strong>
+                    {item.gaps?.map((gap, i) => (
+                      <p key={i}>{gap}</p>
+                    ))}
+                    {!!item.gaps?.length && <p>仅生成草稿，未写入工作区。</p>}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong>
                     {attachment
@@ -177,6 +195,11 @@ export function Deliveries({
                     ? " · " + item.total_chars + " 字符"
                     : ""}
                 </p>
+                {available &&
+                  item.reason &&
+                  !item.deliveries.some(
+                    (receipt) => receipt.status === "verified",
+                  ) && <p role="alert">{item.reason}</p>}
                 {!available ? (
                   <p role="alert">
                     无法核验 · {item.reason || "引用已失效或缺少读取凭证"}

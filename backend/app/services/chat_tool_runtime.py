@@ -36,7 +36,7 @@ _expected_catalog = ContextVar("chat_tool_expected_catalog", default=None)
 _task_round = ContextVar("chat_tool_round", default=0)
 MAX_INVOCATIONS = 128
 INLINE_READ_BYTES = 128 * 1024
-VERSION = "langgraph_chat_tools_v7"
+VERSION = "langgraph_chat_tools_v8"
 CHECKPOINT_SCHEMA = 7
 
 
@@ -226,9 +226,19 @@ class ChatToolPersistence:
                 "compactions": state["agent_state"]["compactions"]})
             db.commit()
 
-    def reserve_planning_tokens(self, tokens, maximum):
+    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=()):
+        from app.services.tools.catalog import ToolCatalog
         with self.sessions() as db:
             chat = self._lock(db)
+            self._verify_skill(db, chat)
+            if disclosures:
+                catalog = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id)
+                for expected in disclosures:
+                    current = catalog.get_or_none(expected.tool_key)
+                    if (not current or not current.enabled_by_default or not catalog.visible_for_planning(current.tool_key)
+                            or tool_execution_snapshot(current) != tool_execution_snapshot(expected)
+                            or current.description != expected.description):
+                        raise ChatToolStateUnavailable("工具目录或权限已变化，请重新发起任务。")
             state = json.loads(chat.tool_progress_json or "{}")
             total = state.get("planning_tokens", 0) + tokens
             if total > maximum:
@@ -319,6 +329,9 @@ class ChatToolPersistence:
             return [self._hydrate_evidence(entries, verify, allow_stale=allow_stale) for entries in groups]
 
     def verify_answer_evidence(self, entries, executor):
+        if self.skill and not entries:
+            with self.sessions() as db:
+                self._verify_skill(db, self._lock(db))
         try:
             self.hydrate_evidence([entries], executor)
         except InvocationRuntimeError as exc:
@@ -407,6 +420,14 @@ class ChatToolPersistence:
                 or not InvocationRecoveryPolicy.for_tool(definition).allows_unknown_result_retry):
             raise InvocationRuntimeError("artifact_permission_changed", "工具证据的当前权限或范围已变化。")
         self._validate_sources(db, chat, sources, check_revision=True)
+        if access.get("link_sources"):
+            from app.services.research_scope import SEARCH, safe_link
+            for url, proof in access["link_sources"].items():
+                if (proof["run_id"] != chat.id or proof["call"].tool_key not in SEARCH or not safe_link(url)
+                        or proof.get("link_sources")):
+                    raise ChatToolStateUnavailable("公开文档的搜索来源无效")
+                self._verify_read_access(db, chat, executor, catalog, proof, sources=[])
+                executor.action_guard.public_urls[url] = proof
         self._verify_call_access(db, executor, definition, call, {"tool_snapshot": access["snapshot"]})
 
     def reuse_native_file_read(self, executor, call, sources):
@@ -454,6 +475,10 @@ class ChatToolPersistence:
             attempts = counts.get(key, 0)
             public_call = replace(call, arguments=call.public_arguments(), _argument_ref=None)
             access = {"run_id": chat.id, "call": public_call, "snapshot": snapshot, "fingerprint": fingerprint}
+            if call.tool_key in {"web.exa.fetch", "web.public.document"}:
+                links = call.arguments.get("urls", [call.arguments.get("url")])
+                access["link_sources"] = {url: executor.action_guard.public_urls[url] for url in links
+                                          if url in executor.action_guard.public_urls}
             if attempts:
                 # Store 可能先于原生 Task 确认提交。先对账，再计入新的实际请求。
                 artifact_id = self._large_read_key(chat.id, round_index, call.call_id, fingerprint)
@@ -474,6 +499,11 @@ class ChatToolPersistence:
 
         executor = execute.__self__
         release_read_transaction(executor.db)
+        scope = executor.action_guard.scope
+        research = getattr(scope, "research_scope", None)
+        if research and not research.arguments_ok(call.tool_key, call.arguments, executor.action_guard.public_urls):
+            response, events = executor._skipped(call, "该操作超出已选资料或公开主题范围。")
+            return {"response": response, "events": events}
         if prior_sources:
             reused = await asyncio.to_thread(self.reuse_native_file_read, executor, call, prior_sources)
             if reused is not None:
@@ -575,7 +605,12 @@ class ChatToolPersistence:
         if not message or message.conversation_id != chat.conversation_id or message.role != "user":
             return None
         executor = ToolExecutor(db=db, catalog=catalog, user_id=chat.user_id, project_id=chat.project_id,
-                                original_task=message.content)
+                                original_task=message.content, assistant_message_id=chat.assistant_message_id)
+        from app.services.research_scope import current_scope
+        executor.research_scope = current_scope(db, chat.user_id, chat.project_id, chat.assistant_message_id)
+        if not executor.research_scope or executor.research_scope.run_id != chat.id:
+            return None
+        executor.action_guard.scope = replace(executor.action_guard.scope, research_scope=executor.research_scope)
         verifier._verify_read_access(db, chat, executor, catalog, access, sources=result[0].sources)
         return body
 

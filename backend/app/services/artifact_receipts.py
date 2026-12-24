@@ -143,6 +143,17 @@ def deliveries(db, uid, *, run_id=None, assistant_message_id=None):
                 row.update(file_name=payload["file_name"], total_chars=len(body), can_create=writable,
                            can_replace=writable and plain and may_replace(db, chat.project_id),
                            download_url=f"/api/artifacts/{artifact.id}/download")
+                if chat.schedule_id:
+                    evidence = payload.get("schedule") or {}
+                    row.update(can_create=False, gaps=evidence.get("gaps", []), can_replace=False,
+                               report_file_id=evidence.get("target_id"))
+                    if evidence.get("target_id") and not row["gaps"] and may_replace(db, chat.project_id):
+                        from app.services.schedule_delivery import require_schedule_delivery
+                        try:
+                            require_schedule_delivery(db, chat, payload, evidence["target_id"], lock=False)
+                            row["can_replace"] = True
+                        except ValueError:
+                            row["reason"] = "原件、来源版本或权限已变化。"
             except INVALID:
                 data = body = None
                 row.update(status="unverified", reason="私有附件已失效或字节校验失败。")

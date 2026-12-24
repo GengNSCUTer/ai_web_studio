@@ -52,18 +52,18 @@ flowchart LR
 
 [计划服务](../backend/app/services/schedule_service.py)只领取归属工作区调度的计划。确认后，同一计划使用独立会话，每次触发建立新的 ChatRun。登记 `schedule_id` 和 `scheduled_at`、创建消息与运行、推进下次时间在同一事务提交。数据库唯一约束阻止重复定时触发。手动运行使用请求键去重。计划状态与单次运行结果分别读取。
 
-## 个人任务如何持续运行
+## 旧个人任务如何持续运行
 
 [个人助手路由](../backend/app/api/routes/personal.py)只为指定账号提供服务。旧助手入口的消息和原周期任务进入[个人任务表](../backend/app/models/personal.py)。每次运行使用独立的 Gateway 会话。工作台负责触发任务，Gateway 负责当轮规划，原有聊天的 LangGraph 保持独立。
 
 工具调用由[内部回调](../backend/app/services/personal_bridge.py)检查服务身份、任务归属、执行状态和授权。[业务工具](../backend/app/services/personal_tools.py)再次校验资源和当前版本。审批或沙箱作业未完成时停止本轮，后续从业务回执恢复。任务结果和飞书投递分别记录，接收方回执不明时先核对收件箱。具体限制见[个人助手指南](assistant.md)。
 
-## 原有聊天如何留下可核验的结果
+## 统一对话如何留下可核验的结果
 
 1. **接收。** [聊天路由](../backend/app/api/routes/chat_runs.py)接收请求。[ChatRunService](../backend/app/services/chat_run_service.py)检查会话、幂等与运行条件。重复提交前先按返回的 Run ID 找原任务，避免把网络重试变成新一轮问答。
 2. **组装。** [聊天执行器](../backend/app/services/chat_execution_service.py)结合当轮输入、允许使用的历史、记忆和资料构造上下文。资料刚上传时先确认[知识库](knowledge.md)已激活可读索引。问“为什么没用上”时要区分未召回、无权限和预算裁剪。
 3. **调用。** 需要工具时，[Agent 图](../backend/app/services/agent_graph/agent_graph.py)安排规划、依赖就绪的调用和后续判断。[调用运行时](../backend/app/services/tool_invocation_runtime.py)记录回执。需等待审批或执行结果时，聊天可进入 `waiting_tool`，由原任务恢复。普通问答可以直接生成。
-4. **交付。** [聊天 Worker](../backend/app/services/chat_run_worker.py)持续核对租约并保存输出。页面重连可继续读取事件。生成的文件有独立下载权限，写入工作区还要核对目标版本和授权。验收报告时实际下载检查正文、格式和出处。
+4. **交付。** [聊天 Worker](../backend/app/services/chat_run_worker.py)持续核对租约并保存输出。页面重连可继续读取事件。对话和任务详情共用[交付记录](../backend/app/services/artifact_receipts.py)。生成的文件有独立下载权限，写入工作区还要核对目标版本和授权。验收报告时实际下载检查正文、格式和出处。
 
 ## 恢复时以什么为准
 

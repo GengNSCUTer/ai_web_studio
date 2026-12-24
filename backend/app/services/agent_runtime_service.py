@@ -78,6 +78,12 @@ class AgentRuntimeService:
     def __init__(self, db: Session) -> None:
         self.db = db
 
+    def _finish_edit(self, commit):
+        if commit:
+            self.db.commit()
+        else:
+            self.db.flush()
+
     @staticmethod
     def _hash_text(value: str) -> str:
         return content_hash(value)
@@ -121,6 +127,7 @@ class AgentRuntimeService:
         expected_content_hash: str | None = None,
         restore_revision_id: str | None = None,
         artifact_source: dict | None = None,
+        commit: bool = True,
     ) -> FileEditProposal:
         if not project_id:
             raise AgentRuntimeError("project_required", "文件写入必须关联当前工作区。")
@@ -203,7 +210,7 @@ class AgentRuntimeService:
             proposal = self._proposal_for_run(existing_run, user_id)
             if invocation_step is not None:
                 link_business_receipt(invocation_step, "file_edit", proposal.approval_id)
-                self.db.commit()
+                self._finish_edit(commit)
             return proposal
 
         diff_text = "\n".join(
@@ -281,8 +288,10 @@ class AgentRuntimeService:
             )
         )
         try:
-            self.db.commit()
+            self._finish_edit(commit)
         except IntegrityError:
+            if not commit:
+                raise
             self.db.rollback()
             existing_run = self.db.scalars(
                 select(AgentRun).where(AgentRun.idempotency_key == idempotency_key).limit(1)
@@ -293,7 +302,7 @@ class AgentRuntimeService:
             if invocation_step is not None:
                 invocation_step = lock_business_receipt(self.db, "workspace.files.apply_edit")
                 link_business_receipt(invocation_step, "file_edit", proposal.approval_id)
-                self.db.commit()
+                self._finish_edit(commit)
             return proposal
         proposal = FileEditProposal(
             run_id=run.id,
@@ -385,9 +394,11 @@ class AgentRuntimeService:
         user_id: str,
         approval_token: str,
         expected_state_version: int | None = None,
+        commit: bool = True,
     ) -> FileEditApplyResult:
         """在一个事务内校验挑战、权限和文件版本，并提交修订和审批结果。"""
-        self.db.expire_all()
+        if commit:
+            self.db.expire_all()
         approval = self.db.scalars(
             select(AgentApproval)
             .where(AgentApproval.id == approval_id, AgentApproval.user_id == user_id)
@@ -407,14 +418,14 @@ class AgentRuntimeService:
                 )
                 .limit(1)
             ).first()
-            self.db.commit()
+            self._finish_edit(commit)
             return self._apply_result(approval, draft, revision, status="applied")
         if approval.status != "pending":
             raise AgentRuntimeError("approval_not_pending", "当前任务不再等待文件审批。")
         if self._as_utc(approval.expires_at) <= utcnow():
             approval.status, approval.nonce_hash = "expired", None
             draft.status = "expired"
-            self.db.commit()
+            self._finish_edit(commit)
             raise AgentRuntimeError("approval_expired", "审批已失效，请重新生成编辑提案。")
         token_hash = self._hash_text(approval_token or "")
         if not approval.nonce_hash or not hmac.compare_digest(token_hash, approval.nonce_hash):
@@ -453,7 +464,7 @@ class AgentRuntimeService:
             run.state_version += 1
             self._record_audit(run, None, [{"type": "file_revision_conflict", "draft_id": draft.id}])
             wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
-            self.db.commit()
+            self._finish_edit(commit)
             raise AgentRuntimeError("file_revision_conflict", "文件已变化，请重新读取并生成 Diff。")
         restore, binary_restore = None, None
         if draft.restore_revision_id:
@@ -520,7 +531,7 @@ class AgentRuntimeService:
             [{"type": "file_edit_applied", "revision_id": revision.id, "revision_number": revision_number}],
         )
         wake_chat_agent(self.db, approval.user_id, "approval", approval.id)
-        self.db.commit()
+        self._finish_edit(commit)
         return self._apply_result(approval, draft, revision, status="applied")
 
     def reject_approval(self, *, approval_id: str, user_id: str, expected_state_version=None) -> FileEditApplyResult:

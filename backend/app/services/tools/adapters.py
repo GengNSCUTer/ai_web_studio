@@ -42,6 +42,9 @@ class ToolAdapterRunner:
         call: PlannedToolCall,
         api_key: str | None,
     ) -> tuple[list[ExternalSource], dict[str, Any]] | tuple[ToolCallResult, list[ToolTraceEvent]]:
+        if definition.adapter_type == "public_document" and definition.tool_key == "web.public.document":
+            from app.services.tools.public_document import read_document
+            return await read_document(call.arguments["url"])
         if definition.adapter_type == "sandbox":
             if not self.sandbox_provider:
                 raise ToolExecutionFeedbackError("沙箱上下文缺失。")

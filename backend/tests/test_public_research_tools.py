@@ -256,9 +256,9 @@ class PublicResearchSkillTest(unittest.TestCase):
         self.assertFalse(plan.should_use_tools)
         self.assertEqual(plan.calls, [])
 
-    def test_plain_weather_keeps_one_search_fallback(self):
+    def test_plain_weather_with_time_hint_does_not_reserve_a_specific_provider(self):
         tools, _ = ToolCandidateSelector().select(query="深圳今天气温怎么样", enabled=True)
-        self.assertEqual({tool.tool_key for tool in tools}, {"amap.maps.weather", "web.tavily.search"})
+        self.assertEqual({tool.tool_key for tool in tools}, {"amap.maps.weather", "web.tavily.search", "web.exa.search"})
 
     def test_selected_docs_skill_requires_evidence_without_keyword(self):
         contract = SkillCatalog()._definitions["knowledge.technical-docs"]["completion_contract"]

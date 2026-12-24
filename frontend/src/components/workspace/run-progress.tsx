@@ -86,7 +86,12 @@ export function RunProgressPanel({
       )}
       {progress?.steps?.map((step, i) => (
         <p key={i}>
-          {i + 1}. {step.name} · {states[step.status] || step.status}
+          {i + 1}.{" "}
+          {run.schedule_id && step.name === "等待确认写回"
+            ? "已提交写回申请"
+            : step.name}
+          {!(run.schedule_id && step.status === "succeeded") &&
+            " · " + (states[step.status] || step.status)}
         </p>
       ))}
       {progress?.waits?.map((wait) => (
@@ -132,7 +137,9 @@ export function RunProgressPanel({
         <span role="status">
           {background ? "后台" : "对话"} ·{" "}
           {run.status === "succeeded"
-            ? "运行已完成"
+            ? run.schedule_id
+              ? "计划执行已结束"
+              : "运行已完成"
             : states[run.status] || run.status}
         </span>
         {active &&
@@ -183,6 +190,14 @@ export function RunProgressPanel({
           {warning}
         </p>
       ))}
+      {!inline && runMessageStatus(run.status) !== "streaming" && (
+        <Deliveries
+          key={run.id}
+          project={project}
+          run={run.id}
+          expected={progress?.artifact_ids}
+        />
+      )}
       {inline ? (
         <details className="mt-1">
           <summary className="cursor-pointer">
@@ -195,14 +210,6 @@ export function RunProgressPanel({
         </details>
       ) : (
         detail
-      )}
-      {!inline && runMessageStatus(run.status) !== "streaming" && (
-        <Deliveries
-          key={run.id}
-          project={project}
-          run={run.id}
-          expected={progress?.artifact_ids}
-        />
       )}
       {error && <p role="alert">{error}</p>}
     </section>

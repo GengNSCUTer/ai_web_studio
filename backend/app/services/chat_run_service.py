@@ -38,7 +38,7 @@ def _run_options(run):
 
 def _plain_chat(options):
     return options.get("tool_run_mode", "quick_chat") == "quick_chat" and not any(options.get(key) for key in (
-        "web_search_enabled", "knowledge_base_id", "knowledge_base_ids", "skill_key", "mcp_resources"))
+        "public_query", "web_search_enabled", "knowledge_base_id", "knowledge_base_ids", "skill_key", "mcp_resources"))
 
 
 def _can_answer_current_turn(run):
@@ -70,6 +70,10 @@ class ChatRunService:
 
     def create(self, *, user, payload, request_id=None, kind="new", schedule_id=None, scheduled_at=None, commit=True):
         mode = getattr(payload, "execution_mode", "interactive")
+        if getattr(payload, "public_query", None) is not None:
+            from app.services.research_scope import safe_topic
+            if not payload.web_search_enabled or not safe_topic(payload.public_query):
+                raise HTTPException(422, "请启用联网并单独填写不含隐私信息的公开检索主题。")
         if schedule_id is not None:
             if (mode != "background" or kind != "new" or not schedule_id or not payload.conversation_id
                     or not _plain_chat(payload.model_dump()) or payload.attachments or payload.system_prompt):
@@ -89,6 +93,8 @@ class ChatRunService:
             raise HTTPException(422, "请求标识长度不合法")
         request = {"kind": kind, "payload": payload.model_dump(mode="json", exclude={"client_request_id", "background_confirmed"})}
         # 默认值和确认动作不进入旧请求指纹，转后台也不改写原始请求。
+        if request["payload"].get("public_query") is None:
+            request["payload"].pop("public_query", None)
         if mode == "interactive":
             request["payload"].pop("execution_mode", None)
         if schedule_id:
@@ -107,6 +113,12 @@ class ChatRunService:
             if previous.request_json != encoded:
                 raise HTTPException(409, "相同请求标识不能用于不同任务")
             return previous
+        if request["payload"].get("public_query"):
+            from app.services.research_scope import enabled, forbids_network
+            project = self.db.scalar(select(Conversation.project_id).where(Conversation.id == payload.conversation_id,
+                Conversation.user_id == user.id)) if payload.conversation_id else getattr(payload, "project_id", None)
+            if not enabled(self.db, user.id, project) or forbids_network(getattr(payload, "content", "") or ""):
+                raise HTTPException(409, "公开检索须在当前工作区启用并符合本次联网要求。")
         if schedule_id:
             linked = self.db.scalar(select(PersonalTask.id).join(Conversation,
                 Conversation.id == PersonalTask.conversation_id).where(PersonalTask.id == schedule_id,
@@ -290,12 +302,22 @@ class ChatRunService:
             return None
         return run
 
+    def _reject_old_runtime(self, run):
+        from app.services.chat_tool_runtime import VERSION
+        if run.tool_runtime_version == VERSION or (not run.lease_version and not run.tool_runtime_version):
+            return False
+        self._terminal(run, "interrupted", "tool_runtime_changed")
+        return True
+
     def claim_next(self, owner, execution_mode="interactive"):
         now = utcnow()
         run = self.db.scalar(select(ChatRun).where(ChatRun.status == "queued",
                              ChatRun.execution_mode == execution_mode, ChatRun.queued_expires_at > now)
                              .order_by(ChatRun.created_at, ChatRun.id).with_for_update(skip_locked=True).limit(1))
         if not run:
+            self.db.commit()
+            return None
+        if self._reject_old_runtime(run):
             self.db.commit()
             return None
         quota_lock(self.db, "__chat_claim_global__")
@@ -358,6 +380,8 @@ class ChatRunService:
             return False
         if not run.deadline_at or aware(run.deadline_at) <= now:
             self._terminal(run, "expired", "run_total_timeout")
+            return True
+        if self._reject_old_runtime(run):
             return True
         states = wait_states(self.db, run, waiting["refs"], now)
         self.progress(run, waits=states)
@@ -438,7 +462,7 @@ class ChatRunService:
         return True
 
     def finish(self, claim, *, status, content=None, reasoning=None, sources=None, audit=None,
-               error_code=None, metric=None):
+               error_code=None, metric=None, schedule_evidence=None):
         run = self._locked_claim(claim, allow_cancel=True)
         if not run:
             return False
@@ -476,6 +500,17 @@ class ChatRunService:
             self._event(run, {"type": "citation_audit", "audit": audit})
         if metric:
             self.progress(run, stats=metric["stats"], step="生成回答" if status == "succeeded" else None)
+        if status == "failed" and run.schedule_id and error_code in {"tool_state_unavailable", "schedule_scope_changed"}:
+            from app.services.schedule_research import scope_issue
+            run.content = scope_issue(self.db, run)
+            run.sources_json = "[]"
+        if status == "succeeded" and run.schedule_id and schedule_evidence:
+            from app.services.schedule_delivery import finish_report
+            # 仍持有租约行锁。附件、审批、授权次数、修订和终态共同提交。
+            run.status = status
+            self.db.flush()
+            artifact_id, stage = finish_report(self.db, run, schedule_evidence)
+            self.progress(run, step=stage, artifact_id=artifact_id)
         self._terminal(run, status, error_code)
         if status == "succeeded" and run.source != "schedule":
             scope = self.db.execute(select(Conversation.project_id, UserSetting.memory_enabled,
@@ -533,6 +568,7 @@ class ChatRunService:
                 "memory_scope_changed": "长期记忆已变化，请重试本轮回答。",
                 "schedule_scope_changed": "计划资料或范围已变化，请重新核对计划。",
                 ContextBudgetExceeded.code: ContextBudgetExceeded.public_message,
+                "tool_runtime_changed": "工具运行版本已变更，旧执行已中断，请核对原有成果后重新发起。",
                 "tool_state_unavailable": "工具执行状态无法安全恢复，请重新发起任务。",
                 "output_budget_exhausted": "回答超过本次任务的保存上限，请缩小回答范围后重试。",
                 "output_token_limit": "模型达到本次输出 Token 上限，可查看已发布的部分正文。",
@@ -559,6 +595,8 @@ class ChatRunService:
                 self._terminal(run, "expired", "queue_timeout")
             elif run.status == "cancel_requested":
                 self._terminal(run, "cancelled", "user_cancelled")
+            elif self._reject_old_runtime(run):
+                continue
             elif self._can_recover(run):
                 self._requeue(run, "worker_lease_expired")
             else:
@@ -594,6 +632,9 @@ class ChatRunService:
             self._terminal(run, "cancelled", "user_cancelled")
         elif run.deadline_at and aware(run.deadline_at) <= utcnow():
             self._terminal(run, "expired", "run_total_timeout")
+        elif self._reject_old_runtime(run):
+            self.db.commit()
+            return True
         elif self._can_recover(run):
             final_content = run.content if content is None else content
             final_reasoning = run.reasoning_content if reasoning is None else reasoning

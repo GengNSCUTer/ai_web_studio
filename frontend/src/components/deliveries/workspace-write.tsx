@@ -24,7 +24,11 @@ function Replace({ item, execute }: { item: Artifact; execute: Execute }) {
   const [error, fail] = useState("");
   const [loading, lock] = useState(false);
   const path = "artifacts/" + encodeURIComponent(item.artifact_id);
-  const eligible = files?.filter((f) => /\.(md|txt)$/i.test(f.file_name));
+  const eligible = files?.filter(
+    (f) =>
+      (!item.report_file_id || f.id === item.report_file_id) &&
+      /\.(md|txt)$/i.test(f.file_name),
+  );
   async function baseline() {
     lock(true);
     fail("");
@@ -44,7 +48,9 @@ function Replace({ item, execute }: { item: Artifact; execute: Execute }) {
   return (
     <div className="grid min-w-0 gap-2">
       <label>
-        替换同一工作区中的文本文件
+        {item.report_file_id
+          ? "仅替换计划指定的报告"
+          : "替换同一工作区中的文本文件"}
         <select
           disabled={loading}
           className="mt-1 w-full min-w-0 rounded-lg border border-[var(--control-border)] bg-[var(--control-bg)] p-2"

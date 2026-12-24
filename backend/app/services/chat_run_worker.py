@@ -168,7 +168,8 @@ class ChatRunWorker:
                     return await asyncio.to_thread(self._call, "finish", claim,
                         status="succeeded" if status_value == "done" else "failed",
                         content=partial["content"], reasoning=partial["reasoning"], sources=context.external_sources,
-                        audit=audit, error_code=code, metric={"provider_type": context.provider_type,
+                        audit=audit, error_code=code, schedule_evidence=getattr(context, "schedule_evidence", None),
+                        metric={"provider_type": context.provider_type,
                             "model_name": context.resolved_model, "stats": context.context_stats})
 
                 events = generate_chat_events(context, self.provider_factory(), persist_callback=persist)

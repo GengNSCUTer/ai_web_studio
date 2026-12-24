@@ -183,6 +183,7 @@ def _summarize_context_details(details: dict[str, Any]) -> dict[str, Any]:
     if isinstance(active_skill, dict):
         compact["active_skill"] = {
             "skill_key": active_skill.get("skill_key"),
+            "activation_mode": active_skill.get("activation_mode", "explicit"),
             "version": active_skill.get("version"),
             "display_name": _truncate_diagnostic_text(active_skill.get("display_name"), 80),
             "allowed_tool_keys": [

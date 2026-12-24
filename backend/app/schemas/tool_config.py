@@ -67,6 +67,8 @@ class ToolSettingsResponse(BaseModel):
 
 
 class SkillInstallationResponse(BaseModel):
+    source_inbox_id: str | None = None
+    source_run_id: str | None = None
     skill_key: str
     version: str
     display_name: str

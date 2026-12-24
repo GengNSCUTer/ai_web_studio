@@ -177,11 +177,11 @@ flowchart TB
 
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
-| TASK-016 | 以 [ToolCatalog](../backend/app/services/tools/catalog.py) 和 [ToolCandidateSelector.select_async](../backend/app/services/tools/selector.py) 统一内置、已审核 MCP、沙箱脚本的可见范围。候选先返回标识与摘要，选中后提供完整 Schema。由 [ToolExecutor.execute](../backend/app/services/tools/executor.py) 按当前权限再检查。动态发现不得生成绕过执行器的通用代理。 | | |
-| TASK-017 | 在 [PluginMarket](../backend/app/services/plugin_market.py) 和 [SkillCatalog.resolve_for_execution](../backend/app/services/skill_catalog.py) 统一安装、版本、撤回和资源加载。优先用户显式选择，其次匹配已安装技能。原批准说明作为本人在原有范围内可撤回的说明型 Skill 迁移，保留来源，不带执行权限。 | | |
-| TASK-018 | 在 [ToolActionGuard](../backend/app/services/tools/action_guard.py) 和现有授权服务统一判定允许、请求审批或拒绝。显式禁止、敏感外发、跨项目、工作区只读和撤权优先。每次执行、恢复、复用旧结果均复核。预授权绑定资源、动作、工具或脚本版本、次数、有效期及接收人。依赖 TASK-016。 | | |
-| TASK-019 | 在 [run_agent_graph](../backend/app/services/agent_graph/agent_graph.py) 与 [apply_plan / observe_round](../backend/app/services/agent_graph/tool_rounds.py) 分批去除按业务关键词强制工具顺序的分支。报告格式和研究方法迁到 Skill。保留预算、无进展停止、依赖、显式限制及真实交付校验。模型可直接答、调用、澄清、改计划或结束。依赖 TASK-016 至 018。 | | |
-| TASK-020 | 用同一研究目标分别测试完整来源、缺失来源、用户只允许本地资料和期间撤权。对照 [完成验证](../backend/app/services/tools/completion_verifier.py) 及实际文件，移除已被通用路径覆盖的旧分支和不可达配置。依赖 TASK-019。 | | |
+| TASK-016 | 以 [ToolCatalog](../backend/app/services/tools/catalog.py) 和 [ToolCandidateSelector.select_async](../backend/app/services/tools/selector.py) 统一内置、已审核 MCP、沙箱脚本的可见范围。候选先返回标识与摘要，选中后提供完整 Schema。由 [ToolExecutor.execute](../backend/app/services/tools/executor.py) 按当前权限再检查。动态发现不得生成绕过执行器的通用代理。 | [✅](../backend/tests/test_tool_planner_progress.py) | 2026-12-24 |
+| TASK-017 | 在 [PluginMarket](../backend/app/services/plugin_market.py) 和 [SkillCatalog.resolve_for_execution](../backend/app/services/skill_catalog.py) 统一安装、版本、撤回和资源加载。优先用户显式选择，其次匹配已安装技能。原批准说明作为本人在原有范围内可撤回的说明型 Skill 迁移，保留来源，不带执行权限。 | [✅](../backend/tests/test_plugin_market.py) | 2026-12-24 |
+| TASK-018 | 在 [ToolActionGuard](../backend/app/services/tools/action_guard.py) 和现有授权服务统一判定允许、请求审批或拒绝。显式禁止、敏感外发、跨项目、工作区只读和撤权优先。每次执行、恢复、复用旧结果均复核。预授权绑定资源、动作、工具或脚本版本、次数、有效期及接收人。依赖 TASK-016。 | [✅](../backend/tests/test_schedule_research.py) | 2026-12-24 |
+| TASK-019 | 在 [run_agent_graph](../backend/app/services/agent_graph/agent_graph.py) 与 [apply_plan / observe_round](../backend/app/services/agent_graph/tool_rounds.py) 分批去除按业务关键词强制工具顺序的分支。报告格式和研究方法迁到 Skill。保留预算、无进展停止、依赖、显式限制及真实交付校验。模型可直接答、调用、澄清、改计划或结束。依赖 TASK-016 至 018。 | [✅](../backend/app/services/tools/agent_planning.py) | 2026-12-24 |
+| TASK-020 | 用同一研究目标分别测试完整来源、缺失来源、用户只允许本地资料和期间撤权。对照 [完成验证](../backend/app/services/tools/completion_verifier.py) 及实际文件，移除已被通用路径覆盖的旧分支和不可达配置。依赖 TASK-019。 | [✅](../backend/tests/test_schedule_research.py) | 2026-12-24 |
 
 **回退**　恢复上一个工具选择与规划版本。已有运行固定其运行时版本，恢复不兼容时转人工核对。安全限制不随选择策略回退。
 

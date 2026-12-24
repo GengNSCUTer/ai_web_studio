@@ -152,6 +152,57 @@ class PlannerProgressTest(unittest.TestCase):
         self.assertEqual(json.loads(messages[1]["content"])["execution"]["observations"], [{"ref": 201}])
         self.assertLessEqual(size, baseline + 40)
 
+    def test_auto_exposes_only_catalog_before_discovery_and_trims_small_windows(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from app.services.tools.agent_planning import decide_agent_step
+        from app.services.tools.planner import PlannerRuntime
+        from app.services.tools.action_guard import ToolActionGuard, ActionScope
+
+        task = "本地查看项目资料，禁止联网"
+        provider = SimpleNamespace(complete_chat=AsyncMock(return_value='{"action":"finish"}'))
+        planner = LLMToolPlanner(chat_provider=provider)
+        policy = resolve_tool_run_policy("auto")
+        executor = SimpleNamespace(action_guard=ToolActionGuard(ActionScope(task, allow_external=False)))
+        service = SimpleNamespace(db=None, registry=planner.catalog, run_policy=policy, executor=executor)
+        context = SimpleNamespace(query=task, enabled=True, skill_context=None, recent_messages=[],
+            service=service, persistence=None)
+        agent = {"clock_date": "2026-12-16", "planning_tokens": 0, "compactions": 0}
+        state = {"agent_state": agent, "routed_query": task, "sources": [], "observations": [], "round_index": 1}
+
+        def run(limit=8192):
+            agent["planning_tokens"] = 0
+            runtime = PlannerRuntime("test", "", None, "test", limit, 512)
+            plan = asyncio.run(decide_agent_step(planner, state, context, runtime))
+            payload = json.loads(provider.complete_chat.await_args.kwargs["messages"][-1]["content"])
+            return plan, payload, runtime.diagnostics["planner_input_tokens"] + runtime.diagnostics["planner_output_reserved"]
+
+        _, first, charge = run()
+        self.assertLessEqual(len(first["tools"]), 4)
+        self.assertTrue(first["catalog"])
+        self.assertTrue(all(set(row) == {"tool_key", "read_only", "summary"} for row in first["catalog"]))
+        self.assertFalse(any(row["tool_key"].startswith("web.") for row in first["catalog"] + first["tools"]))
+        cold = first["catalog"][0]["tool_key"]
+        provider.complete_chat.side_effect = [json.dumps({"action":"call", "calls":[{"id":"x", "tool_key":cold,
+            "arguments":{}}]}), json.dumps({"action":"discover", "focus":cold})]
+        plan, _, _ = run()
+        self.assertEqual((plan.calls, plan.agent_action, plan.agent_focus), ([], "discover", cold))
+        self.assertIn("本轮未提供", provider.complete_chat.await_args.kwargs["messages"][0]["content"])
+        provider.complete_chat.side_effect = None
+        agent["focus"] = plan.agent_focus
+        _, expanded, _ = run()
+        self.assertEqual([row["tool_key"] for row in expanded["tools"]], [cold])
+        self.assertIn("input_schema", expanded["tools"][0])
+        agent.pop("focus")
+        _, smaller, actual = run(charge - 1)
+        self.assertLess(actual, charge)
+        self.assertLess(len(smaller.get("catalog", [])), len(first["catalog"]))
+        self.assertEqual(smaller["tools"], first["tools"])
+        while smaller.get("catalog"):
+            _, smaller, actual = run(actual - 1)
+        _, tiny, _ = run(actual - 1)
+        self.assertLess(len(tiny["tools"]), len(first["tools"]))
+
     def test_auto_request_and_cumulative_limits_are_independent(self):
         import asyncio
         from unittest.mock import AsyncMock, Mock, patch

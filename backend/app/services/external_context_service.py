@@ -218,6 +218,8 @@ class ExternalContextService:
         """使用规范化 URL 或 canonical 内容摘要去重，不记录原始正文。"""
 
         url = str(getattr(source, "url", None) or "").strip()
+        if url and getattr(source, "provider", None) == "public_document":
+            return ("public_document", url)
         if url:
             return ("url", ExternalContextService._normalize_source_url(url))
 

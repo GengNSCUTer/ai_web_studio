@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { researchInput, grantState } from "../src/lib/schedules.ts";
+import { reviewed, source, toolEnabled } from "../src/lib/catalog.ts";
+function draft(data) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(data)) form.set(key, value);
+  return form;
+}
+test("只用本地资料时不提交残留主题、链接或目标", () => {
+  assert.deepEqual(
+    researchInput(
+      draft({
+        delivery: "attachment",
+        target: "old",
+        public_query: "old",
+        urls: "https://example.org",
+      }),
+      [],
+    ),
+    {
+      delivery: "attachment",
+      network: false,
+      report_file_id: null,
+      public_query: null,
+      urls: [],
+    },
+  );
+});
+test("报告目标独立于输入文件，公开来源需要主题和纯 HTTPS 地址", () => {
+  const base = {
+    network: "on",
+    delivery: "report",
+    target: "target",
+    public_query: "回收趋势",
+    urls: "https://example.org/solar",
+  };
+  assert.throws(() => researchInput(draft(base), ["target"]), /输入文件/);
+  for (const fields of [
+    { target: "" },
+    { public_query: " " },
+    { urls: "https://test:secret@example.org" },
+    { urls: "http://example.org" },
+    { urls: Array(9).fill(base.urls).join("\n") },
+  ])
+    assert.throws(() => researchInput(draft({ ...base, ...fields }), []));
+  assert.deepEqual(researchInput(draft(base), ["a"]).urls, [base.urls]);
+});
+test("撤销、过期和次数耗尽优先于可用授权", () => {
+  const grant = { max_uses: 1, used: 0, expires_at: "2026-12-24T00:00:01Z" };
+  const now = Date.parse("2026-12-24T00:00:00Z");
+  assert.equal(grantState(grant, now), "有效");
+  assert.equal(grantState({ ...grant, expires_at: "bad" }, now), "已过期");
+  assert.equal(grantState(grant, now + 1000), "已过期");
+  assert.equal(grantState({ ...grant, used: 1 }, now), "已用完");
+  assert.equal(
+    grantState({ ...grant, revoked_at: "then" }, now + 1500),
+    "已撤销",
+  );
+});
+test("已审核只读 MCP、个人说明、市场发行和项目覆盖优先级", () => {
+  const tool = {
+    onboarding_review_status: "approved",
+    risk_reviewed: true,
+    risk_level: "low",
+    read_only: true,
+  };
+  assert.equal(reviewed(tool), true);
+  for (const patch of [
+    { read_only: false },
+    { risk_reviewed: false },
+    { onboarding_review_status: "invalidated" },
+    { risk_level: "high" },
+  ])
+    assert.equal(reviewed({ ...tool, ...patch }), false);
+  assert.equal(source({ source_kind: "personal_guide" }), "guide");
+  assert.equal(source({ source_kind: "market_private" }), "market");
+  assert.equal(
+    toolEnabled(
+      {
+        workspace_settings: [{ tool_key: "read", is_enabled: false }],
+        tools: [{ tool_key: "read", enabled_by_default: true }],
+      },
+      "read",
+    ),
+    false,
+  );
+});

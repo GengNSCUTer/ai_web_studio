@@ -86,6 +86,8 @@ export type SkillInstallation = {
   installed_manifest_digest?: string | null;
   manifest_digest?: string | null;
   source_kind?: string;
+  source_inbox_id?: string | null;
+  source_run_id?: string | null;
   source_publisher?: string;
   signature_status?: string;
   security_review_status?: string;

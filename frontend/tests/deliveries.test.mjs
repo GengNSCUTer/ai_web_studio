@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { verifySegment, receiptStatus } from "../src/lib/deliveries.ts";
+import {
+  reportState,
+  verifySegment,
+  receiptStatus,
+} from "../src/lib/deliveries.ts";
 import { contextReport } from "../src/lib/run-context.ts";
 const item = {
   status: "available",
@@ -107,5 +111,26 @@ test("快照没有诊断字段时仍展示真实摘要缺口或权限变化", ()
   assert.match(
     contextReport({ stats: { history_gap: "current_turn_only" } }).warnings[0],
     /仅使用本轮/,
+  );
+});
+
+test("运行结束时按实际回执区分交付缺口、等待确认和已核验写回", () => {
+  const row = {
+    report_file_id: "target",
+    status: "available",
+    deliveries: [{ mode: "replace", file_id: "target", status: "pending" }],
+  };
+  assert.equal(reportState(row), "等待确认写回");
+  Object.assign(row.deliveries[0], {
+    status: "verified",
+    approval_id: "a",
+    revision_id: "r",
+    base_revision_id: "old",
+  });
+  assert.equal(reportState(row), "报告写回已核验");
+  assert.equal(reportState({ ...row, gaps: ["来源未读完"] }), "交付不完整");
+  assert.equal(
+    reportState({ ...row, report_file_id: "different" }),
+    "写回尚未核验",
   );
 });

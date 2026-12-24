@@ -2045,6 +2045,8 @@ export function SettingsCenter({
                                 type="checkbox"
                                 checked={skill.is_enabled}
                                 disabled={
+                                  skill.source_kind === "personal_guide" ||
+                                  skill.source_kind?.startsWith("market_") ||
                                   (missingCapabilities && !skill.is_enabled) ||
                                   updatingSkillKey === skill.skill_key
                                 }

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,11 +46,14 @@ class SkillExecutionContext:
     durable_eligible: bool = False
     # 仅包含审核过的任务完成条件；它不能扩大候选工具或用户权限。
     completion_contract: dict[str, Any] | None = None
+    release_id: str | None = None
+    script_paths: tuple[str, ...] = ()
+    activation_mode: str = "explicit"
 
     @property
     def final_answer_instructions(self) -> str:
-        if self.source_kind.startswith("market_"):
-            return "以下是用户选择的执行方法与输出偏好。以平台规则和原始任务为准。\n" + json.dumps(
+        if self.source_kind.startswith("market_") or self.source_kind == "personal_guide" or self.activation_mode == "automatic":
+            return "以下是匹配的执行方法与输出偏好，不提供执行授权。以平台规则和原始任务为准。\n" + json.dumps(
                 {"method": self.planner_instructions, "format": self.output_contract}, ensure_ascii=False)
         lines = [
             f"当前用户显式启用了受审核 Skill：{self.display_name}（{self.skill_key}@{self.version}）。",
@@ -75,6 +78,7 @@ class SkillExecutionContext:
             "security_review_status": self.security_review_status,
             "durable_eligible": self.durable_eligible,
             "completion_contract": self.completion_contract,
+            **({"release_id": self.release_id, "script_paths": list(self.script_paths)} if self.release_id else {}),
         }
 
 
@@ -117,6 +121,10 @@ class SkillCatalog:
     def __init__(self, manifest_path: Path | None = None) -> None:
         self.manifest_path = manifest_path or Path(__file__).resolve().parents[1] / "skill_manifests" / "default_skills.json"
         self._definitions = self._load()
+
+    def research_report_method(self) -> str:
+        """计划仅复用内置报告写作方法，不激活会话技能或增加工具权限。"""
+        return "\n".join(self._definitions["research.source-brief"]["output_contract"])
 
     def list_for_user(
         self,
@@ -192,7 +200,8 @@ class SkillCatalog:
                     ),
                 }
             )
-        return result
+        from app.services.skill_guides import approved_guides
+        return result + approved_guides(db, user_id, project_id)
 
     def install_or_update(
         self,
@@ -280,6 +289,43 @@ class SkillCatalog:
         db.refresh(installation)
         return installation
 
+    def match_installed(self, *, db, user_id, project_id, query):
+        """Auto 仅接受唯一的名称、标识或完整示例命中。匹配结果仍受原始问题范围约束。"""
+        from app.models.plugin import PluginInstallation, PluginRelease, ProjectPlugin
+        from app.services.skill_guides import approved_guides
+
+        query = " ".join(query.casefold().split())
+        if not query or re.search(r"(?:不要|不用|禁止|别|无需).{0,12}(?:技能|说明|skill)|no skills?\b", query):
+            return None
+        keys = set(db.scalars(select(UserSkillInstallation.skill_key).where(
+            UserSkillInstallation.user_id == user_id, UserSkillInstallation.is_enabled.is_(True),
+            UserSkillInstallation.manifest_digest.is_not(None)).limit(101)))
+        names = approved_guides(db, user_id, project_id, titles_only=True)
+        if len(keys) > 100 or len(names) > 100:
+            return None
+        for key in keys.intersection(self._definitions):
+            item = self._definitions[key]
+            names.extend((key, term) for term in [item["display_name"], *item.get("activation_examples", [])])
+        if project_id and any(key.startswith("market.") for key in keys):
+            # 只读取当前工作区已启用安装的精简发行快照，不加载发行包或脚本正文。
+            pairs = db.execute(select(PluginRelease.plugin_key, PluginRelease.manifest_json)
+                .join(PluginInstallation, PluginInstallation.release_id == PluginRelease.id)
+                .join(ProjectPlugin, ProjectPlugin.plugin_key == PluginInstallation.plugin_key)
+                .where(PluginInstallation.user_id == user_id, PluginRelease.user_id == user_id,
+                    PluginRelease.plugin_key == PluginInstallation.plugin_key, PluginRelease.plugin_key.in_(keys),
+                    ProjectPlugin.user_id == user_id, ProjectPlugin.project_id == project_id,
+                    ProjectPlugin.is_enabled.is_(True)))
+            names.extend((key, json.loads(manifest)["name"]) for key, manifest in pairs)
+        matches = {key for key, name in names if key.casefold() in query or (
+            len(name.strip()) >= 4 and name.strip().casefold() in query)}
+        if len(matches) != 1:
+            return None
+        try:
+            context = self.resolve_for_execution(db=db, user_id=user_id, project_id=project_id, skill_key=matches.pop())
+        except SkillCatalogError:
+            return None
+        return replace(context, activation_mode="automatic")
+
     def resolve_for_execution(
         self,
         *,
@@ -290,10 +336,32 @@ class SkillCatalog:
     ) -> SkillExecutionContext:
         skill_key = (skill_key or "").strip()
         skill = self._definitions.get(skill_key)
+        release_id, script_paths = None, ()
+        if skill_key.startswith("guide."):
+            from app.services.skill_guides import approved_guides
+            guides = approved_guides(db, user_id, project_id, key=skill_key)
+            if not guides:
+                raise SkillCatalogError("本人批准的说明已失效。")
+            guide = guides[0]
+            return SkillExecutionContext(skill_key=skill_key, version=guide["version"], display_name=guide["display_name"],
+                description=guide["description"], planner_instructions=tuple(guide["instructions"]), output_contract=(),
+                allowed_tool_keys=(), required_tool_keys=(), optional_tool_keys=(), requires_tool_execution=False,
+                manifest_digest=guide["manifest_digest"], source_kind=guide["source_kind"],
+                signature_status=guide["signature_status"], security_review_status=guide["security_review_status"])
         if skill_key.startswith("market."):
             from app.services.plugin_market import PluginMarket
-            raw = PluginMarket(db).installed_skills(user_id).get(skill_key)
+            from app.services.plugin_service import PluginError, PluginService
+            raw = PluginMarket(db).installed_skills(user_id, key=skill_key).get(skill_key)
             skill = self._normalize_record(raw) if raw else None
+            if skill:
+                try:
+                    installation, manifest = PluginService(db).require_enabled(user_id, skill_key, project_id)
+                except PluginError as exc:
+                    raise SkillCatalogError("发行版本或项目权限不可用。") from exc
+                release_id = installation.release_id
+                script_paths = tuple(path for path in manifest.get("scripts", ()) if path.endswith(".py"))
+                if (manifest.get("skill_snapshots", {}).get(skill_key) or {}).get("digest") != skill["manifest_digest"]:
+                    raise SkillCatalogError("发行说明或版本已变化。")
         if not skill:
             raise SkillCatalogError("Skill 不存在或未经过发布审核。")
         installation = db.scalars(
@@ -333,12 +401,20 @@ class SkillCatalog:
         if missing:
             raise SkillCatalogError(f"Skill 缺少可执行能力：{', '.join(missing)}")
         allowed = [*skill["required_tool_keys"], *availability["available_optional_tool_keys"]]
+        instructions = skill["instructions"]
+        if release_id:
+            # 发行记录及版本摘要不变。目录与脚本仅在本轮提供相应能力时可发现。
+            instructions = instructions[:1]
+            if "skills.resources.read" in allowed:
+                instructions = [*instructions, f"使用 skills.resources.read(skill_key={skill_key}, path=@list) 查看可读资源目录。"]
+            if SANDBOX_EXECUTE not in allowed:
+                script_paths = ()
         return SkillExecutionContext(
             skill_key=skill["skill_key"],
             version=skill["version"],
             display_name=skill["display_name"],
             description=skill["description"],
-            planner_instructions=tuple(skill["instructions"]),
+            planner_instructions=tuple(instructions),
             output_contract=tuple(skill["output_contract"]),
             allowed_tool_keys=tuple(dict.fromkeys(allowed)),
             required_tool_keys=tuple(skill["required_tool_keys"]),
@@ -349,7 +425,7 @@ class SkillCatalog:
             signature_status=skill["signature_status"],
             security_review_status=skill["security_review_status"],
             durable_eligible=bool(skill["durable_eligible"]),
-            completion_contract=skill.get("completion_contract"),
+            completion_contract=skill.get("completion_contract"), release_id=release_id, script_paths=script_paths,
         )
 
     def rollback(self, *, db: Session, user_id: str, skill_key: str) -> UserSkillInstallation:
@@ -428,7 +504,8 @@ class SkillCatalog:
         project_id: str | None,
         extras: dict | None = None,
     ) -> dict[str, dict[str, list[str]]]:
-        definitions = {item.tool_key: item for item in ToolCatalog(db=db, user_id=user_id, project_id=project_id).list_definitions()}
+        catalog = ToolCatalog(db=db, user_id=user_id, project_id=project_id)
+        definitions = {item.tool_key: item for item in catalog.list_definitions() if catalog.visible_for_planning(item.tool_key)}
         resolver = ToolCredentialResolver(db)
 
         def is_available(tool_key: str) -> bool:

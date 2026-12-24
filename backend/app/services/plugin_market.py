@@ -213,10 +213,13 @@ class PluginMarket:
         except PluginMarketError:
             return False
 
-    def installed_skills(self, user_id):
-        pairs = self.db.execute(select(PluginInstallation, PluginRelease).join(PluginRelease, PluginRelease.id == PluginInstallation.release_id)
+    def installed_skills(self, user_id, *, key=None):
+        query = (select(PluginInstallation, PluginRelease).join(PluginRelease, PluginRelease.id == PluginInstallation.release_id)
             .where(PluginInstallation.user_id == user_id, PluginInstallation.plugin_key.like("market.%"),
-                   PluginRelease.user_id == user_id, PluginRelease.plugin_key == PluginInstallation.plugin_key)).all()
+                   PluginRelease.user_id == user_id, PluginRelease.plugin_key == PluginInstallation.plugin_key))
+        if key is not None:
+            query = query.where(PluginInstallation.plugin_key == key)
+        pairs = self.db.execute(query.execution_options(populate_existing=True)).all()
         result = {}
         for installation, release in pairs:
             manifest = json.loads(release.manifest_json)

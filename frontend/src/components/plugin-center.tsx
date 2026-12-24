@@ -1,13 +1,14 @@
 "use client";
 
+import { ToolDirectory, sections, type Section } from "./tool-directory";
 import Link from "next/link";
 import { PluginMarketPanel } from "@/components/plugin-market-panel";
 import { useState } from "react";
 import type { Project } from "@/lib/types";
 
-type Preflight = { catalog_revision: string; permissions: string[]; dependencies: string[]; domains: string[]; missing_tool_keys: string[]; can_enable: boolean; can_install: boolean; notice: string };
+type Preflight = { version:string; catalog_revision: string; permissions: string[]; dependencies: string[]; domains: string[]; missing_tool_keys: string[]; can_enable: boolean; can_install: boolean; notice: string };
 type Plugin = { plugin_key: string; version: string; name: string; description: string; skills: string[];
-  permissions: string[]; examples: string[]; artifact_types: string[]; scripts: string[]; tool_keys: string[];
+  permissions: string[]; examples: string[]; artifact_types: string[]; scripts: string[]; installed_scripts?: string[]; tool_keys: string[];
   source: string; review_status: string; compatibility: string; is_installed: boolean;
   installed_version: string | null; installed_release_id: string | null; is_project_enabled: boolean; update_available: boolean; preflight: Preflight; publication_kind?: string };
 export type PluginCenterData = { plugins: Plugin[]; sandbox: { available: boolean; reason: string | null; backend?: string; python_available?: boolean; runtimes?: string[] } };
@@ -35,6 +36,10 @@ async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> 
 const BUTTON = "rounded-xl border border-[var(--hairline)] px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-40 hover:bg-[var(--soft-bg)]";
 
 export function PluginCenter({ initialData, projects, initialJob = null, initialSession }: { initialData: PluginCenterData | null; projects: Project[]; initialJob?: ScriptJob | null; initialSession?: string }) {
+  const [section, select] = useState<Section>("plugins");
+  const [filter, search] = useState("");
+  const [version, refresh] = useState(0);
+  const query = filter.trim().toLowerCase();
   const [data, setData] = useState(initialData);
   const [projectId, setProjectId] = useState(initialJob?.project_id ?? "");
   const [busy, setBusy] = useState(false);
@@ -64,74 +69,386 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
   async function reload(id = projectId) {
     const result = await api<PluginCenterData>(`/plugins${id ? `?project_id=${encodeURIComponent(id)}` : ""}`);
     setData(result);
+    refresh(v => v + 1);
+    setPreview(null);
+    setSelectedScript("");
+    setScriptArguments("");
   }
   async function changeProject(id: string) {
+    setData(null);
+    setNotice("");
     setProjectId(id); setFiles([]); setSelectedFiles([]); setJob(null); setPreview(null); setSelectedScript(""); setSaveIndex(null);
     setSessionId(""); setChanges(null); setKernelMode(""); setScriptArguments("");
     await reload(id);
     if (id) setFiles(await api(`/projects/${id}/files`));
   }
-  const scripts = data?.plugins.filter((plugin) => plugin.is_project_enabled && plugin.review_status === "approved")
-    .flatMap((plugin) => plugin.scripts.map((path) => ({ path, skill: plugin.plugin_key, name: plugin.name }))) ?? [];
+  const scripts =
+    data?.plugins
+      .filter(
+        (plugin) =>
+          plugin.is_project_enabled && plugin.review_status === "approved",
+      )
+      .flatMap((plugin) =>
+        (plugin.installed_scripts ?? []).map((path) => ({
+          path,
+          skill: plugin.plugin_key,
+          name: plugin.name + " v" + plugin.installed_version,
+        })),
+      ) ?? [];
+  const visible = data?.plugins.filter(
+    (plugin) =>
+      (section !== "scripts" ||
+        plugin.scripts.length ||
+        plugin.installed_scripts?.length) &&
+      [
+        plugin.name,
+        plugin.plugin_key,
+        plugin.description,
+        ...plugin.scripts,
+        ...(plugin.installed_scripts ?? []),
+        ...plugin.tool_keys,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(query),
+  );
   const script = scripts[Number(selectedScript) - 1];
 
-  return <main className="min-h-screen bg-[var(--page-bg)] px-4 py-8 text-[var(--ink-strong)] sm:px-8">
-    <div className="mx-auto max-w-6xl space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div><h1 className="text-2xl font-semibold">审核插件中心</h1><p className="mt-2 text-sm text-[var(--ink-muted)]">按任务组织已有工具、Skill 和文档产物。安装、会话激活、具体写入审批分别进行。</p></div>
-        <nav className="flex flex-wrap gap-3 text-sm"><Link href="/">工作台</Link><Link href="/chat">问答台</Link><Link href="/tasks?view=artifacts">任务产物</Link><Link href="/settings?tab=tools">工具设置</Link></nav>
-      </header>
-      <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--hairline)] p-4">
-        <label htmlFor="plugin-project">当前工作区</label>
-        <select id="plugin-project" value={projectId} disabled={busy} className="max-w-full rounded-lg border p-2 text-sm" onChange={(e) => void act(() => changeProject(e.target.value))}>
-          <option value="">仅浏览 / 安装到账号</option>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        <button className={BUTTON} disabled={busy} onClick={() => void act(() => reload())}>刷新状态</button>
-      </div>
-      {error ? <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
-      {notice ? <p role="status" className="rounded-xl bg-[var(--soft-bg)] p-3 text-sm">{notice}</p> : null}
-      <section className="grid gap-4 md:grid-cols-2">
-        {data?.plugins.map((plugin) => <article key={plugin.plugin_key} className="min-w-0 rounded-2xl border border-[var(--hairline)] p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{plugin.name}</h2><span className="text-xs">{plugin.review_status === "revoked" ? "已撤回" : plugin.publication_kind === "private_ready" ? "私有" : "已审核"} · v{plugin.version}</span></div>
-          <p className="mt-3 text-sm leading-6">{plugin.description}</p>
-          <p className="mt-2 text-xs text-[var(--ink-muted)]">{plugin.source} · {plugin.compatibility}</p>
-          <p className="mt-2 text-xs">产物：{plugin.artifact_types.join(" / ")}</p>
-          <details className="mt-3 text-sm"><summary className="cursor-pointer">能力、权限与使用示例</summary>
-            <div className="mt-2 space-y-2 break-words text-xs leading-5">
-              <p>Skill：{plugin.skills.join("、")}</p><p>工具：{plugin.tool_keys.join("、")}</p>
-              <p>声明权限：{plugin.permissions.join("、")}</p>{plugin.examples.map((e) => <p key={e}>示例：{e}</p>)}
-            </div></details>
-          {plugin.preflight.missing_tool_keys.length ? <p className="mt-3 text-xs text-amber-800">待配置：{plugin.preflight.missing_tool_keys.join("、")}</p> : null}
-          <p className="mt-3 text-xs">{plugin.is_installed ? `已安装 ${plugin.installed_version}；${plugin.is_project_enabled ? "当前工作区已启用" : "当前工作区未启用"}` : "未安装"}</p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button className={BUTTON} disabled={busy || plugin.review_status === "revoked"} onClick={() => void act(async () => setPreview({ plugin, check: await api(`/plugins/${plugin.plugin_key}/preflight${projectId ? `?project_id=${projectId}` : ""}`) }))}>安装预检</button>
-            {plugin.is_installed ? <>
-              <button className={BUTTON} disabled={busy || !projectId || (!plugin.is_project_enabled && !plugin.preflight.can_enable)} onClick={() => void act(async () => {
-                await api(`/plugins/${plugin.plugin_key}/project`, "PUT", { project_id: projectId, enabled: !plugin.is_project_enabled, expected_release_id: plugin.installed_release_id }); await reload();
-                setNotice("项目启用已更新。请回到问答台显式选择 Skill；文件修改仍需单次审批。");
-              })}>{plugin.is_project_enabled ? "停用项目" : "在项目启用"}</button>
-              <button className={BUTTON} disabled={busy || !plugin.update_available} onClick={() => void act(async () => setPreview({ plugin, check: await api(`/plugins/${plugin.plugin_key}/preflight`) }))}>升级预检</button>
-              <button className={BUTTON} disabled={busy} onClick={() => void act(async () => { await api(`/plugins/${plugin.plugin_key}/rollback`, "POST"); await reload(); setNotice("已回滚，需重新审核并启用项目。"); })}>回滚</button>
-              <button className={BUTTON} disabled={busy} onClick={() => void act(async () => { await api(`/plugins/${plugin.plugin_key}`, "DELETE"); await reload(); })}>卸载</button>
-            </> : null}
+  return (
+    <main className="min-h-screen bg-[var(--page-bg)] px-4 py-8 text-[var(--ink-strong)] sm:px-8">
+      <div className="mx-auto max-w-6xl space-y-6 [overflow-wrap:anywhere]">
+        <header className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold">插件中心</h1>
+            <p className="mt-2 text-sm text-[var(--ink-muted)]">
+              选择工作区，查看可用工具和版本。安装、启用与文件写入分别授权。
+            </p>
           </div>
-        </article>)}
-      </section>
-      {preview ? <section aria-label="安装预检" className="rounded-2xl border-2 border-[var(--accent-strong)] p-5">
-        <h2 className="font-semibold">确认安装：{preview.plugin.name}</h2>
-        <p className="mt-2 text-sm">权限：{preview.check.permissions.join("、")}</p>
-        <p className="mt-2 text-sm">依赖：{preview.check.dependencies.join("、") || "无动态依赖"}；联网域名：{preview.check.domains.join("、") || "脚本不联网"}</p>
-        <p className="mt-2 text-sm">{preview.check.notice}</p>
-        <div className="mt-3 flex gap-3"><button className={BUTTON} disabled={busy} onClick={() => void act(async () => {
-          await api(`/plugins/${preview.plugin.plugin_key}/${preview.plugin.is_installed ? "upgrade" : "install"}`, "POST", { expected_revision: preview.check.catalog_revision });
-          setPreview(null); await reload(); setNotice("已安装审核版本，请单独启用工作区并在会话选择 Skill。");
-        })}>确认安装审核版本</button><button className={BUTTON} onClick={() => setPreview(null)}>取消</button></div>
-      </section> : null}
-      <section className="rounded-2xl border border-[var(--hairline)] p-5">
-        <h2 className="font-semibold">OpenSandbox · 隔离工作区</h2>
+          <nav className="flex flex-wrap gap-3 text-sm">
+            <Link href="/chat">对话</Link>
+            <Link href="/tasks">任务中心</Link>
+            <Link href="/settings?tab=tools">工具设置</Link>
+          </nav>
+        </header>
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--hairline)] p-4">
+          <label htmlFor="plugin-project">当前工作区</label>
+          <select
+            id="plugin-project"
+            value={projectId}
+            disabled={busy}
+            className="max-w-full rounded-lg border p-2 text-sm"
+            onChange={(e) => void act(() => changeProject(e.target.value))}
+          >
+            <option value="">账号范围 / 无项目</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <button
+            className={BUTTON}
+            disabled={busy}
+            onClick={() => void act(() => reload())}
+          >
+            刷新状态
+          </button>
+        </div>
+        {error ? (
+          <p
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800"
+          >
+            {error}
+          </p>
+        ) : null}
+        {notice ? (
+          <p
+            role="status"
+            className="rounded-xl bg-[var(--soft-bg)] p-3 text-sm"
+          >
+            {notice}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {Object.entries(sections).map(([key, label]) => (
+            <button
+              key={key}
+              disabled={busy}
+              aria-pressed={section === key}
+              className={
+                BUTTON +
+                " aria-pressed:bg-[var(--accent-strong)] aria-pressed:text-white"
+              }
+              onClick={() => {
+                select(key as Section);
+                setPreview(null);
+                search("");
+                setNotice("");
+                setError(null);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+          <input
+            type="search"
+            aria-label="搜索当前分类"
+            value={filter}
+            onChange={(e) => search(e.target.value)}
+            placeholder="搜索名称或标识"
+            className="min-w-0 rounded-xl border border-[var(--hairline)] p-2 text-sm sm:ml-auto"
+          />
+        </div>
+        {section === "plugins" || section === "scripts" ? (
+          <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {!visible?.length && <p>当前分类暂无匹配的发行版本。</p>}
+            {visible?.map((plugin) => (
+              <article
+                key={plugin.plugin_key}
+                className="min-w-0 rounded-2xl border border-[var(--hairline)] p-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-semibold">{plugin.name}</h2>
+                  <span className="text-xs">
+                    {plugin.review_status === "revoked"
+                      ? "已撤回"
+                      : plugin.publication_kind === "private_ready"
+                        ? "私有"
+                        : "已审核"}{" "}
+                    · v{plugin.version}
+                  </span>
+                </div>
+                <p className="mt-3 text-sm leading-6">{plugin.description}</p>
+                <p className="mt-2 text-xs text-[var(--ink-muted)]">
+                  {plugin.source} · {plugin.compatibility}
+                </p>
+                {!!plugin.artifact_types.length && (
+                  <p className="mt-2 text-xs">
+                    产物 · {plugin.artifact_types.join(" / ")}
+                  </p>
+                )}
+                {!!plugin.scripts.length && (
+                  <p className="mt-2 text-xs">
+                    发行脚本 · {plugin.scripts.join("、")}
+                  </p>
+                )}
+                {plugin.installed_release_id && (
+                  <p className="mt-2 text-xs">
+                    安装发行 · {plugin.installed_release_id}
+                  </p>
+                )}
+                {!!plugin.installed_scripts?.length && (
+                  <p className="mt-2 text-xs">
+                    已安装脚本 · {plugin.installed_scripts.join("、")}
+                  </p>
+                )}
+                <details className="mt-3 text-sm">
+                  <summary className="cursor-pointer">
+                    能力、权限与使用示例
+                  </summary>
+                  <div className="mt-2 space-y-2 break-words text-xs leading-5">
+                    <p>Skill：{plugin.skills.join("、")}</p>
+                    <p>工具：{plugin.tool_keys.join("、")}</p>
+                    <p>声明权限：{plugin.permissions.join("、")}</p>
+                    {plugin.examples.map((e) => (
+                      <p key={e}>示例：{e}</p>
+                    ))}
+                  </div>
+                </details>
+                {plugin.preflight.missing_tool_keys.length ? (
+                  <p className="mt-3 text-xs text-amber-800">
+                    待配置：{plugin.preflight.missing_tool_keys.join("、")}
+                  </p>
+                ) : null}
+                <p className="mt-3 text-xs">
+                  {plugin.is_installed
+                    ? `已安装 ${plugin.installed_version}；${plugin.is_project_enabled ? "当前工作区已启用" : "当前工作区未启用"}`
+                    : "未安装"}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    className={BUTTON}
+                    disabled={
+                      busy ||
+                      plugin.is_installed ||
+                      plugin.review_status === "revoked"
+                    }
+                    onClick={() =>
+                      void act(async () =>
+                        setPreview({
+                          plugin,
+                          check: await api(
+                            `/plugins/${plugin.plugin_key}/preflight${projectId ? `?project_id=${projectId}` : ""}`,
+                          ),
+                        }),
+                      )
+                    }
+                  >
+                    安装预检
+                  </button>
+                  {plugin.is_installed ? (
+                    <>
+                      <button
+                        className={BUTTON}
+                        disabled={
+                          busy ||
+                          !projectId ||
+                          (!plugin.is_project_enabled &&
+                            !plugin.preflight.can_enable)
+                        }
+                        onClick={() =>
+                          void act(async () => {
+                            await api(
+                              `/plugins/${plugin.plugin_key}/project`,
+                              "PUT",
+                              {
+                                project_id: projectId,
+                                enabled: !plugin.is_project_enabled,
+                                expected_release_id:
+                                  plugin.installed_release_id,
+                              },
+                            );
+                            await reload();
+                            setNotice(
+                              "项目启用已更新。可在对话中选择 Skill，写入文件需额外授权。",
+                            );
+                          })
+                        }
+                      >
+                        {plugin.is_project_enabled ? "停用项目" : "在项目启用"}
+                      </button>
+                      <button
+                        className={BUTTON}
+                        disabled={
+                          busy ||
+                          !plugin.update_available ||
+                          plugin.review_status === "revoked"
+                        }
+                        onClick={() =>
+                          void act(async () =>
+                            setPreview({
+                              plugin,
+                              check: await api(
+                                `/plugins/${plugin.plugin_key}/preflight${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+                              ),
+                            }),
+                          )
+                        }
+                      >
+                        升级预检
+                      </button>
+                      <button
+                        className={BUTTON}
+                        disabled={busy}
+                        onClick={() =>
+                          void act(async () => {
+                            await api(
+                              `/plugins/${plugin.plugin_key}/rollback`,
+                              "POST",
+                            );
+                            await reload();
+                            setNotice("已回滚，需重新审核并启用项目。");
+                          })
+                        }
+                      >
+                        回滚
+                      </button>
+                      <button
+                        className={BUTTON}
+                        disabled={busy}
+                        onClick={() =>
+                          void act(async () => {
+                            await api(
+                              `/plugins/${plugin.plugin_key}`,
+                              "DELETE",
+                            );
+                            await reload();
+                          })
+                        }
+                      >
+                        卸载
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              </article>
+            ))}
+          </section>
+        ) : (
+          <ToolDirectory
+            key={projectId + ":" + version}
+            section={section}
+            project={projectId}
+            filter={query}
+            act={act}
+            busy={busy}
+            reload={reload}
+          />
+        )}
+        {preview ? (
+          <section
+            ref={(node) => {
+              node?.scrollIntoView({ block: "nearest" });
+            }}
+            aria-label="安装预检"
+            className="rounded-2xl border-2 border-[var(--accent-strong)] p-5"
+          >
+            <h2 className="font-semibold">
+              {preview.plugin.is_installed ? "确认升级" : "确认安装"} ·{" "}
+              {preview.plugin.name} v{preview.check.version}
+            </h2>
+            <p className="mt-2 text-sm">
+              权限：{preview.check.permissions.join("、")}
+            </p>
+            <p className="mt-2 text-sm">
+              依赖：{preview.check.dependencies.join("、") || "无动态依赖"}
+              ；联网域名：{preview.check.domains.join("、") || "脚本不联网"}
+            </p>
+            {!!preview.check.missing_tool_keys.length && (
+              <p className="mt-2 text-sm" role="alert">
+                待配置 · {preview.check.missing_tool_keys.join("、")}
+              </p>
+            )}
+            <p className="mt-2 text-sm">{preview.check.notice}</p>
+            <div className="mt-3 flex gap-3">
+              <button
+                className={BUTTON}
+                disabled={busy || !preview.check.can_install}
+                onClick={() =>
+                  void act(async () => {
+                    await api(
+                      `/plugins/${preview.plugin.plugin_key}/${preview.plugin.is_installed ? "upgrade" : "install"}`,
+                      "POST",
+                      { expected_revision: preview.check.catalog_revision },
+                    );
+                    setPreview(null);
+                    await reload();
+                    setNotice(
+                      "已安装审核版本，请单独启用工作区并在会话选择 Skill。",
+                    );
+                  })
+                }
+              >
+                确认安装审核版本
+              </button>
+              <button className={BUTTON} onClick={() => setPreview(null)}>
+                取消
+              </button>
+            </div>
+          </section>
+        ) : null}
+        <details
+          key={section}
+          open={section === "scripts" || Boolean(initialJob || initialSession)}
+          className="rounded-2xl border border-[var(--hairline)] p-5"
+        >
+          <summary className="cursor-pointer font-semibold">
+            OpenSandbox · 隔离工作区
+          </summary>
         <p className="mt-2 text-sm">{data?.sandbox.available ? "隔离执行 Worker 就绪" : data?.sandbox.reason || "运行环境状态未知"}</p>
         {scripts.length ? <label className="mt-3 block text-sm">代码来源
-          <select value={selectedScript} disabled={busy} onChange={(event) => { setSelectedScript(event.target.value); setJob(null); }} className="ml-2 rounded-lg border p-2">
+          <select value={selectedScript} disabled={busy} onChange={(event) => { setSelectedScript(event.target.value); setJob(null); }} className="max-w-full rounded-lg border p-2">
             <option value="">编写 Python 代码</option>
             {scripts.map((entry, index) => <option key={`${entry.skill}/${entry.path}`} value={index + 1}>{entry.name} / {entry.path}</option>)}
           </select></label> : null}
@@ -143,11 +460,11 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
           <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={taskSession} disabled={busy}
             onChange={(event) => { setTaskSession(event.target.checked); setJob(null); }} />授权本次任务的后续隔离步骤</label>}
         {!sessionId && !script && (data?.sandbox.runtimes?.length ?? 0) > 1 ? <label className="mt-2 block text-sm">运行环境
-          <select value={runtime} disabled={busy} onChange={(event) => { setRuntime(event.target.value); setJob(null); }} className="ml-2 rounded-lg border p-2">
+          <select value={runtime} disabled={busy} onChange={(event) => { setRuntime(event.target.value); setJob(null); }} className="max-w-full rounded-lg border p-2">
             {data?.sandbox.runtimes?.map((name) => <option value={name} key={name}>{name}</option>)}
           </select></label> : null}
         {sessionId && !script ? <label className="mt-2 block text-sm">Python 执行模式
-          <select value={kernelMode} disabled={busy} onChange={(event) => setKernelMode(event.target.value)} className="ml-2 rounded-lg border p-2">
+          <select value={kernelMode} disabled={busy} onChange={(event) => setKernelMode(event.target.value)} className="max-w-full rounded-lg border p-2">
             <option value="">独立进程</option><option value="execute">继续 Python Kernel</option><option value="restart">重启 Python Kernel</option>
           </select></label> : null}
         <div className="mt-3 max-h-48 space-y-2 overflow-auto">{files.map((file) => <label key={file.id} className="flex items-center gap-2 text-sm">
@@ -213,15 +530,15 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
               })}>确认提交以上变更</button>}
           </div> : null}
         </div> : null}
-      </section>
+      </details>
       <PluginMarketPanel api={api} busy={busy} buttonClass={BUTTON} act={act} reloadCatalog={reload} />
       <form className="rounded-2xl border border-[var(--hairline)] p-5" onSubmit={(e) => { e.preventDefault(); void act(async () => { const result = await api<{ notice: string }>("/plugins/submissions", "POST", submission); setNotice(result.notice); }); }}>
         <h2 className="font-semibold">外部来源待审核</h2><p className="mt-2 text-sm">登记供人工审核的 Skill、MCP 或脚本链接。声明式插件的正式发行在上方提交。</p>
-        <div className="mt-3 flex flex-wrap gap-2"><input aria-label="来源名称" required maxLength={128} className="rounded-lg border p-2 text-sm" placeholder="名称" value={submission.name} onChange={(e) => setSubmission({ ...submission, name: e.target.value })} />
+        <div className="mt-3 flex flex-wrap gap-2"><input aria-label="来源名称" required maxLength={128} className="min-w-0 max-w-full rounded-lg border p-2 text-sm" placeholder="名称" value={submission.name} onChange={(e) => setSubmission({ ...submission, name: e.target.value })} />
           <select aria-label="来源类型" className="rounded-lg border p-2 text-sm" value={submission.kind} onChange={(e) => setSubmission({ ...submission, kind: e.target.value })}><option value="skill">Skill</option><option value="mcp">MCP</option><option value="script">脚本</option></select>
           <input aria-label="HTTPS 来源" type="url" required className="min-w-0 flex-1 rounded-lg border p-2 text-sm" placeholder="https://..." value={submission.source_url} onChange={(e) => setSubmission({ ...submission, source_url: e.target.value })} />
           <button className={BUTTON} disabled={busy}>登记待审核来源</button></div>
       </form>
     </div>
-  </main>;
+  </main>);
 }

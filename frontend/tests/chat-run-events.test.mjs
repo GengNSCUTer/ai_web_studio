@@ -375,3 +375,7 @@ test("运行进度保持过期、中断等真实终态，忽略迟到数据", ()
     );
   }
 });
+
+test("工具版本变化后提示核对原成果再重新执行", () => {
+  assert.match(chatRunFailureMessage("tool_runtime_changed"), /核对原有成果/);
+});

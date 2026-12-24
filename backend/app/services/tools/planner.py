@@ -289,7 +289,7 @@ class LLMToolPlanner:
                 "display_name": tool.display_name,
                 "description": self.catalog.prompt_description(tool),
                 # 适用/禁用说明已包含在标准化 description 中，避免重复输入。
-                "input_schema": tool.input_schema,
+                "input_schema": self.catalog.planner_schema(tool, skill_context),
                 "risk_level": tool.risk_level,
                 "read_only": tool.read_only,
             }

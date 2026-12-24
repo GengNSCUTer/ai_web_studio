@@ -40,6 +40,7 @@ class WorkspaceToolSetting(Base):
 
 
 class WorkspaceAgentPolicy(Base):
+    public_research_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     __tablename__ = "workspace_agent_policies"
 
     project_id: Mapped[str] = mapped_column(String(36), primary_key=True)

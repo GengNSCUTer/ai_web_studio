@@ -18,7 +18,7 @@ class ToolSelectorTest(unittest.TestCase):
         definitions, trace = ToolCandidateSelector(self.catalog).select(query=query, enabled=True, **kwargs)
         return {tool.tool_key for tool in definitions}, trace
 
-    def test_full_specialized_budget_keeps_reserved_web(self):
+    def test_full_specialized_budget_has_no_reserved_provider(self):
         for size in (1, 2, 4, 6):
             with self.subTest(size=size):
                 definitions, _ = ToolCandidateSelector(self.catalog, max_candidates=size).select(
@@ -26,7 +26,7 @@ class ToolSelectorTest(unittest.TestCase):
                 )
                 self.assertEqual(len(definitions), size)
                 self.assertEqual(len({tool.tool_key for tool in definitions}), size)
-                self.assertIn("web.tavily.search", {tool.tool_key for tool in definitions})
+                self.assertNotIn("web_search", {tool.category for tool in definitions})
 
     def test_invalid_capacity_is_rejected(self):
         for size in (0, -1, True, 1.5):

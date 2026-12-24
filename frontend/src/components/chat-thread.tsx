@@ -6,6 +6,7 @@ import { FormEvent, KeyboardEvent, useEffect, useEffectEvent, useRef, useState }
 import Link from "next/link";
 import { taskLink } from "@/lib/workspace";
 import { RunProgressPanel } from "./workspace/run-progress";
+import { ChatResearch } from "./workspace/public-research";
 import { ScheduleDialog } from "./workspace/schedule-dialog";
 import { updateProgress, type ProgressView, subscribeChatRun, runMessageStatus, chatRunFailureMessage, type ChatRunSnapshot } from "@/lib/chat-run-events";
 
@@ -551,6 +552,7 @@ export function ChatThread({
   const schedule = scheduleId || progress?.schedule_id;
   const [creatingSchedule, setCreatingSchedule] = useState(false);
   const sending = useRef(false);
+  const [topic, setTopic] = useState<{scope: string; query: string}>();
   const [composer, setComposer] = useState("");
   const [resourceSelection, setResourceSelection] = useState<{ scope: string | null; items: McpResourceSelection[] }>({ scope: projectId, items: [] });
   const selectedMcpResources = resourceSelection.scope === projectId ? resourceSelection.items : [];
@@ -875,6 +877,8 @@ export function ChatThread({
     contextInfo?.notices?.length;
 
   const activeConversationId = localConversationId ?? initialConversationId;
+  const topicScope = JSON.stringify([projectId, activeConversationId]);
+  const publicQuery = topic?.scope === topicScope ? topic.query : "";
   const latestAssistantMessage = [...threadMessages].reverse().find((message) => message.role === "assistant");
   const latestUserMessage = [...threadMessages].reverse().find((message) => message.role === "user");
   const latestUserMessageId = latestUserMessage?.id ?? null;
@@ -1516,6 +1520,7 @@ export function ChatThread({
         thinking_enabled: isDeepThinkingEnabled,
         ...(currentTurnOnly ? { history_mode: "current_turn_only" } : {
           web_search_enabled: isWebSearchEnabled,
+          public_query: null,
           knowledge_base_id: selectedKnowledgeBaseIds[0] || null,
           knowledge_base_ids: selectedKnowledgeBaseIds,
           skill_key: selectedSkillKey,
@@ -1600,6 +1605,7 @@ export function ChatThread({
         system_prompt: systemPrompt,
         thinking_enabled: isDeepThinkingEnabled,
         web_search_enabled: isWebSearchEnabled,
+        public_query: null,
         knowledge_base_id: selectedKnowledgeBaseIds[0] || null,
         knowledge_base_ids: selectedKnowledgeBaseIds,
         skill_key: selectedSkillKey,
@@ -1697,6 +1703,7 @@ export function ChatThread({
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({
           client_request_id: crypto.randomUUID(), conversation_id: requestConversationId,
+          public_query: projectId && isWebSearchEnabled ? publicQuery.trim() || null : null,
           ...(background && {execution_mode:"background",background_confirmed:true}),
           content, model_name: selectedModel, system_prompt: systemPrompt,
           title: buildDraftTitle(content, uiLanguage), attachments: pendingUploads,
@@ -1706,6 +1713,7 @@ export function ChatThread({
         }),
         signal: controller.signal,
       });
+      setTopic(undefined);
       chatRunIdRef.current = run.id;
       if (userStopRequestedRef.current) await stopChatRun();
       setIsContextPanelOpen(false);
@@ -1772,7 +1780,9 @@ export function ChatThread({
         uiLanguage={uiLanguage}
         isLoadingMessages={isLoadingMessages}
         isGenerating={isGenerating}
-        activeStreamingAssistantMessageId={activeStreamingAssistantMessage?.id ?? null}
+        activeStreamingAssistantMessageId={
+          activeStreamingAssistantMessage?.id ?? null
+        }
         editingUserMessageId={editingUserMessageId}
         latestUserMessageId={schedule ? null : latestUserMessageId}
         latestAssistantMessageId={schedule ? null : latestAssistantMessageId}
@@ -1791,7 +1801,9 @@ export function ChatThread({
         onEditingContentChange={setEditingContent}
         onToggleSelectMessage={toggleSelectMessage}
         onPreviewAttachment={setPreviewItem}
-        onOpenKnowledgeSource={(source) => void handleOpenKnowledgeSource(source)}
+        onOpenKnowledgeSource={(source) =>
+          void handleOpenKnowledgeSource(source)
+        }
         onRemoveEditingAttachment={removeEditingAttachment}
         onCancelEditLastUser={cancelEditLastUser}
         onSubmitEditLastUser={handleEditLastUserSubmit}
@@ -1806,19 +1818,34 @@ export function ChatThread({
       />
 
       <footer className="composer-footer border-t px-3 py-2.5 sm:px-5">
-        {!schedule && activeConversationId ? <MemoryActivityPanel
-          key={activeConversationId}
-          conversationId={activeConversationId}
-          refreshKey={`${latestAssistantMessageId}:${latestAssistantMessage?.status}:${isGenerating}`}
-          uiLanguage={uiLanguage}
-        /> : null}
+        {!schedule && activeConversationId ? (
+          <MemoryActivityPanel
+            key={activeConversationId}
+            conversationId={activeConversationId}
+            refreshKey={`${latestAssistantMessageId}:${latestAssistantMessage?.status}:${isGenerating}`}
+            uiLanguage={uiLanguage}
+          />
+        ) : null}
         {displayError ? (
           <div className="mx-auto mb-2.5 w-full max-w-[74rem] rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-sm text-[var(--danger-text)]">
             {displayError}
-            {!schedule && !isGenerating && latestAssistantMessage?.status === "failed" && latestAssistantMessage.canAnswerCurrentTurn ? (
-              <button type="button" className="mt-2 block rounded-full border border-current px-3 py-1 text-xs"
-                onClick={() => void handleRegenerateLastAssistant(latestAssistantMessage.id, true)}>
-                {uiLanguage === "en-US" ? "Answer using only this turn" : "仅用本轮问题回答"}
+            {!schedule &&
+            !isGenerating &&
+            latestAssistantMessage?.status === "failed" &&
+            latestAssistantMessage.canAnswerCurrentTurn ? (
+              <button
+                type="button"
+                className="mt-2 block rounded-full border border-current px-3 py-1 text-xs"
+                onClick={() =>
+                  void handleRegenerateLastAssistant(
+                    latestAssistantMessage.id,
+                    true,
+                  )
+                }
+              >
+                {uiLanguage === "en-US"
+                  ? "Answer using only this turn"
+                  : "仅用本轮问题回答"}
               </button>
             ) : null}
           </div>
@@ -1829,7 +1856,8 @@ export function ChatThread({
             <div className="flex flex-wrap items-center gap-3 text-sm text-[var(--ink-soft)]">
               <span>{text.deleteMode}</span>
               <span>
-                {text.selected} {selectedMessageIds.length} / {threadMessages.length}
+                {text.selected} {selectedMessageIds.length} /{" "}
+                {threadMessages.length}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1838,7 +1866,9 @@ export function ChatThread({
                 onClick={toggleSelectAllMessages}
                 className="rounded-full border border-[rgba(22,34,27,0.12)] bg-white px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)]"
               >
-                {selectedMessageIds.length === threadMessages.length ? text.deselectAll : text.selectAll}
+                {selectedMessageIds.length === threadMessages.length
+                  ? text.deselectAll
+                  : text.selectAll}
               </button>
               <button
                 type="button"
@@ -1859,66 +1889,125 @@ export function ChatThread({
           </div>
         ) : null}
 
-        {progress && <RunProgressPanel key={progress.id} run={progress} project={projectId} inline
-          onChange={next=>setProgress(old => old?.id===next.id && old.last_event_id<=next.last_event_id ? next : old)} />}
-        {creatingSchedule && <ScheduleDialog goal={composer.trim()} conversation={activeConversationId}
-          project={projectId} projectName={projectName} close={()=>setCreatingSchedule(false)}/>}
+        {progress && (
+          <RunProgressPanel
+            key={progress.id}
+            run={progress}
+            project={projectId}
+            inline
+            onChange={(next) =>
+              setProgress((old) =>
+                old?.id === next.id && old.last_event_id <= next.last_event_id
+                  ? next
+                  : old,
+              )
+            }
+          />
+        )}
+        {creatingSchedule && (
+          <ScheduleDialog
+            goal={composer.trim()}
+            conversation={activeConversationId}
+            project={projectId}
+            projectName={projectName}
+            close={() => setCreatingSchedule(false)}
+            onDisableResearch={() => setTopic(undefined)}
+          />
+        )}
         {schedule ? (
-          <Link className="block text-center text-sm text-[var(--accent-strong)]"
-            href={taskLink("schedules", projectId || "none", {schedule})}>
+          <Link
+            className="block text-center text-sm text-[var(--accent-strong)]"
+            href={taskLink("schedules", projectId || "none", { schedule })}
+          >
             计划专属会话 · 前往计划管理 →
           </Link>
-        ) : <ChatComposer
-          onBackground={()=>void handleSubmit(undefined,true)}
-          onSchedule={personal ? ()=>setCreatingSchedule(true):undefined}
-          actionsDisabled={isLoadingMessages || isUploading || isGenerating || Boolean(editingUserMessageId)}
-          resourcePicker={<McpResourcePicker key={projectId || "user"} projectId={projectId}
-            selected={selectedMcpResources} disabled={isGenerating || Boolean(editingUserMessageId)}
-            onChange={(items) => setResourceSelection({ scope: projectId, items })} />}
-          text={text}
-          uiLanguage={uiLanguage}
-          composer={composer}
-          uploadedItems={uploadedItems}
-          isUploading={isUploading}
-          isGenerating={isGenerating}
-          isEditingUserMessage={Boolean(editingUserMessageId)}
-          streamingStatusLabel={streamingStatusLabel}
-          knowledgeBases={knowledgeBases}
-          selectedKnowledgeBaseIds={selectedKnowledgeBaseIds}
-          skills={skills}
-          skillRecommendations={skillRecommendations}
-          skillRecommendationQuery={skillRecommendationQuery}
-          selectedSkillKey={selectedSkillKey}
-          toolRunMode={toolRunMode}
-          onToolRunModeChange={setToolRunMode}
-          isWebSearchEnabled={isWebSearchEnabled}
-          isDeepThinkingEnabled={isDeepThinkingEnabled}
-          contextInfo={contextInfo}
-          hasContextDiagnostics={Boolean(hasContextDiagnostics)}
-          overviewStatCards={overviewStatCards}
-          advancedStatCards={advancedStatCards}
-          attachmentChunkDetails={attachmentChunkDetails}
-          expandedChunkKeys={expandedChunkKeys}
-          isContextPanelOpen={isContextPanelOpen}
-          fileInputRef={fileInputRef}
-          editFileInputRef={editFileInputRef}
-          composerRef={composerRef}
-          onComposerChange={setComposer}
-          onUpload={handleUpload}
-          onEditUpload={handleEditUpload}
-          onPreviewAttachment={setPreviewItem}
-          onRemoveUploadedItem={removeUploadedItem}
-          onSelectedKnowledgeBaseIdsChange={onSelectedKnowledgeBaseIdsChange}
-          onSelectedSkillKeyChange={setSelectedSkillKey}
-          onWebSearchEnabledChange={onWebSearchEnabledChange}
-          onDeepThinkingEnabledChange={onDeepThinkingEnabledChange}
-          onToggleContextPanel={() => setIsContextPanelOpen((current) => !current)}
-          onCloseContextPanel={() => setIsContextPanelOpen(false)}
-          onToggleAttachmentChunk={toggleAttachmentChunk}
-          onComposerKeyDown={handleComposerKeyDown}
-          onSubmit={handleSubmit}
-          onStopGenerating={() => { void stopChatRun(); }}
-        />}
+        ) : (
+          <ChatComposer
+            onBackground={() => void handleSubmit(undefined, true)}
+            onSchedule={personal ? () => setCreatingSchedule(true) : undefined}
+            actionsDisabled={
+              isLoadingMessages ||
+              isUploading ||
+              isGenerating ||
+              Boolean(editingUserMessageId)
+            }
+            resourcePicker={
+              <>
+                {projectId &&
+                  !creatingSchedule &&
+                  !isGenerating &&
+                  !editingUserMessageId && (
+                    <ChatResearch
+                      key={topicScope}
+                      project={projectId}
+                      tools={isWebSearchEnabled}
+                      value={publicQuery}
+                      change={(query) => setTopic({ scope: topicScope, query })}
+                    />
+                  )}
+                <McpResourcePicker
+                  key={projectId || "user"}
+                  projectId={projectId}
+                  selected={selectedMcpResources}
+                  disabled={isGenerating || Boolean(editingUserMessageId)}
+                  onChange={(items) =>
+                    setResourceSelection({ scope: projectId, items })
+                  }
+                />
+              </>
+            }
+            text={text}
+            uiLanguage={uiLanguage}
+            composer={composer}
+            uploadedItems={uploadedItems}
+            isUploading={isUploading}
+            isGenerating={isGenerating}
+            isEditingUserMessage={Boolean(editingUserMessageId)}
+            streamingStatusLabel={streamingStatusLabel}
+            knowledgeBases={knowledgeBases}
+            selectedKnowledgeBaseIds={selectedKnowledgeBaseIds}
+            skills={skills}
+            skillRecommendations={skillRecommendations}
+            skillRecommendationQuery={skillRecommendationQuery}
+            selectedSkillKey={selectedSkillKey}
+            toolRunMode={toolRunMode}
+            onToolRunModeChange={setToolRunMode}
+            isWebSearchEnabled={isWebSearchEnabled}
+            isDeepThinkingEnabled={isDeepThinkingEnabled}
+            contextInfo={contextInfo}
+            hasContextDiagnostics={Boolean(hasContextDiagnostics)}
+            overviewStatCards={overviewStatCards}
+            advancedStatCards={advancedStatCards}
+            attachmentChunkDetails={attachmentChunkDetails}
+            expandedChunkKeys={expandedChunkKeys}
+            isContextPanelOpen={isContextPanelOpen}
+            fileInputRef={fileInputRef}
+            editFileInputRef={editFileInputRef}
+            composerRef={composerRef}
+            onComposerChange={setComposer}
+            onUpload={handleUpload}
+            onEditUpload={handleEditUpload}
+            onPreviewAttachment={setPreviewItem}
+            onRemoveUploadedItem={removeUploadedItem}
+            onSelectedKnowledgeBaseIdsChange={onSelectedKnowledgeBaseIdsChange}
+            onSelectedSkillKeyChange={setSelectedSkillKey}
+            onWebSearchEnabledChange={(enabled) => {
+              if (!enabled) setTopic(undefined);
+              onWebSearchEnabledChange(enabled);
+            }}
+            onDeepThinkingEnabledChange={onDeepThinkingEnabledChange}
+            onToggleContextPanel={() =>
+              setIsContextPanelOpen((current) => !current)
+            }
+            onCloseContextPanel={() => setIsContextPanelOpen(false)}
+            onToggleAttachmentChunk={toggleAttachmentChunk}
+            onComposerKeyDown={handleComposerKeyDown}
+            onSubmit={handleSubmit}
+            onStopGenerating={() => {
+              void stopChatRun();
+            }}
+          />
+        )}
       </footer>
 
       {isDeleteMessagesDialogOpen ? (
@@ -1937,7 +2026,8 @@ export function ChatThread({
             </div>
             <div className="px-5 py-5">
               <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--soft-bg)] px-4 py-3 text-sm text-[var(--ink-soft)]">
-                {text.selected} {selectedMessageIds.length} / {threadMessages.length}
+                {text.selected} {selectedMessageIds.length} /{" "}
+                {threadMessages.length}
               </div>
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] px-5 py-4">

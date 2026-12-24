@@ -87,6 +87,8 @@ class ArtifactDeliveryService:
         chat = self.db.get(ChatRun, artifact.chat_run_id, with_for_update=True, populate_existing=True)
         if not chat or chat.status != "succeeded" or chat.user_id != user_id or not chat.project_id:
             raise ArtifactDeliveryError("请选择工作区会话中已完成的文件产物。")
+        if chat.schedule_id:
+            raise ArtifactDeliveryError("计划附件仅允许按原计划交付，不能另存为工作区文件。")
         self._verify_workspace(chat.project_id)
         try:
             artifact_payload(artifact)

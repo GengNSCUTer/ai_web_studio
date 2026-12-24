@@ -260,6 +260,7 @@ class ToolCatalogTest(unittest.TestCase):
             self.assertEqual(definition.source_type, "mcp_server")
             self.assertEqual(definition.adapter_type, "mcp_http")
             self.assertEqual(definition.provider, "custom_search")
+            self.assertFalse(catalog.visible_for_planning(definition.tool_key))
             self.assertEqual(definition.credential_provider, "custom_search_key")
             self.assertEqual(definition.adapter["endpoint_template"], "https://example.test/mcp?key={api_key}")
             self.assertEqual(definition.adapter["mcp_tool_name"], "search")

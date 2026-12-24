@@ -22,6 +22,8 @@ export type Artifact = {
   reason?: string | null;
   deliveries: Receipt[];
   more_results?: boolean;
+  gaps?: string[];
+  report_file_id?: string | null;
   can_create: boolean;
   can_replace: boolean;
 };
@@ -74,4 +76,19 @@ export function verifySegment(item: Artifact, part: Segment, offset: number) {
     throw new Error("内容范围无法核对，请重新读取交付记录。");
   }
   return end;
+}
+
+export function reportState(item: Artifact) {
+  if (item.gaps?.length) return "交付不完整";
+  if (item.status !== "available") return "成果待核验";
+  if (!item.report_file_id) return null;
+  const statuses = item.deliveries
+    .filter((d) => d.mode === "replace" && d.file_id === item.report_file_id)
+    .map(receiptStatus);
+  if (statuses.includes("pending")) return "等待确认写回";
+  if (statuses.includes("verified")) return "报告写回已核验";
+  if (statuses.includes("conflict")) return "目标版本冲突";
+  if (statuses.includes("rejected")) return "写回已拒绝";
+  if (statuses.includes("expired")) return "写回审批已过期";
+  return "写回尚未核验";
 }

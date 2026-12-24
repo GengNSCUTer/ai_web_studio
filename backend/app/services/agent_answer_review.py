@@ -56,6 +56,8 @@ async def review_agent_answer(context, provider, *, query, draft):
             reserve = min(output_limit, window - margin - input_tokens)
             if reserve < 16:
                 return None, "budget_exhausted"
+            if getattr(context, "verify_tool_evidence", None):
+                await context.verify_tool_evidence()
             if getattr(context, "verify_memory", None):
                 await context.verify_memory()
             raw = await asyncio.wait_for(provider.complete_chat(provider_type=context.provider_type,
