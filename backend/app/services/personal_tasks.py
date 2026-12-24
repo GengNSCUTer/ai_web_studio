@@ -156,6 +156,22 @@ def finish(db, task, run, *, summary="", error=""):
                   call_id="notify")
 
 
+def cancel_preview(db, run):
+    from app.models.plugin import SandboxJob
+
+    record = run.calls.get(run.pending, {})
+    preview = record.get("preview")
+    if not preview:
+        return
+    row = db.scalar(select(SandboxJob).filter_by(id=preview["job_id"], user_id=run.user_id,
+                    status="awaiting_approval").with_for_update())
+    if row:
+        from app.services.sandbox_service import SandboxService
+        SandboxService.personal_preview(row, run.id, run.pending)
+        row.status = "cancelled"
+        row.error = "审批已拒绝、取消或失效。"
+
+
 def change(db, task, action):
     if task.thread_id or task.status == "cancelled":
         raise HTTPException(409, "任务已结束或不可操作")
@@ -175,6 +191,7 @@ def change(db, task, action):
         task.next_run_at = None
         run = active(db, task)
         if run:
+            cancel_preview(db, run)
             run.status = "cancelled"
             run.lease = run.lease_until = None
             task.progress = "已取消"

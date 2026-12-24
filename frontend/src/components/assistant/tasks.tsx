@@ -1,3 +1,5 @@
+import { publicSourceName } from "@/lib/assistant-evidence";
+import { SourceEvidence } from "./evidence";
 import { useState, useEffect } from "react";
 import {
   newKey,
@@ -53,6 +55,7 @@ export function Create({
   const [id, select] = useState(draft?.project_id || project);
   const [schedule, plan] = useState(draft?.schedule || "manual");
   const [version, reload] = useState(0);
+  const [urls, setUrls] = useState(draft?.urls.join("\n") || "");
   const [report, target] = useState(draft?.report_file_id || "");
   const files = useFiles(id, version);
   const [key] = useState(newKey);
@@ -255,10 +258,16 @@ export function Create({
         <textarea
           rows={2}
           name="urls"
-          defaultValue={draft?.urls.join("\n")}
+          value={urls}
+          onChange={(event) => setUrls(event.target.value)}
           placeholder="https://…"
         />
       </label>
+      {report && urls.trim() && (
+        <p role="status" className="rounded-xl bg-[var(--soft-bg)] p-3">
+          网页检索无法保证取得全文。只要有一项来源未能确认完整，助手就不能写入报告。请上传已核实的全文并勾选为输入文件，移除网页地址。若仅做网页调研，请将报告目标改为“仅返回结果”。
+        </p>
+      )}
       <label>
         <input
           type="checkbox"
@@ -476,7 +485,7 @@ export function Detail({
         <details>
           <summary>来源与交付</summary>
           <p>输入文件 · {task.file_ids.map(name).join("、") || "无"}</p>
-          <p>网页 · {task.urls.join("、") || "无"}</p>
+          <p>网页 · {task.urls.map(publicSourceName).join("、") || "无"}</p>
           <p>
             报告 ·{" "}
             {task.report_file_id ? (
@@ -526,7 +535,25 @@ export function Detail({
             <small>
               {time(run.created_at)} · {statuses[run.status] || run.status}
             </small>
-            <p className="prose">{run.error || run.summary}</p>
+            {run.error && (
+              <p className="prose text-[var(--danger-text)]">{run.error}</p>
+            )}
+            {run.summary && run.summary !== run.error && (
+              <p className="prose">{run.summary}</p>
+            )}
+            {run.receipts?.map((item, i) =>
+              item.status === "ok" &&
+              ["read_file", "fetch"].includes(item.action) ? (
+                <SourceEvidence
+                  key={i}
+                  data={item.data}
+                  action={item.action}
+                  fileName={
+                    item.data.file_id ? name(item.data.file_id) : undefined
+                  }
+                />
+              ) : null,
+            )}
             {(!!run.receipts?.length ||
               run.usage?.model ||
               run.usage?.usage) && (
@@ -548,8 +575,10 @@ export function Detail({
                     </p>
                     {item.data.revision_id && (
                       <small>
-                        {item.data.unchanged ? "内容未变化 · " : ""}修订{" "}
-                        {item.data.revision_id}
+                        {item.action === "update_report" && item.data.unchanged
+                          ? "内容未变化 · "
+                          : ""}
+                        修订 {item.data.revision_id}
                       </small>
                     )}
                     {item.data.job_id && (

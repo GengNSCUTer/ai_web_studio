@@ -114,18 +114,33 @@ class PersonalTest(unittest.TestCase):
             complete(db, "owner", job, "真实结果")
         self.assertEqual(self.client.get("/inbox").json()[0]["body"], "真实结果")
 
+    def start_sandbox(self):
+        import json
+        from dataclasses import asdict
+        from app.models.plugin import SandboxWorkerState
+        from app.models.project import Project
+        from app.services.sandbox_policy import SandboxLimits
+
+        Base.metadata.create_all(self.session.kw["bind"])
+        with self.session.begin() as db:
+            db.add(Project(id="p", user_id="owner", name="审批测试"))
+            db.add(SandboxWorkerState(owner="worker", status="ready", detail="opensandbox", heartbeat_at=now(),
+                runtime_policy_json=json.dumps(dict(image="test", limits=asdict(SandboxLimits.configured())))))
+        return self.start(project_id="p")
+
     def test_approval_poll_dedup_and_pause(self):
-        key = self.start()
+        key = self.start_sandbox()
         call = ("studio_sandbox", "run_code")
         self.assertEqual(self.tool(*call, "1", code="print(1)").json()["status"], "waiting")
         item = self.client.get("/inbox").json()[0]
         self.client.post(f"/personal-tasks/{key}/pause")
         path = "/inbox/" + item["id"] + "/approve"
-        self.assertEqual(self.client.post(path).status_code, 200)
         self.assertEqual(self.client.post(path).status_code, 409)
         with self.session.begin() as db:
             self.assertIsNone(claim(db, "owner"))
         self.client.post(f"/personal-tasks/{key}/resume")
+        self.assertEqual(self.client.post(path).status_code, 200)
+        self.assertEqual(self.client.post(path).status_code, 409)
         with patch("app.services.personal_tools.execute_tool",
                    side_effect=[reply("waiting", job_id="job"), reply(stdout="1")]) as tool:
             with self.session.begin() as db:
@@ -183,7 +198,7 @@ class PersonalTest(unittest.TestCase):
         self.assertEqual(self.client.get("/personal-tasks/" + other).json()["status"], "active")
 
     def test_cancel_invalidates_pending_approval(self):
-        key = self.start()
+        key = self.start_sandbox()
         self.tool("studio_sandbox", "run_code", "1", code="print(1)")
         item = self.client.get("/inbox").json()[0]
         with patch("app.services.personal_gateway.abort_agent"):
@@ -217,14 +232,14 @@ class PersonalTest(unittest.TestCase):
     def test_source_comparison_and_safe_receipt(self):
         key = self.start()
         content = "相同开头" * 400
-        with patch("app.services.personal_tools.execute_tool", return_value=reply(content=content)):
+        with patch("app.services.personal_tools.execute_tool", return_value=reply(content=content, coverage="complete", truncated=False)):
             self.tool("studio_project", "read_file", "read1", file_id="f")
         with self.session.begin() as db:
             complete(db, "owner", self.job, "已完成")
         self.client.post(f"/personal-tasks/{key}/run")
         with self.session.begin() as db:
             self.job = claim(db, "owner")
-        with patch("app.services.personal_tools.execute_tool", return_value=reply(content=content + "追加")):
+        with patch("app.services.personal_tools.execute_tool", return_value=reply(content=content + "追加", coverage="complete", truncated=False)):
             result = self.tool("studio_project", "read_file", "read2", file_id="f")
         self.assertFalse(result.json()["data"]["unchanged"])
         receipts = self.client.get("/personal-tasks/" + key).json()["runs"][0]["receipts"]

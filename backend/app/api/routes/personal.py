@@ -119,9 +119,25 @@ def tasks(db: DB, uid: Owner):
 def receipt(call):
     result = call["result"]
     keys = ("revision_id", "file_id", "job_id", "download_url", "content_hash", "unchanged")
+    raw = result["data"]
+    data = {k: raw[k] for k in keys if k in raw}
+    if call["action"] in ("read_file", "fetch") and result["status"] == "ok":
+        truncated = raw.get("truncated")
+        data["truncated"] = truncated if isinstance(truncated, bool) else None
+        if truncated is True or raw.get("coverage") == "excerpt":
+            data["coverage"] = "excerpt"
+        elif raw.get("coverage") == "complete" and truncated is False:
+            data["coverage"] = "complete"
+        else:
+            data["coverage"] = "unknown"
+        if data["coverage"] != "complete":
+            data.pop("unchanged", None)  # 旧回执可能只比较过节选。
+        if isinstance(raw.get("visible_changed"), bool):
+            data["visible_changed"] = raw["visible_changed"]
+        if call["action"] == "fetch" and raw.get("url"):
+            data["url"] = raw["url"].split("?", 1)[0].split("#", 1)[0]
     return dict(group=call["group"], action=call["action"], status=result["status"],
-                **{k: result["data"][k] for k in ("revision_id", "job_id", "unchanged") if k in result["data"]},
-                data={k: result["data"][k] for k in keys if k in result["data"]})
+                **{k: data[k] for k in ("revision_id", "job_id", "unchanged") if k in data}, data=data)
 
 
 @router.get("/personal-tasks/{task_id}")

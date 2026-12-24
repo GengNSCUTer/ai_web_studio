@@ -1,4 +1,5 @@
 "use client";
+import { ApprovalBody } from "./evidence";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -520,7 +521,7 @@ export function Assistant({
                         {time(l.created_at)} · {statuses[l.status] || l.status}
                       </small>
                       <h3>{l.title}</h3>
-                      <p className="prose">{l.body}</p>
+                      <ApprovalBody letter={l} />
                       <div className="tools">
                         {pending.includes(l) &&
                           ["approve", "reject"].map((a) => (

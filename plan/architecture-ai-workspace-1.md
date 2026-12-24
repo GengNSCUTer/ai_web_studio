@@ -2,19 +2,19 @@
 goal: 'AI Web Studio 云端 AI 工作空间合并与 Agent Harness 改造方案'
 version: '1.0'
 date_created: 2026-12-22
-last_updated: 2026-12-22
+last_updated: 2026-12-24
 owner: 'AI Web Studio 维护者'
-status: 'Planned'
+status: 'In progress'
 tags: [architecture, workspace, agent, harness, migration]
 ---
 
 # Introduction
 
-![Status: Planned](https://img.shields.io/badge/status-Planned-blue)
+![Status: In progress](https://img.shields.io/badge/status-In%20progress-blue)
 
 **AI Web Studio 云端 AI 工作空间合并与 Agent Harness 改造方案**
 
-本方案用于分阶段改造现有 Web 项目。以 [`422ed0f`](https://github.com/GengNSCUTer/ai_web_studio/tree/422ed0fd8e7a6be87472b72d70e3d32013a0d824) 为审查起点。下文的目标架构、路径变更、接口和测试均为计划。当前部署行为仍以[系统架构](../docs/architecture.md)和[个人助手指南](../docs/assistant.md)为准。
+本方案用于分阶段改造现有 Web 项目。以 [`422ed0f`](https://github.com/GengNSCUTer/ai_web_studio/tree/422ed0fd8e7a6be87472b72d70e3d32013a0d824) 为审查起点。完成标记表示分支已通过对应验收，生产部署需另行核对运行版本。各版本的使用与部署方式见同版本的[系统架构](../docs/architecture.md)和[个人助手指南](../docs/assistant.md)。
 
 **产品决定**　以工作区组织资料，以一个对话入口交代工作，以任务中心跟踪执行、批准操作和领取成果。普通聊天可以不选工作区。后台任务在浏览器关闭后继续，其他设备登录同一账号后可以接着查看。
 
@@ -126,9 +126,9 @@ flowchart TB
 
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
-| TASK-001 | 在 [task_action](../backend/app/services/personal_bridge.py) 收紧任务控制。普通运行禁止暂停其他任务，包括同项目和未选项目的情况。本人在 Web 直接操作继续走 control，明确的本人渠道请求按原身份校验。 | | |
-| TASK-002 | 让 [fetch](../backend/app/services/personal_tools.py) 保留[结果映射器](../backend/app/services/tools/public_research.py)的截断信息。compare_source 和 sources_ready 区分完整、节选和未知。只有两次覆盖完整才标记全文未变化，未知时只报告可见差异。要求全文的任务必须补读或标记部分交付。 | | |
-| TASK-003 | 在 [dispatch 与 decide](../backend/app/services/personal_bridge.py) 接入 [SandboxService.submit_execution / confirm](../backend/app/services/sandbox_service.py)。单次审批前生成真实预览，绑定 job、代码或发行版、输入修订、镜像和配额。批准只确认原预览，过期或变化重新申请，拒绝后作业不得入队。 | | |
+| TASK-001 | 在 [task_action](../backend/app/services/personal_bridge.py) 收紧任务控制。普通运行禁止暂停其他任务，包括同项目和未选项目的情况。本人在 Web 直接操作继续走 control，明确的本人渠道请求按原身份校验。 | [✅](../backend/tests/test_personal_task_control.py) | 2026-12-24 |
+| TASK-002 | 让 [fetch](../backend/app/services/personal_tools.py) 保留[结果映射器](../backend/app/services/tools/public_research.py)的截断信息。compare_source 和 sources_ready 区分完整、节选和未知。只有两次覆盖完整才标记全文未变化，未知时只报告可见差异。要求全文的任务必须补读或标记部分交付。 | [✅](../backend/tests/test_personal_evidence.py) | 2026-12-24 |
+| TASK-003 | 在 [dispatch 与 decide](../backend/app/services/personal_bridge.py) 接入 [SandboxService.submit_execution / confirm](../backend/app/services/sandbox_service.py)。单次审批前生成真实预览，绑定 job、代码或发行版、输入修订、镜像和配额。批准只确认原预览，过期或变化重新申请，拒绝后作业不得入队。 | [✅](../backend/tests/test_personal_sandbox.py) | 2026-12-24 |
 
 **回退**　保留安全修正。若预览无法恢复，停用相关写操作，仍允许只读查阅和下载已有产物。
 

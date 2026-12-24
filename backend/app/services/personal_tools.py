@@ -72,6 +72,17 @@ def check_enabled(db, task, key):
         require(resolver.get_workspace_permission_mode(project_id=task.project_id) != "read_only", "工作区只读")
 
 
+def matches_original(db, task, file, text):
+    """只有精确匹配原件的文本能作为全文。"""
+    original = DocumentDeliveryService(db).resolve_download_path(
+        user_id=task.user_id, project_id=task.project_id, file_id=file.id)
+    raw = text.encode("utf-8")
+    try:
+        return bool(original and original[1].stat().st_size == len(raw) and original[1].read_bytes() == raw)
+    except OSError:
+        return False
+
+
 def project_tool(db, task, run, action, args):
     ids = set(task.file_ids)
     if task.report_file_id:
@@ -99,8 +110,13 @@ def project_tool(db, task, run, action, args):
     if not writing:
         text = clean(file.parsed_text)
         require(text.strip() or fid == task.report_file_id, "输入文件没有可读正文")
+        truncated = len(text) > 64000
+        if truncated or text != (file.parsed_text or ""):
+            coverage = "excerpt"
+        else:
+            coverage = "complete" if matches_original(db, task, file, text) else "unknown"
         return result(file_id=fid, name=clean(file.file_name), content=text[:64000],
-                      truncated=len(text) > 64000, revision_id=current.id)
+                      coverage=coverage, truncated=truncated, revision_id=current.id)
     require(Path(file.file_name).suffix.lower() == ".md" and current.id == args["expected_revision_id"],
             "目标报告已变化，请重新读取")
     require(any(r["group"] == "studio_project" and r["action"] == "read_file"
@@ -205,10 +221,24 @@ def fetch(db, task, args, cid):
     sources = [s for s in response.sources if s.url == url and s.display_text.strip()]
     if response.status != "success" or not sources:
         return result("error", "网页读取失败，请检查网页、工具权限和凭据")
-    return result(url=url, content=clean(sources[0].display_text)[:24000])
+    source = sources[0]
+    meta = source.metadata or {}
+    text = clean(source.display_text)
+    # Exa 映射器没有截短节选，仍不能证明覆盖全文。
+    truncated = meta.get("truncated")
+    if len(text) > 24000 or any(meta.get(k) for k in ("evidence_pretruncated", "citation_body_truncated")):
+        truncated = True
+    if truncated is True or text != source.display_text or meta.get("full_text") is False:
+        coverage = "excerpt"
+    elif meta.get("full_text") is True and meta.get("truncated", False) is False:
+        coverage, truncated = "complete", False
+    else:
+        coverage = "excerpt" if meta.get("source") == "mcp" else "unknown"
+    return result(url=url, content=text[:24000], coverage=coverage,
+                  truncated=truncated if isinstance(truncated, bool) else None)
 
 
-def sandbox(db, task, run, action, args):
+def sandbox(db, task, run, action, args, *, call_id, preview_only=False):
     require(task.project_id)
     service = SandboxService(db)
     uid = task.user_id
@@ -238,11 +268,15 @@ def sandbox(db, task, run, action, args):
         require(set(args) - {"file_ids"} == {"skill_key", "release", "script_path"})
         execution = dict(kind="script", skill_key=args["skill_key"], script_path=args["script_path"])
     payload = SandboxExecutionRequest(project_id=task.project_id, execution=execution, file_ids=files)
-    # 提交和确认共享外层回执事务，版本变化时回滚整个保存点。
-    preview = service.submit_execution(uid, payload, task_id=run.id, independent_approval=True, flush_only=True)
-    if action == "run_script" and service.get(uid, preview["id"]).release_id != args["release"]:
+    preview = service.submit_execution(uid, payload, task_id=run.id, independent_approval=True,
+                                       flush_only=True, personal_call_id=call_id)
+    row = service.get(uid, preview["id"])
+    if action == "run_script" and row.release_id != args["release"]:
         raise ValueError("脚本版本已变化")
-    service.confirm(uid, preview["id"], flush_only=True)
+    frozen = service.personal_preview(row, run.id, call_id)
+    if preview_only:
+        return frozen
+    service.confirm(uid, row.id, flush_only=True, personal_approval=(run.id, call_id, frozen))
     return result("waiting", job_id=preview["id"])
 
 
@@ -261,7 +295,7 @@ def execute_tool(db, *, task, run, group, action, arguments, call_id):
             return fetch(db, task, arguments, call_id)
         if group == "studio_sandbox" and action in ("run_code", "run_script", "status"):
             with db.begin_nested():
-                return sandbox(db, task, run, action, arguments)
+                return sandbox(db, task, run, action, arguments, call_id=call_id)
     except ValueError as error:
         return result("denied", str(error) if type(error) is ValueError else "工具参数无效")
     return result("denied", "未开放此操作")

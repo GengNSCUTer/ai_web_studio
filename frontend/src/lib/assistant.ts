@@ -1,3 +1,4 @@
+import type { Evidence } from "./assistant-evidence";
 export type Connection = {
   enabled: boolean;
   last_event_id?: number;
@@ -44,11 +45,7 @@ export type Task = {
       action: string;
       status: string;
 
-      data: {
-        revision_id?: string;
-        job_id?: string;
-        unchanged?: boolean;
-      };
+      data: Evidence;
     }[];
     summary: string;
     error: string;
@@ -131,6 +128,8 @@ export const statuses: Record<string, string> = {
   ok: "成功",
   denied: "已拒绝",
   error: "异常",
+  expired: "已过期",
+  partial: "部分交付",
   ready: "已生成",
   sent: "已发送",
   revoked: "已撤回",
