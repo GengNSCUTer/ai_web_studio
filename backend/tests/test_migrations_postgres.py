@@ -33,6 +33,44 @@ class MigrationPostgresTest(unittest.TestCase):
                           "values (:id,:conversation,:id,'user','迁移样本','done',:sequence)"),
                      {"id": message_id, "conversation": conversation_id, "sequence": sequence})
 
+    def test_chat_mode_upgrade_and_downgrade(self):
+        upgrade_database(self.engine, target="20261224_01")
+        with self.engine.begin() as conn:
+            self._seed_sequence_conversations(conn)
+            conn.execute(text("insert into messages(id,conversation_id,role,content,generation_id,status,sequence) values "
+                              "('q','seq-a','user','问题','q','done',1), ('a','seq-a','assistant','','g','streaming',2)"))
+            conn.execute(text("insert into chat_runs(id,user_id,conversation_id,user_message_id,assistant_message_id,"
+                "generation_id,client_request_id,request_json,status,phase,content,reasoning_content,sources_json,context_json,"
+                "event_sequence,events_pruned_through,event_bytes,model_attempts,max_output_tokens,lease_version,queued_expires_at) "
+                "values ('chat','sequence-user','seq-a','q','a','g','req','{}','waiting_tool','tools','','',"
+                "'[]','{}',0,0,0,0,100,1,now())"))
+        upgrade_database(self.engine, target="20261224_02")
+        schema = inspect(self.engine)
+        names = {item["name"]: item for item in schema.get_columns("chat_runs")}
+        self.assertIn("interactive", names["execution_mode"]["default"])
+        self.assertIn("interactive", names["lease_mode"]["default"])
+        self.assertIn("chat", names["source"]["default"])
+        self.assertIn(["schedule_id", "scheduled_at"],
+                      [row["column_names"] for row in schema.get_unique_constraints("chat_runs")])
+        with self.engine.begin() as conn:
+            row = conn.execute(text("select execution_mode,lease_mode,source,status,lease_version from chat_runs")).one()
+            self.assertEqual(tuple(row), ("interactive", "interactive", "chat", "waiting_tool", 1))
+            conn.execute(text("update chat_runs set execution_mode='background'"))
+
+        def downgrade():
+            with self.engine.begin() as conn:
+                config = migration_config()
+                config.attributes["connection"] = conn
+                command.downgrade(config, "20261224_01")
+        with self.assertRaisesRegex(RuntimeError, "运行结束"):
+            downgrade()
+        with self.engine.begin() as conn:
+            conn.execute(text("update chat_runs set status='cancelled'"))
+        downgrade()
+        self.assertNotIn("execution_mode", {item["name"] for item in inspect(self.engine).get_columns("chat_runs")})
+        upgrade_database(self.engine)
+        require_current_schema(self.engine)
+
     def test_message_sequence_migration_preserves_null_and_adds_scoped_uniqueness(self):
         upgrade_database(self.engine, target="20261124_01")
         with self.engine.begin() as conn:

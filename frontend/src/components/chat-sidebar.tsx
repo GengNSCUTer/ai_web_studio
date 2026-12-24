@@ -227,7 +227,7 @@ export function ChatSidebar({
               >
                 {conversation.is_archived ? text.unarchive : text.archive}
               </button>
-              {projects.length > 0 ? (
+              {!conversation.schedule_id && projects.length > 0 ? (
                 <button
                   type="button"
                   onClick={() => onMoveConversation(conversation)}
@@ -236,7 +236,7 @@ export function ChatSidebar({
                   {text.moveToWorkspace}
                 </button>
               ) : null}
-              {conversation.project_id ? (
+              {!conversation.schedule_id && conversation.project_id ? (
                 <button
                   type="button"
                   onClick={() =>
@@ -247,13 +247,13 @@ export function ChatSidebar({
                   {text.removeFromWorkspace}
                 </button>
               ) : null}
-              <button
+              {!conversation.schedule_id && <button
                 type="button"
                 onClick={() => void onShareConversation(conversation)}
                 className="sidebar-menu-item block w-full px-3 py-2 text-left text-sm transition"
               >
                 {text.shareConversation}
-              </button>
+              </button>}
               <button
                 type="button"
                 onClick={() => onExportConversation(conversation)}
@@ -261,13 +261,13 @@ export function ChatSidebar({
               >
                 {text.exportOptions}
               </button>
-              <button
+              {(!conversation.schedule_id || conversation.schedule_deletable) && <button
                 type="button"
                 onClick={() => onDeleteConversation(conversation.id)}
                 className="sidebar-menu-item is-danger block w-full px-3 py-2 text-left text-sm transition"
               >
                 {text.delete}
-              </button>
+              </button>}
             </div>
           ) : null}
         </div>

@@ -8,6 +8,7 @@ from contextlib import aclosing
 from typing import Any
 
 import anyio
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.core.config import settings
@@ -39,6 +40,8 @@ class ChatOutputLimitError(RuntimeError):
 
 
 def _public_stream_error(exc: Exception) -> tuple[str, str]:
+    if isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "计划资料或范围已变化":
+        return "schedule_scope_changed", "计划资料或范围已变化，请重新核对计划。"
     if isinstance(exc, ChatOutputLimitError):
         if exc.args == ("storage",):
             return "output_budget_exhausted", "回答超过本次任务的保存上限。已保存的正文仍可查看。"

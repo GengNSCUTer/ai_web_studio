@@ -8,7 +8,8 @@ import {
   type Query,
   type Row,
 } from "@/lib/workspace";
-import { Review, CancelChat } from "./review";
+import { LiveRun } from "./run-progress";
+import { Review } from "./review";
 
 const names = {
   chat: "聊天",
@@ -69,7 +70,14 @@ export async function WorkspaceFeed({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="meta">
-                  {row.thread_id ? "旧助手对话" : names[row.kind]} ·{" "}
+                  {row.thread_id
+                    ? "旧助手对话"
+                    : row.run_source === "schedule"
+                      ? "计划运行"
+                      : row.execution_mode === "background"
+                        ? "后台运行"
+                        : names[row.kind]}{" "}
+                  ·{" "}
                   {row.project_id
                     ? projects.find((p) => p.id === row.project_id)?.name ||
                       "原工作区"
@@ -82,9 +90,11 @@ export async function WorkspaceFeed({
                     : row.title || "未命名任务"}
                 </h2>
               </div>
-              <span data-status={row.status} className="state">
-                {labels[row.status] || row.status}
-              </span>
+              {(!exact || row.kind !== "chat") && (
+                <span data-status={row.status} className="state">
+                  {labels[row.status] || row.status}
+                </span>
+              )}
             </div>
             {row.reason && row.reason !== row.status && (
               <p className="meta">{labels[row.reason] || row.reason}</p>
@@ -175,17 +185,15 @@ function RunDetails({ row }: { row: Row }) {
   return (
     <div className="grid gap-2 text-sm">
       <p>运行编号 · {row.id}</p>
-      {row.event_sequence != null && <p>事件序号 · {row.event_sequence}</p>}
       {!!row.artifact_ids?.length && (
         <p>成果编号 · {row.artifact_ids.join("、")}</p>
       )}
       {!!row.revision_ids?.length && (
         <p>文件修订 · {row.revision_ids.join("、")}</p>
       )}
-      {row.kind === "chat" &&
-        ["waiting_tool", "waiting_approval", "running", "queued"].includes(
-          row.status,
-        ) && <CancelChat id={row.id} />}
+      {row.kind === "chat" && (
+        <LiveRun key={row.id} id={row.id} project={row.project_id} />
+      )}
     </div>
   );
 }

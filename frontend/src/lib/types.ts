@@ -1,4 +1,6 @@
 export type Conversation = {
+  schedule_id?: string | null;
+  schedule_deletable?: boolean;
   id: string;
   project_id: string | null;
   title: string;

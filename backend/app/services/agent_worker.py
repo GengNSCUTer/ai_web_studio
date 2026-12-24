@@ -22,6 +22,7 @@ class AgentWorker:
         self.background = BackgroundAgentWorker(session_factory=session_factory, owner=self.owner)
         self.background_poll_seconds = min(30.0, max(0.1, background_poll_seconds))
         self.stopping = asyncio.Event()
+        self.dynamic_first = False
 
     def request_stop(self):
         self.stopping.set()
@@ -51,11 +52,27 @@ class AgentWorker:
         with self.sessions() as db:
             cleanup_private_exports(db, settings.upload_dir)
 
+    def _schedule_due(self):
+        from app.services.schedule_service import schedule_due
+        with self.sessions() as db:
+            schedule_due(db)
+
+    async def _background_once(self):
+        # 两个队列都有任务时交替优先，无任务的队列不增加另一方的轮询间隔。
+        for dynamic in (self.dynamic_first, not self.dynamic_first):
+            if self.stopping.is_set():
+                break
+            if await (self.chat.run_once("background") if dynamic else self.background.run_once()):
+                self.dynamic_first = not dynamic
+                return True
+        return False
+
     async def run_forever(self):
         instance = await asyncio.to_thread(self._registry, "register")
         loop = asyncio.get_running_loop()
         maintenance = (
             (2, self.chat._reconcile),
+            (5, self._schedule_due),
             (60, self.chat._prune_events),
             (60, self._cleanup_exports),
             (self.background.RECONCILE_INTERVAL_SECONDS, self.background.reconcile),
@@ -63,7 +80,7 @@ class AgentWorker:
         due = [0.0] * len(maintenance)
         slots = [asyncio.create_task(self._dispatch(self.chat.run_once, .5))
                  for _ in range(settings.chat_worker_concurrency)]
-        slots.append(asyncio.create_task(self._dispatch(self.background.run_once, self.background_poll_seconds)))
+        slots.append(asyncio.create_task(self._dispatch(self._background_once, self.background_poll_seconds)))
         try:
             while not self.stopping.is_set():
                 active_run = self.background.current_run_id

@@ -430,6 +430,10 @@ class DurableToolRunService:
             .with_for_update(of=AgentOutboxEvent, skip_locked=True).limit(1))
         if not event:
             return None
+        from app.services.background_slot import slot_available
+        if not slot_available(self.db, now):
+            self.db.rollback()
+            return None
         run = self.db.get(AgentRun, event.run_id, with_for_update=True, populate_existing=True)
         if run is None or run.status not in {"queued", "running"}:
             self.db.rollback()

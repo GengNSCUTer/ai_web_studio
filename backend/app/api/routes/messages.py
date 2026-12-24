@@ -17,6 +17,7 @@ from app.repositories.tool_trace_repo import ToolTraceRepository
 from app.schemas.message import MessageBulkDeleteRequest, MessageCreate, MessageResponse
 from app.services.artifact_rendering import render_text_artifact
 from app.services.message_service import MessageService
+from app.services.schedule_service import require_interactive
 
 router = APIRouter(prefix="/conversations/{conversation_id}/messages", tags=["messages"])
 
@@ -58,6 +59,7 @@ def create_message(
     if not conversation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
+    require_interactive(db, conversation_id)
     service = MessageService(MessageRepository(db), AttachmentRepository(db), conversation_repo)
     created = service.create_message(conversation_id, payload)
     return created
@@ -105,6 +107,7 @@ def delete_message(
     if not conversation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
+    require_interactive(db, conversation_id)
     service = MessageService(MessageRepository(db), AttachmentRepository(db), conversation_repo)
     deleted = service.delete_message(message_id, conversation_id)
     if not deleted:
@@ -124,6 +127,7 @@ def bulk_delete_messages(
     if not conversation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
+    require_interactive(db, conversation_id)
     service = MessageService(MessageRepository(db), AttachmentRepository(db), conversation_repo)
     deleted_count = service.bulk_delete_messages(conversation_id, payload.message_ids)
     return {"deleted_count": deleted_count}

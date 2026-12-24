@@ -127,24 +127,6 @@ function useAction() {
   };
   return { busy, execute };
 }
-export function CancelChat({ id }: { id: string }) {
-  const { busy, execute } = useAction();
-  return (
-    <div>
-      <button
-        disabled={busy}
-        onClick={() => {
-          if (confirm("确定停止这次运行？"))
-            execute(async () => {
-              await request("chat/runs/" + encode(id) + "/cancel", {});
-            });
-        }}
-      >
-        停止运行
-      </button>
-    </div>
-  );
-}
 export function Review({ row }: { row: Row }) {
   const [data, setData] = useState<Preview>();
   const [loading, load] = useState(false);

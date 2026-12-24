@@ -22,6 +22,10 @@ export type Row = {
   action?: string;
   runtime_kind?: string;
   event_sequence?: number;
+  run_source?: string;
+  execution_mode?: string;
+  schedule_id?: string | null;
+  scheduled_at?: string | null;
   reason?: string;
   artifact_ids?: string[];
   revision_ids?: string[];

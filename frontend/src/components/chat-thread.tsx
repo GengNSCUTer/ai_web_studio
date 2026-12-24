@@ -3,7 +3,11 @@
 import { showOverviewStat } from "@/lib/context-budget";
 import { toolRunCards } from "@/lib/tool-run-diagnostics";
 import { FormEvent, KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
-import { subscribeChatRun, runMessageStatus, chatRunFailureMessage, type ChatRunSnapshot } from "@/lib/chat-run-events";
+import Link from "next/link";
+import { taskLink } from "@/lib/workspace";
+import { RunProgressPanel } from "./workspace/run-progress";
+import { ScheduleDialog } from "./workspace/schedule-dialog";
+import { updateProgress, type ProgressView, subscribeChatRun, runMessageStatus, chatRunFailureMessage, type ChatRunSnapshot } from "@/lib/chat-run-events";
 
 import { AttachmentPreviewModal } from "@/components/attachment-preview-modal";
 import { ChatComposer } from "@/components/chat-composer";
@@ -36,6 +40,10 @@ import type {
 type UILanguage = "zh-CN" | "en-US";
 
 type ChatThreadProps = {
+  scheduleId?: string | null;
+  personal: boolean;
+  projectName?: string;
+  onConversationStarted:(id:string)=>void;
   initialConversationId: string | null;
   initialMessages: Message[];
   isLoadingMessages: boolean;
@@ -518,6 +526,7 @@ type ChatStreamEvent =
   | { type: "done"; assistant_message_id?: string };
 
 export function ChatThread({
+  personal, projectName, onConversationStarted, scheduleId,
   initialConversationId,
   initialMessages,
   isLoadingMessages,
@@ -538,6 +547,10 @@ export function ChatThread({
   onChatSettled,
   onConversationMessagesChanged,
 }: ChatThreadProps) {
+  const [progress, setProgress] = useState<ProgressView>();
+  const schedule = scheduleId || progress?.schedule_id;
+  const [creatingSchedule, setCreatingSchedule] = useState(false);
+  const sending = useRef(false);
   const [composer, setComposer] = useState("");
   const [resourceSelection, setResourceSelection] = useState<{ scope: string | null; items: McpResourceSelection[] }>({ scope: projectId, items: [] });
   const selectedMcpResources = resourceSelection.scope === projectId ? resourceSelection.items : [];
@@ -908,6 +921,7 @@ export function ChatThread({
           canAnswerCurrentTurn: run.can_answer_current_turn,
         } : message));
       };
+      setProgress(run);
       restore(run.content, run.reasoning_content, run.external_sources, run.citation_audit, runMessageStatus(run.status), run.waiting_tools);
       const recoveryMessage = chatRunFailureMessage(run.error_code);
       if (recoveryMessage) setLocalError(recoveryMessage);
@@ -1342,8 +1356,10 @@ export function ChatThread({
   }
 
   async function subscribeIntoAssistant(run: ChatRunSnapshot, messageId: string, signal: AbortSignal) {
-    let answer = "", reasoning = "";
-    let sources: ExternalSource[] = [], audit: CitationAudit | null = null;
+    setProgress(run);
+    if (runMessageStatus(run.status) !== "streaming") return runMessageStatus(run.status);
+    let answer = run.content, reasoning = run.reasoning_content;
+    let sources: ExternalSource[] = run.external_sources, audit = run.citation_audit;
     let events = run.waiting_tools ?? [];
     let agentWaiting = run.status === "waiting_tool";
     let answerReview = run.phase === "review";
@@ -1352,6 +1368,10 @@ export function ChatThread({
     let canAnswerCurrentTurn = false;
     let currentTurnOnly = run.history_mode === "current_turn_only";
     await subscribeChatRun(run.id, signal, (raw) => {
+      if (["run_status","run_snapshot","run_mode","run_progress","done","model_error"].includes(String(raw.type))) {
+        setProgress(old => old?.id === run.id ? updateProgress(old,raw) : old);
+      }
+      if (raw.type === "run_progress" || raw.type === "run_mode") return;
       const event = raw as ChatStreamEvent;
       if (event.type === "answer_delta") answer += event.text;
       else if (event.type === "reasoning_delta") reasoning += event.text;
@@ -1394,7 +1414,7 @@ export function ChatThread({
         ...message, content: answer, reasoningContent: reasoning, externalSources: sources,
         citationAudit: audit, toolEvents: events, status, canAnswerCurrentTurn, currentTurnOnly, agentWaiting, agentProgress, answerReview,
       } : message));
-    });
+    },run.last_event_id);
     return status;
   }
 
@@ -1451,6 +1471,7 @@ export function ChatThread({
       setStreamingElapsedSeconds(0);
       syncAfterRequest();
     } catch (error) {
+      if (controller.signal.aborted) return;
       const isAbort = error instanceof DOMException && error.name === "AbortError";
       const isUserStop = isAbort && userStopRequestedRef.current;
       setStreamingStartedAt(null);
@@ -1595,8 +1616,15 @@ export function ChatThread({
     }
   }
 
-  async function handleSubmit(event?: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event?: FormEvent<HTMLFormElement>,background=false) {
     event?.preventDefault();
+    if (schedule || sending.current || isUploading || isLoadingMessages) return;
+    if (background && !confirm("确认在后台执行这条消息？离开页面后仍会继续，可以从任务中心查看进度和处理审批。")) return;
+    sending.current=true;
+    try { await submitMessage(background); } finally { sending.current=false; }
+  }
+
+  async function submitMessage(background:boolean) {
 
     const content = composer.trim();
     if (!content || isGenerating || Boolean(editingUserMessageId)) {
@@ -1668,6 +1696,7 @@ export function ChatThread({
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({
           client_request_id: crypto.randomUUID(), conversation_id: requestConversationId,
+          ...(background && {execution_mode:"background",background_confirmed:true}),
           content, model_name: selectedModel, system_prompt: systemPrompt,
           title: buildDraftTitle(content, uiLanguage), attachments: pendingUploads,
           thinking_enabled: isDeepThinkingEnabled, web_search_enabled: isWebSearchEnabled,
@@ -1679,6 +1708,10 @@ export function ChatThread({
       chatRunIdRef.current = run.id;
       if (userStopRequestedRef.current) await stopChatRun();
       setIsContextPanelOpen(false);
+      if(shouldSelectAfterFinishRef.current){
+        onConversationStarted(run.conversation_id);
+        shouldSelectAfterFinishRef.current=false;
+      }
       const status = await subscribeIntoAssistant(run, tempAssistantMessageId, controller.signal);
       setThreadMessages((current) => current.map((message) => message.id === tempAssistantMessageId
         ? { ...message, id: run.assistant_message_id } : message));
@@ -1688,6 +1721,7 @@ export function ChatThread({
       setStreamingElapsedSeconds(0);
       syncAfterRequest();
     } catch (sendError) {
+      if (controller.signal.aborted) return;
       const isAbort = sendError instanceof DOMException && sendError.name === "AbortError";
       const isUserStop = isAbort && userStopRequestedRef.current;
       setStreamingStartedAt(null);
@@ -1739,8 +1773,8 @@ export function ChatThread({
         isGenerating={isGenerating}
         activeStreamingAssistantMessageId={activeStreamingAssistantMessage?.id ?? null}
         editingUserMessageId={editingUserMessageId}
-        latestUserMessageId={latestUserMessageId}
-        latestAssistantMessageId={latestAssistantMessageId}
+        latestUserMessageId={schedule ? null : latestUserMessageId}
+        latestAssistantMessageId={schedule ? null : latestAssistantMessageId}
         highlightedMessageId={highlightedMessageId}
         selectedMessageIds={selectedMessageIds}
         copiedMessageId={copiedMessageId}
@@ -1771,7 +1805,7 @@ export function ChatThread({
       />
 
       <footer className="composer-footer border-t px-3 py-2.5 sm:px-5">
-        {activeConversationId ? <MemoryActivityPanel
+        {!schedule && activeConversationId ? <MemoryActivityPanel
           key={activeConversationId}
           conversationId={activeConversationId}
           refreshKey={`${latestAssistantMessageId}:${latestAssistantMessage?.status}:${isGenerating}`}
@@ -1780,7 +1814,7 @@ export function ChatThread({
         {displayError ? (
           <div className="mx-auto mb-2.5 w-full max-w-[74rem] rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-sm text-[var(--danger-text)]">
             {displayError}
-            {!isGenerating && latestAssistantMessage?.status === "failed" && latestAssistantMessage.canAnswerCurrentTurn ? (
+            {!schedule && !isGenerating && latestAssistantMessage?.status === "failed" && latestAssistantMessage.canAnswerCurrentTurn ? (
               <button type="button" className="mt-2 block rounded-full border border-current px-3 py-1 text-xs"
                 onClick={() => void handleRegenerateLastAssistant(latestAssistantMessage.id, true)}>
                 {uiLanguage === "en-US" ? "Answer using only this turn" : "仅用本轮问题回答"}
@@ -1824,7 +1858,19 @@ export function ChatThread({
           </div>
         ) : null}
 
-        <ChatComposer
+        {progress && <RunProgressPanel key={progress.id} run={progress} project={projectId} inline
+          onChange={next=>setProgress(old => old?.id===next.id && old.last_event_id<=next.last_event_id ? next : old)} />}
+        {creatingSchedule && <ScheduleDialog goal={composer.trim()} conversation={activeConversationId}
+          project={projectId} projectName={projectName} close={()=>setCreatingSchedule(false)}/>}
+        {schedule ? (
+          <Link className="block text-center text-sm text-[var(--accent-strong)]"
+            href={taskLink("schedules", projectId || "none", {schedule})}>
+            计划专属会话 · 前往计划管理 →
+          </Link>
+        ) : <ChatComposer
+          onBackground={()=>void handleSubmit(undefined,true)}
+          onSchedule={personal ? ()=>setCreatingSchedule(true):undefined}
+          actionsDisabled={isLoadingMessages || isUploading || isGenerating || Boolean(editingUserMessageId)}
           resourcePicker={<McpResourcePicker key={projectId || "user"} projectId={projectId}
             selected={selectedMcpResources} disabled={isGenerating || Boolean(editingUserMessageId)}
             onChange={(items) => setResourceSelection({ scope: projectId, items })} />}
@@ -1871,7 +1917,7 @@ export function ChatThread({
           onComposerKeyDown={handleComposerKeyDown}
           onSubmit={handleSubmit}
           onStopGenerating={() => { void stopChatRun(); }}
-        />
+        />}
       </footer>
 
       {isDeleteMessagesDialogOpen ? (

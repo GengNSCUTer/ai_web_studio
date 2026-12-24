@@ -73,6 +73,7 @@ class ExistingTurnExecutionInput:
     tool_run_mode: str = "quick_chat"
     history_mode: str = "complete"
     output_token_limit: int | None = None
+    schedule_id: str | None = None
 
 
 @dataclass

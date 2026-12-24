@@ -16,7 +16,7 @@ from app.services.chat_tool_runtime import invocation_snapshot
 from app.models.chat_run import ChatRun, ChatRunEvent
 from app.models.conversation import Conversation
 from app.models.project import Project
-from app.schemas.message import ChatStreamRequest, ChatRegenerateRequest, ChatEditLastUserRequest
+from app.schemas.message import BackgroundConfirmation, ChatStreamRequest, ChatRegenerateRequest, ChatEditLastUserRequest
 from app.services.chat_run_service import ChatRunService, TERMINAL
 from app.api.resource_limits import chat_subscription_capacity
 from app.services.chat_sse import encode_chat_sse
@@ -71,6 +71,11 @@ def get_chat_tool_invocations(run_id: str, db=Depends(get_db), user=Depends(get_
             "steps": invocation_snapshot(db, run)}
 
 
+@router.post("/{run_id}/background")
+def chat_run_background(run_id: str, payload: BackgroundConfirmation, db=Depends(get_db), user=Depends(get_current_user)):
+    return ChatRunService(db).to_background(run_id, user.id, payload.background_confirmed)
+
+
 @router.post("/{run_id}/cancel")
 def cancel_chat_run(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     return ChatRunService(db).cancel(run_id, user.id)
@@ -106,9 +111,7 @@ def _page(run_id, user_id, after, sessions):
         snapshot = ChatRunService.snapshot(ChatRunService(db).owned(run_id, user_id))
         tail = snapshot["last_event_id"]
         events = [(tail, {"type": "run_snapshot", "run": snapshot})]
-        if after < head.events_pruned_through and snapshot["status"] in TERMINAL:
-            events.append((tail, {"type": "done" if snapshot["status"] == "succeeded" else "run_status",
-                "status": snapshot["status"], "assistant_message_id": snapshot["assistant_message_id"]}))
+        # 终态随快照一起送达，不能再用相同序号发送第二帧。
         return head, events
 
 

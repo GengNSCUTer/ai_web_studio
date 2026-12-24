@@ -32,7 +32,7 @@ flowchart LR
 | API | 身份、资源归属、配额、请求入库、事件与产物读取 | [路由注册](../backend/app/main.py)、[身份依赖](../backend/app/api/deps.py)、[资源限制](../backend/app/api/resource_limits.py) |
 | `personal-agent-worker` | 可选。按账号调度个人任务、恢复审批和沙箱结果、投递通知 | [任务调度与投递](../backend/app/services/personal_worker.py) |
 | `openclaw-gateway` | 可选。处理个人助手推理、工具选择和飞书私聊 | [网关接入](assistant.md) |
-| `agent-worker` | 聊天和后台任务分开领取，共用进程与心跳。定期处理过期任务、事件及私有导出 | [调度循环](../backend/app/services/agent_worker.py) |
+| `agent-worker` | 领取交互和后台运行，触发工作区计划。定期处理过期任务、事件及私有导出 | [调度循环](../backend/app/services/agent_worker.py) |
 | `knowledge-worker` | 投递与消费索引作业，解析资料并激活索引 | [知识作业](../backend/app/services/knowledge_job_runtime.py) |
 | `memory-worker` | 消费记忆候选任务，提取并校验可跨会话使用的内容 | [记忆任务](../backend/app/services/memory_candidate_runtime.py) |
 | `summary-worker` | 为单个会话重建摘要并保存进度 | [摘要重建](../backend/app/services/summary_rebuild_worker.py) |
@@ -43,6 +43,14 @@ flowchart LR
 登录后默认进入 `/chat`。新消息由 ChatRun 执行。`/tasks` 通过[工作区查询](../backend/app/api/routes/workspace_runs.py)读取 `GET /api/workspace/runs` 和 `GET /api/workspace/pending`。[查询服务](../backend/app/services/workspace_runs.py)逐个来源限定账号和工作区，再按更新时间、来源类型和 ID 合并分页。省略 `project_id` 查看全部授权记录，传 `none` 只看无工作区记录。后续请求保持相同筛选并携带 `next_cursor` 的值作为 `cursor`。
 
 已明确关联 ChatRun 的 AgentRun 合并展示。其余运行保留各自的 `kind` 与 `id`。定位单次运行时同时传 `source=chat|agent|personal` 中的一种来源和 `run`。旧任务链接仍支持 `/tasks?run=…` 与 `/tasks?view=artifacts`。任务中心只读取摘要与引用。审批、取消和下载仍由各自的业务接口处理，读取列表不会触发执行。
+
+## 交互、后台和计划如何调度
+
+[运行服务](../backend/app/services/chat_run_service.py)把执行模式与来源分开记录。普通对话可以直接后台运行，也可以保留原运行 ID [转后台](chat.md#什么时候转后台)。[Agent Worker](../backend/app/services/agent_worker.py)按聊天并发配置领取交互任务，动态后台目标和原固定工具计划共用一个后台槽位。等待审批或沙箱回执时释放执行租约，恢复前核对回执、权限和剩余时间。
+
+[计划接口](../backend/app/api/routes/workspace_schedules.py)限绑定账号，入口为 `/api/workspace/schedules`。`POST` 保存草稿，`GET` 分页读取。对具体计划调用 `confirm`、`pause`、`resume`、`cancel` 或 `run`，手动运行须传 `idempotency_key`。
+
+[计划服务](../backend/app/services/schedule_service.py)只领取归属工作区调度的计划。确认后，同一计划使用独立会话，每次触发建立新的 ChatRun。登记 `schedule_id` 和 `scheduled_at`、创建消息与运行、推进下次时间在同一事务提交。数据库唯一约束阻止重复定时触发。手动运行使用请求键去重。计划状态与单次运行结果分别读取。
 
 ## 个人任务如何持续运行
 

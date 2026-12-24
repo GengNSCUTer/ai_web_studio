@@ -91,6 +91,8 @@ class AgentArtifactToolProvider:
         item = AgentArtifactStore(self.db).create(run=run, step=step, artifact_type="rendered_file",
             content_json=json.dumps(payload, ensure_ascii=False), preview=name, max_bytes=5 * 1024 * 1024)
         link_business_receipt(step, "rendered_file", item.id)
+        from app.services.chat_run_service import ChatRunService
+        ChatRunService(self.db).progress(run, step="生成文件", artifact_id=item.id)
         self.db.commit()
         return [self.rendered_source(item.id, name, file_format)], {"operation": "render", "artifact_id": item.id}
 

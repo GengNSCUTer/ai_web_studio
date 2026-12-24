@@ -65,13 +65,13 @@ def claim(db, uid):
     stamp = now()
     # 按任务、运行的顺序加锁，与用户控制和回调保持一致。
     task = db.scalar(select(PersonalTask).join(PersonalRun).where(
-        PersonalTask.user_id == uid, PersonalTask.status == "active",
-        PersonalRun.status.in_(("queued", "running", "tool")),
+        PersonalTask.user_id == uid, PersonalTask.scheduler == "legacy", PersonalTask.status == "active",
+        PersonalRun.user_id == uid, PersonalRun.status.in_(("queued", "running", "tool")),
         or_(PersonalRun.lease_until.is_(None), PersonalRun.lease_until <= stamp))
         .order_by(PersonalRun.created_at).limit(1).with_for_update(of=PersonalTask, skip_locked=True))
     if not task:
         return
-    run = db.scalar(select(PersonalRun).filter_by(task_id=task.id).where(
+    run = db.scalar(select(PersonalRun).filter_by(task_id=task.id, user_id=uid).where(
         PersonalRun.status.in_(("queued", "running", "tool"))).with_for_update())
     if not run or (run.lease_until and utc(run.lease_until) > stamp):
         return
@@ -154,7 +154,7 @@ def complete(db, uid, claim_data, text="", error="", retry=False):
 def delivery(db, uid):
     item = db.scalar(select(PersonalInbox).join(PersonalTask).where(
         PersonalInbox.user_id == uid, PersonalInbox.deliver_at <= now(),
-        PersonalTask.status == "active").order_by(PersonalInbox.deliver_at)
+        PersonalTask.scheduler == "legacy", PersonalTask.status == "active").order_by(PersonalInbox.deliver_at)
         .limit(1).with_for_update(skip_locked=True))
     if not item:
         return

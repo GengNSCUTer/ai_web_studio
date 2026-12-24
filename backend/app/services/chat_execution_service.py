@@ -91,6 +91,12 @@ class ChatExecutionService:
         assistant = execution_input.assistant_message
         generation_id = getattr(assistant, "generation_id", None)
         try:
+            if getattr(execution_input, "schedule_id", None):
+                from app.services.schedule_context import prepare_schedule
+                try:
+                    return prepare_schedule(self, execution_input)
+                except HTTPException:
+                    raise HTTPException(409, "计划资料或范围已变化") from None
             history_rows = execution_input.history_rows
             if isinstance(history_rows, ContextHistory):
                 history_rows = self.message_repo.freeze_context_history(history_rows)

@@ -60,6 +60,9 @@ type ChatComposerText = {
 };
 
 type ChatComposerProps = {
+  actionsDisabled: boolean;
+  onBackground: () => void;
+  onSchedule?: () => void;
   resourcePicker?: React.ReactNode;
   text: ChatComposerText;
   uiLanguage: UILanguage;
@@ -108,6 +111,9 @@ type ChatComposerProps = {
 
 export function ChatComposer({
   resourcePicker,
+  onBackground,
+  onSchedule,
+  actionsDisabled,
   text,
   uiLanguage,
   composer,
@@ -203,7 +209,19 @@ export function ChatComposer({
       />
 
       <div className="chat-composer rounded-[22px] border px-3 py-2 backdrop-blur">
-        {resourcePicker}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {resourcePicker}
+          <div className="mb-1 flex items-center gap-2 text-xs">
+            <button type="button" className="tool-chip rounded-full border px-3 py-1.5 disabled:opacity-50"
+              onClick={onBackground} disabled={actionsDisabled || !composer.trim()}>
+              {uiLanguage === "en-US" ? "Run in background" : "后台执行"}
+            </button>
+            {onSchedule && <button type="button" className="tool-chip rounded-full border px-3 py-1.5 disabled:opacity-50"
+              onClick={onSchedule} disabled={actionsDisabled || !composer.trim()}>
+              {uiLanguage === "en-US" ? "Save schedule" : "保存计划"}
+            </button>}
+          </div>
+        </div>
         {uploadedItems.length > 0 ? (
           <div className="mb-2 flex flex-wrap gap-2">
             {uploadedItems.map((item) => (
@@ -429,7 +447,7 @@ export function ChatComposer({
               ) : null}
               <button
                 type="submit"
-                disabled={isGenerating || !composer.trim() || isEditingUserMessage}
+                disabled={actionsDisabled || !composer.trim()}
                 className="primary-action inline-flex items-center justify-center rounded-full px-5 py-1.5 text-sm font-medium transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {isGenerating ? text.sending : text.send}

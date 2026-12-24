@@ -51,7 +51,13 @@ class MessageBulkDeleteRequest(BaseModel):
     message_ids: list[MessageId] = Field(default_factory=list, max_length=200)
 
 
+class BackgroundConfirmation(BaseModel):
+    background_confirmed: bool = Field(strict=True)
+
+
 class ChatStreamRequest(BaseModel):
+    execution_mode: Literal["interactive", "background"] = "interactive"
+    background_confirmed: bool = Field(default=False, strict=True)
     client_request_id: str | None = Field(default=None, min_length=1, max_length=128)
     conversation_id: str | None = None
     title: str | None = Field(default=None, max_length=255)

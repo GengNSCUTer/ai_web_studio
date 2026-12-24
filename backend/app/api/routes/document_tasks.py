@@ -2,6 +2,7 @@
 
 import base64
 import json
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
@@ -27,7 +28,7 @@ def guarded(action):
 
 @router.get("")
 def list_tasks(db: Session = Depends(get_db), user: User = Depends(get_current_user),
-               project_id: str | None = Query(None, min_length=1, max_length=36, pattern=r"^[^\x00]+$")):
+               project_id: Annotated[str | None, Query(min_length=1, max_length=36, pattern=r"^[^\x00]+$")] = None):
     service = DocumentTaskService(db)
     ids = list(db.scalars(select(AgentRun.id).where(AgentRun.project_id.is_not(None),
         agent_scope(user.id, project_id), AgentRun.runtime_kind == KIND)

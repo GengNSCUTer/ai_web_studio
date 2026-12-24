@@ -156,10 +156,108 @@ class ChatRunPostgresTest(unit.ChatRunTest):
             self.assertEqual(message.content, snap["content"])
             self.assertEqual(message.status, "done" if snap["status"] == "succeeded" else "cancelled")
 
+    async def test_background_stream_allows_independent_chat_to_finish_first(self):
+        from app.models.user_setting import UserSetting
+        from app.services.chat_provider_service import ChatStreamEvent
+        from app.services.chat_run_worker import ChatRunWorker
+
+        with self.sessions.begin() as db:
+            config = db.scalar(select(UserSetting).where(UserSetting.user_id == "u"))
+            config.provider_type, config.api_base_url = "openai-compatible", "http://127.0.0.1:1/v1"
+            config.default_model, config.memory_enabled = "synthetic", False
+        entered, resume = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        class Provider:
+            async def stream_chat_events(self, **kwargs):
+                calls.append(kwargs["messages"])
+                if len(calls) == 1:
+                    entered.set()
+                    await resume.wait()
+                    yield ChatStreamEvent("answer_delta", "后台完成")
+                else:
+                    yield ChatStreamEvent("answer_delta", "交互先完成")
+
+        worker = ChatRunWorker(session_factory=self.sessions, provider_factory=Provider)
+        background = self.create("background", execution_mode="background", background_confirmed=True)
+        slow = asyncio.create_task(worker.run_once("background"))
+        try:
+            await asyncio.wait_for(entered.wait(), 10)
+            interactive = self.create("interactive")
+            self.assertTrue(await asyncio.wait_for(worker.run_once(), 10))
+            self.assertEqual(self.snapshot(background)["status"], "running")
+            self.assertEqual(self.snapshot(interactive)["content"], "交互先完成")
+        finally:
+            resume.set()
+            await asyncio.wait_for(slow, 10)
+        self.assertEqual(self.snapshot(background)["content"], "后台完成")
+        self.assertEqual(len(calls), 2)
+
+    def test_fixed_and_dynamic_workers_share_exactly_one_background_slot(self):
+        from app.models.agent_runtime import AgentRun
+        from app.services.durable_tool_runtime import DurableToolRunService
+
+        dynamic = self.create(execution_mode="background", background_confirmed=True)
+        with self.sessions() as db:
+            db.add(AgentRun(id="fixed", user_id="u", runtime_kind="durable_tool_workflow",
+                            status="queued", idempotency_key="fixed"))
+            db.flush()
+            db.add(DurableToolRunService._new_delivery("fixed", utcnow()))
+            db.commit()
+        barrier = threading.Barrier(2)
+
+        def claim(fixed):
+            with self.sessions() as db:
+                barrier.wait()
+                if fixed:
+                    return DurableToolRunService(db).claim_next(owner="fixed")
+                return ChatRunService(db).claim_next("dynamic", "background")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            [winner] = [row for row in pool.map(claim, (True, False)) if row]
+        self.assertIn(winner.run_id, ("fixed", dynamic))
+        interactive = self.create("interactive")
+        self.assertEqual(self.call("claim_next", "c").run_id, interactive)
+
+    def test_concurrent_turns_and_conversions_preserve_the_interactive_slot(self):
+        from fastapi import HTTPException
+
+        first, second = self.create("first"), self.create("second")
+        barrier = threading.Barrier(2)
+
+        def convert(run):
+            barrier.wait()
+            try:
+                return self.call("to_background", run, "u", True)["id"]
+            except HTTPException as exc:
+                return exc.status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(convert, (first, second)))
+        self.assertEqual(results.count(429), 1)
+        self.call("cancel", first, "u")
+        self.call("cancel", second, "u")
+        cid = self.snapshot(first)["conversation_id"]
+
+        def create(key):
+            barrier.wait()
+            try:
+                return self.create(key, conversation_id=cid)
+            except HTTPException as exc:
+                return exc.status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(create, ("a", "b")))
+        self.assertEqual(results.count(409), 1)
+
     def test_process_dies_after_partial_commit_requeues_before_restart_generation(self):
-        run = self.create()
+        self._kill_after_partial("interactive")
+
+    def test_background_process_death_fences_late_writer_after_recovery(self):
+        self._kill_after_partial("background")
+
+    def _kill_after_partial(self, mode):
+        from app.services.chat_run_service import ChatClaim
+        run = self.create(execution_mode=mode, background_confirmed=mode == "background")
         env = {**os.environ, "TEST_CHAT_DATABASE": self.engine.url.render_as_string(hide_password=False),
-               "TEST_CHAT_RUN": run}
+               "TEST_CHAT_RUN": run, "TEST_CHAT_MODE": mode}
         code = '''
 import os
 from sqlalchemy import create_engine
@@ -169,7 +267,7 @@ from app.services.chat_run_service import ChatRunService
 engine=create_engine(os.environ["TEST_CHAT_DATABASE"])
 with sessionmaker(engine)() as db:
  service=ChatRunService(db)
- claim=service.claim_next("dead-worker")
+ claim=service.claim_next("dead-worker", os.environ["TEST_CHAT_MODE"])
  service.start_generation(claim)
  service.append(claim,[{"type":"answer_delta","text":"崩溃前已保存"}])
 os._exit(17)
@@ -180,7 +278,8 @@ os._exit(17)
             db.get(ChatRun, run).lease_expires_at = utcnow() - timedelta(seconds=1)
             db.commit()
         self.assertEqual(self.call("reconcile"), 1)
-        second = self.call("claim_next", "new-worker")
+        second = self.call("claim_next", "new-worker", mode)
+        self.assertFalse(self.call("append", ChatClaim(run, "dead-worker", 1), [{"type": "answer_delta", "text": "迟到"}]))
         self.assertIsNotNone(second)
         snap = self.snapshot(run)
         self.assertEqual((snap["status"], snap["content"], snap["model_attempts"]),

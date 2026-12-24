@@ -318,7 +318,7 @@ class MessageRepository:
         from app.models.chat_run import ChatRun
         managed = select(ChatRun.id).where(ChatRun.assistant_message_id == Message.id,
             ChatRun.generation_id == Message.generation_id,
-            ChatRun.status.in_(("queued", "running", "cancel_requested"))).exists()
+            ChatRun.status.in_(("queued", "running", "waiting_tool", "cancel_requested"))).exists()
         stmt = select(Message).where(
             Message.conversation_id == conversation_id,
             Message.role == "assistant",

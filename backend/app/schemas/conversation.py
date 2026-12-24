@@ -62,6 +62,8 @@ class ConversationListItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    schedule_id: str | None = None
+    schedule_deletable: bool | None = None
     project_id: str | None = None
     title: str
     model_name: str

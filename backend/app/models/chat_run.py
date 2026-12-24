@@ -12,6 +12,8 @@ from app.core.database import Base
 class ChatRun(Base):
     __tablename__ = "chat_runs"
     __table_args__ = (
+        UniqueConstraint("schedule_id", "scheduled_at", name="uq_chat_run_schedule"),
+        Index("ix_chat_runs_mode_queue", "execution_mode", "status", "created_at", "id"),
         UniqueConstraint("user_id", "client_request_id", name="uq_chat_run_request"),
         UniqueConstraint("assistant_message_id", "generation_id", name="uq_chat_run_generation"),
         Index("ix_chat_runs_claim", "status", "created_at"),
@@ -31,6 +33,12 @@ class ChatRun(Base):
     generation_id: Mapped[str] = mapped_column(String(36))
     client_request_id: Mapped[str] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(32), default="queued")
+    execution_mode: Mapped[str] = mapped_column(String(16), default="interactive", server_default="interactive")
+    lease_mode: Mapped[str] = mapped_column(String(16), default="interactive", server_default="interactive")
+    source: Mapped[str] = mapped_column(String(16), default="chat", server_default="chat")
+    schedule_id: Mapped[str | None] = mapped_column(String(36))
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    public_progress_json: Mapped[str | None] = mapped_column(Text)
     request_json: Mapped[str] = mapped_column(Text)
     phase: Mapped[str] = mapped_column(String(32), default="queued")
     content: Mapped[str] = mapped_column(Text, default="")

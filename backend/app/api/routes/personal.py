@@ -4,34 +4,20 @@ import asyncio
 import hmac
 import os
 from datetime import timedelta
-from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.personal_access import DB, Owner
 from app.models.personal import PersonalGrant, PersonalInbox, PersonalRun, PersonalTask, PersonalWorkerState, PersonalEvent, PersonalThreadLink
-from app.models.user import User
 from app.schemas.personal import Grant, Message, Task, ToolCall
 from app.services import personal_threads
 from app.services.personal_bridge import PREFIX, SCRIPT, decide, dispatch
 from app.services.personal_tasks import change, create, now, owned, owner_id, utc, validate, occurrence, changed, lock_owner
 
 router = APIRouter(tags=["personal"])
-DB = Annotated[Session, Depends(get_db)]
-Current = Annotated[User, Depends(get_current_user)]
-
-
-def require_owner(user: Current):
-    if not owner_id() or user.id != owner_id():
-        raise HTTPException(404, "个人助手未启用")
-    return user.id
-
-
-Owner = Annotated[str, Depends(require_owner)]
 
 
 def public(obj):
@@ -130,7 +116,7 @@ def events(uid: Owner, db: DB, after: int = 0, before: int | None = None):
 
 
 def _visible_task(uid):
-    return (PersonalTask.user_id == uid) & personal_threads.owned_project(uid) & (
+    return (PersonalTask.user_id == uid) & (PersonalTask.scheduler == "legacy") & personal_threads.owned_project(uid) & (
         PersonalTask.thread_id.is_(None) | PersonalTask.thread_id.in_(personal_threads.visible_threads(uid)))
 
 
@@ -150,7 +136,7 @@ def new_task(payload: Task, db: DB, uid: Owner):
 
 @router.get("/personal-tasks")
 def tasks(db: DB, uid: Owner):
-    query = select(PersonalTask).filter_by(user_id=uid, thread_id=None).where(personal_threads.owned_project(uid))
+    query = select(PersonalTask).filter_by(user_id=uid, thread_id=None, scheduler="legacy").where(personal_threads.owned_project(uid))
     return [public(t) for t in db.scalars(query.order_by(PersonalTask.created_at.desc()))]
 
 

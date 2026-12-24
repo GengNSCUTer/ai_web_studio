@@ -1,6 +1,22 @@
-import type { CitationAudit, ContextGovernanceInfo, ExternalSource, ToolTraceEvent } from "@/lib/types";
+import type {
+  CitationAudit,
+  ContextGovernanceInfo,
+  ExternalSource,
+  ToolTraceEvent,
+} from "@/lib/types";
 
+export type RunProgress = {
+  steps: { name: string; status: string }[];
+  waits: { kind: string; id: string; status: string }[];
+  artifact_ids: string[];
+  usage: { input_tokens?: number; output_tokens?: number; estimated?: boolean };
+};
 export type ChatRunSnapshot = {
+  execution_mode?: "interactive" | "background";
+  source?: "chat" | "schedule";
+  schedule_id?: string | null;
+  scheduled_at?: string | null;
+  progress?: RunProgress;
   id: string;
   conversation_id: string;
   assistant_message_id: string;
@@ -19,12 +35,20 @@ export type ChatRunSnapshot = {
 };
 
 export function chatRunFailureMessage(code?: string | null): string | null {
-  if (code === "context_summary_rebuilding") return "较早对话正在后台恢复摘要，本轮尚未生成回答。请稍后重新生成。";
-  if (code === "context_summary_rebuild_failed") return "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。";
-  if (code === "context_budget_exceeded") return "系统提示、当前问题或图片超过本轮输入预算。请缩短问题或系统提示、减少图片，或将大段材料作为文件附件上传。";
-  if (code === "output_token_limit") return "模型达到本次输出 Token 上限，可查看已发布的部分正文。";
-  if (code === "output_budget_exhausted") return "回答超过本次任务的保存上限，请缩小回答范围后重试。";
-  if (code === "answer_review_budget_exhausted") return "回答超出可审核范围，本轮未发布未经核实的正文。";
+  if (code === "context_summary_rebuilding")
+    return "较早对话正在后台恢复摘要，本轮尚未生成回答。请稍后重新生成。";
+  if (code === "context_summary_rebuild_failed")
+    return "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。";
+  if (code === "context_budget_exceeded")
+    return "系统提示、当前问题或图片超过本轮输入预算。请缩短问题或系统提示、减少图片，或将大段材料作为文件附件上传。";
+  if (code === "schedule_scope_changed")
+    return "计划资料或范围已变化，请重新核对计划。";
+  if (code === "output_token_limit")
+    return "模型达到本次输出 Token 上限，可查看已发布的部分正文。";
+  if (code === "output_budget_exhausted")
+    return "回答超过本次任务的保存上限，请缩小回答范围后重试。";
+  if (code === "answer_review_budget_exhausted")
+    return "回答超出可审核范围，本轮未发布未经核实的正文。";
   return null;
 }
 
@@ -35,63 +59,162 @@ export function runMessageStatus(status: string) {
   return "streaming";
 }
 
+export type ProgressView = Pick<
+  ChatRunSnapshot,
+  | "id"
+  | "status"
+  | "source"
+  | "execution_mode"
+  | "progress"
+  | "schedule_id"
+  | "scheduled_at"
+  | "last_event_id"
+>;
+export function updateProgress(
+  current: ProgressView,
+  event: Record<string, unknown>,
+): ProgressView {
+  if (
+    event.run_id !== current.id ||
+    Number(event.event_id) < current.last_event_id
+  )
+    return current;
+  if (event.type === "run_snapshot") return event.run as ChatRunSnapshot;
+  const next = { ...current, last_event_id: Number(event.event_id) };
+  if (event.type === "run_mode" && event.execution_mode === "background")
+    next.execution_mode = "background";
+  if (event.type === "run_progress")
+    next.progress = event.progress as RunProgress;
+  if (event.type === "run_status" && typeof event.status === "string")
+    next.status = event.status;
+  if (event.type === "done") next.status = "succeeded";
+  if (event.type === "model_error" && typeof event.status === "string")
+    next.status = event.status;
+  return next;
+}
+
 export async function subscribeChatRun(
   runId: string,
   signal: AbortSignal,
   onEvent: (event: Record<string, unknown>) => void,
+  after = 0,
 ) {
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  const path = "/api/backend/chat/runs/" + encodeURIComponent(runId);
   return new Promise<void>((resolve, reject) => {
-    // 同源Cookie由Next代理转换鉴权；SSE分帧、断线重连和Last-Event-ID由浏览器负责。
-    const source = new EventSource(`/api/backend/chat/runs/${encodeURIComponent(runId)}/events`);
-    let lastHandled = 0, consecutiveErrors = 0, settled = false;
-
+    let source: EventSource;
+    let lastHandled = after,
+      consecutiveErrors = 0,
+      settled = false;
+    let lastSnapshot = -1;
+    function connect() {
+      source = new EventSource(
+        path + "/events" + (lastHandled ? "?after=" + lastHandled : ""),
+      );
+      source.addEventListener("chat", handleMessage);
+      source.addEventListener("error", handleError);
+    }
+    function disconnect() {
+      source.removeEventListener("chat", handleMessage);
+      source.removeEventListener("error", handleError);
+      source.close();
+    }
     function finish(error?: unknown) {
       if (settled) return;
       settled = true;
-      source.close();
-      source.removeEventListener("chat", handleMessage);
-      source.removeEventListener("error", handleError);
+      if (source.readyState !== EventSource.CLOSED) disconnect();
       signal.removeEventListener("abort", abort);
       if (error) reject(error);
       else resolve();
     }
-
-    function abort() { finish(new DOMException("Aborted", "AbortError")); }
-
+    function abort() {
+      finish(new DOMException("Aborted", "AbortError"));
+    }
+    function apply(event: Record<string, unknown>, sequence: number) {
+      const snapshot =
+        event.type === "run_snapshot"
+          ? (event.run as ChatRunSnapshot)
+          : undefined;
+      if (
+        event.type === "run_snapshot" &&
+        (!snapshot ||
+          typeof snapshot.status !== "string" ||
+          (snapshot.id !== undefined && snapshot.id !== runId))
+      )
+        throw Error("快照游标无效");
+      // 早期重启事件在序号递增前生成快照，外层事件序号才是正确的续传位置。
+      if (snapshot) event.run = { ...snapshot, last_event_id: sequence };
+      if (snapshot) lastSnapshot = sequence;
+      onEvent({ ...event, run_id: runId });
+      lastHandled = sequence;
+      consecutiveErrors = 0;
+      const status =
+        snapshot?.status ??
+        (event.type === "run_status" ? String(event.status) : "");
+      if (event.type === "done" || runMessageStatus(status) !== "streaming")
+        finish();
+    }
+    // 普通断线由浏览器原生续传。序号有缺口时，原生游标已越过缺口，先从同一运行读取权威快照。
+    async function fillGap(sequence: number) {
+      disconnect();
+      const response = await fetch(path, { cache: "no-store", signal });
+      if (!response.ok) throw Error("运行快照暂不可用，请刷新后重试。");
+      const run: ChatRunSnapshot = await response.json();
+      if (settled) return;
+      if (
+        run.id !== runId ||
+        !Number.isSafeInteger(run.last_event_id) ||
+        run.last_event_id < sequence
+      )
+        throw Error("运行快照落后于事件游标。");
+      apply(
+        {
+          type: "run_snapshot",
+          run_id: runId,
+          event_id: run.last_event_id,
+          run,
+        },
+        run.last_event_id,
+      );
+      if (!settled) connect();
+    }
     function handleMessage(message: Event) {
       try {
         const frame = message as MessageEvent<string>;
         const event = JSON.parse(frame.data) as Record<string, unknown>;
         const sequence = event?.event_id;
-        if (!Number.isSafeInteger(sequence) || Number(sequence) < 0 || frame.lastEventId !== `${runId}:${sequence}`) {
-          throw new Error("订阅事件游标无效");
+        if (
+          typeof sequence !== "number" ||
+          !Number.isSafeInteger(sequence) ||
+          sequence < 0 ||
+          frame.lastEventId !== runId + ":" + sequence ||
+          (event.run_id !== undefined && event.run_id !== runId)
+        )
+          throw Error("订阅事件游标无效");
+        const snapshot = event.type === "run_snapshot";
+        if (
+          sequence < lastHandled ||
+          (sequence === lastHandled && (!snapshot || sequence === lastSnapshot))
+        )
+          return;
+        if (!snapshot && sequence > lastHandled + 1) {
+          void fillGap(sequence).catch(finish);
+          return;
         }
-        // 此序号只做业务去重；续传游标由EventSource保存，不用它手动重建连接。
-        if (Number(sequence) < lastHandled || (sequence === lastHandled && event.type !== "run_snapshot")) return;
-        onEvent(event);
-        lastHandled = Number(sequence);
-        consecutiveErrors = 0;
-        // 工具步骤也有succeeded/failed，不能据此提前关闭整条Chat订阅。
-        const isRunState = event.type === "run_snapshot" || event.type === "run_status";
-        const state = event.type === "run_snapshot" ? (event.run as ChatRunSnapshot).status : String(event.status ?? "");
-        if (event.type === "done" || event.type === "model_error" || (isRunState && runMessageStatus(state) !== "streaming")) finish();
+        apply(event, sequence);
       } catch (error) {
-        // 原生游标可能已前进，坏事件不能忽略后继续，须显式失败后由页面恢复。
         finish(error);
       }
     }
-
     function handleError() {
-      consecutiveErrors += 1;
-      // 不手写重试/退避；仅防止没有业务进展时无限占用界面。
-      if (source.readyState === EventSource.CLOSED || consecutiveErrors >= 5) {
+      if (
+        source.readyState === EventSource.CLOSED ||
+        ++consecutiveErrors >= 5
+      ) {
         finish(new Error("聊天订阅已中断，请检查登录或网络后重新打开会话。"));
       }
     }
-
-    source.addEventListener("chat", handleMessage);
-    source.addEventListener("error", handleError);
+    connect();
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
   });

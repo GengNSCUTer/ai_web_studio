@@ -218,6 +218,8 @@ class ChatToolPersistence:
                 return
             progress.setdefault("progress_markers", []).append(marker)
             chat.tool_progress_json = json.dumps(progress)
+            if stage in {"decided", "observed"}:
+                ChatRunService(db).progress(chat, step="确定下一步" if stage == "decided" else "核对工具结果")
             ChatRunService(db)._event(chat, {"type": "tool_agent_progress",
                 "stage": stage, "round": state["round_index"], "action": getattr(state["plan"], "agent_action", None),
                 "tool_calls": state["budget"].tool_calls_used, "observed_sources": len(state["sources"]),

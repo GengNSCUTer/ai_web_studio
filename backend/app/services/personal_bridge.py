@@ -37,7 +37,7 @@ def task_action(db, uid, call, task=None):
         task.updated_at = now()
         return reply()
     if call.action == "list":
-        query = select(PersonalTask).filter_by(user_id=uid, thread_id=None)
+        query = select(PersonalTask).filter_by(user_id=uid, thread_id=None, scheduler="legacy")
         if task:
             query = query.filter_by(project_id=task.project_id)
         return reply(tasks=[dict(id=t.id, title=t.title, status=t.status)

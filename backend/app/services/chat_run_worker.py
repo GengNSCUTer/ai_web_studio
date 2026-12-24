@@ -9,6 +9,8 @@ import socket
 import time
 from uuid import uuid4
 
+from fastapi import HTTPException
+
 from app.core.config import settings
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
@@ -52,10 +54,10 @@ class ChatRunWorker:
                 raise ChatLeaseLost()
             db.rollback()
 
-    async def run_once(self):
+    async def run_once(self, execution_mode="interactive"):
         if self.stop.is_set():
             return False
-        claim = await asyncio.to_thread(self._call, "claim_next", self.owner)
+        claim = await asyncio.to_thread(self._call, "claim_next", self.owner, execution_mode)
         if not claim:
             return False
         if self.stop.is_set():
@@ -84,6 +86,8 @@ class ChatRunWorker:
             from app.services.context_governance_service import ContextBudgetExceeded
             if isinstance(exc, (SummaryRebuildRequired, ContextBudgetExceeded)):
                 code = exc.code
+            elif isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "计划资料或范围已变化":
+                code = "schedule_scope_changed"
             elif isinstance(exc, ChatRunOutputBudgetExceeded):
                 code = "output_budget_exhausted"
             elif isinstance(exc, ChatToolStateUnavailable):
@@ -119,6 +123,8 @@ class ChatRunWorker:
                 assistant = db.get(Message, run.assistant_message_id)
                 if not user or not conversation or not user_message or not assistant:
                     raise RuntimeError("Chat任务源已删除")
+                if (run.source == "schedule") != bool(run.schedule_id):
+                    raise HTTPException(409, "计划资料或范围已变化")
                 if assistant.generation_id != run.generation_id:
                     raise ChatLeaseLost()
                 service = ChatExecutionService(db=db, current_user=user, manage_prepare_failure=False)
@@ -131,7 +137,7 @@ class ChatRunWorker:
                 context = await service.prepare_existing_turn_execution(ExistingTurnExecutionInput(
                     conversation=conversation, history_rows=history, user_message=user_message,
                     assistant_message=assistant, history_mode=request.get("history_mode", "complete"),
-                    output_token_limit=run.max_output_tokens, **options))
+                    output_token_limit=run.max_output_tokens, schedule_id=run.schedule_id, **options))
                 context.context_stats.update(chat_run_id=claim.run_id, chat_run_lease_version=claim.version,
                                              chat_run_output_token_limit=context.max_tokens)
                 if not await asyncio.to_thread(self._call, "start_generation", claim,

@@ -3,7 +3,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import timedelta, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.models.chat_run import ChatRun, ChatRunEvent, ChatRunMemoryTrigger
 from app.models.conversation import Conversation
 from app.models.message import Message
+from app.models.personal import PersonalTask
 from app.models.observability import ChatRuntimeMetric
 from app.models.user_setting import UserSetting
 from app.repositories.message_repo import MessageGenerationConflict
@@ -59,21 +60,46 @@ class ChatRunOutputBudgetExceeded(ValueError):
     """写入本地正文或事件日志时超出任务预算。"""
 
 
+def public_progress(run):
+    return json.loads(run.public_progress_json or '{"steps":[],"waits":[],"artifact_ids":[],"usage":{}}')
+
+
 class ChatRunService:
     def __init__(self, db):
         self.db = db
 
-    def create(self, *, user, payload, request_id=None, kind="new"):
+    def create(self, *, user, payload, request_id=None, kind="new", schedule_id=None, scheduled_at=None, commit=True):
+        mode = getattr(payload, "execution_mode", "interactive")
+        if schedule_id is not None:
+            if (mode != "background" or kind != "new" or not schedule_id or not payload.conversation_id
+                    or not _plain_chat(payload.model_dump()) or payload.attachments or payload.system_prompt):
+                raise HTTPException(422, "计划来源或执行范围无效")
+            if scheduled_at is not None:
+                if scheduled_at.tzinfo is None:
+                    raise HTTPException(422, "计划触发时间缺少时区")
+                scheduled_at = scheduled_at.astimezone(timezone.utc)
+        elif scheduled_at is not None or (mode == "background" and payload.background_confirmed is not True):
+            raise HTTPException(422, "后台执行须先确认")
+        if not commit and not payload.conversation_id:
+            raise HTTPException(422, "事务内创建需要指定会话")
         request_id = request_id or str(uuid4())
+        if not schedule_id and request_id.startswith(("scheduled:", "manual:")):
+            raise HTTPException(422, "请求标识使用了计划保留前缀")
         if not 1 <= len(request_id) <= 128:
             raise HTTPException(422, "请求标识长度不合法")
-        request = {"kind": kind, "payload": payload.model_dump(mode="json", exclude={"client_request_id"})}
+        request = {"kind": kind, "payload": payload.model_dump(mode="json", exclude={"client_request_id", "background_confirmed"})}
+        # 默认值和确认动作不进入旧请求指纹，转后台也不改写原始请求。
+        if mode == "interactive":
+            request["payload"].pop("execution_mode", None)
+        if schedule_id:
+            request.update(schedule_id=schedule_id, scheduled_at=scheduled_at.isoformat() if scheduled_at else None)
         if request["payload"].get("history_mode") == "complete":
             request["payload"].pop("history_mode")
         encoded = json.dumps(request, ensure_ascii=False, sort_keys=True)
         service = ChatExecutionService(db=self.db, current_user=user)
         # 默认设置可能首次创建并提交，必须先完成，再进入消息/Run原子事务。
-        defaults = service.setting_service.get_or_create_user_settings(user.id) if kind == "new" else None
+        defaults = (service.setting_service.get_or_create_user_settings(user.id)
+                    if kind == "new" and not payload.conversation_id else None)
         quota_lock(self.db, user.id)
         previous = self.db.scalar(select(ChatRun).where(ChatRun.user_id == user.id,
             ChatRun.client_request_id == request_id))
@@ -81,9 +107,26 @@ class ChatRunService:
             if previous.request_json != encoded:
                 raise HTTPException(409, "相同请求标识不能用于不同任务")
             return previous
-        count = self.db.scalar(select(func.count()).select_from(ChatRun).where(
-            ChatRun.user_id == user.id, ChatRun.status.in_(ACTIVE))) or 0
-        if count >= settings.user_chat_concurrency:
+        if schedule_id:
+            linked = self.db.scalar(select(PersonalTask.id).join(Conversation,
+                Conversation.id == PersonalTask.conversation_id).where(PersonalTask.id == schedule_id,
+                PersonalTask.scheduler == "workspace", PersonalTask.user_id == user.id, PersonalTask.status == "active",
+                Conversation.user_id == user.id, Conversation.id == payload.conversation_id,
+                PersonalTask.project_id.is_not_distinct_from(Conversation.project_id)))
+            if not linked:
+                raise HTTPException(404, "计划会话不存在")
+        elif payload.conversation_id:
+            from app.services.schedule_service import require_interactive
+            require_interactive(self.db, payload.conversation_id, uid=user.id)
+        if payload.conversation_id and self.db.scalar(select(ChatRun.id).where(
+                ChatRun.user_id == user.id, ChatRun.conversation_id == payload.conversation_id,
+                ChatRun.status.in_(ACTIVE)).limit(1)):
+            raise HTTPException(409, "请先等待当前会话的回答结束")
+        total, backgrounds = self.db.execute(select(func.count(), func.count().filter(
+            ChatRun.execution_mode == "background")).select_from(ChatRun).where(
+            ChatRun.user_id == user.id, ChatRun.status.in_(ACTIVE))).one()
+        limit = settings.user_chat_concurrency
+        if total >= limit or (mode == "background" and backgrounds >= max(1, limit - 1)):
             raise exhausted("当前账号后台回答已达上限，请等待或停止已有任务")
         try:
             if kind == "new":
@@ -115,8 +158,12 @@ class ChatRunService:
                         user_id=user.id, commit=False)
                 else:
                     service.message_service.reset_assistant_for_regeneration(assistant, commit=False)
+            if schedule_id:
+                user_message.origin = assistant.origin = "schedule"
             self.db.flush()
-            run = ChatRun(user_id=user.id, conversation_id=conversation.id, project_id=conversation.project_id,
+            run = ChatRun(execution_mode=mode, source="schedule" if schedule_id else "chat",
+                schedule_id=schedule_id, scheduled_at=scheduled_at, user_id=user.id,
+                conversation_id=conversation.id, project_id=conversation.project_id,
                 user_message_id=user_message.id,
                 assistant_message_id=assistant.id, generation_id=assistant.generation_id,
                 client_request_id=request_id, request_json=encoded, status="queued", phase="queued",
@@ -125,14 +172,19 @@ class ChatRunService:
             self.db.add(run)
             self.db.flush()
             self._event(run, {"type": "run_status", "status": "queued", "run_id": run.id})
-            self.db.commit()
-            self.db.refresh(run)
+            if commit:
+                self.db.commit()
+                self.db.refresh(run)
+            else:
+                self.db.flush()
             return run
         except MessageGenerationConflict as exc:
-            self.db.rollback()
+            if commit:
+                self.db.rollback()
             raise HTTPException(409, str(exc)) from exc
         except Exception:
-            self.db.rollback()
+            if commit:
+                self.db.rollback()
             raise
 
     def owned(self, run_id, user_id, *, lock=False):
@@ -148,6 +200,9 @@ class ChatRunService:
     @staticmethod
     def snapshot(run):
         return {"id": run.id, "conversation_id": run.conversation_id,
+            "execution_mode": run.execution_mode, "source": run.source, "schedule_id": run.schedule_id,
+            "scheduled_at": aware(run.scheduled_at).isoformat() if run.scheduled_at else None,
+            "progress": public_progress(run),
             "assistant_message_id": run.assistant_message_id, "user_message_id": run.user_message_id,
             "status": run.status, "phase": run.phase, "content": run.content,
             "waiting_tools": wait_metadata(run).get("events", []) if run.status == "waiting_tool" else [],
@@ -161,11 +216,53 @@ class ChatRunService:
             "created_at": run.created_at.isoformat(),
             "finished_at": run.finished_at.isoformat() if run.finished_at else None}
 
+    def progress(self, run, *, step=None, waits=None, artifact_id=None, stats=None):
+        # 投影只接收固定阶段名称、已验证的业务引用和计数。绝不复制工具参数、正文或规划轨迹。
+        data = public_progress(run)
+        if step:
+            data["steps"] = (data["steps"] + [{"name": step, "status": "succeeded"}])[-24:]
+        if waits is not None:
+            data["waits"] = [{key: item[key] for key in ("kind", "id", "status")}
+                             for item in waits[:24] if item["status"] != "unavailable"]
+        if artifact_id and artifact_id not in data["artifact_ids"]:
+            data["artifact_ids"] = (data["artifact_ids"] + [artifact_id])[-24:]
+        if stats:
+            usage = {key: stats["provider_" + key] for key in ("input_tokens", "output_tokens")
+                     if type(stats.get("provider_" + key)) is int and stats["provider_" + key] >= 0}
+            if usage:
+                data["usage"] = {**usage, "estimated": False}
+            else:
+                estimate = stats.get("total_tokens_estimate") or stats.get("prompt_total_tokens")
+                if type(estimate) is int and estimate > 0:
+                    data["usage"] = {"input_tokens": estimate, "estimated": True}
+        if data != public_progress(run):
+            run.public_progress_json = json.dumps(data, ensure_ascii=False)
+            self._event(run, {"type": "run_progress", "progress": data})
+
     def _event(self, run, event):
+        if event.get("type") == "run_snapshot":
+            event["run"]["last_event_id"] = run.event_sequence + 1
         encoded = json.dumps(event, ensure_ascii=False, default=str)
         run.event_sequence += 1
         run.event_bytes += len(encoded.encode("utf-8"))
         self.db.add(ChatRunEvent(run_id=run.id, sequence=run.event_sequence, event_json=encoded))
+
+    def to_background(self, run_id, user_id, confirmed):
+        if confirmed is not True:
+            raise HTTPException(422, "后台执行须先确认")
+        quota_lock(self.db, user_id)
+        run = self.owned(run_id, user_id, lock=True)
+        if run.status not in ("queued", "running", "waiting_tool"):
+            raise HTTPException(409, "已取消或已结束的任务需要新建后续请求")
+        if run.execution_mode != "background":
+            backgrounds = self.db.scalar(select(func.count()).select_from(ChatRun).where(ChatRun.user_id == user_id,
+                ChatRun.execution_mode == "background", ChatRun.status.in_(ACTIVE)))
+            if backgrounds >= max(1, settings.user_chat_concurrency - 1):
+                raise exhausted("当前账号后台回答已达上限，请等待或停止已有任务")
+            run.execution_mode = "background"
+            self._event(run, {"type": "run_mode", "execution_mode": "background"})
+            self.db.commit()
+        return self.snapshot(run)
 
     def cancel(self, run_id, user_id):
         run = self.owned(run_id, user_id, lock=True)
@@ -193,9 +290,10 @@ class ChatRunService:
             return None
         return run
 
-    def claim_next(self, owner):
+    def claim_next(self, owner, execution_mode="interactive"):
         now = utcnow()
-        run = self.db.scalar(select(ChatRun).where(ChatRun.status == "queued", ChatRun.queued_expires_at > now)
+        run = self.db.scalar(select(ChatRun).where(ChatRun.status == "queued",
+                             ChatRun.execution_mode == execution_mode, ChatRun.queued_expires_at > now)
                              .order_by(ChatRun.created_at, ChatRun.id).with_for_update(skip_locked=True).limit(1))
         if not run:
             self.db.commit()
@@ -204,6 +302,11 @@ class ChatRunService:
         now = utcnow()
         running = self.db.scalar(select(func.count()).select_from(ChatRun).where(ChatRun.status.in_(
             ("running", "cancel_requested")))) or 0
+        if execution_mode == "background":
+            from app.services.background_slot import slot_available
+            if not slot_available(self.db, now):
+                self.db.commit()
+                return None
         if running >= settings.chat_run_global_concurrency or aware(run.queued_expires_at) <= now:
             self.db.commit()
             return None
@@ -212,6 +315,7 @@ class ChatRunService:
             waiting["claimed_at"] = now.isoformat()
             waiting["resumes"] += 1
             run.agent_wait_json = json.dumps(waiting, ensure_ascii=False)
+        run.lease_mode = execution_mode
         run.status, run.phase = "running", "prepare"
         run.lease_owner, run.lease_version = owner, run.lease_version + 1
         run.heartbeat_at = now
@@ -256,6 +360,7 @@ class ChatRunService:
             self._terminal(run, "expired", "run_total_timeout")
             return True
         states = wait_states(self.db, run, waiting["refs"], now)
+        self.progress(run, waits=states)
         if not states or not all(item["ready"] for item in states):
             # 排队截止字段在等待状态用于限频补偿，平常由业务状态变化立即唤醒。
             run.queued_expires_at = min(aware(run.deadline_at), now + timedelta(seconds=15))
@@ -369,8 +474,10 @@ class ChatRunService:
         if audit is not None:
             run.citation_audit_json = json.dumps(audit, ensure_ascii=False)
             self._event(run, {"type": "citation_audit", "audit": audit})
+        if metric:
+            self.progress(run, stats=metric["stats"], step="生成回答" if status == "succeeded" else None)
         self._terminal(run, status, error_code)
-        if status == "succeeded":
+        if status == "succeeded" and run.source != "schedule":
             scope = self.db.execute(select(Conversation.project_id, UserSetting.memory_enabled,
                 UserSetting.memory_auto_candidate_enabled).outerjoin(UserSetting, UserSetting.user_id == run.user_id)
                 .where(Conversation.id == run.conversation_id)).one()
@@ -423,13 +530,14 @@ class ChatRunService:
                 "context_summary_rebuild_failed": "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。",
             }
             public_errors = {**summary_errors,
+                "schedule_scope_changed": "计划资料或范围已变化，请重新核对计划。",
                 ContextBudgetExceeded.code: ContextBudgetExceeded.public_message,
                 "tool_state_unavailable": "工具执行状态无法安全恢复，请重新发起任务。",
                 "output_budget_exhausted": "回答超过本次任务的保存上限，请缩小回答范围后重试。",
                 "output_token_limit": "模型达到本次输出 Token 上限，可查看已发布的部分正文。",
                 "answer_review_budget_exhausted": "回答超出可审核范围，本轮未发布未经核实的正文。",
             }
-            self._event(run, {"type": "model_error", "error_code": error_code,
+            self._event(run, {"type": "model_error", "status": status, "error_code": error_code,
                 "error": public_errors.get(error_code, "回答生成已中断，已保留收到的内容。可查看详情或重新生成。"),
                 "retryable": error_code in summary_errors,
                 "can_answer_current_turn": _can_answer_current_turn(run),

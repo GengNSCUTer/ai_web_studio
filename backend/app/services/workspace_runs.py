@@ -85,6 +85,7 @@ def _personal_scope(uid, project):
 def _runs(uid, project):
     chat_time = func.coalesce(ChatRun.finished_at, ChatRun.heartbeat_at, ChatRun.created_at)
     yield "chat", select(ChatRun.id, ChatRun.project_id, ChatRun.status, ChatRun.conversation_id,
+        ChatRun.execution_mode, ChatRun.source.label("run_source"), ChatRun.schedule_id, ChatRun.scheduled_at,
         ChatRun.event_sequence, ChatRun.error_code.label("reason"), Conversation.title,
         AgentRun.id.label("agent_run_id"), literal("chat").label("runtime_kind"),
         case((AgentRun.updated_at > chat_time, AgentRun.updated_at), else_=chat_time).label("updated_at")

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from sqlalchemy import select
+
 from app.core.config import settings
 from app.models.project import Project
 from app.models.project_file import ProjectFile
@@ -57,9 +59,11 @@ class ProjectService:
         return ProjectResponse.model_validate(self.repo.save(project))
 
     def delete_project(self, project_id: str, user_id: str) -> bool:
-        project = self.repo.get_by_user(project_id, user_id)
+        project = self.repo.db.scalar(select(Project).filter_by(id=project_id, user_id=user_id).with_for_update())
         if not project:
             return False
+        from app.services.schedule_service import protect_schedule
+        protect_schedule(self.repo.db, project_id=project_id)
         self.repo.delete(project)
         return True
 

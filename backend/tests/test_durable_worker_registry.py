@@ -79,7 +79,9 @@ class DurableWorkerRegistryTest(unittest.TestCase):
         async def exercise() -> None:
             chat_started, background_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-            async def chat_once():
+            async def chat_once(execution_mode="interactive"):
+                if execution_mode == "background":
+                    return False
                 chat_started.set()
                 await release.wait()
                 return True

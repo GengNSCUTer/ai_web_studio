@@ -727,6 +727,14 @@ export function ChatApp({
     await loadConversations();
   }
 
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.pathname !== "/chat" || url.searchParams.has("thread")) return;
+    if (selectedConversationId) url.searchParams.set("conversation", selectedConversationId);
+    else url.searchParams.delete("conversation");
+    window.history.replaceState(null, "", url);
+  }, [selectedConversationId]);
+
   function handleNewConversation() {
     messageRequest.current++;
     setIsLoadingMessages(false);
@@ -1428,6 +1436,7 @@ export function ChatApp({
 
             <div className="flex flex-col gap-1.5 sm:items-end">
               <select
+                disabled={Boolean(selectedConversation?.schedule_id)}
                 value={selectedModel}
                 onChange={(event) => setSelectedModel(event.target.value)}
                 className="min-w-[220px] rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-1.5 text-sm outline-none transition focus:border-[var(--accent-strong)]"
@@ -1448,6 +1457,14 @@ export function ChatApp({
           ) : null}
 
           <ChatThread
+            personal={personal}
+            scheduleId={selectedConversation?.schedule_id}
+            projectName={selectedConversation ? selectedConversationProject?.name : activeProject?.name}
+            onConversationStarted={(id) => {
+              setDraftConversationId(id);
+              setSelectedConversationId(id);
+              void loadConversations().catch(() => undefined);
+            }}
             key={threadKey}
             initialConversationId={selectedConversationId}
             initialMessages={messages}

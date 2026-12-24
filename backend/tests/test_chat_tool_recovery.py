@@ -451,6 +451,8 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
         wait = paused.exception
         self.assertTrue(self.call("park_for_tools", claim, wait))
         approval = wait.refs[0]["id"]
+        self.assertEqual(self.snapshot(rid)["progress"]["waits"], [
+            {"kind": "approval", "id": approval, "status": "pending"}])
         with self.sessions() as db:
             runtime = AgentRuntimeService(db)
             challenge = runtime.issue_approval_challenge(approval_id=approval, user_id="u")
@@ -481,6 +483,9 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             artifacts = AgentArtifactStore(db).for_run(db.get(ChatRun, rid), kind="rendered_file")
             self.assertEqual(len(artifacts), 1)
             ref = artifacts[0].id
+            progress = self.snapshot(rid)["progress"]
+            self.assertEqual(progress["artifact_ids"], [ref])
+            self.assertNotIn("已核实正文", json.dumps(progress, ensure_ascii=False))
             self.assertEqual(result.details["external_sources"][0]["metadata"]["artifact_id"], ref)
             response = download_artifact(ref, db, db.get(User, "u"))
             self.assertIn("已核实正文", response.body.decode())

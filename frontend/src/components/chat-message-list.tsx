@@ -353,7 +353,9 @@ function MessageItem({
           <span className={isUser ? "text-white/45" : "text-[var(--ink-muted)]"}>
             {message.origin === "personal_history"
               ? (uiLanguage === "zh-CN" ? "来自旧助手" : "Imported history")
-              : isWaitingAssistant ? text.thinking : messageStatus}
+              : message.origin === "schedule"
+                ? (uiLanguage === "zh-CN" ? "来自计划" : "Scheduled")
+                : isWaitingAssistant ? text.thinking : messageStatus}
           </span>
         </div>
         <span className={isUser ? "text-white/45 text-[11px]" : "text-[var(--ink-muted)] text-[11px]"}>
@@ -790,7 +792,7 @@ function MessageActions({
             {text.exportAnswer}
           </a>
         ) : null}
-        <button
+        {latestAssistantMessageId && <button
           type="button"
           onClick={() => onEnterManageMode(message.id)}
           disabled={isDeletingMessages}
@@ -799,7 +801,7 @@ function MessageActions({
           title={text.enterDeleteMode}
         >
           <DeleteIcon />
-        </button>
+        </button>}
         {message.id === latestAssistantMessageId ? (
           <button
             type="button"

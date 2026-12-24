@@ -8,6 +8,7 @@ import {
   type RuntimeMetrics,
 } from "@/components/task-dashboard";
 import { WorkspaceFeed } from "@/components/workspace/feed";
+import { SchedulePanel } from "@/components/workspace/schedule-panel";
 import { PersonalPanel } from "@/components/workspace/personal-panel";
 import { ActionFeedback } from "@/components/workspace/feedback";
 import { Scope } from "@/components/workspace/scope";
@@ -108,7 +109,8 @@ export default async function TasksPage({
     ["pending", "待办"],
     ...(personal?.enabled
       ? [
-          ["plans", "计划与授权"],
+          ["schedules", "定时计划"],
+          ["plans", "旧计划与授权"],
           ["inbox", "收件箱"],
         ]
       : []),
@@ -143,13 +145,26 @@ export default async function TasksPage({
       </nav>
       <Scope projects={projects} project={project} view={view} />
       <ActionFeedback
-        key={JSON.stringify([view, project, params.cursor, params.run])}
+        key={JSON.stringify([
+          view,
+          project,
+          params.cursor,
+          params.run,
+          params.schedule,
+        ])}
       >
         {embedded ? (
           await original(token, view === "artifacts", runId, true, project)
         ) : (
           <main>
-            {personal?.enabled && (view === "plans" || view === "inbox") ? (
+            {personal?.enabled && view === "schedules" ? (
+              <SchedulePanel
+                project={project}
+                projects={projects}
+                id={params.schedule}
+                cursor={params.cursor}
+              />
+            ) : personal?.enabled && (view === "plans" || view === "inbox") ? (
               <PersonalPanel
                 key={JSON.stringify([view, project, params.task])}
                 view={view}

@@ -1,0 +1,231 @@
+"use client";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { request, statuses, time } from "@/lib/assistant";
+import {
+  runMessageStatus,
+  subscribeChatRun,
+  updateProgress,
+  type ChatRunSnapshot,
+  type ProgressView,
+} from "@/lib/chat-run-events";
+import { taskLink } from "@/lib/workspace";
+
+const states: Record<string, string> = {
+  ...statuses,
+  waiting_tool: "等待工具",
+  interrupted: "已中断",
+  cancel_requested: "正在取消",
+  awaiting_approval: "待审批",
+};
+export function RunProgressPanel({
+  run,
+  project,
+  inline = false,
+  onChange,
+}: {
+  run: ProgressView;
+  project: string | null;
+  inline?: boolean;
+  onChange: (run: ProgressView) => void;
+}) {
+  const [busy, lock] = useState(false);
+  const [error, fail] = useState("");
+  const active = [
+    "queued",
+    "running",
+    "waiting_tool",
+    "waiting_approval",
+  ].includes(run.status);
+  const background = run.execution_mode === "background";
+  const progress = run.progress;
+  const usage = progress?.usage;
+  async function act(mode: "cancel" | "background") {
+    if (
+      busy ||
+      !active ||
+      !confirm(
+        mode === "cancel"
+          ? "停止这次运行？已提交的操作仍需核对。"
+          : "将本次运行转到后台？运行不会重新开始，关闭页面后可在任务中心继续查看。",
+      )
+    )
+      return;
+    lock(true);
+    fail("");
+    try {
+      const next = await request<ChatRunSnapshot>(
+        "chat/runs/" + encodeURIComponent(run.id) + "/" + mode,
+        mode === "cancel" ? {} : { background_confirmed: true },
+      );
+      onChange(next);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : "操作未确认，请刷新运行。");
+    } finally {
+      lock(false);
+    }
+  }
+  const detail = (
+    <div className="mt-2 grid max-h-[32dvh] gap-2 overflow-auto rounded-xl bg-[var(--soft-bg)] p-3 [overflow-wrap:anywhere]">
+      {run.schedule_id && (
+        <Link
+          href={taskLink("schedules", project || "none", {
+            schedule: run.schedule_id,
+          })}
+        >
+          来源计划 ·{" "}
+          {run.scheduled_at
+            ? time(run.scheduled_at) + "（北京时间）"
+            : "手动运行"}{" "}
+          →
+        </Link>
+      )}
+      {progress?.steps?.map((step, i) => (
+        <p key={i}>
+          {i + 1}. {step.name} · {states[step.status] || step.status}
+        </p>
+      ))}
+      {progress?.waits?.map((wait) => (
+        <p key={wait.kind + wait.id}>
+          {wait.kind === "approval" ? "审批" : "沙箱"} · {wait.id} ·{" "}
+          {states[wait.status] || wait.status}
+        </p>
+      ))}
+      {!!progress?.artifact_ids?.length && (
+        <p>成果 · {progress.artifact_ids.join("、")}</p>
+      )}
+      {usage && (usage.input_tokens != null || usage.output_tokens != null) && (
+        <p>
+          Token{usage.estimated ? " 估算" : ""} · 输入{" "}
+          {usage.input_tokens ?? "—"} · 输出 {usage.output_tokens ?? "—"}
+        </p>
+      )}
+      <p>已同步至事件 {run.last_event_id}</p>
+    </div>
+  );
+  return (
+    <section
+      className={inline ? "mx-auto mb-2 max-w-[74rem] text-xs" : "text-sm"}
+      aria-label="运行进度"
+    >
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span role="status">
+          {background ? "后台" : "对话"} · {states[run.status] || run.status}
+        </span>
+        {active &&
+          !background &&
+          !run.schedule_id &&
+          run.status !== "waiting_approval" && (
+            <button
+              className="font-medium text-[var(--accent-strong)] hover:underline"
+              type="button"
+              disabled={busy}
+              onClick={() => act("background")}
+            >
+              转后台
+            </button>
+          )}
+        {(!inline || run.schedule_id) && active && (
+          <button
+            className="font-medium text-[var(--danger-text)] hover:underline"
+            type="button"
+            disabled={busy}
+            onClick={() => act("cancel")}
+          >
+            停止运行
+          </button>
+        )}
+        {active && !!progress?.waits?.length && (
+          <Link
+            className="text-[var(--accent-strong)]"
+            href={taskLink("pending", project || "none")}
+          >
+            查看待办
+          </Link>
+        )}
+        {inline && (
+          <Link
+            className="text-[var(--accent-strong)]"
+            href={taskLink("runs", project || "none", {
+              source: "chat",
+              run: run.id,
+            })}
+          >
+            任务详情 →
+          </Link>
+        )}
+      </div>
+      {inline ? (
+        <details className="mt-1">
+          <summary className="cursor-pointer">
+            步骤与用量
+            {progress?.steps?.length
+              ? " · " + progress.steps.length + " 步"
+              : ""}
+          </summary>
+          {detail}
+        </details>
+      ) : (
+        detail
+      )}
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}
+export function LiveRun({
+  id,
+  project,
+}: {
+  id: string;
+  project: string | null;
+}) {
+  const [run, setRun] = useState<ProgressView>();
+  const [error, fail] = useState("");
+  const [attempt, retry] = useState(0);
+  const router = useRouter();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      const snapshot = await request<ChatRunSnapshot>(
+        "chat/runs/" + encodeURIComponent(id),
+      );
+      if (signal.aborted) return;
+      if (snapshot.id !== id) throw Error("运行编号不一致");
+      setRun(snapshot);
+      fail("");
+      if (runMessageStatus(snapshot.status) !== "streaming") return;
+      await subscribeChatRun(
+        id,
+        signal,
+        (e) => setRun((current) => current && updateProgress(current, e)),
+        snapshot.last_event_id,
+      );
+      if (!signal.aborted) router.refresh();
+    }
+    void load().catch((e) => {
+      if (!signal.aborted) fail(e.message);
+    });
+    return () => controller.abort();
+  }, [id, attempt, router]);
+  if (error)
+    return (
+      <p role="alert">
+        {error} <button onClick={() => retry((n) => n + 1)}>重新连接</button>
+      </p>
+    );
+  return run ? (
+    <RunProgressPanel
+      run={run}
+      project={project}
+      onChange={(next) =>
+        setRun((old) =>
+          !old || next.last_event_id >= old.last_event_id ? next : old,
+        )
+      }
+    />
+  ) : (
+    <p>读取运行进度…</p>
+  );
+}

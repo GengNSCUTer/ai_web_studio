@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { subscribeChatRun, runMessageStatus, chatRunFailureMessage } from "../src/lib/chat-run-events.ts";
+import {
+  updateProgress,
+  subscribeChatRun,
+  runMessageStatus,
+  chatRunFailureMessage,
+} from "../src/lib/chat-run-events.ts";
 
 class FakeEventSource extends EventTarget {
   static CONNECTING = 0;
@@ -14,19 +19,32 @@ class FakeEventSource extends EventTarget {
     this.url = url;
     FakeEventSource.instances.push(this);
   }
-  close() { this.readyState = 2; this.closeCount += 1; }
+  close() {
+    this.readyState = 2;
+    this.closeCount += 1;
+  }
   emit(sequence, event, id = `r:${sequence}`) {
     this.readyState = 1;
-    this.dispatchEvent(new MessageEvent("chat", { data: JSON.stringify({ ...event, event_id: sequence }), lastEventId: id }));
+    this.dispatchEvent(
+      new MessageEvent("chat", {
+        data: JSON.stringify({ ...event, event_id: sequence }),
+        lastEventId: id,
+      }),
+    );
   }
-  fail(state = 0) { this.readyState = state; this.dispatchEvent(new Event("error")); }
+  fail(state = 0) {
+    this.readyState = state;
+    this.dispatchEvent(new Event("error"));
+  }
 }
 
 function nativeSource(t) {
   const original = globalThis.EventSource;
   globalThis.EventSource = FakeEventSource;
   FakeEventSource.instances = [];
-  t.after(() => { globalThis.EventSource = original; });
+  t.after(() => {
+    globalThis.EventSource = original;
+  });
   return () => FakeEventSource.instances.at(-1);
 }
 
@@ -38,18 +56,29 @@ test("取消/失败与消息状态明确映射", () => {
 });
 
 test("超预算任务的快照保留输入调整提示", () => {
-  assert.match(chatRunFailureMessage("context_budget_exceeded"), /作为文件附件上传/);
+  assert.match(
+    chatRunFailureMessage("context_budget_exceeded"),
+    /作为文件附件上传/,
+  );
 });
 
 test("只创建原生同源EventSource，不使用fetch/after或手写重连", async (t) => {
   const current = nativeSource(t);
   const original = globalThis.fetch;
-  globalThis.fetch = () => { throw new Error("订阅不应调用fetch"); };
-  t.after(() => { globalThis.fetch = original; });
-  let answer = "";
-  const result = subscribeChatRun("r", new AbortController().signal, (event) => {
-    if (event.type === "answer_delta") answer += event.text;
+  globalThis.fetch = () => {
+    throw new Error("订阅不应调用fetch");
+  };
+  t.after(() => {
+    globalThis.fetch = original;
   });
+  let answer = "";
+  const result = subscribeChatRun(
+    "r",
+    new AbortController().signal,
+    (event) => {
+      if (event.type === "answer_delta") answer += event.text;
+    },
+  );
   const source = current();
   assert.equal(source.url, "/api/backend/chat/runs/r/events");
   source.emit(1, { type: "answer_delta", text: "前" });
@@ -67,7 +96,9 @@ test("只创建原生同源EventSource，不使用fetch/after或手写重连", a
 test("已终态的同序号快照结束订阅，迟到事件不再更新UI", async (t) => {
   const current = nativeSource(t);
   const seen = [];
-  const result = subscribeChatRun("r", new AbortController().signal, (event) => seen.push(event.type));
+  const result = subscribeChatRun("r", new AbortController().signal, (event) =>
+    seen.push(event.type),
+  );
   const source = current();
   source.emit(0, { type: "run_snapshot", run: { status: "succeeded" } });
   await result;
@@ -79,12 +110,17 @@ test("已终态的同序号快照结束订阅，迟到事件不再更新UI", asy
 test("工具步骤的终态不结束Chat订阅，后续正文与done仍可收到", async (t) => {
   const current = nativeSource(t);
   const seen = [];
-  const result = subscribeChatRun("r", new AbortController().signal, (event) => seen.push(event.type));
+  const result = subscribeChatRun("r", new AbortController().signal, (event) =>
+    seen.push(event.type),
+  );
   const source = current();
   const outcomes = [
     { type: "tool_workflow_end", status: "succeeded" },
     { type: "tool_planner_end", status: "failed" },
-    ...["cancelled", "expired", "interrupted"].map((status) => ({ type: "tool_workflow_step_outcome", status })),
+    ...["cancelled", "expired", "interrupted"].map((status) => ({
+      type: "tool_workflow_step_outcome",
+      status,
+    })),
   ];
   for (const [index, event] of outcomes.entries()) {
     source.emit(index + 1, event);
@@ -100,8 +136,18 @@ test("工具步骤的终态不结束Chat订阅，后续正文与done仍可收到
 
 test("Chat自身的run_status终态仍关闭订阅", async (t) => {
   const current = nativeSource(t);
-  for (const status of ["succeeded", "failed", "cancelled", "expired", "interrupted"]) {
-    const result = subscribeChatRun("r", new AbortController().signal, () => {});
+  for (const status of [
+    "succeeded",
+    "failed",
+    "cancelled",
+    "expired",
+    "interrupted",
+  ]) {
+    const result = subscribeChatRun(
+      "r",
+      new AbortController().signal,
+      () => {},
+    );
     const source = current();
     source.emit(1, { type: "run_status", status: "running" });
     assert.equal(source.closeCount, 0);
@@ -114,12 +160,19 @@ test("Chat自身的run_status终态仍关闭订阅", async (t) => {
 test("生成重启快照替换旧片段，后续仅追加新正文", async (t) => {
   const current = nativeSource(t);
   let answer = "";
-  const result = subscribeChatRun("r", new AbortController().signal, (event) => {
-    if (event.type === "run_snapshot") answer = event.run.content;
-    else if (event.type === "answer_delta") answer += event.text;
-  });
+  const result = subscribeChatRun(
+    "r",
+    new AbortController().signal,
+    (event) => {
+      if (event.type === "run_snapshot") answer = event.run.content;
+      else if (event.type === "answer_delta") answer += event.text;
+    },
+  );
   current().emit(1, { type: "answer_delta", text: "旧回答半句" });
-  current().emit(2, { type: "run_snapshot", run: { status: "running", content: "" } });
+  current().emit(2, {
+    type: "run_snapshot",
+    run: { status: "running", content: "" },
+  });
   current().emit(3, { type: "answer_delta", text: "新回答" });
   current().emit(4, { type: "done" });
   await result;
@@ -130,11 +183,16 @@ test("提前abort不建连接，活跃abort仅关闭订阅且移除监听", asyn
   const current = nativeSource(t);
   const controller = new AbortController();
   controller.abort();
-  await assert.rejects(subscribeChatRun("r", controller.signal, () => {}), { name: "AbortError" });
+  await assert.rejects(
+    subscribeChatRun("r", controller.signal, () => {}),
+    { name: "AbortError" },
+  );
   assert.equal(FakeEventSource.instances.length, 0);
   const active = new AbortController();
   let count = 0;
-  const result = subscribeChatRun("r", active.signal, () => { count += 1; });
+  const result = subscribeChatRun("r", active.signal, () => {
+    count += 1;
+  });
   const source = current();
   active.abort();
   await assert.rejects(result, { name: "AbortError" });
@@ -167,8 +225,16 @@ test("无业务进展的连续五次错误结束原生订阅，进展会重置�
 
 test("非法JSON/跨Run/负数或字符串游标显式失败并关闭", async (t) => {
   const current = nativeSource(t);
-  for (const [sequence, id] of [[1, "other:1"], [-1, "r:-1"], ["1", "r:1"]]) {
-    const result = subscribeChatRun("r", new AbortController().signal, () => {});
+  for (const [sequence, id] of [
+    [1, "other:1"],
+    [-1, "r:-1"],
+    ["1", "r:1"],
+  ]) {
+    const result = subscribeChatRun(
+      "r",
+      new AbortController().signal,
+      () => {},
+    );
     const source = current();
     source.emit(sequence, { type: "answer_delta", text: "不可信" }, id);
     await assert.rejects(result, /游标无效/);
@@ -176,20 +242,136 @@ test("非法JSON/跨Run/负数或字符串游标显式失败并关闭", async (t
   }
   const result = subscribeChatRun("r", new AbortController().signal, () => {});
   const source = current();
-  source.dispatchEvent(new MessageEvent("chat", { data: "{broken", lastEventId: "r:1" }));
+  source.dispatchEvent(
+    new MessageEvent("chat", { data: "{broken", lastEventId: "r:1" }),
+  );
   await assert.rejects(result, SyntaxError);
   assert.equal(source.closeCount, 1);
 });
 
-test("模型失败事件完成传递后关闭，UI回调异常也不跳过继续", async (t) => {
+test("模型错误事件后继续接收真实终态，UI回调异常也不跳过继续", async (t) => {
   const current = nativeSource(t);
   const seen = [];
-  const result = subscribeChatRun("r", new AbortController().signal, (event) => seen.push(event.type));
+  const result = subscribeChatRun("r", new AbortController().signal, (event) =>
+    seen.push(event.type),
+  );
   current().emit(1, { type: "model_error", error: "受控失败" });
+  assert.equal(current().closeCount, 0);
+  current().emit(2, { type: "run_status", status: "interrupted" });
   await result;
-  assert.deepEqual(seen, ["model_error"]);
-  const failed = subscribeChatRun("r", new AbortController().signal, () => { throw new Error("UI失败"); });
+  assert.deepEqual(seen, ["model_error", "run_status"]);
+  const failed = subscribeChatRun("r", new AbortController().signal, () => {
+    throw new Error("UI失败");
+  });
   current().emit(1, { type: "answer_delta", text: "不会丢弃后继续" });
   await assert.rejects(failed, /UI失败/);
   assert.equal(current().closeCount, 1);
+});
+
+test("缺口不拼接乱序文本，按服务器快照续传，不发送业务请求", async (t) => {
+  const current = nativeSource(t);
+  const original = globalThis.fetch;
+  const gets = [];
+  globalThis.fetch = async (path, init) => {
+    gets.push([path, init.method || "GET"]);
+    return Response.json({
+      id: "r",
+      status: "running",
+      last_event_id: 8,
+      content: "快照",
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  let answer = "原文";
+  const result = subscribeChatRun(
+    "r",
+    new AbortController().signal,
+    (e) => {
+      if (e.type === "run_snapshot") answer = e.run.content;
+      else if (e.type === "answer_delta") answer += e.text;
+    },
+    4,
+  );
+  const old = current();
+  assert.match(old.url, /after=4$/);
+  old.emit(6, { type: "answer_delta", text: "跳号" });
+  old.emit(5, { type: "answer_delta", text: "迟到" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(old.closeCount, 1);
+  assert.match(current().url, /after=8$/);
+  current().emit(8, { type: "answer_delta", text: "重复" });
+  current().emit(9, { type: "answer_delta", text: "后文" });
+  current().emit(10, { type: "done" });
+  await result;
+  assert.deepEqual(gets, [["/api/backend/chat/runs/r", "GET"]]);
+  assert.equal(answer, "快照后文");
+});
+test("剪裁后跳序快照只替换一次，终态快照关闭订阅", async (t) => {
+  const current = nativeSource(t);
+  const seen = [];
+  const result = subscribeChatRun(
+    "r",
+    new AbortController().signal,
+    (e) => seen.push(e.run.last_event_id),
+    3,
+  );
+  current().emit(52, {
+    type: "run_snapshot",
+    run: { id: "r", status: "running", last_event_id: 51 },
+  });
+  current().emit(52, {
+    type: "run_snapshot",
+    run: { id: "r", status: "running" },
+  });
+  current().emit(65, {
+    type: "run_snapshot",
+    run: { id: "r", status: "succeeded" },
+  });
+  await result;
+  assert.deepEqual(seen, [52, 65]);
+});
+test("事件外层游标正确时仍校验运行归属", async (t) => {
+  const current = nativeSource(t);
+  for (const event of [
+    { type: "run_progress", run_id: "s" },
+    { type: "run_snapshot", run: { id: "s", status: "running" } },
+  ]) {
+    const result = subscribeChatRun("r", new AbortController().signal, () =>
+      assert.fail(),
+    );
+    current().emit(1, event);
+    await assert.rejects(result, /游标无效/);
+  }
+});
+test("运行进度保持过期、中断等真实终态，忽略迟到数据", () => {
+  for (const status of ["interrupted", "expired", "failed"]) {
+    const run = { id: "r", status: "running", last_event_id: 1 };
+    const next = updateProgress(run, {
+      type: "model_error",
+      run_id: "r",
+      event_id: 2,
+      status,
+    });
+    assert.equal(next.status, status);
+    assert.equal(
+      updateProgress(next, {
+        type: "run_status",
+        run_id: "r",
+        event_id: 1,
+        status: "failed",
+      }),
+      next,
+    );
+    assert.equal(
+      updateProgress(next, {
+        type: "run_status",
+        run_id: "s",
+        event_id: 3,
+        status: "failed",
+      }),
+      next,
+    );
+  }
 });

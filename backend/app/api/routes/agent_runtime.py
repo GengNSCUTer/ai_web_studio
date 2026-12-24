@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -157,7 +159,7 @@ def list_durable_tool_runs(
     run_status: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=100000),
-    project_id: str | None = Query(None, min_length=1, max_length=36, pattern=r"^[^\x00]+$"),
+    project_id: Annotated[str | None, Query(min_length=1, max_length=36, pattern=r"^[^\x00]+$")] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[AgentRunResponse]:

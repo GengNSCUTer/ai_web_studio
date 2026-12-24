@@ -12,6 +12,7 @@ from app.schemas.share import (
     PublicConversationShareResponse,
 )
 from app.services.message_service import MessageService
+from app.services.schedule_service import require_interactive
 
 
 class ConversationShareService:
@@ -45,6 +46,7 @@ class ConversationShareService:
     ) -> ConversationShareResponse | None:
         if not self.conversation_repo.get_by_user(conversation_id, user_id):
             return None
+        require_interactive(self.conversation_repo.db, conversation_id)
         share = self.repo.get_by_conversation(conversation_id, user_id)
         if share:
             share.is_enabled = True
@@ -68,6 +70,7 @@ class ConversationShareService:
     ) -> ConversationShareResponse | None:
         if not self.conversation_repo.get_by_user(conversation_id, user_id):
             return None
+        require_interactive(self.conversation_repo.db, conversation_id)
         share = self.repo.get_by_conversation(conversation_id, user_id)
         if not share:
             return None

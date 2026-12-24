@@ -1,0 +1,255 @@
+"use client";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import {
+  newKey,
+  request,
+  statuses,
+  time,
+  type ProjectChoice,
+} from "@/lib/assistant";
+import { calendar, nextTime, inFlight, type Plan } from "@/lib/schedules";
+import { taskLink, query, belongs } from "@/lib/workspace";
+import { useFiles } from "../assistant/tasks";
+import { useFeedback } from "./feedback";
+const path = "workspace/schedules";
+type Page = { items: Plan[]; next_cursor?: string | null };
+function runUrl(project: string, id: string) {
+  return taskLink("runs", project, { source: "chat", run: id });
+}
+export function SchedulePanel({
+  project,
+  id,
+  cursor,
+  projects,
+}: {
+  project: string;
+  id?: string;
+  cursor?: string;
+  projects: ProjectChoice[];
+}) {
+  const [page, setPage] = useState<Page>();
+  const [error, fail] = useState("");
+  useEffect(() => {
+    let stale = false;
+    async function load() {
+      if (id) {
+        const plan = await request<Plan>(path + "/" + encodeURIComponent(id));
+        if (!belongs(project, plan.project_id))
+          throw Error("当前范围内没有该计划。");
+        return { items: [plan] };
+      }
+      return request<Page>(path + "?" + query({ project_id: project, cursor }));
+    }
+    void load()
+      .then((data) => {
+        if (!stale) {
+          setPage(data);
+          fail("");
+        }
+      })
+      .catch((e) => {
+        if (!stale) fail(e.message);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [id, cursor, project, projects]);
+  const home = taskLink("schedules", project);
+  const name = (plan: Plan) =>
+    projects.find((p) => p.id === plan.project_id)?.name ||
+    (plan.project_id ? "原工作区" : "无项目");
+  return (
+    <div className="assistant panel">
+      <div className="list">
+        {id || cursor ? (
+          <Link href={home}>← 全部计划</Link>
+        ) : (
+          <p>
+            在聊天输入框写下目标，选择「保存计划」即可创建草稿。已有任务的原授权仍可在「旧计划与授权」查看。
+          </p>
+        )}
+        {error ? (
+          <p role="alert">{error}</p>
+        ) : !page ? (
+          <p>加载中…</p>
+        ) : id ? (
+          <ScheduleDetail plan={page.items[0]} name={name(page.items[0])} />
+        ) : (
+          <>
+            {!page.items.length && <p>当前范围内暂无计划。</p>}
+            {page.items.map((plan) => (
+              <Link
+                key={plan.id}
+                className="card row"
+                href={taskLink("schedules", project, { schedule: plan.id })}
+              >
+                <span>
+                  {plan.title}
+                  <small>
+                    {name(plan)} · {calendar(plan)} · {nextTime(plan)}
+                  </small>
+                </span>
+                <span className="tag">{statuses[plan.status]}</span>
+              </Link>
+            ))}
+            {page.next_cursor && (
+              <Link
+                href={taskLink("schedules", project, {
+                  cursor: page.next_cursor,
+                })}
+              >
+                下一页 →
+              </Link>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+function ScheduleDetail({ plan, name }: { plan: Plan; name: string }) {
+  const files = useFiles(plan.project_id || "");
+  const manualKey = useRef("");
+  const [busy, lock] = useState(false);
+  const [error, fail] = useState("");
+  const notify = useFeedback();
+  const router = useRouter();
+  const scope = plan.project_id || "none";
+  const draft = plan.status === "draft";
+  const active = plan.status === "active";
+  const once = draft && plan.schedule === "once";
+  async function act(action: string) {
+    if (busy) return;
+    if (
+      action === "cancel" &&
+      !confirm("确定取消计划？将停止未来触发，在途运行需单独停止。")
+    )
+      return;
+    if (
+      action === "run" &&
+      !confirm("立即在后台运行一次？本次试跑不会改变下一次触发时间。")
+    )
+      return;
+    lock(true);
+    fail("");
+    const url = path + "/" + encodeURIComponent(plan.id) + "/" + action;
+    try {
+      if (action === "run") {
+        manualKey.current ||= newKey();
+        const data = await request<{ run_id: string }>(url, {
+          idempotency_key: manualKey.current,
+        });
+        router.push(runUrl(scope, data.run_id));
+        return;
+      }
+      const result = await request<Plan>(url, {});
+      notify("计划" + statuses[result.status]);
+      router.refresh();
+    } catch (e) {
+      fail(e instanceof Error ? e.message : "操作失败");
+      router.refresh();
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <>
+      <section className="card">
+        <div className="row">
+          <h3>{plan.title}</h3>
+          <span className="tag">{statuses[plan.status]}</span>
+        </div>
+        <p className="whitespace-pre-wrap">目标 · {plan.goal}</p>
+        <p>
+          {calendar(plan)} · {nextTime(plan)}
+        </p>
+        <p>
+          {name} · {plan.file_ids.length ? "已选输入文件" : "不读取项目文件"}
+        </p>
+        {plan.file_ids.map((id) => (
+          <small key={id}>
+            {files?.find((f) => f.id === id)?.file_name || id}
+          </small>
+        ))}
+        <p>
+          结果仅发送到专属会话。不开启联网或文件写回。启用计划不会授予额外权限。
+        </p>
+        <div className="flex gap-4 text-[var(--accent-strong)]">
+          {!plan.source_conversation_id && <span>来源 · 新对话草稿</span>}
+          {plan.source_conversation_id && (
+            <Link
+              href={
+                "/chat?conversation=" +
+                encodeURIComponent(plan.source_conversation_id)
+              }
+            >
+              来源会话
+            </Link>
+          )}
+          {plan.conversation_id && (
+            <Link
+              href={
+                "/chat?conversation=" + encodeURIComponent(plan.conversation_id)
+              }
+            >
+              专属会话
+            </Link>
+          )}
+        </div>
+        {plan.progress && <p>{plan.progress}</p>}
+        {once && (
+          <p role="alert">如果确认时已过单次执行时间，系统将立即补跑一次。</p>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <div className="tools" inert={busy}>
+          {draft && (
+            <button className="primary" onClick={() => act("confirm")}>
+              确认并启用计划
+            </button>
+          )}
+          {active && (
+            <>
+              <button
+                className="primary"
+                disabled={inFlight(plan)}
+                onClick={() => act("run")}
+              >
+                立即试跑
+              </button>
+              <button onClick={() => act("pause")}>暂停计划</button>
+            </>
+          )}
+          {plan.status === "paused" && (
+            <button onClick={() => act("resume")}>恢复计划</button>
+          )}
+          {plan.status !== "cancelled" && (
+            <button className="danger" onClick={() => act("cancel")}>
+              取消计划
+            </button>
+          )}
+        </div>
+        {inFlight(plan) && (
+          <small>已有在途运行。暂停或取消计划不会停止本次运行。</small>
+        )}
+      </section>
+      {!!plan.recent_runs?.length && (
+        <section className="card">
+          <h3>最近运行（北京时间）</h3>
+          {plan.recent_runs.map((r) => (
+            <Link
+              key={r.run_id}
+              className="row entry"
+              href={runUrl(scope, r.run_id)}
+            >
+              {r.scheduled_at ? "定时" : "手动"} ·{" "}
+              {time(r.scheduled_at || r.created_at)}{" "}
+              <span className="tag">{statuses[r.status] || r.status}</span>
+            </Link>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}

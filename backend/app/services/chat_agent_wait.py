@@ -30,7 +30,9 @@ def wait_states(db, run, refs, now):
         if ref["kind"] == "approval":
             row = db.get(AgentApproval, ref["id"], populate_existing=True)
             action = db.get(AgentRun, row.run_id) if row else None
-            if action and row.user_id == run.user_id and action.project_id == project_id:
+            if (action and row.user_id == action.user_id == run.user_id and action.project_id == project_id
+                    and action.conversation_id in (None, run.conversation_id)
+                    and action.chat_run_id in (None, run.id)):
                 state = ("expired" if row.status == "pending" and aware(row.expires_at) <= now else row.status)
             else:
                 state = "unavailable"

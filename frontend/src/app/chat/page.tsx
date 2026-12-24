@@ -60,7 +60,7 @@ export default async function ChatPage({
   const requestedId = typeof requestedConversation === "string" ? requestedConversation : null;
   const initialConversationId = initialConversations.some((item) => item.id === requestedId)
     ? requestedId
-    : requestedId ? null : initialConversations[0]?.id ?? null;
+    : requestedId ? null : initialConversations.find((item) => !item.schedule_id)?.id ?? null;
   if (initialConversationId) {
     initialMessages =
       (await fetchBackendJsonOrNull<Message[]>(

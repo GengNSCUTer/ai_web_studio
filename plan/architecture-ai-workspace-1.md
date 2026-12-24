@@ -151,10 +151,10 @@ flowchart TB
 
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
-| TASK-008 | 扩展 [ChatRunService.create / claim_next](../backend/app/services/chat_run_service.py) 支持执行模式、来源与计划引用。复用用户请求键去重。后台目标经服务端确认后创建，同一会话按顺序执行。在当前对话点「转后台」仅改变展示与通知，保留原执行租约和截止时间，下一次领取时再分配后台槽，已结束的运行另建后续请求，禁止复制并重放已执行动作。 | | |
-| TASK-009 | 从 [schedule_due / occurrence](../backend/app/services/personal_tasks.py) 提取计划服务。增加单一调度归属字段，旧值默认归原 Worker。[ChatApp](../frontend/src/components/chat-app.tsx) 允许把目标存为草稿，展示来源、交付和日历，经本人确认后生效。新调度器在同一事务领取计划、登记触发、创建消息和运行、推进下次时间。错过多次合并最近一次，在途时不重叠。手动触发按请求键去重且不改日历。依赖 TASK-008。 | | |
-| TASK-010 | 在 [AgentWorker.run_forever](../backend/app/services/agent_worker.py) 中分离交互和后台领取，复用现有聊天并发配置，动态后台与旧固定任务先共享一个后台槽。等待审批或沙箱时由 [park_for_tools](../backend/app/services/chat_run_service.py) 释放租约，按业务回执恢复。依赖 TASK-008。 | | |
-| TASK-011 | 扩展 [ChatRunEvent 和聊天 SSE](../backend/app/api/routes/chat_runs.py) 展示已提交的步骤、等待、审批、用量和成果。按 run_id 与 sequence 续传和去重，游标早于保留范围时先取快照。旧记录按需刷新，移除新会话的全量消息轮询。依赖 TASK-008。 | | |
+| TASK-008 | 扩展 [ChatRunService.create / claim_next](../backend/app/services/chat_run_service.py) 支持执行模式、来源与计划引用。复用用户请求键去重。后台目标经服务端确认后创建，同一会话按顺序执行。在当前对话点「转后台」仅改变展示与通知，保留原执行租约和截止时间，下一次领取时再分配后台槽，已结束的运行另建后续请求，禁止复制并重放已执行动作。 | [✅](../backend/tests/test_chat_background.py) | 2026-12-24 |
+| TASK-009 | 从 [schedule_due / occurrence](../backend/app/services/personal_tasks.py) 提取计划服务。增加单一调度归属字段，旧值默认归原 Worker。[ChatApp](../frontend/src/components/chat-app.tsx) 允许把目标存为草稿，展示来源、交付和日历，经本人确认后生效。新调度器在同一事务领取计划、登记触发、创建消息和运行、推进下次时间。错过多次合并最近一次，在途时不重叠。手动触发按请求键去重且不改日历。依赖 TASK-008。 | [✅](../backend/tests/test_workspace_schedules.py) | 2026-12-24 |
+| TASK-010 | 在 [AgentWorker.run_forever](../backend/app/services/agent_worker.py) 中分离交互和后台领取，复用现有聊天并发配置，动态后台与旧固定任务先共享一个后台槽。等待审批或沙箱时由 [park_for_tools](../backend/app/services/chat_run_service.py) 释放租约，按业务回执恢复。依赖 TASK-008。 | [✅](../backend/tests/test_chat_runs_postgres.py) | 2026-12-24 |
+| TASK-011 | 扩展 [ChatRunEvent 和聊天 SSE](../backend/app/api/routes/chat_runs.py) 展示已提交的步骤、等待、审批、用量和成果。按 run_id 与 sequence 续传和去重，游标早于保留范围时先取快照。旧记录按需刷新，移除新会话的全量消息轮询。依赖 TASK-008。 | [✅](../frontend/tests/chat-run-events.test.mjs) | 2026-12-24 |
 
 **回退**　停止向新调度器分配计划，已经领取的运行保持归属。核对触发时间和回执后，仅把尚未触发的兼容计划交还原调度器。
 

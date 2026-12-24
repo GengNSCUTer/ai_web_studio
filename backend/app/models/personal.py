@@ -19,6 +19,12 @@ class PersonalTask(Owned, Base):
     __tablename__ = "personal_tasks"
 
     title: Mapped[str] = mapped_column(String(200))
+    scheduler: Mapped[str] = mapped_column(String(16), default="legacy", server_default="legacy")
+    weekday: Mapped[int | None]
+    # 保留原始来源标识，来源删除不能退化成无来源计划继续运行。
+    source_conversation_id: Mapped[str | None] = mapped_column(String(36))
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"))
+    delivery: Mapped[str | None] = mapped_column(String(24))
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     key: Mapped[str] = mapped_column(String(200))
@@ -39,6 +45,8 @@ class PersonalTask(Owned, Base):
     __table_args__ = (
         Index("ux_personal_task_key", "user_id", "key", unique=True),
         Index("ix_personal_task_thread", "user_id", "thread_id", "created_at", "id"),
+        Index("ux_personal_task_conversation", "conversation_id", unique=True),
+        Index("ix_personal_task_scheduler", "user_id", "scheduler", "status", "next_run_at"),
         Index("ix_personal_task_due", "user_id", "status", "next_run_at"),
     )
 

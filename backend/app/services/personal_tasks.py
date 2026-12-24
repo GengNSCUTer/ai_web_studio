@@ -1,14 +1,14 @@
 """任务日历、授权和收件箱共用的事务操作。"""
 
 import os
-from datetime import UTC, datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models.personal import ACTIVE, PersonalGrant, PersonalInbox, PersonalRun, PersonalTask
 from app.models.user import User
+from app.services.schedule_calendar import occurrence
 
 
 def owner_id():
@@ -23,23 +23,6 @@ def utc(value):
     return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def occurrence(task, reference, direction):
-    """按本地日历找下一次或最近一次。夏令时跳过不存在的时间，重复时只取第一次。"""
-    if task.schedule == "manual":
-        return None
-    if task.schedule == "once":
-        return utc(task.once_at)
-    zone = ZoneInfo(task.timezone)
-    date = reference.astimezone(zone).date()
-    while True:
-        if task.schedule == "daily" or date.weekday() < 5:
-            local = datetime.combine(date, time.fromisoformat(task.at), zone)
-            instant = local.astimezone(UTC)
-            if instant.astimezone(zone) == local and (instant > reference) == (direction > 0):
-                return instant
-        date += timedelta(days=direction)
-
-
 def lock_owner(db, uid):
     # 同一账号的创建请求串行检查幂等键，避免并发重试重复建任务。
     if not db.scalar(select(User.id).where(User.id == uid).with_for_update()):
@@ -48,6 +31,8 @@ def lock_owner(db, uid):
 
 def owned(db, model, uid, key, *, lock=True):
     query = select(model).where(model.user_id == uid, model.id == key)
+    if model is PersonalTask:
+        query = query.where(PersonalTask.scheduler == "legacy")
     obj = db.scalar(query.with_for_update() if lock else query)
     if not obj:
         raise HTTPException(404, "记录不存在")
@@ -91,7 +76,7 @@ def active(db, task):
 
 
 def enqueue(db, task, scheduled=None):
-    if task.status != "active" or active(db, task):
+    if task.scheduler != "legacy" or task.status != "active" or active(db, task):
         raise HTTPException(409, "任务不可运行或已有执行中的任务")
     task.progress = "已排队"
     task.updated_at = now()
@@ -103,7 +88,7 @@ def enqueue(db, task, scheduled=None):
 
 def schedule_due(db, uid, stamp):
     tasks = db.scalars(select(PersonalTask).where(PersonalTask.user_id == uid,
-        PersonalTask.status == "active", PersonalTask.next_run_at <= stamp)
+        PersonalTask.scheduler == "legacy", PersonalTask.status == "active", PersonalTask.next_run_at <= stamp)
         .order_by(PersonalTask.next_run_at).limit(100).with_for_update(skip_locked=True))
     for task in tasks:
         if active(db, task):
@@ -173,7 +158,7 @@ def cancel_preview(db, run):
 
 
 def change(db, task, action):
-    if task.thread_id or task.status == "cancelled":
+    if task.scheduler != "legacy" or task.thread_id or task.status == "cancelled":
         raise HTTPException(409, "任务已结束或不可操作")
     if task.status == "draft" and action != "cancel":
         raise HTTPException(409, "请先确认草稿")

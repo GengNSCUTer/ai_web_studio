@@ -2,6 +2,8 @@ from datetime import datetime, timezone
 
 from sqlalchemy import delete, select, update
 
+from app.services.schedule_service import attach_schedule_ids, protect_schedule, require_interactive
+
 from app.models.conversation import Conversation
 from app.models.user import User
 from app.models.user_memory import MemoryExtractionJob
@@ -42,17 +44,17 @@ class ConversationService:
         offset: int = 0,
     ) -> list[ConversationListItem]:
         # 这里不返回 Message，列表页只需要会话元数据，避免 N+1 加载整段历史。
-        return [
+        return attach_schedule_ids(self.repo.db, user_id, [
             ConversationListItem.model_validate(item)
             for item in self.repo.list_by_user(user_id, limit=limit, offset=offset)
-        ]
+        ])
 
     def get_conversation(self, conversation_id: str, user_id: str) -> ConversationResponse | None:
         # 所有读取都通过 repo.get_by_user 收口，避免跨用户访问。
         conversation = self.repo.get_by_user(conversation_id, user_id)
         if not conversation:
             return None
-        return ConversationResponse.model_validate(conversation)
+        return attach_schedule_ids(self.repo.db, user_id, [ConversationResponse.model_validate(conversation)])[0]
 
     def create_conversation(
         self,
@@ -98,6 +100,10 @@ class ConversationService:
         if "project_id" in payload.model_fields_set and not self._project_belongs_to_user(payload.project_id, user_id):
             return None
 
+        if payload.system_prompt is not None or ("project_id" in payload.model_fields_set
+                and payload.project_id != conversation.project_id):
+            require_interactive(self.repo.db, conversation_id)
+
         # 只更新用户可编辑字段；上下文摘要、prefix hash 等内部状态不从 PATCH 入口写入。
         if payload.title is not None:
             conversation.title = payload.title
@@ -124,13 +130,14 @@ class ConversationService:
         if commit:
             self._commit()
             self.repo.db.refresh(updated)
-        return ConversationResponse.model_validate(updated)
+        return attach_schedule_ids(self.repo.db, user_id, [ConversationResponse.model_validate(updated)])[0]
 
     def delete_conversation(self, conversation_id: str, user_id: str) -> bool:
         self.repo.db.scalar(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
         conversation = self.repo.get_by_user(conversation_id, user_id)
         if not conversation:
             return False
+        protect_schedule(self.repo.db, conversation_id=conversation_id)
         try:
             # RAG 检索日志需要保留用于观测，但不能继续指向即将删除的会话/消息。
             # 断链和删除必须在同一个事务里提交，避免只完成其中一半。
