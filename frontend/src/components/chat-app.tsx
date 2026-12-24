@@ -51,11 +51,9 @@ type AppDialogState =
 const APP_TEXT = {
   "zh-CN": {
     appTag: "AI Web Studio",
-    appTitle: "智能问答台",
     newChat: "新对话",
     unnamedUser: "未命名用户",
     settings: "设置",
-    appHome: "工作台",
     knowledgeBase: "知识库",
     logout: "退出",
     currentProvider: "当前 Provider",
@@ -277,11 +275,9 @@ const APP_TEXT = {
   },
   "en-US": {
     appTag: "AI Web Studio",
-    appTitle: "Chat Workspace",
     newChat: "New chat",
     unnamedUser: "Unnamed user",
     settings: "Settings",
-    appHome: "Home",
     knowledgeBase: "Knowledge",
     logout: "Logout",
     currentProvider: "Current provider",

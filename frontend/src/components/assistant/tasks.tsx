@@ -1,7 +1,10 @@
+import Link from "next/link";
+import { taskLink } from "@/lib/workspace";
 import { publicSourceName } from "@/lib/assistant-evidence";
 import { SourceEvidence } from "./evidence";
 import { useState, useEffect } from "react";
 import {
+  handedOff,
   newKey,
   actions,
   request,
@@ -309,12 +312,14 @@ export function Create({
   );
 }
 function Authorize({
+  readOnly,
   task,
   report,
   execute,
   grants,
 }: {
   task: Task;
+  readOnly: boolean;
   report: string;
   execute: Execute;
   grants: Grant[];
@@ -324,14 +329,14 @@ function Authorize({
   return (
     <section className="card">
       <div className="row">
-        <h3>任务预授权</h3>
-        {task.status !== "cancelled" && (
+        <h3>{readOnly ? "旧任务授权" : "任务预授权"}</h3>
+        {!readOnly && task.status !== "cancelled" && (
           <button onClick={() => toggle(!show)}>
             {show ? "收起" : "＋ 新增授权"}
           </button>
         )}
       </div>
-      {show && (
+      {!readOnly && show && (
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -416,13 +421,11 @@ function Authorize({
           <button className="primary">确认预授权</button>
         </form>
       )}
-      {!grants.length && !show && (
-        <p className="muted">尚无预授权。需要确认的操作会出现在收件箱。</p>
-      )}
+      {!grants.length && !show && <p className="muted">尚无预授权。</p>}
       {grants.map((g) => (
         <div className="entry" key={g.id}>
           <strong>
-            {actions[g.action]} · {g.resource_id}
+            {actions[g.action] || g.action} · {g.resource_id}
           </strong>
           <div className="row">
             <small>
@@ -448,6 +451,7 @@ function Authorize({
   );
 }
 export function Detail({
+  readOnly = false,
   task,
   execute,
   grants,
@@ -457,7 +461,9 @@ export function Detail({
   execute: Execute;
   grants: Grant[];
   projects: ProjectChoice[];
+  readOnly?: boolean;
 }) {
+  const frozen = readOnly || handedOff(task);
   const files = useFiles(task.project_id);
   const name = (id: string) => files?.find((f) => f.id === id)?.file_name || id;
   const report = task.report_file_id ? name(task.report_file_id) : "仅返回结果";
@@ -475,11 +481,24 @@ export function Detail({
           <h3>{task.title}</h3>
           <span className="tag">{statuses[task.status]}</span>
         </div>
+        {handedOff(task) && (
+          <div>
+            <p>计划已移交，此处保留旧运行报告和授权记录。</p>
+            <Link
+              href={taskLink("schedules", task.project_id || "none", {
+                schedule: task.id,
+              })}
+            >
+              查看移交后的计划 →
+            </Link>
+          </div>
+        )}
         <p className="prose">{task.goal}</p>
         <small>
           {projects.find((p) => p.id === task.project_id)?.name} ·{" "}
           {schedules[task.schedule]} {task.at}{" "}
-          {task.next_run_at && " · 下次 " + time(task.next_run_at)}（北京时间）
+          {!frozen && task.next_run_at && " · 下次 " + time(task.next_run_at)}
+          （北京时间）
         </small>
         {task.progress && <p>进度 · {task.progress}</p>}
         <details>
@@ -502,26 +521,29 @@ export function Detail({
             {task.notify_feishu && " · 飞书通知本人"}
           </p>
         </details>
-        <div className="tools">
-          {task.status === "active" && (
-            <>
-              <button className="primary" onClick={() => act("run")}>
-                立即运行
+        {!frozen && (
+          <div className="tools">
+            {task.status === "active" && (
+              <>
+                <button className="primary" onClick={() => act("run")}>
+                  立即运行
+                </button>
+                <button onClick={() => act("pause")}>暂停</button>
+              </>
+            )}
+            {task.status === "paused" && (
+              <button onClick={() => act("resume")}>恢复</button>
+            )}
+            {task.status !== "cancelled" && (
+              <button className="danger" onClick={() => act("cancel")}>
+                取消任务
               </button>
-              <button onClick={() => act("pause")}>暂停</button>
-            </>
-          )}
-          {task.status === "paused" && (
-            <button onClick={() => act("resume")}>恢复</button>
-          )}
-          {task.status !== "cancelled" && (
-            <button className="danger" onClick={() => act("cancel")}>
-              取消任务
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </section>
       <Authorize
+        readOnly={frozen}
         task={task}
         execute={execute}
         report={report}

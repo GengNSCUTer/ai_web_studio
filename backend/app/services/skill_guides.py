@@ -5,7 +5,7 @@ import hashlib
 from sqlalchemy import select
 
 from app.models.personal import PersonalInbox, PersonalRun, PersonalTask
-from app.services.personal_tasks import owner_id
+from app.services.personal_tasks import legacy_history, owner_id
 from app.services.personal_threads import owned_project, safe_summary, visible_threads
 
 
@@ -16,7 +16,7 @@ def approved_guides(db, user_id, project_id, *, key=None, titles_only=False):
     query = (select(inbox.id, inbox.run_id, inbox.title, inbox.body)
         .join(task, task.id == inbox.task_id).join(run, run.id == inbox.run_id)
         .where(inbox.user_id == user_id, task.user_id == user_id, run.user_id == user_id,
-               run.task_id == task.id, task.project_id == project_id, task.scheduler == "legacy",
+               run.task_id == task.id, task.project_id == project_id, legacy_history(user_id),
                owned_project(user_id), task.thread_id.is_(None) | task.thread_id.in_(visible_threads(user_id)),
                inbox.kind == "skill", inbox.status == "approved"))
     if key is not None:

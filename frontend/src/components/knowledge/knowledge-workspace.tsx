@@ -799,16 +799,16 @@ export function KnowledgeWorkspace({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Link
-                href="/"
+                href="/tasks"
                 className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-2 text-sm text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
               >
-                工作台
+                任务中心
               </Link>
               <Link
                 href="/chat"
                 className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-2 text-sm text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
               >
-                智能问答
+                对话
               </Link>
               <button
                 type="button"

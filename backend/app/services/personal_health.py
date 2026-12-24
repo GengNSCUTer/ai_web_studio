@@ -10,7 +10,7 @@ from alembic.script import ScriptDirectory
 
 from app.core.migrations import migration_config
 from app.services.health_service import _connect_postgres
-from app.services.personal_tasks import owner_id
+from app.services.personal_tasks import legacy_execution, owner_id
 
 
 def _version():
@@ -29,7 +29,7 @@ CODE_VERSION = _version()
 
 
 def runtime():
-    uid = owner_id()
+    uid = owner_id() if legacy_execution() else ""
     result = dict(code_version=CODE_VERSION, schema_head=ScriptDirectory.from_config(migration_config()).get_current_head(),
                   database_version=None, sandbox_worker="unavailable",
                   personal_worker="unavailable" if uid else "disabled")

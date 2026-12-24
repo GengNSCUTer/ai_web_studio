@@ -23,6 +23,7 @@ class PersonalSandboxTest(unittest.TestCase):
     tearDown = fixtures.PluginCenterTest.tearDown
 
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", AIWS_PERSONAL_USER_ID="u"))
         fixtures.PluginCenterTest.setUp(self)
         initial = fixtures.PluginCenterTest.preview(self)
         self.db.delete(self.db.get(SandboxJob, initial["id"]))
@@ -204,6 +205,12 @@ class PersonalSandboxTest(unittest.TestCase):
         self.db.commit()
         with self.assertRaises(PluginError):
             service.authorize_execution(job, copy_inputs=True)
+
+    def test_disabled_after_approval_cannot_start(self):
+        self.submit()
+        self.approve(self.pending())
+        with patch.dict("os.environ", AIWS_LEGACY_EXECUTION="0"), self.assertRaisesRegex(PluginError, "停用"):
+            SandboxService(self.db).authorize_execution(self.job(), copy_inputs=True)
 
     def test_paused_after_approval_cannot_start(self):
         self.submit()

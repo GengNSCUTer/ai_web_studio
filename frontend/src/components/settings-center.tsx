@@ -57,8 +57,8 @@ const TEXT = {
   "zh-CN": {
     title: "设置中心",
     subtitle: "统一管理模型服务、上下文策略、工具与集成、长期记忆和工作区默认设置。",
-    backHome: "返回工作台",
-    openChat: "进入问答台",
+    backHome: "任务中心",
+    openChat: "对话",
     save: "保存设置",
     saving: "保存中...",
     loading: "加载中...",
@@ -188,8 +188,8 @@ const TEXT = {
     title: "Settings Center",
     subtitle:
       "Manage model services, context strategy, tool integrations, long-term memory, and workspace defaults in one place.",
-    backHome: "Back to Workspace",
-    openChat: "Open Chat",
+    backHome: "Task Center",
+    openChat: "Chat",
     save: "Save",
     saving: "Saving...",
     loading: "Loading...",
@@ -1221,7 +1221,7 @@ export function SettingsCenter({
               {text.openChat}
             </Link>
             <Link
-              href="/"
+              href="/tasks"
               className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-2 text-sm text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)]"
             >
               {text.backHome}
@@ -2002,7 +2002,7 @@ export function SettingsCenter({
               {activeTab === "tools" ? (
                 <div className="space-y-4">
                   <Link href="/plugins" className="mb-4 inline-flex rounded-xl border border-[var(--hairline)] px-4 py-2 text-sm">
-                    {uiLanguage === "zh-CN" ? "打开审核插件中心" : "Open reviewed plugins"}
+                    {uiLanguage === "zh-CN" ? "打开插件中心" : "Open reviewed plugins"}
                   </Link>
                   <div className="rounded-[24px] border border-[var(--hairline)] bg-[var(--soft-bg)] p-4">
                     <p className="text-sm leading-6 text-[var(--ink-soft)]">{text.toolsHint}</p>

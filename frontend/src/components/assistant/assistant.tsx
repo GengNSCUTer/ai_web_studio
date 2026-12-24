@@ -75,7 +75,7 @@ function useFeed(initial: Connection, id: string, revision: number) {
           connection = await request<Connection>("assistant/status");
           checked = Date.now();
         }
-        if (!connection.enabled) {
+        if (!connection.enabled || connection.legacy_execution === false) {
           location.reload();
           return;
         }
@@ -239,7 +239,7 @@ export function Assistant({
         </div>
         <footer>
           <div className="links">
-            <Link href="/chat">智能问答</Link>
+            <Link href="/chat">对话</Link>
             <Link href="/knowledge">知识库</Link>
             <Link href="/settings">设置</Link>
             <Link href="/?view=studio">原工作台 ↗</Link>
@@ -310,7 +310,7 @@ export function Assistant({
                       className={m.role === "user" ? "mine" : ""}
                     >
                       <small>
-                        {m.role === "user" ? "我" : "个人助手"}　
+                        {m.role === "user" ? "我" : "旧助手"}　
                         {time(m.created_at)}
                       </small>
                       <div className="prose">{m.content}</div>
@@ -336,7 +336,7 @@ export function Assistant({
               >
                 <textarea
                   aria-label="消息"
-                  placeholder="给个人助手发消息…"
+                  placeholder="给旧助手发消息…"
                   rows={3}
                   maxLength={32000}
                   value={draft}
@@ -516,9 +516,16 @@ export function Assistant({
                     ...pending,
                     ...letters.filter((l) => !pending.includes(l)),
                   ].map((l) => (
-                    <LetterCard key={l.id} letter={l} execute={execute}
-                      open={tasks.some((t) => t.id === l.task_id) ? (id) => navigate("tasks", id) : undefined} />
-
+                    <LetterCard
+                      key={l.id}
+                      letter={l}
+                      execute={execute}
+                      open={
+                        tasks.some((t) => t.id === l.task_id)
+                          ? (id) => navigate("tasks", id)
+                          : undefined
+                      }
+                    />
                   ))}
                 </>
               )}

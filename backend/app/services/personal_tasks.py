@@ -11,6 +11,16 @@ from app.models.user import User
 from app.services.schedule_calendar import occurrence
 
 
+def legacy_execution() -> bool:
+    """旧执行链只在未设置或显式开启时可用，绑定本人仍可使用工作区。"""
+    return os.getenv("AIWS_LEGACY_EXECUTION", "1") == "1"
+
+
+def require_legacy_execution():
+    if not legacy_execution():
+        raise HTTPException(404, "旧执行服务已停用")
+
+
 def owner_id():
     return os.getenv("AIWS_PERSONAL_USER_ID", "").strip()
 
@@ -27,6 +37,14 @@ def lock_owner(db, uid):
     # 同一账号的创建请求串行检查幂等键，避免并发重试重复建任务。
     if not db.scalar(select(User.id).where(User.id == uid).with_for_update()):
         raise HTTPException(404, "账号不存在")
+
+
+def legacy_history(uid):
+    """已移交计划只开放原有回执，不给新建的工作区计划增加旧入口。"""
+    from app.models.personal import PersonalHandoff
+    transferred = select(PersonalHandoff.task_id).where(PersonalHandoff.user_id == uid,
+        PersonalHandoff.task_id == PersonalTask.id, PersonalHandoff.returned_at.is_(None)).exists()
+    return (PersonalTask.scheduler == "legacy") | ((PersonalTask.scheduler == "workspace") & transferred)
 
 
 def owned(db, model, uid, key, *, lock=True):
@@ -50,10 +68,13 @@ def validate(db, uid, payload):
 
 
 def create(db, uid, payload, *, thread=None, source="task"):
+    require_legacy_execution()
     lock_owner(db, uid)
     key = source + ":" + payload.idempotency_key
     old = db.scalar(select(PersonalTask).filter_by(user_id=uid, key=key))
     if old:
+        if old.scheduler != "legacy":
+            raise HTTPException(409, "计划已交接到工作区")
         return old
     validate(db, uid, payload)
     stamp = now()
@@ -76,6 +97,7 @@ def active(db, task):
 
 
 def enqueue(db, task, scheduled=None):
+    require_legacy_execution()
     if task.scheduler != "legacy" or task.status != "active" or active(db, task):
         raise HTTPException(409, "任务不可运行或已有执行中的任务")
     task.progress = "已排队"
@@ -87,6 +109,8 @@ def enqueue(db, task, scheduled=None):
 
 
 def schedule_due(db, uid, stamp):
+    if not legacy_execution():
+        return
     tasks = db.scalars(select(PersonalTask).where(PersonalTask.user_id == uid,
         PersonalTask.scheduler == "legacy", PersonalTask.status == "active", PersonalTask.next_run_at <= stamp)
         .order_by(PersonalTask.next_run_at).limit(100).with_for_update(skip_locked=True))
@@ -158,6 +182,7 @@ def cancel_preview(db, run):
 
 
 def change(db, task, action):
+    require_legacy_execution()
     if task.scheduler != "legacy" or task.thread_id or task.status == "cancelled":
         raise HTTPException(409, "任务已结束或不可操作")
     if task.status == "draft" and action != "cancel":

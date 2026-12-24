@@ -234,6 +234,11 @@ function ScheduleDetail({ plan, name }: { plan: Plan; name: string }) {
             </Link>
           )}
         </div>
+        {plan.handoff && (
+          <Link href={taskLink("plans", scope, { task: plan.id })}>
+            查看移交前的运行记录与授权 →
+          </Link>
+        )}
         {plan.progress && <p>{plan.progress}</p>}
         {once && (
           <p role="alert">如果确认时已过单次执行时间，系统将立即补跑一次。</p>

@@ -81,6 +81,15 @@ class ThreadTest(ThreadFixture):
         Base.metadata.create_all(engine)
         return engine
 
+    @patch.dict(os.environ, AIWS_LEGACY_EXECUTION="0")
+    def test_disabled_keeps_history_and_continuation(self):
+        self.seed('a')
+        self.assertEqual(self.client.get('/assistant/threads/old/messages').status_code, 200)
+        self.assertEqual(self.resume().json()['imported_pairs'], 1)
+        self.assertEqual(self.client.get('/assistant/messages').status_code, 200)
+        self.uid = 'other'
+        self.assertEqual(self.resume().status_code, 404)
+
     def test_owner_scope_pages_and_gaps(self):
         self.seed('a')
         self.seed('b', status='failed', answer='hidden-draft')

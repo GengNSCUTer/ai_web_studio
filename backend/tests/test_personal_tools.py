@@ -96,6 +96,11 @@ class PersonalTools(unittest.TestCase):
             self.assertEqual(write["status"], "denied")
             self.assertEqual(self.db.get(ProjectFile, "f").storage_key, "u/note")
 
+    @patch.dict("os.environ", AIWS_LEGACY_EXECUTION="0")
+    def test_disabling_blocks_tool_dispatch(self):
+        self.assertEqual(self.call("document", "update_report", file_id="f")["message"], "旧执行服务已停用")
+
+    @patch.dict("os.environ", AIWS_PERSONAL_USER_ID="u")
     def test_sandbox_job_bound_to_run(self):
         fixtures.PluginCenterTest.preview(self)
         self.assertEqual(self.call("sandbox", "run_code", file_ids=["other"], code="print(1)")["status"], "denied")

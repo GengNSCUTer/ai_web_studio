@@ -330,8 +330,11 @@ class SandboxService:
         snapshots = plan["files"]
         if "personal" in plan:
             from app.models.personal import PersonalRun, PersonalTask
+            from app.services.personal_tasks import legacy_execution, owner_id
             from app.services.tools.credentials import ToolCredentialResolver
 
+            if not legacy_execution() or row.user_id != owner_id():
+                raise PluginError("个人任务执行已停用。")
             if row.status == "queued" and copy_inputs:
                 # 领取方已锁作业，此处仅读取任务状态，避免与取消任务时的加锁顺序相反。
                 active = self.db.scalar(select(PersonalTask.id).join(PersonalRun).where(

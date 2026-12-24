@@ -2,6 +2,7 @@ import {execve} from "node:process";
 import {resolve} from "node:path";
 
 const env = process.env;
+if (process.argv[2] === "start" && (env.AIWS_LEGACY_EXECUTION ?? "1") !== "1") throw Error("旧执行已停用");
 for (const key of ["OPENCLAW_TOKEN", "STUDIO_BRIDGE_TOKEN", "OPENCLAW_API_KEY", "OPENCLAW_MODEL"]) {
   if (!env["AIWS_" + key]?.trim()) throw Error("缺少 AIWS_" + key);
 }

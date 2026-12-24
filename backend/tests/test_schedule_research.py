@@ -15,6 +15,7 @@ import httpx
 from sqlalchemy import select
 
 from backend.tests import test_workspace_schedules as unit
+from app.api.routes import artifacts
 from app.core.config import settings
 from app.models.chat_run import ChatRun
 from app.models.project_file import ProjectFile
@@ -140,6 +141,7 @@ class WeeklyTests(unit.Fixture):
         self.assertEqual(self.lookups + self.documents, [])
 
     def test_weekly_confirmation(self):
+        self.client.app.include_router(artifacts.router)
         self.enable()
         self.confirm(**REPORT, **NETWORK, schedule='weekly', weekday=0, at='09:00',
                      goal='每周一上午九点比较我选的资料和公开发布记录，生成带引用的报告。覆盖原件前让我确认')
@@ -160,6 +162,14 @@ class WeeklyTests(unit.Fixture):
             saved = deliveries(db, self.uid, run_id=row['run_id'])[-1]['deliveries'][0]
             self.assertEqual(saved['status'], 'verified')
             self.assertEqual(db.get(ProjectFile, 'report').parsed_text.encode(), data)
+        path = f"/artifacts/{row['artifact_id']}/download"
+        download = self.client.get(path)
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.content, data)
+        self.assertEqual(download.headers['cache-control'], 'private, no-store')
+        self.uid = 'other'
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.uid = 'owner'
         row2 = self.execute([[FILE, SEARCH]], '只有搜索摘录 [T1]', key='partial')
         self.assertIn(saved['revision_id'], str(self.messages[-1]))
         self.assertIn('公开文档', str(row2['gaps']))

@@ -8,7 +8,7 @@ from sqlalchemy import and_, select, tuple_
 from app.core.config import settings
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
-from app.models.personal import PersonalTask as Plan
+from app.models.personal import PersonalHandoff, PersonalTask as Plan
 from app.models.project import Project
 from app.models.user import User
 from app.models.user_setting import UserSetting
@@ -30,7 +30,10 @@ def require_interactive(db, conversation_id, *, uid=None):
     query = select(Plan.id).where(Plan.scheduler == WORKSPACE, Plan.conversation_id == conversation_id)
     if uid is not None:
         query = query.where(Plan.user_id == uid)
-    if conversation_id and db.scalar(query):
+    previous = select(PersonalHandoff.task_id).where(PersonalHandoff.conversation_id == conversation_id)
+    if uid is not None:
+        previous = previous.where(PersonalHandoff.user_id == uid)
+    if conversation_id and (db.scalar(query) or db.scalar(previous)):
         raise HTTPException(409, '计划专属会话只接受计划触发，不能直接修改或分享')
 
 
@@ -126,7 +129,9 @@ def detail(db, uid, key):
     query = select(ChatRun.id.label('run_id'), ChatRun.status, ChatRun.scheduled_at, ChatRun.created_at).where(
         ChatRun.user_id == uid, ChatRun.schedule_id == key, ChatRun.project_id == task.project_id,
         ChatRun.conversation_id == task.conversation_id).order_by(ChatRun.created_at.desc(), ChatRun.id.desc())
-    return dict(**describe(task), recent_runs=db.execute(query.limit(20)).mappings().all())
+    handoff = db.scalar(select(PersonalHandoff.task_id).where(PersonalHandoff.task_id == task.id,
+        PersonalHandoff.user_id == uid, PersonalHandoff.returned_at.is_(None)))
+    return dict(**describe(task), handoff=bool(handoff), recent_runs=db.execute(query.limit(20)).mappings().all())
 
 
 def _save(db, task):

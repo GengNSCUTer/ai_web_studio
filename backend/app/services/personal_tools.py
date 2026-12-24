@@ -22,6 +22,7 @@ from app.services.file_parser_service import FileParserService
 from app.services.knowledge_read_runtime import FrozenReadSettings
 from app.services.knowledge_retrieval_pipeline import KnowledgeRetrievalPipeline
 from app.services.memory_source_service import source_issues
+from app.services.personal_tasks import legacy_execution
 from app.services.setting_service import SettingService
 from app.services.sandbox_service import SandboxService, TERMINAL
 from app.services.tools.credentials import ToolCredentialResolver
@@ -283,6 +284,7 @@ def sandbox(db, task, run, action, args, *, call_id, preview_only=False):
 
 def execute_tool(db, *, task, run, group, action, arguments, call_id):
     try:
+        require(legacy_execution(), "旧执行服务已停用")
         require(run.task_id == task.id and run.user_id == task.user_id)
         validate_resources(db, user_id=task.user_id, project_id=task.project_id, file_ids=task.file_ids,
                            urls=task.urls, report_file_id=task.report_file_id)

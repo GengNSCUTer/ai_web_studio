@@ -73,6 +73,8 @@ def gateway_env(config, state):
 
 
 if __name__ == "__main__":
+    if os.getenv("AIWS_LEGACY_EXECUTION", "1") != "1" and sys.argv[2:3] == ["start"]:
+        sys.exit("旧执行已停用")
     here = Path(__file__).resolve().parent
     sys.path.insert(0, str(here.parents[1] / "backend"))
     try:

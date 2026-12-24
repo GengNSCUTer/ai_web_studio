@@ -1,8 +1,11 @@
 "use client";
+import Link from "next/link";
 import { useFeedback } from "./feedback";
 import { useRouter } from "next/navigation";
 import { useState, useEffect } from "react";
 import {
+  legacyEnabled,
+  handedOff,
   type Connection,
   type ProjectChoice,
   type Grant,
@@ -101,24 +104,39 @@ export function PersonalPanel({
     );
   }
   const detail = page?.detail;
+  const legacy = legacyEnabled(connection);
+  const readOnly = !legacy || handedOff(detail);
   return (
     <div className="assistant panel">
       <div className="list">
         {error && <p role="alert">{error}</p>}
-        {view === "plans" && (
+        {!legacy && (
+          <section className="card">
+            <strong>旧执行服务已停用</strong>
+            <p>
+              旧计划和运行记录仅供查阅。仍可撤销授权或撤回说明。未处理的旧审批保留在收件箱，需恢复旧执行服务后才能处理。
+            </p>
+            <Link href={taskLink("schedules", project)}>管理定时计划 →</Link>
+          </section>
+        )}
+        {view === "plans" && (id || legacy) && (
           <div className="row">
             {id ? (
               <button onClick={() => open("")}>← 返回计划</button>
             ) : (
-              <button className="primary" onClick={() => open("new")}>
-                ＋ 新建任务
-              </button>
+              legacy && (
+                <button className="primary" onClick={() => open("new")}>
+                  ＋ 新建任务
+                </button>
+              )
             )}
-            <small>
-              执行服务{connection.worker_online ? "在线" : "离线"} · 网关
-              {connection.gateway_configured ? "已配置" : "未配置"} · 飞书
-              {connection.feishu_configured ? "已配置" : "未配置"}
-            </small>
+            {legacy && (
+              <small>
+                执行服务{connection.worker_online ? "在线" : "离线"} · 网关
+                {connection.gateway_configured ? "已配置" : "未配置"} · 飞书
+                {connection.feishu_configured ? "已配置" : "未配置"}
+              </small>
+            )}
           </div>
         )}
         {!page && !error && <p>加载中…</p>}
@@ -129,14 +147,13 @@ export function PersonalPanel({
           {page?.letters?.map((letter) => (
             <LetterCard
               key={letter.id}
+              readOnly={!legacy}
               letter={letter}
               execute={execute}
               open={letter.thread_id ? undefined : open}
             />
           ))}
-          {page?.tasks?.length === 0 && (
-            <p>暂无计划。你可以设置定时任务，或按需手动运行。</p>
-          )}
+          {page?.tasks?.length === 0 && <p>当前范围内暂无旧计划。</p>}
           {page?.tasks?.map((task) => (
             <button
               key={task.id}
@@ -149,7 +166,7 @@ export function PersonalPanel({
                   {projects.find((p) => p.id === task.project_id)?.name ||
                     "无项目"}{" "}
                   · {schedules[task.schedule]} {task.at}{" "}
-                  {task.next_run_at
+                  {legacy && task.next_run_at
                     ? " · 下次 " + time(task.next_run_at)
                     : task.progress}
                 </small>
@@ -159,7 +176,7 @@ export function PersonalPanel({
               </span>
             </button>
           ))}
-          {id === "new" || detail?.status === "draft" ? (
+          {!readOnly && (id === "new" || detail?.status === "draft") ? (
             <Create
               draft={detail}
               add={(p) => setProjects((old) => old.concat(p))}
@@ -171,6 +188,7 @@ export function PersonalPanel({
             />
           ) : detail ? (
             <Detail
+              readOnly={readOnly}
               task={detail}
               execute={execute}
               grants={page?.grants || []}

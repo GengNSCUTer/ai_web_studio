@@ -37,7 +37,7 @@ export function DocumentTasks({ initialTasks, initialRunId, embedded = false }: 
     <div className="mx-auto max-w-6xl space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">任务产物</h1>
         <p className="mt-2 text-sm text-[var(--ink-muted)]">查看历史文档的预览和导出文件。新产物请在对应聊天中查看。</p></div>
-        {!embedded && <nav className="flex gap-4 text-sm"><Link href="/chat">问答台</Link><Link href="/plugins">插件中心</Link><Link href="/tasks">工具任务</Link></nav>}</header>
+        {!embedded && <nav className="flex gap-4 text-sm"><Link href="/chat">对话</Link><Link href="/plugins">插件中心</Link><Link href="/tasks">任务中心</Link></nav>}</header>
       {error ? <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
       <div className="grid gap-5 md:grid-cols-[240px_minmax(0,1fr)]"><aside className="space-y-2">
         {initialTasks.map((t) => <button key={t.id} className={`block w-full break-words rounded-xl border p-3 text-left text-sm ${selectedId === t.id ? "border-[var(--accent-strong)]" : "border-[var(--hairline)]"}`} onClick={() => { setSelectedId(t.id); setPreview(null); }}>

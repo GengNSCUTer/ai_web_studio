@@ -88,7 +88,7 @@ function useAction() {
   };
   return { busy, execute };
 }
-export function Review({ row }: { row: Row }) {
+export function Review({ row, legacy }: { row: Row; legacy: boolean }) {
   const [data, setData] = useState<Preview>();
   const [loading, load] = useState(false);
   const [problem, fail] = useState("");
@@ -118,7 +118,13 @@ export function Review({ row }: { row: Row }) {
   return (
     <section className="review">
       <button disabled={busy || loading} onClick={toggle}>
-        {loading ? "加载中…" : data ? "收起预览" : "展开审批预览"}
+        {loading
+          ? "加载中…"
+          : data
+            ? "收起预览"
+            : !legacy && row.kind === "personal_inbox"
+              ? "查看旧请求"
+              : "展开审批预览"}
       </button>
       {row.expires_at && <small>有效期至 {time(row.expires_at)}</small>}
       {problem && <p role="alert">{problem}</p>}
@@ -133,7 +139,12 @@ export function Review({ row }: { row: Row }) {
             编号 · {row.id}
           </small>
           {"letter" in data ? (
-            <LetterCard compact letter={data.letter} execute={execute} />
+            <LetterCard
+              readOnly={!legacy}
+              compact
+              letter={data.letter}
+              execute={execute}
+            />
           ) : (
             <div className="card">
               {"job" in data ? (

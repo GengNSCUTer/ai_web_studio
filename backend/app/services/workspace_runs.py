@@ -19,7 +19,7 @@ from app.models.project_file import ProjectFile
 from app.services.agent_artifact_store import artifact_namespace
 from app.services.artifact_delivery_service import SAVE_ACTION
 from app.services.langgraph_store import transaction_store
-from app.services.personal_tasks import now, owner_id, utc
+from app.services.personal_tasks import legacy_execution, now, owner_id, utc
 from app.services.personal_threads import safe_summary, visible_threads
 from app.services.sandbox_service import PREVIEW_TTL
 
@@ -131,14 +131,15 @@ def _pending(uid, project, postgres):
     ).join(AgentRun, AgentRun.id == AgentApproval.run_id).where(AgentApproval.user_id == uid,
         AgentApproval.status == "pending", AgentApproval.expires_at > stamp, agent_scope(uid, project),
         or_(AgentRun.chat_run_id.is_(None), parent))
-    if uid == owner_id():
+    if uid == owner_id() and legacy_execution():
         yield "personal_inbox", select(PersonalInbox.id, PersonalTask.project_id, PersonalInbox.status,
             PersonalInbox.title, PersonalInbox.created_at.label("updated_at"), PersonalInbox.task_id,
             PersonalTask.thread_id, PersonalInbox.kind.label("action"), PersonalInbox.run_id,
             literal("personal").label("run_kind")
         ).select_from(PersonalInbox).join(PersonalRun, PersonalRun.id == PersonalInbox.run_id).join(
             PersonalTask, _personal_scope(uid, project)).where(PersonalInbox.user_id == uid,
-            PersonalInbox.task_id == PersonalRun.task_id, PersonalInbox.status == "pending")
+            PersonalTask.scheduler == "legacy", PersonalInbox.task_id == PersonalRun.task_id,
+            PersonalInbox.status == "pending")
     yield "sandbox_job", select(SandboxJob.id, SandboxJob.status, SandboxJob.project_id,
         SandboxJob.created_at.label("updated_at"), literal("沙箱执行审批").label("title"),
         SandboxJob.script_key.label("action")

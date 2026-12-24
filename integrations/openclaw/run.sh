@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${AIWS_LEGACY_EXECUTION-1}" != 1 && "${1:-}" == start ]]; then
+  echo "旧执行已停用" >&2
+  exit 1
+fi
 umask 077
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"

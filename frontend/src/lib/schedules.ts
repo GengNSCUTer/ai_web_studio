@@ -8,6 +8,7 @@ export const frequencies = {
 export const days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 export type Frequency = keyof typeof frequencies;
 export type Plan = {
+  handoff?: boolean;
   id: string;
   title: string;
   goal: string;

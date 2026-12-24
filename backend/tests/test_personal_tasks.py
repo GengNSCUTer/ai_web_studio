@@ -84,6 +84,52 @@ class PersonalTest(unittest.TestCase):
             self.assertEqual(self.client.get("/assistant/messages").status_code, 404)
             self.assertEqual(self.client.get("/assistant/status").status_code, 404)
 
+    @patch.dict(os.environ, AIWS_LEGACY_EXECUTION="1", AIWS_OPENCLAW_URL="ws://127.0.0.1:12345")
+    def test_disable_and_reenable_legacy(self):
+        from app.models.personal import PersonalWorkerState
+        from app.services.personal_worker import PersonalWorker
+
+        key = self.new(notify_feishu=True)
+        path = f"/personal-tasks/{key}"
+        grant = dict(task_id=key, action="feishu.notify", resource_id="self", max_uses=1,
+                     expires_at=(now() + timedelta(days=1)).isoformat())
+        gid = self.client.post("/permission-grants", json=grant).json()["id"]
+        self.assertEqual(self.client.post(path + "/run").status_code, 200)
+        with self.session.begin() as db:
+            run = db.scalars(select(PersonalRun)).one()
+            db.add(PersonalWorkerState(user_id="owner", heartbeat=now()))
+            for kind, status in [("skill", "approved"), ("approval", "pending"), ("result", "queued")]:
+                db.add(PersonalInbox(id=kind, task_id=key, user_id="owner", run_id=run.id,
+                       kind=kind, status=status, title="测试", body="内容", created_at=now(),
+                       call_id="notify", deliver_at=now(), recipient="self"))
+        self.assertTrue(self.client.get("/assistant/status").json()["gateway_configured"])
+        with patch.dict(os.environ, AIWS_LEGACY_EXECUTION="0"):
+            status = self.client.get("/assistant/status").json()
+            self.assertTrue(status["enabled"])
+            for name in ("legacy_execution", "gateway_configured", "worker_online", "feishu_configured"):
+                self.assertFalse(status[name])
+            self.assertEqual(self.client.get(path).status_code, 200)
+            payload = dict(title="任务", goal="目标", idempotency_key="k")
+            for url, body in [("/assistant/messages", dict(content="内容", idempotency_key="m")),
+                              ("/personal-tasks", payload), (path + "/confirm", payload),
+                              (path + "/run", None), (path + "/resume", None),
+                              ("/permission-grants", grant), ("/inbox/approval/approve", None)]:
+                with self.subTest(url=url):
+                    self.assertEqual(self.client.post(url, json=body).status_code, 404)
+            self.job = (key, run.id)
+            self.assertEqual(self.tool("studio_task", "list", "call").status_code, 404)
+            self.assertFalse(PersonalWorker(self.session).uid)
+            with self.session.begin() as db:
+                schedule_due(db, "owner", now())
+                self.assertIsNone(claim(db, "owner"))
+                self.assertIsNone(delivery(db, "owner"))
+                self.assertEqual(db.get(PersonalInbox, "result").status, "queued")
+            self.assertEqual(self.client.post("/inbox/skill/revoke").json()["status"], "revoked")
+            self.assertTrue(self.client.post(f"/permission-grants/{gid}/revoke").json()["revoked_at"])
+        self.assertTrue(self.client.get("/assistant/status").json()["legacy_execution"])
+        with self.session.begin() as db:
+            self.assertEqual(claim(db, "owner")[1], run.id)
+
     def test_calendar_and_missed_schedule(self):
         key = self.new(schedule="weekdays", at="09:00")
         with self.session.begin() as db:

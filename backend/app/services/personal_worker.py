@@ -12,7 +12,7 @@ from sqlalchemy import or_, select, update
 from app.models.personal import PersonalGrant, PersonalInbox, PersonalRun, PersonalTask, PersonalWorkerState
 from app.services import personal_gateway as gateway
 from app.services.personal_bridge import PREFIX, invoke, remember, request_approval
-from app.services.personal_tasks import changed, finish, now, owner_id, schedule_due, utc
+from app.services.personal_tasks import changed, finish, legacy_execution, now, owner_id, schedule_due, utc
 
 logger = logging.getLogger(__name__)
 LEASE = timedelta(seconds=90)
@@ -62,6 +62,8 @@ def prompt_for(db, task, run):
 
 
 def claim(db, uid):
+    if not legacy_execution():
+        return
     stamp = now()
     # 按任务、运行的顺序加锁，与用户控制和回调保持一致。
     task = db.scalar(select(PersonalTask).join(PersonalRun).where(
@@ -107,6 +109,8 @@ def claim(db, uid):
 
 
 def complete(db, uid, claim_data, text="", error="", retry=False):
+    if not legacy_execution():
+        return
     tid, rid, lease, _ = claim_data
     task = db.scalar(select(PersonalTask).filter_by(id=tid, user_id=uid).with_for_update())
     run = db.scalar(select(PersonalRun).filter_by(id=rid, lease=lease).with_for_update())
@@ -152,6 +156,8 @@ def complete(db, uid, claim_data, text="", error="", retry=False):
 
 
 def delivery(db, uid):
+    if not legacy_execution():
+        return
     item = db.scalar(select(PersonalInbox).join(PersonalTask).where(
         PersonalInbox.user_id == uid, PersonalInbox.deliver_at <= now(),
         PersonalTask.scheduler == "legacy", PersonalTask.status == "active").order_by(PersonalInbox.deliver_at)
@@ -177,6 +183,8 @@ def delivery(db, uid):
 
 
 def delivered(db, uid, key, status, receipt=None):
+    if not legacy_execution():
+        return
     item = db.scalar(select(PersonalInbox).filter_by(id=key, user_id=uid, status="sending").with_for_update())
     if not item:
         return
@@ -192,7 +200,7 @@ def delivered(db, uid, key, status, receipt=None):
 class PersonalWorker:
     def __init__(self, factory):
         self.factory = factory
-        self.uid = owner_id()
+        self.uid = owner_id() if legacy_execution() else ""
         self.stop = asyncio.Event()
         self.current = None
 
@@ -201,6 +209,8 @@ class PersonalWorker:
             return fn(db, self.uid, *args)
 
     def tick(self, db, uid):
+        if not legacy_execution():
+            return
         db.merge(PersonalWorkerState(user_id=uid, heartbeat=now()))
         if self.current:
             _, rid, lease, _ = self.current

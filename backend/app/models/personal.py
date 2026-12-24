@@ -139,3 +139,20 @@ class PersonalThreadLink(Base):
         ForeignKey("conversations.id", ondelete="SET NULL"), unique=True)
     imported_pairs: Mapped[int]
     gap_count: Mapped[int]
+
+
+class PersonalHandoff(Base):
+    """只记录旧计划首次交接时的原始值。回退和再次交接复用专属会话。"""
+    __tablename__ = 'personal_handoffs'
+
+    task_id: Mapped[str] = mapped_column(ForeignKey('personal_tasks.id', ondelete='CASCADE'), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id', ondelete='CASCADE'), index=True)
+    # 即使用户删除历史会话也保留标识，不因重试迁移而创建第二份会话。
+    conversation_id: Mapped[str] = mapped_column(String(36), unique=True)
+    original_scope: Mapped[dict] = mapped_column(JSON)
+    original_progress: Mapped[str] = mapped_column(Text)
+    original_status: Mapped[str] = mapped_column(String(24))
+    original_next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    original_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    transferred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    returned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

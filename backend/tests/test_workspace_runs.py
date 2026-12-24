@@ -113,6 +113,14 @@ class WorkspaceRuns(unittest.TestCase):
         self.assertNotIn("PRIVATE", response.text)
         return response.json()
 
+    @patch.dict(os.environ, AIWS_LEGACY_EXECUTION="0")
+    def test_pending_only_lists_actionable_work_when_legacy_disabled(self):
+        self.assertEqual({item["kind"] for item in self.page("pending")["items"]}, {"agent_approval", "sandbox_job"})
+        self.assertIn("personal", {item["kind"] for item in self.page()["items"]})
+        self.assertEqual(self.client.get("/api/inbox/shared").json()["status"], "pending")
+        self.assertEqual(self.client.post("/api/inbox/shared/approve").status_code, 404)
+        self.assertEqual(self.client.get("/api/inbox/shared").json()["status"], "pending")
+
     def test_equal_timestamps_and_ids_keep_all_sources(self):
         for name, count in [("runs", 4), ("pending", 3)]:
             expected = self.page(name)["items"]

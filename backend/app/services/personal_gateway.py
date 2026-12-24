@@ -9,6 +9,8 @@ from uuid import uuid4
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
+from app.services.personal_tasks import legacy_execution
+
 
 class GatewayError(RuntimeError):
     """配置、协议或业务错误。"""
@@ -23,6 +25,8 @@ class AgentReply(str):
 
 
 def gateway_configured() -> bool:
+    if not legacy_execution():
+        return False
     url = os.getenv("AIWS_OPENCLAW_URL", "")
     match = re.fullmatch(r"ws://127\.0\.0\.1:([1-9][0-9]{0,4})/?", url)
     token = os.getenv("AIWS_OPENCLAW_TOKEN", "")

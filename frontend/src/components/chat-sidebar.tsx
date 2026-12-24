@@ -8,11 +8,9 @@ import type { Conversation, Project, ProviderInfo, User } from "@/lib/types";
 
 type SidebarText = {
   appTag: string;
-  appTitle: string;
   newChat: string;
   unnamedUser: string;
   settings: string;
-  appHome: string;
   knowledgeBase: string;
   logout: string;
   currentProvider: string;
@@ -143,7 +141,7 @@ export function ChatSidebar({
   onExportConversation,
   onDeleteConversation,
 }: ChatSidebarProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(personal && initialThread));
   const [thread, setThread] = useState(initialThread);
   const project =
     selectedProjectScope === "all"

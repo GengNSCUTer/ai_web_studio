@@ -1,6 +1,7 @@
 import type { Evidence } from "./assistant-evidence";
 export type Connection = {
   enabled: boolean;
+  legacy_execution?: boolean;
   last_event_id?: number;
   gateway_configured: boolean;
   feishu_configured: boolean;
@@ -19,6 +20,9 @@ export type Message = {
   run_id: string;
 };
 export type Task = {
+  handoff?: boolean;
+  scheduler?: "workspace" | "legacy";
+  conversation_id?: string | null;
   id: string;
   title: string;
   goal: string;
@@ -74,7 +78,11 @@ export type Letter = {
   created_at: string;
 };
 
-export async function request<T>(path: string, body?: object, method = "POST"): Promise<T> {
+export async function request<T>(
+  path: string,
+  body?: object,
+  method = "POST",
+): Promise<T> {
   const res = await fetch("/api/backend/" + path, {
     cache: "no-store",
     signal: AbortSignal.timeout(20000),
@@ -176,4 +184,11 @@ export async function eventCursor(after: number) {
     after,
     ...Array.from(body.matchAll(/^id: *(\d+)\r?$/gm), (m) => Number(m[1])),
   );
+}
+
+export function legacyEnabled(connection?: Connection | null) {
+  return !!connection?.enabled && connection.legacy_execution !== false;
+}
+export function handedOff(task?: Task) {
+  return task?.handoff === true || task?.scheduler === "workspace";
 }

@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from app.models.personal import PersonalInbox, PersonalRun, PersonalTask
 from app.schemas.personal import Task
-from app.services.personal_tasks import cancel_preview, change, consume, create, inbox, now, owned, utc, validate
+from app.services.personal_tasks import require_legacy_execution, cancel_preview, change, consume, create, inbox, now, owned, utc, validate
 
 PREFIX = "agent:studio:aiws:"
 SCRIPT = re.compile(r"[\w.-]+@[\w.-]+:[\w./-]+")
@@ -75,6 +75,7 @@ def permission(task, name, args):
 
 
 def invoke(db, task, run, cid, record, *, poll=False):
+    require_legacy_execution()
     from app.services.personal_tools import execute_tool
 
     action, args = record["action"], record["arguments"]
@@ -211,6 +212,7 @@ def approve_sandbox(db, task, run, item):
 
 
 def dispatch(db, uid, group, call):
+    require_legacy_execution()
     if not call.session_key.startswith(PREFIX):
         if group != "studio_task":
             raise HTTPException(403)
@@ -266,11 +268,21 @@ def dispatch(db, uid, group, call):
 
 def decide(db, uid, key, action):
     task_id = db.scalar(select(PersonalInbox.task_id).filter_by(id=key, user_id=uid))
-    task = owned(db, PersonalTask, uid, task_id)
+    if action == "revoke":
+        from app.services.personal_tasks import legacy_history
+        from app.services.personal_threads import owned_project, visible_threads
+        task = db.scalar(select(PersonalTask).where(PersonalTask.id == task_id, PersonalTask.user_id == uid,
+            legacy_history(uid), owned_project(uid), PersonalTask.thread_id.is_(None) |
+            PersonalTask.thread_id.in_(visible_threads(uid))).with_for_update())
+        if not task:
+            raise HTTPException(404, "记录不存在")
+    else:
+        task = owned(db, PersonalTask, uid, task_id)
     item = owned(db, PersonalInbox, uid, key)
     if item.kind == "skill" and item.status == "approved" and action == "revoke":
         item.status = "revoked"
         return item
+    require_legacy_execution()
     if item.status != "pending" or action not in ("approve", "reject"):
         raise HTTPException(409, "审批已处理或无效")
     item.status = "approved" if action == "approve" else "rejected"

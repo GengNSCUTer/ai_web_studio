@@ -246,9 +246,9 @@ export function TaskDashboard({
           </div>
           <nav className="flex items-center gap-4 text-sm text-[var(--ink-soft)]">
             {!embedded && <>
-            <Link href="/tasks?view=artifacts" className="hover:text-[var(--accent-strong)]">任务产物</Link>
-            <Link href="/chat" className="hover:text-[var(--accent-strong)]">返回会话</Link>
-            <Link href="/" className="hover:text-[var(--accent-strong)]">工作台</Link>
+            <Link href="/tasks?view=artifacts" className="hover:text-[var(--accent-strong)]">文档成果</Link>
+            <Link href="/chat" className="hover:text-[var(--accent-strong)]">对话</Link>
+            <Link href="/tasks" className="hover:text-[var(--accent-strong)]">任务中心</Link>
             </>}
             <button type="button" onClick={() => void refresh()} disabled={busy} className="rounded-md border border-[var(--control-border)] px-3 py-2 disabled:opacity-50">
               {busy ? "刷新中" : "刷新"}

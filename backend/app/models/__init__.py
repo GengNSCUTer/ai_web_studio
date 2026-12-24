@@ -1,4 +1,4 @@
-from app.models.personal import PersonalThreadLink, PersonalRun, PersonalTask, PersonalGrant, PersonalInbox, PersonalWorkerState, PersonalEvent
+from app.models.personal import PersonalHandoff, PersonalThreadLink, PersonalRun, PersonalTask, PersonalGrant, PersonalInbox, PersonalWorkerState, PersonalEvent
 from app.models.attachment import Attachment
 from app.models.agent_runtime import (
     AgentApproval,
@@ -56,6 +56,7 @@ event.listen(Base.metadata, "after_create", _install_memory_search)
 
 __all__ = [
     "PersonalThreadLink",
+    "PersonalHandoff",
     "PersonalRun",
     "PersonalEvent",
     "PersonalGrant", "PersonalInbox", "PersonalWorkerState",

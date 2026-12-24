@@ -14,7 +14,7 @@ import { Review } from "./review";
 const names = {
   chat: "聊天",
   agent: "工具",
-  personal: "个人计划",
+  personal: "旧计划",
   agent_approval: "文件审批",
   personal_inbox: "收件箱",
   sandbox_job: "沙箱",
@@ -27,6 +27,7 @@ const labels: Record<string, string> = {
   cancel_requested: "正在取消",
 };
 type Props = {
+  legacy: boolean;
   token: string;
   project: string;
   projects: ProjectChoice[];
@@ -34,6 +35,7 @@ type Props = {
   view: string;
 };
 export async function WorkspaceFeed({
+  legacy,
   token,
   view,
   project,
@@ -92,7 +94,9 @@ export async function WorkspaceFeed({
               </div>
               {(!exact || row.kind !== "chat") && (
                 <span data-status={row.status} className="state">
-                  {labels[row.status] || row.status}
+                  {!legacy && row.kind === "personal_inbox"
+                    ? "旧审批 · 只读"
+                    : labels[row.status] || row.status}
                 </span>
               )}
             </div>
@@ -100,7 +104,7 @@ export async function WorkspaceFeed({
               <p className="meta">{labels[row.reason] || row.reason}</p>
             )}
             {pending ? (
-              <Review row={row} />
+              <Review row={row} legacy={legacy} />
             ) : exact ? (
               <RunDetails row={row} />
             ) : null}
@@ -131,7 +135,7 @@ export async function WorkspaceFeed({
                   <Link
                     href={taskLink("plans", project, { task: row.task_id })}
                   >
-                    计划与授权
+                    旧计划与授权
                   </Link>
                 )
               )}

@@ -15,7 +15,7 @@ import { Scope } from "@/components/workspace/scope";
 import { AUTH_COOKIE_NAME } from "@/lib/auth";
 import { fetchBackendJson, fetchBackendJsonOrNull } from "@/lib/server-backend";
 import type { User, Project } from "@/lib/types";
-import type { Connection } from "@/lib/assistant";
+import { legacyEnabled, type Connection } from "@/lib/assistant";
 import { belongs, query, taskLink } from "@/lib/workspace";
 import "@/components/assistant/assistant.css";
 import "@/components/workspace/workspace.css";
@@ -97,12 +97,17 @@ export default async function TasksPage({
     ),
   );
   const runId = /^[0-9a-f-]{36}$/i.test(params.run) ? params.run : null;
-  if (process.env.AIWS_LEGACY_WORKSPACE === "1")
-    return original(token, params.view === "artifacts", runId, false);
   const [personal, allProjects] = await Promise.all([
     fetchBackendJsonOrNull<Connection>("/api/assistant/status", token),
     fetchBackendJsonOrNull<Project[]>("/api/projects", token),
   ]);
+  if (
+    process.env.AIWS_LEGACY_WORKSPACE === "1" &&
+    personal?.legacy_execution !== false &&
+    !params.source &&
+    (!params.view || ["artifacts", "tools"].includes(params.view))
+  )
+    return original(token, params.view === "artifacts", runId, false);
   const projects = (allProjects || []).map(({ id, name }) => ({ id, name }));
   const tabs = [
     ["runs", "运行记录"],
@@ -128,7 +133,7 @@ export default async function TasksPage({
         <h1 className="text-2xl font-semibold">任务中心</h1>
         <div className="flex gap-5 text-sm">
           <Link href="/plugins">插件中心</Link>
-          <Link href="/chat">返回会话 →</Link>
+          <Link href="/chat">对话 →</Link>
         </div>
       </header>
       <nav aria-label="任务分类" className="categories">
@@ -175,6 +180,7 @@ export default async function TasksPage({
               />
             ) : (
               <WorkspaceFeed
+                legacy={legacyEnabled(personal)}
                 token={token}
                 project={project}
                 projects={projects}

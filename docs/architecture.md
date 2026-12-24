@@ -30,8 +30,8 @@ flowchart LR
 | --- | --- | --- |
 | 前端 | 页面、登录会话、代理请求与事件订阅 | [页面入口](../frontend/src/app/)、[服务端请求](../frontend/src/lib/server-backend.ts) |
 | API | 身份、资源归属、配额、请求入库、事件与产物读取 | [路由注册](../backend/app/main.py)、[身份依赖](../backend/app/api/deps.py)、[资源限制](../backend/app/api/resource_limits.py) |
-| `personal-agent-worker` | 可选。按账号调度个人任务、恢复审批和沙箱结果、投递通知 | [任务调度与投递](../backend/app/services/personal_worker.py) |
-| `openclaw-gateway` | 可选。处理个人助手推理、工具选择和飞书私聊 | [网关接入](assistant.md) |
+| `personal-agent-worker` | 迁移期间可选。只调度归属为 `legacy` 的计划，恢复旧审批和沙箱结果、投递通知 | [任务调度与投递](../backend/app/services/personal_worker.py) |
+| `openclaw-gateway` | 迁移期间可选。处理旧计划推理、工具选择和飞书私聊 | [网关接入](assistant.md) |
 | `agent-worker` | 领取交互和后台运行，触发工作区计划。定期处理过期任务、事件及私有导出 | [调度循环](../backend/app/services/agent_worker.py) |
 | `knowledge-worker` | 投递与消费索引作业，解析资料并激活索引 | [知识作业](../backend/app/services/knowledge_job_runtime.py) |
 | `memory-worker` | 消费记忆候选任务，提取并校验可跨会话使用的内容 | [记忆任务](../backend/app/services/memory_candidate_runtime.py) |
@@ -52,9 +52,11 @@ flowchart LR
 
 [计划服务](../backend/app/services/schedule_service.py)只领取归属工作区调度的计划。确认后，同一计划使用独立会话，每次触发建立新的 ChatRun。登记 `schedule_id` 和 `scheduled_at`、创建消息与运行、推进下次时间在同一事务提交。数据库唯一约束阻止重复定时触发。手动运行使用请求键去重。计划状态与单次运行结果分别读取。
 
+计划的调度归属由 `personal_tasks.scheduler` 决定。[交接命令](../backend/scripts/workspace_handoff.py)保留原任务 ID，记录移交前的状态、下次触发时间和专属会话。历史运行仍从原表读取。交接不会把旧授权变成工作区预授权。只有[完成盘点](../deploy/README.md#移交旧计划与回退)并停止旧领取后才可切换。
+
 ## 旧个人任务如何持续运行
 
-[个人助手路由](../backend/app/api/routes/personal.py)只为指定账号提供服务。旧助手入口的消息和原周期任务进入[个人任务表](../backend/app/models/personal.py)。每次运行使用独立的 Gateway 会话。工作台负责触发任务，Gateway 负责当轮规划，原有聊天的 LangGraph 保持独立。
+[个人助手路由](../backend/app/api/routes/personal.py)只为指定账号提供服务。仅在旧执行启用时，旧助手入口的消息和原周期任务进入[个人任务表](../backend/app/models/personal.py)。每次运行使用独立的 Gateway 会话。工作台负责触发任务，Gateway 负责当轮规划，原有聊天的 LangGraph 保持独立。
 
 工具调用由[内部回调](../backend/app/services/personal_bridge.py)检查服务身份、任务归属、执行状态和授权。[业务工具](../backend/app/services/personal_tools.py)再次校验资源和当前版本。审批或沙箱作业未完成时停止本轮，后续从业务回执恢复。任务结果和飞书投递分别记录，接收方回执不明时先核对收件箱。具体限制见[个人助手指南](assistant.md)。
 

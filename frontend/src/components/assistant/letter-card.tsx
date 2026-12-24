@@ -5,9 +5,11 @@ export function LetterCard({
   letter: l,
   execute,
   open,
+  readOnly = false,
   compact,
 }: {
   letter: Letter;
+  readOnly?: boolean;
   compact?: boolean;
   execute: Execute;
   open?: (id: string) => void;
@@ -17,14 +19,18 @@ export function LetterCard({
       {!compact && (
         <>
           <small>
-            {time(l.created_at)} · {statuses[l.status] || l.status}
+            {time(l.created_at)} ·{" "}
+            {readOnly && l.status === "pending"
+              ? "旧审批 · 只读"
+              : statuses[l.status] || l.status}
           </small>
           <h3>{l.title}</h3>
         </>
       )}
       <ApprovalBody letter={l} />
       <div className="tools">
-        {l.status === "pending" &&
+        {!readOnly &&
+          l.status === "pending" &&
           ["approval", "skill"].includes(l.kind) &&
           ["approve", "reject"].map((a) => (
             <button
