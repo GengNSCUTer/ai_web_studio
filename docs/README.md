@@ -16,12 +16,14 @@
 
 ## 按工作查找
 
-- 需要了解合并前的设计取舍、DeepSeek Harness 对照和分阶段验收依据时，查阅[AI 工作空间与 Agent Harness 改造方案](../plan/architecture-ai-workspace-1.md)。运行与升级以[系统架构](architecture.md)和[部署手册](../deploy/README.md)为准。
+- 了解运行架构、DeepSeek Harness 对照和权限边界，查阅[统一执行的设计取舍](architecture.md#统一执行的设计取舍)。
 - 开发页面、代理转发或 API，分别看[前端入口](../frontend/README.md)和[后端入口](../backend/README.md)。
 - 安装、升级、备份、恢复或检查进程，按[部署手册](../deploy/README.md)操作。需要执行代码时另查[沙箱手册](../deploy/SANDBOX.md)。
 - 修改项目说明前先看[文档维护规则](../AGENTS.md#2-文档维护)。
 
 ## 追溯旧记录
+
+[云端 AI 工作空间与 Agent Harness 改造方案](https://github.com/GengNSCUTer/ai_web_studio/blob/aaa926c6b19f3e57ce5b546d5bd5f21f9231c888/plan/architecture-ai-workspace-1.md)保留了合并前的架构对照、分阶段任务和验收范围。当前操作流程见[工作区计划与旧助手迁移](assistant.md)。
 
 旧编号报告和阶段计划可从整理前的 Git 提交 `b1cc8a4` 查阅。以下命令在仓库根目录只读执行，不会改动当前文件。
 
