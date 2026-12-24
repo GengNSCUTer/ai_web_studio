@@ -2,24 +2,9 @@ import type { Evidence } from "./assistant-evidence";
 export type Connection = {
   enabled: boolean;
   parallel_analysis?: boolean;
-  legacy_execution?: boolean;
   last_event_id?: number;
-  gateway_configured: boolean;
-  feishu_configured: boolean;
-  worker_online: boolean;
 };
 export type ProjectChoice = { id: string; name: string };
-export type Message = {
-  id: string;
-  thread_id: string;
-  project_id?: string;
-  run_status?: string;
-  role: string;
-  file_ids?: string[];
-  content: string;
-  created_at: string;
-  run_id: string;
-};
 export type Task = {
   handoff?: boolean;
   scheduler?: "workspace" | "legacy";
@@ -33,7 +18,6 @@ export type Task = {
   at: string | null;
   timezone: string;
   once_at?: string;
-  next_run_at: string | null;
   file_ids: string[];
   urls: string[];
   report_file_id: string | null;
@@ -121,11 +105,6 @@ export const time = (value?: string | null) =>
         minute: "2-digit",
       })
     : "—";
-export function shanghai(value: string) {
-  const d = new Date(value + "+08:00");
-  if (!(d.getTime() > Date.now())) throw Error("请选择将来的北京时间。");
-  return d.toISOString();
-}
 export const schedules: Record<string, string> = {
   manual: "手动",
   once: "单次",
@@ -173,23 +152,10 @@ export const newKey = () =>
     n.toString(16).padStart(2, "0"),
   ).join("");
 
-// 服务端按页终止事件流。收到业务快照后才能推进游标，失败时下次重取。
-export async function eventCursor(after: number) {
-  const response = await fetch(`/api/backend/assistant/events?after=${after}`, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!response.ok) throw Error("事件同步失败，请检查登录状态。");
-  const body = await response.text();
-  return Math.max(
-    after,
-    ...Array.from(body.matchAll(/^id: *(\d+)\r?$/gm), (m) => Number(m[1])),
-  );
-}
-
-export function legacyEnabled(connection?: Connection | null) {
-  return !!connection?.enabled && connection.legacy_execution !== false;
-}
 export function handedOff(task?: Task) {
   return task?.handoff === true || task?.scheduler === "workspace";
+}
+
+export function canRevokeGuide(letter: Pick<Letter, "kind" | "status">) {
+  return letter.kind === "skill" && letter.status === "approved";
 }

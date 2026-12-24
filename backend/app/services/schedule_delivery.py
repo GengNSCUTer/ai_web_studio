@@ -17,7 +17,7 @@ from app.services.artifact_edit import may_replace, prepare_replace
 from app.services.artifact_rendering import render_text_artifact
 from app.services.citation_audit_service import citation_labels
 from app.services.evidence_validation import complete_workspace_pages, usable_evidence
-from app.services.personal_tools import matches_original
+from app.services.schedule_resources import matches_original
 from app.services.research_scope import current_scope, schedule_scope, DOCUMENT, SEARCH, safe_link
 from app.services.schedule_service import check_scope, get
 from app.services.tool_invocation_runtime import ToolInvocationRuntime

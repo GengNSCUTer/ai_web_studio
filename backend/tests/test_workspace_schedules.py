@@ -39,7 +39,7 @@ from app.services.chat_run_service import ChatRunService
 from app.services.chat_run_worker import ChatRunWorker
 from app.services.chat_provider_service import ChatStreamEvent
 from app.services.conversation_service import ConversationService
-from app.services.personal_tasks import schedule_due as legacy_due, utc
+from app.services.personal_tasks import utc
 from app.services.schedule_calendar import occurrence
 
 BASE = '/workspace/schedules'
@@ -223,15 +223,14 @@ class ScheduleTests(Fixture):
         self.assertTrue(info['progress'])
         self.assertEqual(self.client.post(self.path + '/resume').status_code, 409)
 
-    def test_legacy_only_taken_by_legacy_worker(self):
-        data = dict(title='t', goal='g', idempotency_key='legacy', schedule='once', once_at=STAMP.isoformat())
-        legacy = self.client.post('/personal-tasks', json=data).json()
-        self.assertEqual(self.tick(), 0)
-        self.assertEqual(self.client.get(BASE + '/' + legacy['id']).status_code, 404)
+    def test_workspace_never_claims_legacy(self):
+        from backend.tests.test_workspace_handoff import legacy
         with self.sessions.begin() as db:
-            legacy_due(db, 'owner', STAMP)
-            db.flush()
-            self.assertEqual(db.scalars(select(PersonalRun.task_id)).one(), legacy['id'])
+            legacy(db, schedule='once', once_at=STAMP, next_run_at=STAMP)
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.client.get(BASE + '/local').status_code, 404)
+        with self.sessions() as db:
+            self.assertIsNone(db.scalar(select(PersonalRun)))
             self.assertIsNone(db.scalar(select(ChatRun)))
 
     def test_once_pause_resume_and_closed_legacy(self):
@@ -240,7 +239,6 @@ class ScheduleTests(Fixture):
         self.assertEqual(self.tick(), 0)
         self.assertEqual(self.client.post(self.path + '/resume').status_code, 200)
         with self.sessions.begin() as db:
-            legacy_due(db, 'owner', STAMP)
             self.assertIsNone(db.scalar(select(PersonalRun)))
         self.assertEqual(self.tick(), 1)
         self.assertEqual(self.tick(), 0)
@@ -318,8 +316,9 @@ class PostgresScheduleTests(Fixture):
                 cfg.attributes['connection'] = conn
                 command.downgrade(cfg, '20261224_02')
 
-        result = self.client.post('/personal-tasks', json=dict(idempotency_key='legacy', title='旧任务', goal='目标'))
-        key = result.json()['id']
+        from backend.tests.test_workspace_handoff import legacy
+        with self.sessions.begin() as db:
+            key = legacy(db).id
         downgrade()
         upgrade_database(engine)
         with self.sessions() as db:

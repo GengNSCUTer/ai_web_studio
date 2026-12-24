@@ -19,7 +19,7 @@ from app.models.project_file import ProjectFile
 from app.services.agent_artifact_store import artifact_namespace
 from app.services.artifact_delivery_service import SAVE_ACTION
 from app.services.langgraph_store import transaction_store
-from app.services.personal_tasks import legacy_execution, now, owner_id, utc
+from app.services.personal_tasks import now, owner_id, receipt_fields, utc
 from app.services.personal_threads import safe_summary, visible_threads
 from app.services.sandbox_service import PREVIEW_TTL
 
@@ -109,7 +109,7 @@ def _runs(uid, project):
 
 
 def _generic_sandbox(postgres):
-    # 个人助手的沙箱预览仅能从其原收件箱决定，绝不进入通用沙箱确认入口。
+    # 历史个人作业只读，不进入通用沙箱确认入口。
     plan = SandboxJob.plan_json
     if postgres:
         generic = case((func.pg_input_is_valid(plan, "json"), cast(plan, JSON)["personal"].is_(None)), else_=False)
@@ -131,15 +131,6 @@ def _pending(uid, project, postgres):
     ).join(AgentRun, AgentRun.id == AgentApproval.run_id).where(AgentApproval.user_id == uid,
         AgentApproval.status == "pending", AgentApproval.expires_at > stamp, agent_scope(uid, project),
         or_(AgentRun.chat_run_id.is_(None), parent))
-    if uid == owner_id() and legacy_execution():
-        yield "personal_inbox", select(PersonalInbox.id, PersonalTask.project_id, PersonalInbox.status,
-            PersonalInbox.title, PersonalInbox.created_at.label("updated_at"), PersonalInbox.task_id,
-            PersonalTask.thread_id, PersonalInbox.kind.label("action"), PersonalInbox.run_id,
-            literal("personal").label("run_kind")
-        ).select_from(PersonalInbox).join(PersonalRun, PersonalRun.id == PersonalInbox.run_id).join(
-            PersonalTask, _personal_scope(uid, project)).where(PersonalInbox.user_id == uid,
-            PersonalTask.scheduler == "legacy", PersonalInbox.task_id == PersonalRun.task_id,
-            PersonalInbox.status == "pending")
     yield "sandbox_job", select(SandboxJob.id, SandboxJob.status, SandboxJob.project_id,
         SandboxJob.created_at.label("updated_at"), literal("沙箱执行审批").label("title"),
         SandboxJob.script_key.label("action")
@@ -236,13 +227,7 @@ def _personal_revisions(db, uid, personal, postgres):
     if not reports:
         return
     # 旧个人报告没有 source_run_id。数据库只取成功回执中的修订键，按报告目标重新核验。
-    calls = func.json_each(PersonalRun.calls).table_valued("key", "value", joins_implicitly=True)
-
-    def field(*path):
-        if postgres:
-            return func.json_extract_path_text(calls.c.value, *path)
-        return case((func.json_valid(calls.c.value), func.json_extract(calls.c.value, "$." + ".".join(path))))
-
+    _, calls, field = receipt_fields(postgres)
     revisions = select(PersonalRun.id.label("parent"), FileRevision.id, FileRevision.created_at).select_from(
         PersonalRun, calls, FileRevision, ProjectFile, PersonalTask).where(
         PersonalRun.id.in_(reports), _personal_scope(uid, None),

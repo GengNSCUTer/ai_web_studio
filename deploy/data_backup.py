@@ -17,8 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 from app.core.config import settings
 
-# 切换 Supervisor 前旧实例也需要暂停，避免数据库备份与文件快照不一致。
-WRITERS = ("personal-agent-worker", "openclaw-gateway", "backend", "knowledge-worker", "memory-worker", "summary-worker", "agent-worker", "durable-worker", "chat-worker")
+# 兼容尚未合并的双 Worker。退役的个人执行进程只核验，绝不自动恢复。
+WRITERS = ("backend", "knowledge-worker", "memory-worker", "summary-worker", "agent-worker", "durable-worker", "chat-worker")
+RETIRED = {"personal-agent-worker", "openclaw-gateway"}
 
 
 def pg_env(url):
@@ -38,7 +39,7 @@ def ctl(*args):
                           cwd=ROOT, capture_output=True, text=True)
 
 
-def stopped_roles():
+def supervisor_roles():
     """仅核验当前托管实例。Supervisor 发现已停止进程时 status 可返回 3。"""
     status = ctl("status")
     if status.returncode not in (0, 3) or not status.stdout:
@@ -50,27 +51,33 @@ def stopped_roles():
             continue
         if len(fields) < 2 or fields[0] in roles:
             raise RuntimeError("Supervisor 状态不完整或重复")
-        name, state = fields[:2]
-        # Redis 仅提供队列与缓存，备份期间保持可用。其他角色含可选沙箱、个人网关均须停止。
+        roles[fields[0]] = fields[1:]
+    if "backend" not in roles:
+        raise RuntimeError("无法确认本项目托管服务状态，拒绝不一致的在线备份")
+    if any(roles[name][0] != "STOPPED" for name in RETIRED.intersection(roles)):
+        raise RuntimeError("请先停止退役的个人执行进程，再进行备份")
+    return roles
+
+
+def stopped_roles():
+    roles = supervisor_roles()
+    for name, (state, *_) in roles.items():
+        # Redis 仅提供队列与缓存，备份期间保持可用。其他角色含可选沙箱均须停止。
         if state != "STOPPED" and (name, state) != ("redis", "RUNNING"):
             raise RuntimeError("仍有角色未明确停止，备份取消")
-        # 保留停止时间等说明，以便识别期间启动后又停止的进程。Redis 的运行时长会自然增长。
-        roles[name] = fields[1:] if name != "redis" else None
     required = {"backend", "frontend", "knowledge-worker", "memory-worker", "summary-worker"}
     old = {"chat-worker", "durable-worker"}
     if not required <= roles.keys() or ("agent-worker" not in roles and not old <= roles.keys()):
         raise RuntimeError("Supervisor 缺少必需角色")
-    return roles
+    # 保留停止时间以识别期间启动后又停止的进程，忽略 Redis 自然增长的运行时长。
+    return {name: details if name != "redis" else None for name, details in roles.items()}
 
 
 @contextmanager
 def quiesce():
     """只暂停原本运行中的本项目写入者，任何退出路径均尝试恢复。"""
-    status = ctl("status")
-    if not status.stdout or "backend" not in status.stdout:
-        raise RuntimeError("无法确认本项目托管服务状态，拒绝不一致的在线备份")
-    running = [name for name in WRITERS if any(line.split()[:2] == [name, "RUNNING"]
-               for line in status.stdout.splitlines())]
+    roles = supervisor_roles()
+    running = [name for name in WRITERS if name in roles and roles[name][0] == "RUNNING"]
     try:
         for name in running:
             if ctl("stop", name).returncode:

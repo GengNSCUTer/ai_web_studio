@@ -16,7 +16,6 @@ const names = {
   agent: "工具",
   personal: "旧计划",
   agent_approval: "文件审批",
-  personal_inbox: "收件箱",
   sandbox_job: "沙箱",
 };
 const labels: Record<string, string> = {
@@ -32,7 +31,6 @@ const labels: Record<string, string> = {
   branch_timeout: "审阅超时",
 };
 type Props = {
-  legacy: boolean;
   token: string;
   project: string;
   projects: ProjectChoice[];
@@ -40,7 +38,6 @@ type Props = {
   view: string;
 };
 export async function WorkspaceFeed({
-  legacy,
   token,
   view,
   project,
@@ -92,16 +89,13 @@ export async function WorkspaceFeed({
                   · {time(row.updated_at)}
                 </p>
                 <h2 className="mt-1 font-medium">
-                  {row.kind === "personal_inbox" && row.action === "approval"
-                    ? row.title.replace(/^report[.]write · /, "写入报告 · ")
-                    : row.title || "未命名任务"}
+                  {row.title || "未命名任务"}
                 </h2>
               </div>
               {(!exact || row.kind !== "chat") && (
                 <span data-status={row.status} className="state">
-                  {!legacy && row.kind === "personal_inbox"
-                    ? "旧审批 · 只读"
-                    : labels[row.status] || row.status}
+                  {row.kind === "personal" && "原状态 · "}
+                  {labels[row.status] || row.status}
                 </span>
               )}
             </div>
@@ -109,7 +103,7 @@ export async function WorkspaceFeed({
               <p className="meta">{labels[row.reason] || row.reason}</p>
             )}
             {pending ? (
-              <Review row={row} legacy={legacy} />
+              <Review row={row} />
             ) : exact ? (
               <RunDetails row={row} branch={params.branch} />
             ) : null}
@@ -144,11 +138,13 @@ export async function WorkspaceFeed({
                   </Link>
                 )
               )}
-              {!pending && row.status === "waiting_approval" && (
-                <Link href={taskLink("pending", row.project_id || "none")}>
-                  查看待办
-                </Link>
-              )}
+              {!pending &&
+                row.kind !== "personal" &&
+                row.status === "waiting_approval" && (
+                  <Link href={taskLink("pending", row.project_id || "none")}>
+                    查看待办
+                  </Link>
+                )}
               {row.kind === "agent" && (
                 <Link
                   href={taskLink(

@@ -73,7 +73,7 @@ def get(db, uid, key, *, lock=False):
 
 
 def check_scope(db, task):
-    from app.services.personal_tools import check_enabled, validate_resources
+    from app.services.schedule_resources import check_enabled, validate_resources
     if task.scheduler != WORKSPACE or task.user_id != owner_id():
         raise HTTPException(404, '计划未启用')
     from app.services.research_scope import enabled, safe_topic, safe_link, forbids_network

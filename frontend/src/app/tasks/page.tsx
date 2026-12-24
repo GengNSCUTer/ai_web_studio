@@ -16,17 +16,16 @@ import { Scope } from "@/components/workspace/scope";
 import { AUTH_COOKIE_NAME } from "@/lib/auth";
 import { fetchBackendJson, fetchBackendJsonOrNull } from "@/lib/server-backend";
 import type { User, Project } from "@/lib/types";
-import { legacyEnabled, type Connection } from "@/lib/assistant";
+import type { Connection } from "@/lib/assistant";
 import { belongs, query, taskLink } from "@/lib/workspace";
 import "@/components/assistant/assistant.css";
 import "@/components/workspace/workspace.css";
 
 export const dynamic = "force-dynamic";
-async function original(
+async function taskDashboard(
   token: string,
   artifacts: boolean,
   runId: string | null,
-  embedded: boolean,
   project = "",
 ) {
   const filter = project ? "?" + query({ project_id: project }) : "";
@@ -55,7 +54,6 @@ async function original(
     return (
       <DocumentTasks
         key={JSON.stringify([runId, project])}
-        embedded={embedded}
         initialTasks={initialTasks}
         initialRunId={runId}
       />
@@ -71,7 +69,6 @@ async function original(
   return (
     <TaskDashboard
       key={JSON.stringify([runId, project])}
-      embedded={embedded}
       project={project}
       initialRuns={(runs ?? []).filter((r) => belongs(project, r.project_id))}
       initialMetrics={metrics}
@@ -102,13 +99,6 @@ export default async function TasksPage({
     fetchBackendJsonOrNull<Connection>("/api/assistant/status", token),
     fetchBackendJsonOrNull<Project[]>("/api/projects", token),
   ]);
-  if (
-    process.env.AIWS_LEGACY_WORKSPACE === "1" &&
-    personal?.legacy_execution !== false &&
-    !params.source &&
-    (!params.view || ["artifacts", "tools"].includes(params.view))
-  )
-    return original(token, params.view === "artifacts", runId, false);
   const projects = (allProjects || []).map(({ id, name }) => ({ id, name }));
   const tabs = [
     ["runs", "运行记录"],
@@ -127,7 +117,7 @@ export default async function TasksPage({
     tabs.find(([key]) => key === params.view)?.[0] ||
     (!params.source && runId ? "tools" : "runs");
   const project = params.project_id || "";
-  const embedded = view === "tools" || view === "artifacts";
+  const dashboard = view === "tools" || view === "artifacts";
   return (
     <div className="workspace">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -159,8 +149,8 @@ export default async function TasksPage({
           params.schedule,
         ])}
       >
-        {embedded ? (
-          await original(token, view === "artifacts", runId, true, project)
+        {dashboard ? (
+          await taskDashboard(token, view === "artifacts", runId, project)
         ) : (
           <main>
             {personal?.enabled && view === "schedules" ? (
@@ -177,12 +167,10 @@ export default async function TasksPage({
                 view={view}
                 project={project}
                 projects={projects}
-                connection={personal}
                 initialId={params.task}
               />
             ) : (
               <WorkspaceFeed
-                legacy={legacyEnabled(personal)}
                 token={token}
                 project={project}
                 projects={projects}

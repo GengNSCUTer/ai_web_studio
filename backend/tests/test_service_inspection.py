@@ -23,7 +23,7 @@ class ServiceInspectionTest(unittest.TestCase):
                     return httpx.Response(status, json={"checks": {}})
 
                 with patch("deploy.check_services.httpx.get", side_effect=get), patch(
-                    "deploy.check_services.subprocess.run", return_value=SimpleNamespace(stdout=processes)
+                    "deploy.check_services.subprocess.run", return_value=SimpleNamespace(stdout=processes, returncode=0)
                 ):
                     result = inspect_services(backend="http://backend", frontend="http://frontend")
                 self.assertTrue(result["checks"]["processes"]["ok"])

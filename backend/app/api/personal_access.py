@@ -1,4 +1,4 @@
-"""绑定账号的 Web 权限，与旧网关在线状态无关。"""
+"""绑定账号的 Web 权限。"""
 
 from typing import Annotated
 

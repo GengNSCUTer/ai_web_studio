@@ -24,7 +24,7 @@ export function ApprovalBody({ letter }: { letter: Letter }) {
         <p>目标文件 · {report.fileId}</p>
         <small>基准修订 · {report.revisionId}</small>
         <p>
-          <strong>待写入全文</strong>
+          <strong>原请求写入全文</strong>
         </p>
         <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
           {report.content}
@@ -85,7 +85,7 @@ export function ApprovalBody({ letter }: { letter: Letter }) {
           </small>
         </details>
       ))}
-      <p>待执行代码</p>
+      <p>原请求代码</p>
       <pre
         className="max-h-72 overflow-auto rounded-xl bg-[var(--soft-bg)] p-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]"
         dir="ltr"

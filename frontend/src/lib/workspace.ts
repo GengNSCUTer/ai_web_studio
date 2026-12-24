@@ -1,11 +1,5 @@
 export type Row = {
-  kind:
-    | "agent"
-    | "chat"
-    | "personal"
-    | "agent_approval"
-    | "personal_inbox"
-    | "sandbox_job";
+  kind: "agent" | "chat" | "personal" | "agent_approval" | "sandbox_job";
   id: string;
   title: string;
   project_id: string | null;
@@ -19,7 +13,6 @@ export type Row = {
   run_id?: string;
   expires_at?: string;
   target_id?: string;
-  action?: string;
   runtime_kind?: string;
   event_sequence?: number;
   run_source?: string;

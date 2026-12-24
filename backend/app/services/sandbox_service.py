@@ -151,7 +151,7 @@ class SandboxService:
         return installation.release_id, validate_code(code), files, runtime
 
     def submit_execution(self, user_id, payload, *, tool_key=SANDBOX_EXECUTE, task_id=None,
-                         for_tool=False, independent_approval=False, flush_only=False, personal_call_id=None, expected_release=None):
+                         for_tool=False, independent_approval=False, expected_release=None):
         from app.services.tools.business_receipt import link_business_receipt, lock_business_receipt
 
         execution = payload.execution
@@ -263,11 +263,6 @@ class SandboxService:
             plan["command"] = execution.model_dump(exclude={"kind"})
         if payload.task_session and not session:
             plan.update(task_session=True, task_id=task_id)
-        if personal_call_id is not None:
-            if not task_id or not independent_approval or session or payload.task_session:
-                raise PluginError("个人审批必须绑定独立作业。")
-            plan["personal"] = {"run_id": task_id, "call_id": personal_call_id,
-                                "revisions": self._input_revisions(user_id, payload.project_id, files)}
         approved_session = session is not None and not independent_approval and kind not in {"browser", "mcp"}
         submission_kind = "session_command" if approved_session else "approval"
         self._check_submission_quota(user_id, submission_kind, policy)
@@ -279,10 +274,7 @@ class SandboxService:
         self.db.add(row)
         self.db.flush()
         link_business_receipt(receipt, "sandbox", row.id)
-        if flush_only:
-            self.db.flush()
-        else:
-            self.db.commit()
+        self.db.commit()
         return self.public(row)
 
     def _check_submission_quota(self, user_id, submission_kind, policy):
@@ -295,31 +287,9 @@ class SandboxService:
         if submission_kind == "session_command" and count >= limits.commands_per_hour:
             raise PluginError(f"每小时最多提交 {limits.commands_per_hour} 个已授权会话命令。")
 
-    def _input_revisions(self, user_id, project_id, files):
-        from app.services.workspace_file_provenance import ensure_current_revision
-
-        revisions = {}
-        for entry in sorted(files, key=lambda item: item["id"]):
-            file = self.db.scalar(select(ProjectFile).filter_by(id=entry["id"], user_id=user_id,
-                project_id=project_id).with_for_update().execution_options(populate_existing=True))
-            if not file:
-                raise PluginError("输入文件不存在。")
-            revisions[file.id] = ensure_current_revision(db=self.db, project_file=file).id
-        return revisions
-
-    @staticmethod
-    def personal_preview(row, run_id, call_id):
-        plan = json.loads(row.plan_json)
-        owner = plan.get("personal") or {}
-        if (owner.get("run_id"), owner.get("call_id")) != (run_id, call_id):
-            raise PluginError("预览不属于本次审批。")
-        return dict(job_id=row.id, project_id=row.project_id, plugin_key=row.plugin_key,
-                    release_id=row.release_id, script_key=row.script_key,
-                    expires_at=(aware(row.created_at) + PREVIEW_TTL).isoformat(),
-                    files=[dict(f, revision_id=owner["revisions"][f["id"]]) for f in plan["files"]],
-                    **{k: plan[k] for k in ("kind", "code", "image", "runtime", "limits")})
-
     def check_job_execution_policy(self, row, plan):
+        if "personal" in plan:
+            raise PluginError("历史个人任务禁止重新执行。")
         self.check_execution_policy(row.user_id, row.project_id, plan["tool_key"], plan.get("kind"))
 
     def authorize_execution(self, row, *, copy_inputs=False):
@@ -328,26 +298,6 @@ class SandboxService:
         if row.execution_backend != BACKEND:
             raise PluginError("该任务来自已退役的沙箱，请重新预览授权。")
         snapshots = plan["files"]
-        if "personal" in plan:
-            from app.models.personal import PersonalRun, PersonalTask
-            from app.services.personal_tasks import legacy_execution, owner_id
-            from app.services.tools.credentials import ToolCredentialResolver
-
-            if not legacy_execution() or row.user_id != owner_id():
-                raise PluginError("个人任务执行已停用。")
-            if row.status == "queued" and copy_inputs:
-                # 领取方已锁作业，此处仅读取任务状态，避免与取消任务时的加锁顺序相反。
-                active = self.db.scalar(select(PersonalTask.id).join(PersonalRun).where(
-                    PersonalTask.user_id == row.user_id, PersonalTask.project_id == row.project_id,
-                    PersonalTask.status == "active", PersonalRun.id == plan["personal"]["run_id"],
-                    PersonalRun.user_id == row.user_id, PersonalRun.status == "tool"))
-                if not active:
-                    raise PluginError("个人任务已停止，不能派发沙箱作业。")
-            if snapshots and not ToolCredentialResolver(self.db).is_tool_enabled_for_workspace(
-                    project_id=row.project_id, tool_key="workspace.files.read"):
-                raise PluginError("工作区已关闭文件读取。")
-            if plan["personal"]["revisions"] != self._input_revisions(row.user_id, row.project_id, snapshots):
-                raise PluginError("输入文件修订已变化，请重新预览。")
         if row.session_id:
             session = self.workspace.lock(row.user_id, row.session_id, lock=False)
             scope = self.workspace.authorize_inputs(session)
@@ -408,14 +358,10 @@ class SandboxService:
                 "oldest_queued_seconds": max(0, (utcnow() - queue).total_seconds()) if queue else None,
                 "runtime_ready": sandbox_availability(self.db)["available"]}
 
-    def confirm(self, user_id, job_id, *, flush_only=False, personal_approval=None):
+    def confirm(self, user_id, job_id):
         row = self.get(user_id, job_id, lock=True)
-        if "personal" in json.loads(row.plan_json) or personal_approval is not None:
-            if not personal_approval:
-                raise PluginError("请在个人助手收件箱确认该作业。")
-            run_id, call_id, preview = personal_approval
-            if self.personal_preview(row, run_id, call_id) != preview or row.status != "awaiting_approval":
-                raise PluginError("审批预览已失效。")
+        if "personal" in json.loads(row.plan_json):
+            raise PluginError("历史个人任务禁止重新审批。")
         if row.status != "awaiting_approval":
             return self.public(row)
         if utcnow() - aware(row.created_at) >= PREVIEW_TTL:
@@ -431,10 +377,7 @@ class SandboxService:
             self.db.scalar(select(User.id).where(User.id == user_id).with_for_update())
             self.workspace.create(row, plan, runtime["policy"])
         row.status = "queued"
-        if flush_only:
-            self.db.flush()
-        else:
-            self.db.commit()
+        self.db.commit()
         return self.public(row)
 
     @staticmethod

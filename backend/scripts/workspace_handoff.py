@@ -1,4 +1,4 @@
-"""本人旧计划交接。默认只读，--apply 转工作区，--rollback 安全交还旧调度器。"""
+"""本人旧计划交接。默认只读，--apply 转工作区，--rollback 只恢复旧归属，不启动执行。"""
 
 import argparse
 from collections import Counter, defaultdict
@@ -23,8 +23,8 @@ from app.models.user import User
 from app.models.user_setting import UserSetting
 from app.schemas.schedule import Draft
 from app.services.chat_run_service import ACTIVE as CHAT_ACTIVE
-from app.services.personal_tasks import changed, now, owner_id, utc
-from app.services.personal_tools import check_enabled, validate_resources
+from app.services.personal_tasks import changed, now, owner_id, receipt_fields, utc
+from app.services.schedule_resources import check_enabled, validate_resources
 from app.services.schedule_calendar import occurrence
 from app.services.schedule_service import check_scope
 
@@ -43,8 +43,11 @@ def _inventory(db, uid, stamp):
         if instant and (key not in latest or utc(instant) > latest[key]):
             latest[key] = utc(instant)
 
-    for rid, key, status, instant in db.execute(select(PersonalRun.id, PersonalRun.task_id,
-            PersonalRun.status, PersonalRun.scheduled_at).where(PersonalRun.user_id == uid)):
+    valid_calls, calls, field = receipt_fields(db.get_bind().dialect.name == "postgresql")
+    for rid, key, status, instant, intact in db.execute(select(PersonalRun.id, PersonalRun.task_id,
+            PersonalRun.status, PersonalRun.scheduled_at, valid_calls).where(PersonalRun.user_id == uid)):
+        if not intact:
+            counts[key]['broken_reference'] += 1
         runs[rid] = key
         counts[key]['personal_runs'] += 1
         if status in ACTIVE:
@@ -77,11 +80,6 @@ def _inventory(db, uid, stamp):
             AgentApproval.user_id == uid, ChatRun.schedule_id.is_not(None), AgentApproval.status == 'pending')):
         counts[key]['pending'] += 1
     # 按原任务的目标文件和用户核实修订关联，不把工具正文或参数带出数据库。
-    calls = func.json_each(PersonalRun.calls).table_valued('key', 'value', joins_implicitly=True)
-    def field(*path):
-        if db.get_bind().dialect.name == 'postgresql':
-            return func.json_extract_path_text(calls.c.value, *path)
-        return func.json_extract(calls.c.value, '$.' + '.'.join(path))
     valid = select(FileRevision.id).join(ProjectFile, ProjectFile.id == FileRevision.project_file_id).where(
         FileRevision.id == field('result', 'data', 'revision_id'), ProjectFile.id == PersonalTask.report_file_id,
         ProjectFile.id == field('result', 'data', 'file_id'), ProjectFile.project_id == PersonalTask.project_id,

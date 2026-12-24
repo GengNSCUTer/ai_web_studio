@@ -115,7 +115,28 @@ class StrictServiceCheckTest(unittest.TestCase):
                 self.assertEqual(report["checks"]["processes"]["states"][role], "MISSING")
             self.assertFalse(self.check(extra=f"\n{role} RUNNING\n{role} STOPPED")["ok"])
 
-    def test_runtime_distinguishes_unbound_account_from_disabled_execution(self):
+    def test_retired_roles_can_be_absent_only_with_confirmed_runtime_and_current_workers(self):
+        del self.roles["personal-agent-worker"], self.roles["openclaw-gateway"]
+        options = {"expect_legacy_disabled": True}
+        result = self.check(options)
+        self.assertTrue(result["ok"])
+        for role in ("personal-agent-worker", "openclaw-gateway"):
+            self.assertEqual(result["checks"]["processes"]["states"][role], "ABSENT")
+        for field, value in (("legacy_execution", True), ("personal_worker", "ready")):
+            with patch.dict(self.state, {field: value}):
+                self.assertFalse(self.check(options)["ok"])
+            with patch.dict(self.state):
+                del self.state[field]
+                self.assertFalse(self.check(options)["ok"])
+        for role in ("personal-agent-worker", "openclaw-gateway"):
+            self.assertFalse(self.check(options, extra=f"\n{role} RUNNING")["ok"])
+            self.assertFalse(self.check(options, extra=f"\n{role}")["ok"])
+        for role in self.roles.keys() - {"redis"}:
+            with patch.dict(self.roles):
+                del self.roles[role]
+                self.assertFalse(self.check(options)["ok"])
+
+    def test_retired_runtime_ignores_legacy_environment(self):
         import os
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
@@ -125,10 +146,10 @@ class StrictServiceCheckTest(unittest.TestCase):
         app.include_router(router)
         with TestClient(app) as client, patch("app.services.personal_health._connect_postgres",
                                              side_effect=RuntimeError("sensitive-value")):
-            for switch, owner in (("1", ""), ("0", "owner")):
+            for switch, owner in (("1", "owner"), ("1", ""), ("0", "owner")):
                 with patch.dict(os.environ, AIWS_LEGACY_EXECUTION=switch, AIWS_PERSONAL_USER_ID=owner):
                     response = client.get("/health/runtime")
                     self.assertEqual(response.status_code, 200)
                     self.assertNotIn("sensitive-value", response.text)
                     self.assertEqual(response.json()["personal_worker"], "disabled")
-                    self.assertIs(response.json()["legacy_execution"], switch == "1")
+                    self.assertIs(response.json()["legacy_execution"], False)

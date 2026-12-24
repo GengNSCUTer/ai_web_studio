@@ -20,7 +20,7 @@ from app.services.chat_tool_operations import operations
 from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable
 from app.services.context_governance_service import ContextBudgetExceeded
 from app.services.personal_tasks import owner_id
-from app.services.personal_tools import matches_original
+from app.services.schedule_resources import matches_original
 from app.services.runtime_lease import aware, utcnow
 from app.services.secret_service import SecretService
 from app.services.setting_service import SettingService

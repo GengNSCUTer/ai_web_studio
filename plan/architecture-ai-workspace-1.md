@@ -1,20 +1,20 @@
 ---
 goal: 'AI Web Studio 云端 AI 工作空间合并与 Agent Harness 改造方案'
-version: '1.0'
+version: '1.1'
 date_created: 2026-12-22
 last_updated: 2026-12-24
 owner: 'AI Web Studio 维护者'
-status: 'In progress'
+status: 'Completed'
 tags: [architecture, workspace, agent, harness, migration]
 ---
 
 # Introduction
 
-![Status: In progress](https://img.shields.io/badge/status-In%20progress-blue)
+![Status: Completed](https://img.shields.io/badge/status-Completed-brightgreen)
 
 **AI Web Studio 云端 AI 工作空间合并与 Agent Harness 改造方案**
 
-本方案用于分阶段改造现有 Web 项目。以 [`422ed0f`](https://github.com/GengNSCUTer/ai_web_studio/tree/422ed0fd8e7a6be87472b72d70e3d32013a0d824) 为审查起点。完成标记表示分支已通过对应验收，生产部署需另行核对运行版本。各版本的使用与部署方式见同版本的[系统架构](../docs/architecture.md)和[个人助手指南](../docs/assistant.md)。
+本文归档分阶段实施依据。完成标记对应代码和功能验收。真实模型验收限于单次计划，未重跑完整的 200 题在线评测，不能由此推断整体质量、速度或费用变化。以 [`422ed0f`](https://github.com/GengNSCUTer/ai_web_studio/tree/422ed0fd8e7a6be87472b72d70e3d32013a0d824) 为审查起点。第 1.2 节链接指向改造前的代码。已退役的安全修复及测试指向过渡版 `8cf9865`，保留原测试语义。各阶段的回退选项只适用于对应版本。当前回退请使用[部署手册](../deploy/README.md#移交旧计划与回退)。各版本的使用与部署方式见同版本的[系统架构](../docs/architecture.md)和[工作区计划与旧助手迁移](../docs/assistant.md)。
 
 **产品决定**　以工作区组织资料，以一个对话入口交代工作，以任务中心跟踪执行、批准操作和领取成果。普通聊天可以不选工作区。后台任务在浏览器关闭后继续，其他设备登录同一账号后可以接着查看。
 
@@ -54,16 +54,16 @@ tags: [architecture, workspace, agent, harness, migration]
 
 **页面布局**　左侧放工作区、会话、任务中心及管理入口。中间只保留一套对话流，文件、知识库、工具和计划跟随当前输入选择。右侧按需展示进度、来源、上下文用量与成果，手机端使用抽屉。计划触发、批准写入、文件下载各有明确的成功反馈。界面只展示公开步骤和执行事实，隐藏内部推理及凭据。
 
-### 1.2 当前证据与取舍
+### 1.2 改造前的证据与取舍
 
 | 源码观察 | 用户影响 | 对应改造 |
 | --- | --- | --- |
-| [首页](../frontend/src/app/page.tsx)按本人绑定分流，[助手](../frontend/src/components/assistant/assistant.tsx)另列智能问答与原工作台 | 同一个问题有两个入口，历史分散 | 合并导航和历史读取，新消息走原聊天 |
-| [助手事件](../backend/app/api/routes/personal.py)只返回刷新 ID，页面发现变化后重新拉取消息、任务和收件箱 | 历史越多，同步成本越高 | 复用[聊天 SSE](../backend/app/api/routes/chat_runs.py)和按运行的有序事件 |
-| [个人 Worker](../backend/app/services/personal_worker.py)用单个 current 等待网关，每轮注入最近 10 轮、每段 3,000 字符及最近 5 条技能 | 长研究阻塞后续请求，早期约束丢失，技能可能无关 | 独立执行槽、按 Token 分配、按任务选 Skill |
-| [个人工具](../backend/app/services/personal_tools.py)按子串读记忆，网页限指定 URL，报告限已有 Markdown。[工具桥](../integrations/openclaw/bridge/index.js)固定 7 组动作 | 既有混合检索、[38 个内置工具定义](../backend/app/tool_manifests/default_tools.json)和动态 MCP 能力覆盖不一致 | 共用检索服务、目录和安装范围。定义数不代表启用数 |
-| [桥接服务](../backend/app/services/personal_bridge.py)将调用与结果写回整份 run.calls，并按返回正文比较变化 | 大结果反复写入，截断后可能误判无变化 | 独立产物、来源覆盖范围、按需回读 |
-| [聊天图](../backend/app/services/agent_graph/agent_graph.py)已有动态规划和等待恢复，[已有后台交接](../docs/tools.md#后台固定计划)只接收低风险只读计划 | 直接复用固定后台接口无法安全承接日报写入 | 复用图与租约，分开动态目标和旧计划的恢复协议 |
+| [首页](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/frontend/src/app/page.tsx)按本人绑定分流，[助手](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/frontend/src/components/assistant/assistant.tsx)另列智能问答与原工作台 | 同一个问题有两个入口，历史分散 | 合并导航和历史读取，新消息走原聊天 |
+| [助手事件](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/backend/app/api/routes/personal.py)只返回刷新 ID，页面发现变化后重新拉取消息、任务和收件箱 | 历史越多，同步成本越高 | 复用[聊天 SSE](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/backend/app/api/routes/chat_runs.py)和按运行的有序事件 |
+| [个人 Worker](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/backend/app/services/personal_worker.py)用单个 current 等待网关，每轮注入最近 10 轮、每段 3,000 字符及最近 5 条技能 | 长研究阻塞后续请求，早期约束丢失，技能可能无关 | 独立执行槽、按 Token 分配、按任务选 Skill |
+| [个人工具](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/backend/app/services/personal_tools.py)按子串读记忆，网页限指定 URL，报告限已有 Markdown。[工具桥](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/integrations/openclaw/bridge/index.js)固定 7 组动作 | 既有混合检索、[38 个内置工具定义](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/backend/app/tool_manifests/default_tools.json)和动态 MCP 能力覆盖不一致 | 共用检索服务、目录和安装范围。定义数不代表启用数 |
+| [桥接服务](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/backend/app/services/personal_bridge.py)将调用与结果写回整份 run.calls，并按返回正文比较变化 | 大结果反复写入，截断后可能误判无变化 | 独立产物、来源覆盖范围、按需回读 |
+| [聊天图](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/backend/app/services/agent_graph/agent_graph.py)已有动态规划和等待恢复，[已有后台交接](https://github.com/GengNSCUTer/ai_web_studio/blob/422ed0fd8e7a6be87472b72d70e3d32013a0d824/docs/tools.md#后台固定计划)只接收低风险只读计划 | 直接复用固定后台接口无法安全承接日报写入 | 复用图与租约，分开动态目标和旧计划的恢复协议 |
 
 ### 1.3 参考 DeepSeek Harness 的方法
 
@@ -126,9 +126,9 @@ flowchart TB
 
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
-| TASK-001 | 在 [task_action](../backend/app/services/personal_bridge.py) 收紧任务控制。普通运行禁止暂停其他任务，包括同项目和未选项目的情况。本人在 Web 直接操作继续走 control，明确的本人渠道请求按原身份校验。 | [✅](../backend/tests/test_personal_task_control.py) | 2026-12-24 |
-| TASK-002 | 让 [fetch](../backend/app/services/personal_tools.py) 保留[结果映射器](../backend/app/services/tools/public_research.py)的截断信息。compare_source 和 sources_ready 区分完整、节选和未知。只有两次覆盖完整才标记全文未变化，未知时只报告可见差异。要求全文的任务必须补读或标记部分交付。 | [✅](../backend/tests/test_personal_evidence.py) | 2026-12-24 |
-| TASK-003 | 在 [dispatch 与 decide](../backend/app/services/personal_bridge.py) 接入 [SandboxService.submit_execution / confirm](../backend/app/services/sandbox_service.py)。单次审批前生成真实预览，绑定 job、代码或发行版、输入修订、镜像和配额。批准只确认原预览，过期或变化重新申请，拒绝后作业不得入队。 | [✅](../backend/tests/test_personal_sandbox.py) | 2026-12-24 |
+| TASK-001 | 在 [task_action](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/app/services/personal_bridge.py) 收紧任务控制。普通运行禁止暂停其他任务，包括同项目和未选项目的情况。本人在 Web 直接操作继续走 control，明确的本人渠道请求按原身份校验。 | [✅](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/tests/test_personal_task_control.py) | 2026-12-24 |
+| TASK-002 | 让 [fetch](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/app/services/personal_tools.py) 保留[结果映射器](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/app/services/tools/public_research.py)的截断信息。compare_source 和 sources_ready 区分完整、节选和未知。只有两次覆盖完整才标记全文未变化，未知时只报告可见差异。要求全文的任务必须补读或标记部分交付。 | [✅](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/tests/test_personal_evidence.py) | 2026-12-24 |
+| TASK-003 | 在 [dispatch 与 decide](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/app/services/personal_bridge.py) 接入 [SandboxService.submit_execution / confirm](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/app/services/sandbox_service.py)。单次审批前生成真实预览，绑定 job、代码或发行版、输入修订、镜像和配额。批准只确认原预览，过期或变化重新申请，拒绝后作业不得入队。 | [✅](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/tests/test_personal_sandbox.py) | 2026-12-24 |
 
 **回退**　保留安全修正。若预览无法恢复，停用相关写操作，仍允许只读查阅和下载已有产物。
 
@@ -138,7 +138,7 @@ flowchart TB
 
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
-| TASK-004 | 在拟新增的 `backend/app/api/routes/workspace_runs.py` 实现第 1.4 节两个查询。按用户过滤后才合并分页，分别映射 ChatRun、AgentRun、PersonalRun、审批及成果。以关联键消除重复，不通过标题合并。 | [✅](../backend/tests/test_workspace_runs.py) | 2026-12-24 |
+| TASK-004 | 在 `backend/app/api/routes/workspace_runs.py` 实现第 1.4 节两个查询。按用户过滤后才合并分页，分别映射 ChatRun、AgentRun、PersonalRun、审批及成果。以关联键消除重复，不通过标题合并。 | [✅](../backend/tests/test_workspace_runs.py) | 2026-12-24 |
 | TASK-005 | 将[首页](../frontend/src/app/page.tsx)登录后的默认入口收敛到 [ChatPage](../frontend/src/app/chat/page.tsx)。[ChatApp](../frontend/src/components/chat-app.tsx)内提供无项目聊天、工作区选择、历史和续聊。保留未登录界面、旧对话直链及分享入口，原工作台链接导向合并后的导航。依赖 TASK-004。 | [✅](../frontend/src/app/chat/page.tsx) | 2026-12-24 |
 | TASK-006 | [任务页](../frontend/src/app/tasks/page.tsx)与 [TaskDashboard](../frontend/src/components/task-dashboard.tsx)接收原计划、收件箱、授权、文档任务和成果入口。保留 `?run=` 与 `?view=artifacts`，新增来源参数区分同名 ID。待审批展开原始预览，旧任务继续走原动作接口。依赖 TASK-004。 | [✅](../frontend/tests/workspace.test.mjs) | 2026-12-24 |
 | TASK-007 | 在 [personal.py](../backend/app/api/routes/personal.py) 为旧线程增加分页与续聊映射。并发续聊返回同一个新会话。普通账号永远看不到绑定账号的线程及计数。依赖 TASK-005。 | [✅](../backend/tests/test_personal_threads.py) | 2026-12-24 |
@@ -152,7 +152,7 @@ flowchart TB
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
 | TASK-008 | 扩展 [ChatRunService.create / claim_next](../backend/app/services/chat_run_service.py) 支持执行模式、来源与计划引用。复用用户请求键去重。后台目标经服务端确认后创建，同一会话按顺序执行。在当前对话点「转后台」仅改变展示与通知，保留原执行租约和截止时间，下一次领取时再分配后台槽，已结束的运行另建后续请求，禁止复制并重放已执行动作。 | [✅](../backend/tests/test_chat_background.py) | 2026-12-24 |
-| TASK-009 | 从 [schedule_due / occurrence](../backend/app/services/personal_tasks.py) 提取计划服务。增加单一调度归属字段，旧值默认归原 Worker。[ChatApp](../frontend/src/components/chat-app.tsx) 允许把目标存为草稿，展示来源、交付和日历，经本人确认后生效。新调度器在同一事务领取计划、登记触发、创建消息和运行、推进下次时间。错过多次合并最近一次，在途时不重叠。手动触发按请求键去重且不改日历。依赖 TASK-008。 | [✅](../backend/tests/test_workspace_schedules.py) | 2026-12-24 |
+| TASK-009 | 从 [schedule_due](../backend/app/services/schedule_service.py) 和 [occurrence](../backend/app/services/schedule_calendar.py) 提取计划服务。增加单一调度归属字段，旧值默认归原 Worker。[ChatApp](../frontend/src/components/chat-app.tsx) 允许把目标存为草稿，展示来源、交付和日历，经本人确认后生效。新调度器在同一事务领取计划、登记触发、创建消息和运行、推进下次时间。错过多次合并最近一次，在途时不重叠。手动触发按请求键去重且不改日历。依赖 TASK-008。 | [✅](../backend/tests/test_workspace_schedules.py) | 2026-12-24 |
 | TASK-010 | 在 [AgentWorker.run_forever](../backend/app/services/agent_worker.py) 中分离交互和后台领取，复用现有聊天并发配置，动态后台与旧固定任务先共享一个后台槽。等待审批或沙箱时由 [park_for_tools](../backend/app/services/chat_run_service.py) 释放租约，按业务回执恢复。依赖 TASK-008。 | [✅](../backend/tests/test_chat_runs_postgres.py) | 2026-12-24 |
 | TASK-011 | 扩展 [ChatRunEvent 和聊天 SSE](../backend/app/api/routes/chat_runs.py) 展示已提交的步骤、等待、审批、用量和成果。按 run_id 与 sequence 续传和去重，游标早于保留范围时先取快照。旧记录按需刷新，移除新会话的全量消息轮询。依赖 TASK-008。 | [✅](../frontend/tests/chat-run-events.test.mjs) | 2026-12-24 |
 
@@ -187,13 +187,13 @@ flowchart TB
 
 ### Implementation Phase 6
 
-- **GOAL-006**: 完成存量兼容与切换演练，统一入口在没有 OpenClaw 的环境中独立运行。以 TEST-015、016 验收。生产切换另行安排。
+- **GOAL-006**: 完成存量兼容与切换演练，统一入口在没有 OpenClaw 的环境中独立运行。以 TEST-015、016 验收。切换前需要单独授权。
 
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
 | TASK-021 | 在 `backend/scripts/` 增加迁移盘点与可重复执行的转换命令，默认只读预览。按账号核对线程、活动计划、待审批、授权余量、未确认外发和成果引用。输出脱敏差异及不支持项。保留旧主键关联和原始记录。 | [✅](../backend/tests/test_workspace_handoff.py) | 2026-12-24 |
 | TASK-022 | 在隔离副本按第 7 节切换单个本人账号，完成周报全链路、模拟重复执行和一次回退演练。验证停用旧服务后的启动、健康检查、浏览器深链和附件回读。依赖 TASK-021。 | [✅](../backend/tests/test_legacy_execution.py) | 2026-12-24 |
-| TASK-023 | 获准发布后先完成停写备份与切换，再核对至少一个完整计划周期和所有旧运行。无活动旧任务、未决回执或不兼容能力后，清理 [Supervisor](../deploy/supervisord.conf)、[启动脚本](../deploy/run_services.sh)、旧网关、个人 Worker、自启入口及旧界面依赖。保留历史读取和备份恢复说明。依赖 TASK-022。 | | |
+| TASK-023 | 获准发布后先完成停写备份与切换，再核对至少一个完整计划周期和所有旧运行。无活动旧任务、未决回执或不兼容能力后，清理 [Supervisor](../deploy/supervisord.conf)、[启动脚本](../deploy/run_services.sh)、旧网关、个人 Worker、自启入口及旧界面依赖。保留历史读取和备份恢复说明。依赖 TASK-022。 | [✅](../backend/tests/test_personal_tasks.py) | 2026-12-24 |
 
 **回退**　按第 7 节执行，旧处理器停止与删除分两次交付。退役完成前不删除任何旧数据表。
 
@@ -227,7 +227,7 @@ flowchart TB
 以下为改动归属，具体入口见各阶段任务。新增文件均在实施对应阶段时创建。
 
 - **FILE-001**: `frontend/src/app/{page.tsx,chat/page.tsx,tasks/page.tsx}` 和 `frontend/src/components/{chat-app.tsx,task-dashboard.tsx,assistant/}` 承接入口、历史、审批和成果。
-- **FILE-002**: `backend/app/api/routes/{chat_runs,personal,agent_runtime,workspace_runs}.py` 负责新旧读取适配和鉴权，`workspace_runs.py` 为拟新增文件。
+- **FILE-002**: `backend/app/api/routes/{chat_runs,personal,agent_runtime,workspace_runs}.py` 负责新旧读取适配和鉴权，`workspace_runs.py` 为合并查询入口。
 - **FILE-003**: `backend/app/models/{chat_run,agent_runtime,personal}.py`、`backend/migrations/versions/` 与 `backend/scripts/` 负责触发关联、归属、续聊映射、审计和迁移。
 - **FILE-004**: `backend/app/services/` 下的 agent_worker、chat_run_service、agent_graph、tools、personal_* 负责执行合并。上下文、记忆、Skill、沙箱与文件服务继续负责各自业务边界。
 - **FILE-005**: `integrations/openclaw/`、`deploy/` 及对应测试在阶段 6 核对引用后退役旧角色。仓库根说明、架构、助手、工具和部署手册随实际切换更新。
@@ -258,7 +258,7 @@ flowchart TB
 
 **观测方法**　上线前在同一隔离数据集记录交互排队时长、首条可见事件延迟、模型输入量、工具结果入库字节数、单次刷新请求数和审批等待时间。对同一工作负载同时给出样本量、中位数与 P95。连续两次回调、重启和拒绝审批用例中，重复正式写入、错误授权及跨账号可见数均须为零。
 
-**执行依据**　安全用例先扩展 [个人任务测试](../backend/tests/test_personal_tasks.py) 与 [个人工具测试](../backend/tests/test_personal_tools.py)。运行恢复覆盖 [PostgreSQL 回归](../backend/tests/test_chat_runs_postgres.py)。按[后端开发](../backend/README.md#定向检查)执行相关测试及编译检查，按[前端开发](../frontend/README.md#检查与生产构建)执行 ESLint、构建和浏览器冒烟。
+**执行依据**　安全用例先扩展 [个人任务测试](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/tests/test_personal_tasks.py) 与 [个人工具测试](https://github.com/GengNSCUTer/ai_web_studio/blob/8cf98652f33187732d0a4067889ec0d5bea343c0/backend/tests/test_personal_tools.py)。运行恢复覆盖 [PostgreSQL 回归](../backend/tests/test_chat_runs_postgres.py)。按[后端开发](../backend/README.md#定向检查)执行相关测试及编译检查，按[前端开发](../frontend/README.md#检查与生产构建)执行 ESLint、构建和浏览器冒烟。
 
 **效果比较**　参照[评测指南](../docs/evaluation.md)保留既有 Agent 200 题原题与评分口径。先离线跑受影响的题型，再在有预算的环境用同一模型、工具与资料做成对比较。按普通问答、单工具、多工具、文档分别报告完整交付率、部分交付率、首响应和总耗时、Token、工具次数与失败原因。安全用例全部通过、无重复副作用、同题可核验交付无未解释退化方可切流。模拟与真实结果分列，未执行的样本不得计作通过。
 

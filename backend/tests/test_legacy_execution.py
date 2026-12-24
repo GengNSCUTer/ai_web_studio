@@ -18,7 +18,6 @@ from backend.tests import test_workspace_schedules as unit
 
 
 class AdapterTest(unittest.IsolatedAsyncioTestCase):
-    @patch.dict(os.environ, AIWS_LEGACY_EXECUTION="0")
     async def test_only_provider_streams(self):
         paths = []
 
@@ -56,15 +55,11 @@ class StartupTest(unittest.TestCase):
         env.update(POSTGRES_DB=url.database, POSTGRES_HOST=url.host, POSTGRES_PORT=str(url.port or 5432),
                    POSTGRES_USER=url.username, POSTGRES_PASSWORD=url.password or "", APP_ENV="test",
                    KNOWLEDGE_REDIS_URL=env["TEST_REDIS_URL"], MEMORY_REDIS_URL=env["TEST_REDIS_URL"],
-                   AIWS_LEGACY_EXECUTION="0", AIWS_PERSONAL_USER_ID="owner", PYTHON_DOTENV_DISABLED="1",
+                   AIWS_PERSONAL_USER_ID="owner", PYTHON_DOTENV_DISABLED="1",
                    UPLOAD_DIR=root, AIWS_RUN_DIR=root)
         cwd = Path(__file__).resolve().parents[1]
         options = dict(env=env, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         command = [sys.executable, "-m"]
-        subprocess.run([*command, "scripts.run_personal_worker"], timeout=45, check=True, **options)
-        self.assertNotEqual(subprocess.run(["bash", "../integrations/openclaw/run.sh", "start"],
-                                            timeout=5, **options).returncode, 0)
-        self.assertFalse((Path(root) / "personal-openclaw").exists())
         sock = self.enterContext(socket.socket())
         sock.bind(("127.0.0.1", 0))
         sock.listen()
@@ -98,6 +93,7 @@ class StartupTest(unittest.TestCase):
                 response = client.get("/health/" + name)
                 self.assertEqual(response.status_code, 200, name)
             state = response.json()
+            self.assertIs(state["legacy_execution"], False)
             self.assertEqual(state["personal_worker"], "disabled")
             self.assertEqual(state["database_version"], state["schema_head"])
             self.assertIn(client.get("/api/assistant/status").status_code, (401, 403))

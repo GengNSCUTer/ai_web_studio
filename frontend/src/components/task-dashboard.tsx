@@ -93,13 +93,11 @@ async function loadSnapshot(project: string, id: string) {
 }
 
 export function TaskDashboard({
-  embedded = false,
   project = "",
   initialRuns,
   initialMetrics,
   initialRunId,
 }: {
-  embedded?: boolean;
   project?: string;
   initialRuns: DurableRun[];
   initialMetrics: RuntimeMetrics | null;
@@ -245,11 +243,6 @@ export function TaskDashboard({
             <h1 className="mt-1 text-2xl font-semibold">后台任务</h1>
           </div>
           <nav className="flex items-center gap-4 text-sm text-[var(--ink-soft)]">
-            {!embedded && <>
-            <Link href="/tasks?view=artifacts" className="hover:text-[var(--accent-strong)]">文档成果</Link>
-            <Link href="/chat" className="hover:text-[var(--accent-strong)]">对话</Link>
-            <Link href="/tasks" className="hover:text-[var(--accent-strong)]">任务中心</Link>
-            </>}
             <button type="button" onClick={() => void refresh()} disabled={busy} className="rounded-md border border-[var(--control-border)] px-3 py-2 disabled:opacity-50">
               {busy ? "刷新中" : "刷新"}
             </button>

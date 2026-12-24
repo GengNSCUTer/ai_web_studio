@@ -3,9 +3,16 @@
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.personal import Goal, Id, Input, Key
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+Id = Annotated[str, Field(min_length=1, max_length=36)]
+Key = Annotated[str, Field(min_length=1, max_length=128)]
+Goal = Annotated[str, Field(min_length=1, max_length=32000)]
 
 
 class Trigger(Input):

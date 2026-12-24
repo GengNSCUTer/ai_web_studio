@@ -23,6 +23,10 @@ class DatabasePoolTest(unittest.TestCase):
         options = budget.sqlalchemy_options(asynchronous=True)
         self.assertEqual((options["pool_size"], options["max_overflow"], options["pool_timeout"]), (3, 0, 7))
 
+    def test_retired_worker_has_no_pool(self):
+        with self.assertRaises(ValueError):
+            resolve_database_pool_budget("personal-agent-worker", {})
+
     def test_unbounded_or_invalid_limits_fail_fast(self):
         for key, value in (("POOL_SIZE", "0"), ("MAX_OVERFLOW", "-1"),
                            ("POOL_TIMEOUT_SECONDS", "0"), ("GRAPH_POOL_SIZE", "invalid")):

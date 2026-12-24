@@ -99,7 +99,7 @@ def _threads(uid, thread_id, project_id):
 def _describe(row):
     reason = None
     if row.busy:
-        reason = '请等待旧对话结束'
+        reason = '旧对话有未完成的运行，无法续聊'
     elif row.linked and not row.conversation_id:
         reason = '续聊会话已删除或不可用'
     elif row.linked and row.target_project != row.project_id:
@@ -158,7 +158,7 @@ def messages(db, uid, thread_id, cursor, limit):
 
 
 def continue_thread(db, uid, thread_id):
-    # 发旧消息使用同一把锁。映射即使在目标删除后也保留，重试不能复活已删内容。
+    # 映射即使在目标删除后也保留，重试不能复活已删内容。
     lock_owner(db, uid)
     thread = _thread(db, uid, thread_id)
     if thread['blocked_reason']:

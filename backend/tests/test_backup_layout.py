@@ -21,6 +21,7 @@ class BackupArchiveTest(unittest.TestCase):
             with self.subTest(roles=roles):
                 running = ("backend", *roles)
                 status = "\n".join(f"{role} RUNNING pid 123" for role in running)
+                status += "\npersonal-agent-worker STOPPED\nopenclaw-gateway STOPPED"
                 commands = []
 
                 def supervisor(command, **kwargs):
@@ -32,6 +33,16 @@ class BackupArchiveTest(unittest.TestCase):
                     self.assertEqual({tuple(action) for action in commands[1:]}, {("stop", role) for role in running})
                 self.assertEqual({tuple(action) for action in commands if action[0] == "start"},
                                  {("start", role) for role in running})
+
+    def test_quiesce_never_restarts_retired_roles(self):
+        for role in ("openclaw-gateway", "personal-agent-worker"):
+            for state in ("RUNNING", "STARTING", "STOPPING", "BACKOFF", "FATAL", "UNKNOWN", ""):
+                status = f"backend RUNNING pid 1\n{role} {state}"
+                result = CompletedProcess("ctl", 3, stdout=status)
+                with self.subTest(role=role, state=state), patch.object(data_backup, "ctl", return_value=result) as ctl:
+                    with self.assertRaises(RuntimeError), quiesce():
+                        self.fail("旧角色未停，不应开始备份")
+                    ctl.assert_called_once_with("status")
 
     def test_rejects_path_traversal_and_symlink(self):
         with TemporaryDirectory() as root:
@@ -83,7 +94,7 @@ class StoppedBackupTest(unittest.TestCase):
         return CompletedProcess('ctl', code, stdout='\n'.join(rows), stderr='')
 
     def test_check_only_before_dump_and_after_archive(self):
-        for code, workers in [(0, ('chat-worker', 'durable-worker')), (3, ('agent-worker', *self.optional))]:
+        for code, workers in [(0, ('agent-worker',)), (3, ('chat-worker', 'durable-worker', *self.optional))]:
             with self.subTest(workers=workers):
                 self.destination = self.destination.with_name(f'backup-{code}')
                 self.dump.reset_mock()

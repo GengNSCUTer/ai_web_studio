@@ -103,6 +103,16 @@ class HandoffTests(unit.Fixture):
         with self.assertRaises(ValueError):
             self.transfer()
 
+    def test_damaged_receipt_collection_blocks_handoff(self):
+        with self.sessions.begin() as db:
+            legacy(db)
+            db.add(PersonalRun(task_id='local', user_id=self.uid, created_at=TICK, status='succeeded',
+                               calls=['secret-data']))
+        result = self.transfer('apply')
+        self.assertEqual(result['changed'], 0)
+        self.assertEqual(result['items'][0]['reasons'], ['broken_reference'])
+        self.assertNotIn('secret-data', json.dumps(result))
+
     def test_history_and_revoke_only(self):
         with self.sessions.begin() as db:
             legacy(db)
@@ -123,18 +133,17 @@ class HandoffTests(unit.Fixture):
         self.assertEqual(history['progress'], 'secret-progress')
         self.assertEqual(self.client.post('/personal-tasks/local/run').status_code, 404)
         self.assertEqual(self.client.get('/personal-tasks').json(), [])
-        with patch.dict(os.environ, AIWS_LEGACY_EXECUTION='0'):
-            with self.sessions() as db:
-                self.assertEqual(len(approved_guides(db, self.uid, 'p')), 1)
-            self.assertEqual(self.client.get('/inbox/guide').status_code, 200)
-            self.assertEqual(self.client.post('/inbox/guide/revoke').status_code, 200)
-            self.assertEqual([i['id'] for i in self.client.get('/permission-grants').json()], ['old'])
-            self.assertEqual(self.client.post('/permission-grants/old/revoke').status_code, 200)
-            self.assertEqual(self.client.post('/permission-grants/report.replace/revoke').status_code, 404)
-            with self.sessions.begin() as db:
-                self.assertEqual(approved_guides(db, self.uid, 'p'), [])
-                db.delete(db.get(SandboxJob, 'job'))
-            self.assertIn('broken_reference', self.transfer('rollback')['items'][0]['reasons'])
+        with self.sessions() as db:
+            self.assertEqual(len(approved_guides(db, self.uid, 'p')), 1)
+        self.assertEqual(self.client.get('/inbox/guide').status_code, 200)
+        self.assertEqual(self.client.post('/inbox/guide/revoke').status_code, 200)
+        self.assertEqual([i['id'] for i in self.client.get('/permission-grants').json()], ['old'])
+        self.assertEqual(self.client.post('/permission-grants/old/revoke').status_code, 200)
+        self.assertEqual(self.client.post('/permission-grants/report.replace/revoke').status_code, 404)
+        with self.sessions.begin() as db:
+            self.assertEqual(approved_guides(db, self.uid, 'p'), [])
+            db.delete(db.get(SandboxJob, 'job'))
+        self.assertIn('broken_reference', self.transfer('rollback')['items'][0]['reasons'])
 
 
 @unittest.skipUnless(os.getenv('TEST_POSTGRES_URL'), '需要隔离 PostgreSQL')

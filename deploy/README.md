@@ -36,7 +36,7 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 退出日志跟随后运行 `backend/.venv/bin/python deploy/check_services.py`。默认检查 API `127.0.0.1:32007` 和前端 `127.0.0.1:32008`，可用 `--backend`、`--frontend` 传入完整基础 URL。全部通过退出 0，失败退出 1。
 
 - `/health/live` 仅表示 API 可响应。`/health/ready` 检查 PostgreSQL 与知识库 Redis。巡检还访问前端首页和 `/api/health/ready`，验证转发。
-- `/health/runtime` 返回进程导入时的代码版本、磁盘上的迁移头、实际库版本、旧执行开关及沙箱和个人助手心跳。部署包没有 Git 元数据时，可用 `AIWS_CODE_VERSION` 指定提交 ID。未提交的源码变更不会体现在提交 ID 中。检查响应中的版本和状态，不能仅凭 HTTP 200 判断可用。
+- `/health/runtime` 返回进程导入时的代码版本、磁盘上的迁移头、实际库版本、沙箱心跳及兼容字段 `legacy_execution=false`、`personal_worker=disabled`。部署包没有 Git 元数据时，可用 `AIWS_CODE_VERSION` 指定提交 ID。未提交的源码变更不会体现在提交 ID 中。检查响应中的版本和状态，不能仅凭 HTTP 200 判断可用。
 - `/health/workers` 检查 `chat_worker` 和 `durable_worker` 两项心跳，统一由 `agent-worker` 覆盖。异常退出后旧心跳最多可保留 90 秒。就绪或心跳检查失败返回 503。
 - [巡检脚本](check_services.py) 要求 `backend`、`frontend`、`agent-worker`、`knowledge-worker`、`memory-worker`、`summary-worker` 均为 RUNNING。知识索引、记忆和摘要只检查进程状态。可选 Redis 和沙箱需另查，探针不调用模型或工具。
 
@@ -49,8 +49,8 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 - `20261118_01` 清理旧聊天快照。`20261126_01` 遇到重复非空消息序号会阻断升级，先核对会话、摘要和记忆游标。
 - `20261129_02` 起迁移聊天归属和检查点。后续迁移拒绝未收口的旧任务或审批。`20261130_03` 至 `_05` 转移结果并移除旧产物、步骤表。旧应用无法直接复用新状态。
 - `20261203_03` 校验并转存旧沙箱副本，仍有旧命令运行会拒绝迁移。`20261208_01` 合并工具权限、更新审核快照和提交配额。迁移时必须能访问原上传目录。
-- `20261222_01` 新增个人助手的任务、运行、授权、收件箱、事件和心跳表。启用前请读[个人助手指南](../docs/assistant.md)。已有助手实例应先停用飞书入口、暂停调度，待执行和外发收口后停止 `personal-agent-worker` 和 `openclaw-gateway`。另行保护 Gateway 的配置、私有会话和模型凭据，数据库备份不包含这些文件。
-- `20261224_01` 增加个人线程到普通会话的映射、线程索引和消息来源标记。升级只扩展结构，续聊由本人按需发起。回退导航时用[前端开关](../frontend/README.md#验证统一入口与回退)，保留新版后端和映射。已有导入记录时，降级删列会丢失来源边界，可能触发重复导入或误提取记忆。
+- `20261222_01` 新增个人助手的任务、运行、授权、收件箱、事件和心跳表。迁移之前请读[工作区计划与旧助手迁移](../docs/assistant.md)。已有助手实例应先停用飞书入口、暂停调度，待执行和外发收口后停止 `personal-agent-worker` 和 `openclaw-gateway`。另行保护 Gateway 的配置、私有会话和模型凭据，数据库备份不包含这些文件。
+- `20261224_01` 增加个人线程到普通会话的映射、线程索引和消息来源标记。升级只扩展结构，续聊由本人按需发起。历史页面的续聊映射随数据库保留。已有导入记录时，降级删列会丢失来源边界，可能触发重复导入或误提取记忆。
 - `20261224_02` 和 `20261224_03` 分别扩展聊天运行和计划归属。存量计划默认继续由原调度器负责。先停写并升级数据库，再使用同一版本的 API 与 Worker。回退前先暂停新计划，核对在途运行、最近触发和实际回执。存在新计划或活动的后台运行时，相应降级会被拒绝。保留扩展字段，避免两个调度器处理同一计划。
 - `20261224_04` 增加工作区公开检索开关、计划公开主题和限定授权信息。存量工作区默认关闭公开检索。新版[聊天工具运行时](../backend/app/services/chat_tool_runtime.py)采用 v8。停写前尽量等待旧版工具执行、审批和排队恢复结束。无法兼容的已启动运行会标记为中断，重新发起前先对账已有回执和实际文件。升级后按项目核对需要联网的任务及[公开资料范围](../docs/tools.md#工作区公开检索)。回退前暂停依赖新版交付或联网的计划，保留新字段及已消耗次数。存在依赖这些字段的计划或授权时降级会被拒绝。
 - `20261224_05` 增加个人计划交接记录。升级本身不会切换调度归属。需要移交时在恢复服务之前执行[移交与回退](#移交旧计划与回退)。
@@ -63,7 +63,7 @@ bash deploy/run_services.sh ctl stop frontend backend agent-worker knowledge-wor
 bash deploy/run_services.sh ctl status
 ```
 
-**备份。** 升级期间使用本版本[备份脚本](data_backup.py)的 `--require-stopped`。它在备份前、写入完成标记前分别检查 Supervisor 中的前端、API、Worker 和旧网关，全程不启停角色。两次检查之间仍需维持停写，单独核对托管范围外的写入者。省略该参数时沿用日常备份行为，可能在退出时恢复原来运行的写入进程，且不会自动暂停沙箱。
+**备份。** 升级期间使用本版本[备份脚本](data_backup.py)的 `--require-stopped`。它在备份前、写入完成标记前分别检查 Supervisor 中的前端、API、Worker 和旧网关，全程不启停角色。两次检查之间仍需维持停写，单独核对托管范围外的写入者。省略该参数时沿用日常备份行为，可能在退出时恢复原来运行的写入进程，且不会自动暂停沙箱。日常备份发现未停用的旧网关或个人 Worker 时会拒绝操作，需先在原托管实例处理这些角色。
 
 旧发布包没有该选项时，从候选发布目录执行新版脚本，明确沿用原 `AIWS_RUN_DIR`、`AIWS_PYTHON`、数据库配置和两个绝对数据路径。先确认 `ctl status` 指向原实例。下例将 `BACKUP` 设为仓库和数据目录外尚不存在的私有路径，`PG_BIN` 指向匹配的 PostgreSQL 客户端目录。保留变量供后续步骤使用。
 
@@ -81,7 +81,7 @@ PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database upgrade 
 PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database check
 ```
 
-**恢复运行。** 版本检查通过后，先完成需要的[计划移交](#移交旧计划与回退)。首次引入 `AIWS_PERSONAL_AUTOSTART` 或变更 `AIWS_LEGACY_EXECUTION` 时，通过原托管单元重启 Supervisor，旧父进程不会重新加载启动器中的环境变量。仅更新配置且启动环境不变时，原 Supervisor 用 `bash deploy/run_services.sh ctl reread` 和 `bash deploy/run_services.sh ctl update` 加载配置。`update` 可能自动启动变更角色。查 `ctl status`，只对仍停止且需要的角色执行 `ctl start 角色名`。确认本次要求停用的旧角色已停止，完成[巡检](#启动与检查)和业务抽查后再开放流量。
+**恢复运行。** 核对版本并完成必要的[计划移交](#移交旧计划与回退)。移除旧角色或变更启动环境时，通过原托管单元重启 Supervisor，确保父进程使用当前配置。仅更新配置且启动环境不变时，在原实例执行 `bash deploy/run_services.sh ctl reread` 和 `bash deploy/run_services.sh ctl update`。后者可能自动启动变更角色。查 `ctl status`，只对仍停止且需要的角色执行 `ctl start 角色名`。完成[巡检](#启动与检查)和业务抽查后再开放流量。
 
 ## 移交旧计划与回退
 
@@ -95,7 +95,9 @@ PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database check
 
 核对指定任务后，在同一命令后追加 `--task-id "$TASK_ID" --apply` 移交。`--apply` 和 `--rollback` 省略 `--task-id` 时会处理该账号的全部符合条件的计划。再次执行盘点，核对计划归属和下次触发时间。重复移交不应新增业务记录。无法等价迁移的旧计划保留原归属。授权、未确认通知或在途操作须由本人逐项核对，不自动批准、不向新路径重放。
 
-所有依赖旧角色的业务均已收口后，保留本人绑定，将 Supervisor 启动环境和后端环境都设为 `AIWS_LEGACY_EXECUTION=0`。只改 `backend/.env` 无法改变 Supervisor 的启动环境。按[升级](#升级)重启原托管单元使新环境生效。启动器此时忽略原有的 `personal-autostart.ini`，恢复开关时会沿用旧偏好。若还要持久关闭自启，记录原值后在仓库根目录执行 `bash deploy/run_services.sh personal-autostart false`。只修改自启文件不会停止已运行的进程。核对旧角色已停，检查运行版本、数据库版本、Agent Worker 心跳以及本人账号的旧历史链接、审批和附件实读。
+从原 OpenClaw 版本升级，先使用过渡版本 `8cf9865` 完成交接。保留本人绑定，在过渡版 Supervisor 启动环境和后端环境同时设置 `AIWS_LEGACY_EXECUTION=0` 并重启原托管单元。确认旧角色均停止，观察至少一个实际计划周期，逐项核对触发、待审批、外发回执、授权消耗和交付文件。仍依赖旧服务的计划需要先完成迁移或由本人明确停用。
+
+当前版本已移除旧角色、网关回调和自启命令。确认没有未决操作后再部署。保留 `AIWS_PERSONAL_USER_ID`，把旧网关运行目录、配置、令牌和自启偏好移到受保护的回退备份，清除部署配置中对应项。无需设置旧执行开关。
 
 从新版仓库根目录执行切换巡检。`EXPECTED_CODE` 应取本次核准的发布版本，下面假设该目录为干净的目标提交。若部署设置了 `AIWS_CODE_VERSION`，使用发布记录中的相同值。
 
@@ -105,9 +107,9 @@ backend/.venv/bin/python deploy/check_services.py \
   --expect-code "$EXPECTED_CODE" --expect-schema 20261224_06 --expect-legacy-disabled
 ```
 
-巡检同时核对新代码、迁移头、库版本、API 关闭旧执行、个人 Worker 心跳状态和两个旧进程。本人账号仍需登录验证绑定和旧历史访问，另查沙箱状态。保留切换前后的计划归属、下一次触发时间和已领取记录，经过至少一个实际计划周期，逐一核对运行、待审批、外发回执、授权消耗及交付文件。确认没有旧执行依赖或未决结果后，再单独清理旧角色。
+巡检核对代码、迁移头、库版本、API 旧执行停用标记、受管角色和服务心跳。新版配置中两个旧角色均不存在时，巡检输出两项 `ABSENT` 且允许通过。过渡配置中两者均须 `STOPPED`。仅缺一项、状态不可判断或旧角色运行都会失败。另行核对沙箱、账号绑定、旧历史、审批和下载内容。
 
-回退调度归属前再次停写并核对新运行、已触发时间、外部动作及落盘修订。先用 `--task-id "$TASK_ID" --rollback` 代替移交参数，再次只读对账。若提示阻塞，保留原状态并调查。在两个环境恢复 `AIWS_LEGACY_EXECUTION=1` 后，只启动能识别两种归属的版本。按原记录恢复自启设置。保留已生成的记录与会话。若确需恢复整库，按下节核对恢复点，单独处理备份之后的数据及已发生的外部操作。
+回退调度归属前再次停写并核对新运行、已触发时间、外部动作及落盘修订。先用 `--task-id "$TASK_ID" --rollback` 代替移交参数，再次只读对账。若提示阻塞，保留原状态并调查。交还调度归属不会恢复旧进程。只有确需旧执行时才恢复过渡版 `8cf9865` 及对应的网关配置、凭据和自启偏好，在其 Supervisor 启动环境和后端环境同时恢复 `AIWS_LEGACY_EXECUTION=1`。不得让同一计划同时被两个调度器领取。保留已生成的记录与会话。若确需恢复整库，按下节核对恢复点，单独处理备份之后的数据及已发生的外部操作。
 
 ## 恢复演练与回退
 
@@ -133,9 +135,8 @@ Supervisor 通过 `AIWS_DB_ROLE` 选择每个进程的默认预算。[池配置]
 | Memory Worker | 2 + 1 | 0 | 3 |
 | Summary Worker | 2 + 1 | 0 | 3 |
 | Sandbox Worker（启用时） | 2 + 0 | 0 | 2 |
-| Personal Agent Worker（启用时） | 2 + 1 | 0 | 3 |
 
-单实例每角色一个进程时，正常业务默认上限合计为 33，开启沙箱后为 35，同时启用个人助手后为 38。OpenClaw Gateway 不直接连接业务库。连接按需打开。开启 `CHAT_SSE_NOTIFY_ENABLED` 后每个 API 进程另计一个监听连接。诊断用 Chat AsyncSession 如果启用，另计每进程 2 个连接且无溢出。独立维护脚本、其他实例、数据库保留连接和共享客户端也需单独计入。启动多个进程时按实际数量乘算。池满时默认等待最多 10 秒。
+单实例每角色一个进程时，正常业务默认上限合计为 33，开启沙箱后为 35。连接按需打开。开启 `CHAT_SSE_NOTIFY_ENABLED` 后每个 API 进程另计一个监听连接。诊断用 Chat AsyncSession 如果启用，另计每进程 2 个连接且无溢出。独立维护脚本、其他实例、数据库保留连接和共享客户端也需单独计入。启动多个进程时按实际数量乘算。池满时默认等待最多 10 秒。
 
 在 `backend/.env` 中可以用 `POSTGRES_<ROLE>_<KEY>` 修改单个角色，角色名转大写并将连字符改为下划线，例如 `POSTGRES_AGENT_WORKER_GRAPH_POOL_SIZE=4`。通用 `POSTGRES_<KEY>` 次之，最终使用角色默认。可配置项为 `POOL_SIZE`、`MAX_OVERFLOW`、`POOL_TIMEOUT_SECONDS`、`ASYNC_POOL_SIZE`、`GRAPH_POOL_SIZE`。修改后重启对应角色。直接用 Python 启动长期进程时，显式设置 `AIWS_DB_ROLE`。迁移和临时脚本默认 `cli`。
 

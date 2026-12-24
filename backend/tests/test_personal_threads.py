@@ -72,7 +72,7 @@ class ThreadFixture(unittest.TestCase):
         self.assertEqual(self.resume().status_code, 409)
         self.assertEqual(self.client.get('/assistant/threads/old/messages').status_code, 200)
         self.assertEqual(self.client.post('/assistant/messages', json=dict(
-            thread_id='old', content='旧写入', idempotency_key='after')).status_code, 409)
+            thread_id='old', content='旧写入', idempotency_key='after')).status_code, 405)
 
 
 class ThreadTest(ThreadFixture):
@@ -81,7 +81,6 @@ class ThreadTest(ThreadFixture):
         Base.metadata.create_all(engine)
         return engine
 
-    @patch.dict(os.environ, AIWS_LEGACY_EXECUTION="0")
     def test_disabled_keeps_history_and_continuation(self):
         self.seed('a')
         self.assertEqual(self.client.get('/assistant/threads/old/messages').status_code, 200)
@@ -253,7 +252,7 @@ class ThreadPostgresTest(ThreadFixture):
         self.assertEqual(page['items'][0]['id'], 'b')
         earlier = self.client.get('/assistant/threads/old/messages', params={'cursor':page['next_cursor']}).json()
         self.assertEqual(earlier['items'][0]['id'], 'a')
-        self.assertEqual(self.client.post('/personal-tasks/a/pause').status_code, 409)
+        self.assertEqual(self.client.post('/personal-tasks/a/pause').status_code, 404)
         ready = Barrier(2)
 
         def request(_):

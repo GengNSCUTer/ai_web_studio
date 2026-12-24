@@ -62,18 +62,24 @@ def _processes(legacy_disabled):
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return {"ok": False, "status": "unavailable"}
-    if getattr(result, "returncode", 0) not in (0, 3):
+    if result.returncode not in (0, 3) or not result.stdout:
         return {"ok": False, "status": "unavailable"}
     states = {}
     for line in result.stdout.splitlines():
         parts = line.split()
-        if len(parts) < 2 or parts[0] not in watched:
+        if not parts or parts[0] not in watched:
             continue
-        role, state = parts[:2]
+        role, state = parts[0], parts[1] if len(parts) > 1 else "UNKNOWN"
         states[role] = state if role not in states and state in STATES else "UNKNOWN"
-    # 外部 Redis 和已停用的旧角色均可使 ctl 返回非零。缺失角色不能视为已停用。
+    # 新配置移除了两个旧角色。过渡配置中仍有旧角色时，必须能核实两者都已停止。
+    ok = all(states.get(name) == "RUNNING" for name in REQUIRED)
+    if legacy_disabled:
+        if LEGACY.intersection(states):
+            ok = ok and all(states.get(name) == "STOPPED" for name in LEGACY)
+        else:
+            states.update(dict.fromkeys(LEGACY, "ABSENT"))
     return {
-        "ok": all(states.get(name) == ("STOPPED" if name in LEGACY else "RUNNING") for name in watched),
+        "ok": ok,
         "states": {name: states.get(name, "MISSING") for name in sorted(watched)},
     }
 
@@ -103,7 +109,7 @@ if __name__ == "__main__":
     parser.add_argument("--frontend", default="http://127.0.0.1:32008")
     parser.add_argument("--expect-code", help="要求运行中的后端版本与指定的 7 到 40 位提交标识（推荐 12 位）一致")
     parser.add_argument("--expect-schema", help="要求迁移头和实际数据库版本均为指定版本")
-    parser.add_argument("--expect-legacy-disabled", action="store_true", help="要求旧执行明确关闭且两个旧进程均已停止")
+    parser.add_argument("--expect-legacy-disabled", action="store_true", help="要求旧执行明确关闭，旧角色均已移除或均已停止")
     args = parser.parse_args()
     result = inspect_services(backend=args.backend.rstrip("/"), frontend=args.frontend.rstrip("/"),
                               expect_code=args.expect_code, expect_schema=args.expect_schema,

@@ -3,9 +3,8 @@ import { useState } from "react";
 import { decideApproval, previewApproval, type Draft } from "@/lib/approval";
 import { useFeedback } from "./feedback";
 import { useRouter } from "next/navigation";
-import { request, time, type Letter } from "@/lib/assistant";
+import { request, time } from "@/lib/assistant";
 import type { Row } from "@/lib/workspace";
-import { LetterCard } from "../assistant/letter-card";
 import type { Execute } from "../assistant/tasks";
 
 type Job = {
@@ -20,25 +19,10 @@ type Job = {
   files: { name: string; id: string; bytes: number }[];
   status: string;
 };
-type Preview =
-  | { letter: Letter }
-  | { job: Job }
-  | { draft: Draft }
-  | { file: string; hash: string };
+type Preview = { job: Job } | { draft: Draft } | { file: string; hash: string };
 const encode = encodeURIComponent;
 async function preview(row: Row): Promise<Preview> {
   const error = Error("原审批状态或内容已变化，请刷新后重新核对。");
-  if (row.kind === "personal_inbox") {
-    const letter = await request<Letter>("inbox/" + encode(row.id));
-    if (
-      letter.status !== "pending" ||
-      letter.project_id !== row.project_id ||
-      letter.task_id !== row.task_id ||
-      letter.id !== row.id
-    )
-      throw error;
-    return { letter };
-  }
   if (row.kind === "sandbox_job") {
     const job = await request<Job>("plugins/sandbox/jobs/" + encode(row.id));
     if (
@@ -88,7 +72,7 @@ function useAction() {
   };
   return { busy, execute };
 }
-export function Review({ row, legacy }: { row: Row; legacy: boolean }) {
+export function Review({ row }: { row: Row }) {
   const [data, setData] = useState<Preview>();
   const [loading, load] = useState(false);
   const [problem, fail] = useState("");
@@ -118,71 +102,50 @@ export function Review({ row, legacy }: { row: Row; legacy: boolean }) {
   return (
     <section className="review">
       <button disabled={busy || loading} onClick={toggle}>
-        {loading
-          ? "加载中…"
-          : data
-            ? "收起预览"
-            : !legacy && row.kind === "personal_inbox"
-              ? "查看旧请求"
-              : "展开审批预览"}
+        {loading ? "加载中…" : data ? "收起预览" : "展开审批预览"}
       </button>
       {row.expires_at && <small>有效期至 {time(row.expires_at)}</small>}
       {problem && <p role="alert">{problem}</p>}
       {data && (
         <div className="assistant panel" inert={busy}>
           <small className="mb-2">
-            {row.kind === "sandbox_job"
-              ? "作业"
-              : row.kind === "personal_inbox"
-                ? "收件箱"
-                : "审批"}
+            {row.kind === "sandbox_job" ? "作业" : "审批"}
             编号 · {row.id}
           </small>
-          {"letter" in data ? (
-            <LetterCard
-              readOnly={!legacy}
-              compact
-              letter={data.letter}
-              execute={execute}
-            />
-          ) : (
-            <div className="card">
-              {"job" in data ? (
-                <Sandbox job={data.job} />
-              ) : "draft" in data ? (
-                <>
-                  <h3>文件修改</h3>
-                  <p>
-                    目标文件 {data.draft.project_file_id} · 基准修订{" "}
-                    {data.draft.base_revision_id}
-                  </p>
-                  <pre>{data.draft.diff_text}</pre>
-                </>
-              ) : (
-                <>
-                  <h3>保存成果到工作区</h3>
-                  <a
-                    className="underline"
-                    download
-                    href={
-                      "/api/backend/artifacts/" +
-                      encode(data.file) +
-                      "/download"
-                    }
-                  >
-                    下载原件核对 · {data.file}
-                  </a>
-                  <p>内容摘要 {data.hash}</p>
-                </>
-              )}
-              <div className="tools">
-                <button className="primary" onClick={() => choose(true)}>
-                  仅批准本次
-                </button>
-                <button onClick={() => choose(false)}>拒绝</button>
-              </div>
+          <div className="card">
+            {"job" in data ? (
+              <Sandbox job={data.job} />
+            ) : "draft" in data ? (
+              <>
+                <h3>文件修改</h3>
+                <p>
+                  目标文件 {data.draft.project_file_id} · 基准修订{" "}
+                  {data.draft.base_revision_id}
+                </p>
+                <pre>{data.draft.diff_text}</pre>
+              </>
+            ) : (
+              <>
+                <h3>保存成果到工作区</h3>
+                <a
+                  className="underline"
+                  download
+                  href={
+                    "/api/backend/artifacts/" + encode(data.file) + "/download"
+                  }
+                >
+                  下载原件核对 · {data.file}
+                </a>
+                <p>内容摘要 {data.hash}</p>
+              </>
+            )}
+            <div className="tools">
+              <button className="primary" onClick={() => choose(true)}>
+                仅批准本次
+              </button>
+              <button onClick={() => choose(false)}>拒绝</button>
             </div>
-          )}
+          </div>
         </div>
       )}
     </section>

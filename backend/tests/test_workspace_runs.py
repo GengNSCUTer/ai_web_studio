@@ -113,7 +113,6 @@ class WorkspaceRuns(unittest.TestCase):
         self.assertNotIn("PRIVATE", response.text)
         return response.json()
 
-    @patch.dict(os.environ, AIWS_LEGACY_EXECUTION="0")
     def test_pending_only_lists_actionable_work_when_legacy_disabled(self):
         self.assertEqual({item["kind"] for item in self.page("pending")["items"]}, {"agent_approval", "sandbox_job"})
         self.assertIn("personal", {item["kind"] for item in self.page()["items"]})
@@ -122,7 +121,7 @@ class WorkspaceRuns(unittest.TestCase):
         self.assertEqual(self.client.get("/api/inbox/shared").json()["status"], "pending")
 
     def test_equal_timestamps_and_ids_keep_all_sources(self):
-        for name, count in [("runs", 4), ("pending", 3)]:
+        for name, count in [("runs", 4), ("pending", 2)]:
             expected = self.page(name)["items"]
             self.assertEqual(len(expected), count)
             rows = []
@@ -156,10 +155,9 @@ class WorkspaceRuns(unittest.TestCase):
         self.assertEqual([row["id"] for row in self.page(project_id="none")["items"]], ["none"])
         self.assertEqual(self.page(project_id="x")["items"], [])
         pending = {row["kind"]: row for row in self.page("pending", project_id="p")["items"]}
-        self.assertEqual(set(pending), {"agent_approval", "personal_inbox", "sandbox_job"})
+        self.assertEqual(set(pending), {"agent_approval", "sandbox_job"})
         self.assertEqual(pending["agent_approval"]["run_kind"], "chat")
         self.assertEqual(pending["agent_approval"]["target_id"], "artifact")
-        self.assertIsNone(pending["personal_inbox"]["target_id"])
         self.assertEqual(pending["agent_approval"]["agent_run_id"], "linked")
         self.assertEqual(pending["sandbox_job"]["id"], "shared")
         self.assertFalse(self.page("pending", project_id="q")["items"])
@@ -197,6 +195,17 @@ class WorkspaceRuns(unittest.TestCase):
         self.assertEqual(rows["chat"]["status"], "waiting_approval")
         self.assertEqual(rows["chat"]["raw_status"], "waiting_tool")
         self.assertEqual(rows["personal"]["revision_ids"], ["r"])
+
+    def test_invalid_receipt_collection_cannot_hide_history(self):
+        self.add(ProjectFile(id="report", project_id="p", user_id="u", file_name="r.md", storage_key="PRIVATE", kind="text"))
+        self.add(FileRevision(id="r", project_file_id="report", revision_number=1, content_hash="PRIVATE", parsed_text="PRIVATE"))
+        self.db.get(PersonalTask, "shared").report_file_id = "report"
+        self.db.get(PersonalRun, "shared").calls = ["PRIVATE"]
+        self.db.flush()
+        item, = self.page(source="personal", run="shared")["items"]
+        self.assertEqual(item["revision_ids"], [])
+        detail = self.client.get("/api/personal-tasks/shared").json()
+        self.assertEqual(detail["runs"][0]["receipts"], [])
 
     def test_hidden_mixed_project_thread_is_not_a_task_or_pending(self):
         self.db.get(PersonalTask, "shared").thread_id = "thread"

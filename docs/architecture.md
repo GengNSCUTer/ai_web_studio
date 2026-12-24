@@ -2,6 +2,19 @@
 
 从一次“读项目资料并生成报告”的请求看，页面负责发起操作和显示进度，API 负责鉴权与持久化，Worker 负责执行。排错时先拿到会话、运行或作业 ID。一次 HTTP 请求结束后，这些记录仍能告诉你工作到了哪一步。
 
+## 统一执行的设计取舍
+
+对话、后台目标和日历计划都通过 ChatRun 创建新一轮工作。Agent Worker 负责领取和恢复。已有的固定步骤任务继续由同一 Worker 内的后台运行时处理。任务中心按来源关联查询，保留文件审批、旧任务回执和历史消息各自的主键。这样可以沿原记录核查既有权限与副作用。
+
+设计参考 [DeepSeek Harness 的 dsh-v0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.4)，本项目的执行主干采用 [LangGraph](../backend/app/services/agent_graph/agent_graph.py)。部署时无需安装 DSH。模型供应商在[适配服务](../backend/app/services/chat_provider_service.py)中接入。
+
+| 参考机制 | 云端实现和约束 |
+| --- | --- |
+| Agent Loop、Scope、Tools、Skills | 按账号和工作区筛选[可用工具](tools.md)，按需加载定义与技能。模型可以调整步骤。服务端独立核对范围、版本、预算和审批。 |
+| Compaction、Spill、Session Reference | [上下文](chat.md)按完整轮次压缩，缺口显式保留。大结果按引用回读，读取时再检查权限。跨会话[长期记忆](memory.md)有单独的来源和审核规则。 |
+| Approval、Session Projection、Deliverables | 将审批决定、运行事件和[实际交付](tools.md#查看成果和写回原件)分开保存。页面从快照和后续事件恢复进度，下载和写回各有凭据。 |
+| Schedule、Subagent | [计划](assistant.md)每次触发都记录运行和计划时刻。按次启用的子任务只能读取父任务已经授权的证据，共享请求与时间预算。 |
+
 ## 请求经过哪些进程
 
 ```mermaid
@@ -9,12 +22,6 @@ flowchart LR
     UI[浏览器] -->|请求与事件订阅| Web[Next.js]
     Web --> API[FastAPI]
     API --> DB[(PostgreSQL + pgvector)]
-    subgraph Legacy[迁移期间可选]
-    Personal[personal-agent-worker] <-->|本机 RPC| Gateway[OpenClaw Gateway]
-    end
-    Personal <--> DB
-    Feishu[飞书私聊] <--> Gateway
-    Gateway -->|Studio 插件| API
     Agent[agent-worker] <--> DB
     Agent --> Model[模型与授权工具]
     Agent --> Files[私有文件存储]
@@ -32,8 +39,6 @@ flowchart LR
 | --- | --- | --- |
 | 前端 | 页面、登录会话、代理请求与事件订阅 | [页面入口](../frontend/src/app/)、[服务端请求](../frontend/src/lib/server-backend.ts) |
 | API | 身份、资源归属、配额、请求入库、事件与产物读取 | [路由注册](../backend/app/main.py)、[身份依赖](../backend/app/api/deps.py)、[资源限制](../backend/app/api/resource_limits.py) |
-| `personal-agent-worker` | 迁移期间可选。只调度归属为 `legacy` 的计划，恢复旧审批和沙箱结果、投递通知 | [任务调度与投递](../backend/app/services/personal_worker.py) |
-| `openclaw-gateway` | 迁移期间可选。处理旧计划推理、工具选择和飞书私聊 | [网关接入](assistant.md) |
 | `agent-worker` | 领取交互和后台运行，触发工作区计划。定期处理过期任务、事件及私有导出 | [调度循环](../backend/app/services/agent_worker.py) |
 | `knowledge-worker` | 投递与消费索引作业，解析资料并激活索引 | [知识作业](../backend/app/services/knowledge_job_runtime.py) |
 | `memory-worker` | 消费记忆候选任务，提取并校验可跨会话使用的内容 | [记忆任务](../backend/app/services/memory_candidate_runtime.py) |
@@ -64,11 +69,11 @@ flowchart LR
 
 在任务中心打开父运行，页面通过 `GET /api/chat/runs/{run_id}/branches` 读取状态、共享预算、依据和产物引用。来源授权变化后重新核对可见范围。历史引用本身不授予下载权限。
 
-## 旧个人任务如何持续运行
+## 旧历史与当前执行的边界
 
-[个人助手路由](../backend/app/api/routes/personal.py)只为指定账号提供服务。仅在旧执行启用时，旧助手入口的消息和原周期任务进入[个人任务表](../backend/app/models/personal.py)。每次运行使用独立的 Gateway 会话。工作台负责触发任务，Gateway 负责当轮规划，原有聊天的 LangGraph 保持独立。
+[账号权限](../backend/app/api/personal_access.py)保护[历史接口](../backend/app/api/routes/personal.py)，只有绑定账号能读取原线程、结果与授权并撤销旧授权。[续聊](../backend/app/services/personal_threads.py)将可导入轮次映射到普通会话，保留来源与缺口。导入历史不会触发旧工具、恢复旧授权或自动提取记忆。
 
-工具调用由[内部回调](../backend/app/services/personal_bridge.py)检查服务身份、任务归属、执行状态和授权。[业务工具](../backend/app/services/personal_tools.py)再次校验资源和当前版本。审批或沙箱作业未完成时停止本轮，后续从业务回执恢复。任务结果和飞书投递分别记录，接收方回执不明时先核对收件箱。具体限制见[个人助手指南](assistant.md)。
+新执行统一由 Agent Worker 领取。旧计划经[交接](../deploy/README.md#移交旧计划与回退)后才能进入工作区调度。旧网关、独立个人 Worker、飞书投递和工具回调均已退役。授权和写入按[当前工具策略](tools.md)检查。
 
 ## 统一对话如何留下可核验的结果
 

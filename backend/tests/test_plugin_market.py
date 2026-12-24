@@ -60,7 +60,7 @@ class PluginMarketTest(unittest.TestCase):
     @patch.dict(os.environ, {"AIWS_PERSONAL_USER_ID": "u"})
     def test_legacy_instructions_are_scoped_and_revocable_without_tool_rights(self):
         from app.models.personal import PersonalInbox, PersonalRun, PersonalTask
-        from app.services.personal_bridge import decide
+        from app.api.routes.personal import revoke_guide
         from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable
         from types import SimpleNamespace
 
@@ -89,7 +89,7 @@ class PluginMarketTest(unittest.TestCase):
         verification.skill = auto.to_public_dict()
         chat = SimpleNamespace(user_id="u", project_id="p")
         verification._verify_skill(self.db, chat)
-        decide(self.db, "u", "method", "revoke")
+        revoke_guide("method", self.db, "u")
         self.db.commit()
         self.assertIsNone(match("按照审阅说明整理"))
         with self.assertRaises(ChatToolStateUnavailable):

@@ -148,10 +148,6 @@ def check_execution(db, executor, call, *, replay=False):
             return False
     if key not in RESEARCH_KEYS:
         return True
-    legacy = getattr(executor, 'legacy_url', None)
-    if legacy and key == 'web.exa.fetch':
-        return bool(public_url(legacy) and call.arguments.get('urls') == [legacy]
-                    and set(call.arguments) <= {'urls', 'maxCharacters'} and call.arguments.get('maxCharacters', 8000) == 8000)
     if not executor.project_id:
         if key == 'web.exa.fetch':
             original = guard.scope.original_task if guard.scope else ''

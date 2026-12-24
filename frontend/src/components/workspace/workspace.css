@@ -101,15 +101,6 @@
     padding: 14px;
     border-radius: 10px;
   }
-  & .assistant.panel {
-    display: block;
-    height: auto;
-    background: transparent;
-  }
-  & .assistant.panel .list {
-    padding: 0;
-    max-width: none;
-  }
   @media (max-width: 600px) {
     padding-top: 20px;
     & .categories a {
