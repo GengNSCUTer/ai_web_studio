@@ -1,7 +1,7 @@
 """在短暂停写期间备份，恢复只允许空的隔离目标；不复制凭据配置。"""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import json
 import os
@@ -33,12 +33,39 @@ def run_pg(binary, arguments, url):
         raise RuntimeError(f"{Path(binary).name} 失败；未输出可能包含连接信息的原始错误")
 
 
+def ctl(*args):
+    return subprocess.run(["bash", str(ROOT / "deploy/run_services.sh"), "ctl", *args],
+                          cwd=ROOT, capture_output=True, text=True)
+
+
+def stopped_roles():
+    """仅核验当前托管实例。Supervisor 发现已停止进程时 status 可返回 3。"""
+    status = ctl("status")
+    if status.returncode not in (0, 3) or not status.stdout:
+        raise RuntimeError("无法确认 Supervisor 状态")
+    roles = {}
+    for line in status.stdout.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if len(fields) < 2 or fields[0] in roles:
+            raise RuntimeError("Supervisor 状态不完整或重复")
+        name, state = fields[:2]
+        # Redis 仅提供队列与缓存，备份期间保持可用。其他角色含可选沙箱、个人网关均须停止。
+        if state != "STOPPED" and (name, state) != ("redis", "RUNNING"):
+            raise RuntimeError("仍有角色未明确停止，备份取消")
+        # 保留停止时间等说明，以便识别期间启动后又停止的进程。Redis 的运行时长会自然增长。
+        roles[name] = fields[1:] if name != "redis" else None
+    required = {"backend", "frontend", "knowledge-worker", "memory-worker", "summary-worker"}
+    old = {"chat-worker", "durable-worker"}
+    if not required <= roles.keys() or ("agent-worker" not in roles and not old <= roles.keys()):
+        raise RuntimeError("Supervisor 缺少必需角色")
+    return roles
+
+
 @contextmanager
 def quiesce():
     """只暂停原本运行中的本项目写入者，任何退出路径均尝试恢复。"""
-    def ctl(*args):
-        return subprocess.run(["bash", str(ROOT / "deploy/run_services.sh"), "ctl", *args],
-                              cwd=ROOT, capture_output=True, text=True)
     status = ctl("status")
     if not status.stdout or "backend" not in status.stdout:
         raise RuntimeError("无法确认本项目托管服务状态，拒绝不一致的在线备份")
@@ -65,11 +92,12 @@ def _archive(source, destination):
             archive.add(source, arcname="data", recursive=True)
 
 
-def backup(destination, *, source_url, upload_root, index_root, pg_bin):
+def backup(destination, *, source_url, upload_root, index_root, pg_bin, require_stopped=False):
     destination = Path(destination).resolve()
     for root in (upload_root, index_root):
         if destination == Path(root).resolve() or Path(root).resolve() in destination.parents:
             raise ValueError("备份目录不能位于待备份的数据目录内")
+    before = stopped_roles() if require_stopped else None
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     os.chmod(destination, 0o700)
     try:
@@ -77,6 +105,9 @@ def backup(destination, *, source_url, upload_root, index_root, pg_bin):
                "--file", str(destination / "database.dump")], source_url)
         _archive(upload_root, destination / "uploads.tar.gz")
         _archive(index_root, destination / "indexes.tar.gz")
+        # 仅在两次停写核验均通过后写入可供迁移、恢复的完成标记。
+        if require_stopped and stopped_roles() != before:
+            raise RuntimeError("备份期间 Supervisor 角色或停止记录发生变化")
         manifest = {"format_version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
                     "database": source_url.database, "complete": True}
         (destination / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -150,16 +181,19 @@ def main():
     parser.add_argument("action", choices=["backup", "restore"])
     parser.add_argument("path", type=Path)
     parser.add_argument("--pg-bin", default=os.getenv("AIWS_PG_BIN", ""))
+    parser.add_argument("--require-stopped", action="store_true", help="备份前后只核验停写状态，不启停服务")
     parser.add_argument("--target-db")
     parser.add_argument("--uploads", type=Path)
     parser.add_argument("--indexes", type=Path)
     args = parser.parse_args()
+    if args.action == "restore" and args.require_stopped:
+        parser.error("--require-stopped 仅适用于 backup")
     from sqlalchemy.engine import make_url
     url = make_url(settings.sqlalchemy_database_uri)
     if args.action == "backup":
-        with quiesce():
+        with nullcontext() if args.require_stopped else quiesce():
             backup(args.path, source_url=url, upload_root=settings.upload_dir,
-                   index_root=settings.knowledge_index_dir, pg_bin=args.pg_bin)
+                   index_root=settings.knowledge_index_dir, pg_bin=args.pg_bin, require_stopped=args.require_stopped)
     else:
         if not all([args.target_db, args.uploads, args.indexes]):
             parser.error("恢复必须指定 --target-db、--uploads 和 --indexes")

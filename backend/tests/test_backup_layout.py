@@ -1,13 +1,17 @@
 """备份归档的边界检查，防止路径穿越和覆盖在线数据目录。"""
 
 import io
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import json
 import tarfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from deploy import data_backup
 from deploy.data_backup import _validate_archive, quiesce
 
 
@@ -47,3 +51,104 @@ class BackupArchiveTest(unittest.TestCase):
                 output.addfile(info)
             with self.assertRaises(ValueError):
                 _validate_archive(symlink)
+
+
+class StoppedBackupTest(unittest.TestCase):
+    base = ('backend', 'frontend', 'knowledge-worker', 'memory-worker', 'summary-worker')
+    optional = ('openclaw-gateway', 'personal-agent-worker', 'sandbox-worker')
+
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.destination = root / 'backup'
+        for name in ('uploads', 'indexes'):
+            (root / name).mkdir()
+            (root / name / 'sample').write_text('synthetic')
+        self.enterContext(patch.object(data_backup, 'settings', SimpleNamespace(
+            sqlalchemy_database_uri='postgresql://localhost/synthetic',
+            upload_dir=root / 'uploads', knowledge_index_dir=root / 'indexes')))
+        self.ctl = self.enterContext(patch('deploy.data_backup.subprocess.run'))
+
+        def fake_dump(binary, args, url):
+            Path(args[-1]).write_bytes(b'synthetic')
+
+        self.dump = self.enterContext(patch.object(data_backup, 'run_pg', side_effect=fake_dump))
+
+    def invoke(self, action='backup', *extra):
+        argv = ['data_backup.py', action, str(self.destination), '--require-stopped', *extra]
+        with patch('sys.argv', argv), redirect_stdout(io.StringIO()):
+            data_backup.main()
+
+    def status(self, *workers, code=3):
+        rows = [f'{name} STOPPED Not started' for name in (*self.base, *workers)]
+        return CompletedProcess('ctl', code, stdout='\n'.join(rows), stderr='')
+
+    def test_check_only_before_dump_and_after_archive(self):
+        for code, workers in [(0, ('chat-worker', 'durable-worker')), (3, ('agent-worker', *self.optional))]:
+            with self.subTest(workers=workers):
+                self.destination = self.destination.with_name(f'backup-{code}')
+                self.dump.reset_mock()
+                self.ctl.reset_mock()
+
+                def supervisor(command, **kwargs):
+                    self.assertEqual(command[2:], ['ctl', 'status'])
+                    if self.dump.called:
+                        self.assertTrue((self.destination / 'indexes.tar.gz').is_file())
+                        self.assertFalse((self.destination / 'manifest.json').exists())
+                    else:
+                        self.assertFalse(self.destination.exists())
+                    result = self.status(*workers, code=code)
+                    result.stdout += f'\nredis RUNNING pid 12, uptime 0:00:0{self.ctl.call_count}'
+                    return result
+
+                self.ctl.side_effect = supervisor
+                self.invoke()
+                self.assertEqual(self.ctl.call_count, 2)
+                self.dump.assert_called_once()
+                self.assertTrue(json.loads((self.destination / 'manifest.json').read_text())['complete'])
+
+    def test_refuse_unconfirmed_or_incomplete_status_before_dump(self):
+        good = self.status('agent-worker').stdout
+        invalid = ['', ' ', good + '\nbackend STOPPED', good + '\nsandbox-worker',
+                   self.status('chat-worker').stdout, self.status('durable-worker').stdout]
+        invalid.extend(good.replace(f'{role} STOPPED Not started', '') for role in (*self.base, 'agent-worker'))
+        invalid.extend(good + f'\n{role} RUNNING pid 1' for role in self.optional)
+        invalid.extend(good.replace('backend STOPPED', f'backend {state}')
+                       for state in ('STARTING', 'STOPPING', 'BACKOFF', 'EXITED', 'FATAL', 'UNKNOWN', 'RUNNING'))
+        for code, stdout in [(1, good), (4, good), *((3, row) for row in invalid)]:
+            with self.subTest(code=code, stdout=stdout):
+                self.ctl.return_value = CompletedProcess('ctl', code, stdout=stdout, stderr='')
+                with self.assertRaises(RuntimeError):
+                    self.invoke()
+                self.dump.assert_not_called()
+                self.assertFalse(self.destination.exists())
+
+    def test_failed_recheck_does_not_leave_a_backup(self):
+        before = self.status('agent-worker', 'openclaw-gateway')
+        for after in (self.status('agent-worker'), self.status('agent-worker', 'openclaw-gateway', code=1),
+                      CompletedProcess('ctl', 3, stdout=before.stdout.replace('backend STOPPED', 'backend RUNNING')),
+                      CompletedProcess('ctl', 3, stdout=before.stdout.replace('Not started', 'Dec 24 10:00 AM', 1))):
+            with self.subTest(after=after):
+                self.ctl.side_effect = [before, after]
+                self.dump.reset_mock()
+                with self.assertRaises(RuntimeError):
+                    self.invoke()
+                self.dump.assert_called_once()
+                self.assertFalse(self.destination.exists())
+
+    def test_existing_directory_survives(self):
+        self.ctl.return_value = self.status('agent-worker')
+        self.destination.mkdir()
+        sentinel = self.destination / 'manifest.json'
+        sentinel.write_text('previous backup')
+        with self.assertRaises(FileExistsError):
+            self.invoke()
+        self.assertEqual(sentinel.read_text(), 'previous backup')
+        self.dump.assert_not_called()
+
+    def test_restore_rejects_require_stopped(self):
+        with (patch.object(data_backup, 'restore') as restore, redirect_stderr(io.StringIO()),
+              self.assertRaises(SystemExit) as exc):
+            self.invoke('restore', '--target-db', 'target', '--uploads', 'uploads', '--indexes', 'indexes')
+        self.assertEqual(exc.exception.code, 2)
+        self.ctl.assert_not_called()
+        restore.assert_not_called()

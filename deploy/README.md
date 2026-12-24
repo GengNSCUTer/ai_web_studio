@@ -36,7 +36,7 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 退出日志跟随后运行 `backend/.venv/bin/python deploy/check_services.py`。默认检查 API `127.0.0.1:32007` 和前端 `127.0.0.1:32008`，可用 `--backend`、`--frontend` 传入完整基础 URL。全部通过退出 0，失败退出 1。
 
 - `/health/live` 仅表示 API 可响应。`/health/ready` 检查 PostgreSQL 与知识库 Redis。巡检还访问前端首页和 `/api/health/ready`，验证转发。
-- `/health/runtime` 返回进程导入时的代码版本、迁移头、实际库版本及沙箱和个人助手心跳。部署包没有 Git 元数据时，可用 `AIWS_CODE_VERSION` 指定提交 ID。未提交的源码变更不会体现在提交 ID 中。检查响应中的版本和状态，不能仅凭 HTTP 200 判断可用。
+- `/health/runtime` 返回进程导入时的代码版本、磁盘上的迁移头、实际库版本、旧执行开关及沙箱和个人助手心跳。部署包没有 Git 元数据时，可用 `AIWS_CODE_VERSION` 指定提交 ID。未提交的源码变更不会体现在提交 ID 中。检查响应中的版本和状态，不能仅凭 HTTP 200 判断可用。
 - `/health/workers` 检查 `chat_worker` 和 `durable_worker` 两项心跳，统一由 `agent-worker` 覆盖。异常退出后旧心跳最多可保留 90 秒。就绪或心跳检查失败返回 503。
 - [巡检脚本](check_services.py) 要求 `backend`、`frontend`、`agent-worker`、`knowledge-worker`、`memory-worker`、`summary-worker` 均为 RUNNING。知识索引、记忆和摘要只检查进程状态。可选 Redis 和沙箱需另查，探针不调用模型或工具。
 
@@ -63,12 +63,14 @@ bash deploy/run_services.sh ctl stop frontend backend agent-worker knowledge-wor
 bash deploy/run_services.sh ctl status
 ```
 
-**备份。** [备份脚本](data_backup.py) 依赖可查询的 Supervisor，退出时会尝试重新启动进入时仍在运行的受管写入者，且不管理沙箱。确认写入者全部停止后再备份。下例将 `BACKUP` 设为仓库和数据目录外尚不存在的私有路径，`PG_BIN` 指向匹配的 PostgreSQL 客户端目录。保留变量供后续步骤使用。
+**备份。** 升级期间使用本版本[备份脚本](data_backup.py)的 `--require-stopped`。它在备份前、写入完成标记前分别检查 Supervisor 中的前端、API、Worker 和旧网关，全程不启停角色。两次检查之间仍需维持停写，单独核对托管范围外的写入者。省略该参数时沿用日常备份行为，可能在退出时恢复原来运行的写入进程，且不会自动暂停沙箱。
+
+旧发布包没有该选项时，从候选发布目录执行新版脚本，明确沿用原 `AIWS_RUN_DIR`、`AIWS_PYTHON`、数据库配置和两个绝对数据路径。先确认 `ctl status` 指向原实例。下例将 `BACKUP` 设为仓库和数据目录外尚不存在的私有路径，`PG_BIN` 指向匹配的 PostgreSQL 客户端目录。保留变量供后续步骤使用。
 
 ```bash
 BACKUP="$HOME/aiws-backups/$(date +%Y%m%d-%H%M%S)"
 PG_BIN="$(pg_config --bindir)"
-backend/.venv/bin/python deploy/data_backup.py backup "$BACKUP" --pg-bin "$PG_BIN"
+backend/.venv/bin/python deploy/data_backup.py backup "$BACKUP" --pg-bin "$PG_BIN" --require-stopped
 bash deploy/run_services.sh ctl status
 ```
 
@@ -79,7 +81,7 @@ PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database upgrade 
 PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database check
 ```
 
-**恢复运行。** 版本检查通过后，原 Supervisor 用 `bash deploy/run_services.sh ctl reread` 和 `bash deploy/run_services.sh ctl update` 加载配置。`update` 可能自动启动变更角色。查 `ctl status`，只对仍停止且需要的角色执行 `ctl start 角色名`。若启动环境变更，重启原托管单元。确认旧角色已移除，完成[巡检](#启动与检查)和业务抽查后再开放流量。
+**恢复运行。** 版本检查通过后，先完成需要的[计划移交](#移交旧计划与回退)。首次引入 `AIWS_PERSONAL_AUTOSTART` 或变更 `AIWS_LEGACY_EXECUTION` 时，通过原托管单元重启 Supervisor，旧父进程不会重新加载启动器中的环境变量。仅更新配置且启动环境不变时，原 Supervisor 用 `bash deploy/run_services.sh ctl reread` 和 `bash deploy/run_services.sh ctl update` 加载配置。`update` 可能自动启动变更角色。查 `ctl status`，只对仍停止且需要的角色执行 `ctl start 角色名`。确认本次要求停用的旧角色已停止，完成[巡检](#启动与检查)和业务抽查后再开放流量。
 
 ## 移交旧计划与回退
 
@@ -93,7 +95,17 @@ PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database check
 
 核对指定任务后，在同一命令后追加 `--task-id "$TASK_ID" --apply` 移交。`--apply` 和 `--rollback` 省略 `--task-id` 时会处理该账号的全部符合条件的计划。再次执行盘点，核对计划归属和下次触发时间。重复移交不应新增业务记录。无法等价迁移的旧计划保留原归属。授权、未确认通知或在途操作须由本人逐项核对，不自动批准、不向新路径重放。
 
-所有依赖旧角色的业务均已收口后，保留本人绑定，将 Supervisor 启动环境和后端环境都设为 `AIWS_LEGACY_EXECUTION=0`。只改 `backend/.env` 无法改变 Supervisor 的启动环境。按[升级](#升级)重启原托管单元使新环境生效。启动器此时忽略原有的 `personal-autostart.ini`，恢复开关时会沿用旧偏好。若还要持久关闭自启，记录原值后在仓库根目录执行 `bash deploy/run_services.sh personal-autostart false`。只修改自启文件不会停止已运行的进程。核对旧角色已停，检查运行版本、数据库版本、Agent Worker 心跳以及本人账号的旧历史链接、审批和附件实读。至少观察一个完整计划周期，再判断能否清理旧角色。
+所有依赖旧角色的业务均已收口后，保留本人绑定，将 Supervisor 启动环境和后端环境都设为 `AIWS_LEGACY_EXECUTION=0`。只改 `backend/.env` 无法改变 Supervisor 的启动环境。按[升级](#升级)重启原托管单元使新环境生效。启动器此时忽略原有的 `personal-autostart.ini`，恢复开关时会沿用旧偏好。若还要持久关闭自启，记录原值后在仓库根目录执行 `bash deploy/run_services.sh personal-autostart false`。只修改自启文件不会停止已运行的进程。核对旧角色已停，检查运行版本、数据库版本、Agent Worker 心跳以及本人账号的旧历史链接、审批和附件实读。
+
+从新版仓库根目录执行切换巡检。`EXPECTED_CODE` 应取本次核准的发布版本，下面假设该目录为干净的目标提交。若部署设置了 `AIWS_CODE_VERSION`，使用发布记录中的相同值。
+
+```bash
+EXPECTED_CODE="$(git rev-parse --short=12 HEAD)"
+backend/.venv/bin/python deploy/check_services.py \
+  --expect-code "$EXPECTED_CODE" --expect-schema 20261224_06 --expect-legacy-disabled
+```
+
+巡检同时核对新代码、迁移头、库版本、API 关闭旧执行、个人 Worker 心跳状态和两个旧进程。本人账号仍需登录验证绑定和旧历史访问，另查沙箱状态。保留切换前后的计划归属、下一次触发时间和已领取记录，经过至少一个实际计划周期，逐一核对运行、待审批、外发回执、授权消耗及交付文件。确认没有旧执行依赖或未决结果后，再单独清理旧角色。
 
 回退调度归属前再次停写并核对新运行、已触发时间、外部动作及落盘修订。先用 `--task-id "$TASK_ID" --rollback` 代替移交参数，再次只读对账。若提示阻塞，保留原状态并调查。在两个环境恢复 `AIWS_LEGACY_EXECUTION=1` 后，只启动能识别两种归属的版本。按原记录恢复自启设置。保留已生成的记录与会话。若确需恢复整库，按下节核对恢复点，单独处理备份之后的数据及已发生的外部操作。
 

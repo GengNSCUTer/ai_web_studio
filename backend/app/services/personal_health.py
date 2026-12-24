@@ -29,9 +29,10 @@ CODE_VERSION = _version()
 
 
 def runtime():
-    uid = owner_id() if legacy_execution() else ""
+    legacy = legacy_execution()
+    uid = owner_id() if legacy else ""
     result = dict(code_version=CODE_VERSION, schema_head=ScriptDirectory.from_config(migration_config()).get_current_head(),
-                  database_version=None, sandbox_worker="unavailable",
+                  database_version=None, legacy_execution=legacy, sandbox_worker="unavailable",
                   personal_worker="unavailable" if uid else "disabled")
     try:
         with _connect_postgres() as conn:
