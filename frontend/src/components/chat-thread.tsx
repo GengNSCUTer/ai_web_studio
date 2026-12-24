@@ -61,6 +61,7 @@ type ChatThreadProps = {
 };
 
 type ThreadMessage = {
+  origin?: string;
   mcpResources?: McpResourceSelection[];
   id: string;
   role: "user" | "assistant" | "system" | string;
@@ -380,6 +381,7 @@ function toThreadMessages(messages: Message[]): ThreadMessage[] {
     .map((message) => ({
       id: message.id,
       role: message.role,
+      origin: message.origin,
       content: message.content,
       reasoningContent: message.reasoning_content ?? null,
       externalSources: parseExternalSources(message.external_sources),

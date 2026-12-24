@@ -138,10 +138,10 @@ flowchart TB
 
 | Task | Description | Completed | Date |
 | --- | --- | --- | --- |
-| TASK-004 | 在拟新增的 `backend/app/api/routes/workspace_runs.py` 实现第 1.4 节两个查询。按用户过滤后才合并分页，分别映射 ChatRun、AgentRun、PersonalRun、审批及成果。以关联键消除重复，不通过标题合并。 | | |
-| TASK-005 | 将[首页](../frontend/src/app/page.tsx)登录后的默认入口收敛到 [ChatPage](../frontend/src/app/chat/page.tsx)。[ChatApp](../frontend/src/components/chat-app.tsx)内提供无项目聊天、工作区选择、历史和续聊。保留未登录界面、旧对话直链及分享入口，原工作台链接导向合并后的导航。依赖 TASK-004。 | | |
-| TASK-006 | [任务页](../frontend/src/app/tasks/page.tsx)与 [TaskDashboard](../frontend/src/components/task-dashboard.tsx)接收原计划、收件箱、授权、文档任务和成果入口。保留 `?run=` 与 `?view=artifacts`，新增来源参数区分同名 ID。待审批展开原始预览，旧任务继续走原动作接口。依赖 TASK-004。 | | |
-| TASK-007 | 在 [personal.py](../backend/app/api/routes/personal.py) 为旧线程增加分页与续聊映射。并发续聊返回同一个新会话。普通账号永远看不到绑定账号的线程及计数。依赖 TASK-005。 | | |
+| TASK-004 | 在拟新增的 `backend/app/api/routes/workspace_runs.py` 实现第 1.4 节两个查询。按用户过滤后才合并分页，分别映射 ChatRun、AgentRun、PersonalRun、审批及成果。以关联键消除重复，不通过标题合并。 | [✅](../backend/tests/test_workspace_runs.py) | 2026-12-24 |
+| TASK-005 | 将[首页](../frontend/src/app/page.tsx)登录后的默认入口收敛到 [ChatPage](../frontend/src/app/chat/page.tsx)。[ChatApp](../frontend/src/components/chat-app.tsx)内提供无项目聊天、工作区选择、历史和续聊。保留未登录界面、旧对话直链及分享入口，原工作台链接导向合并后的导航。依赖 TASK-004。 | [✅](../frontend/src/app/chat/page.tsx) | 2026-12-24 |
+| TASK-006 | [任务页](../frontend/src/app/tasks/page.tsx)与 [TaskDashboard](../frontend/src/components/task-dashboard.tsx)接收原计划、收件箱、授权、文档任务和成果入口。保留 `?run=` 与 `?view=artifacts`，新增来源参数区分同名 ID。待审批展开原始预览，旧任务继续走原动作接口。依赖 TASK-004。 | [✅](../frontend/tests/workspace.test.mjs) | 2026-12-24 |
+| TASK-007 | 在 [personal.py](../backend/app/api/routes/personal.py) 为旧线程增加分页与续聊映射。并发续聊返回同一个新会话。普通账号永远看不到绑定账号的线程及计数。依赖 TASK-005。 | [✅](../backend/tests/test_personal_threads.py) | 2026-12-24 |
 
 **回退**　保留原入口开关至阶段 6。回退导航不撤销已创建的新会话，仍可通过原聊天访问。
 

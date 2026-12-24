@@ -3,7 +3,7 @@
 import base64
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -11,7 +11,7 @@ from app.api.deps import get_current_user, get_db
 from app.api.routes.artifacts import download_response
 from app.models.agent_runtime import AgentRun
 from app.models.user import User
-from app.models.project import Project
+from app.services.workspace_runs import agent_scope
 from app.services.document_task_service import DocumentTaskService, DocumentTaskError, KIND
 from app.services.agent_artifact_store import AgentArtifactStore, ArtifactStoreError
 
@@ -26,11 +26,12 @@ def guarded(action):
 
 
 @router.get("")
-def list_tasks(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_tasks(db: Session = Depends(get_db), user: User = Depends(get_current_user),
+               project_id: str | None = Query(None, min_length=1, max_length=36, pattern=r"^[^\x00]+$")):
     service = DocumentTaskService(db)
-    ids = list(db.scalars(select(AgentRun.id).join(Project, Project.id == AgentRun.project_id).where(
-        AgentRun.user_id == user.id, AgentRun.runtime_kind == KIND, Project.user_id == user.id)
-                          .order_by(AgentRun.created_at.desc()).limit(50)))
+    ids = list(db.scalars(select(AgentRun.id).where(AgentRun.project_id.is_not(None),
+        agent_scope(user.id, project_id), AgentRun.runtime_kind == KIND)
+        .order_by(AgentRun.created_at.desc(), AgentRun.id.desc()).limit(50)))
     return guarded(lambda: [service.snapshot(user.id, run_id) for run_id in ids])
 
 

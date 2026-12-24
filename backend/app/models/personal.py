@@ -38,6 +38,7 @@ class PersonalTask(Owned, Base):
 
     __table_args__ = (
         Index("ux_personal_task_key", "user_id", "key", unique=True),
+        Index("ix_personal_task_thread", "user_id", "thread_id", "created_at", "id"),
         Index("ix_personal_task_due", "user_id", "status", "next_run_at"),
     )
 
@@ -115,3 +116,15 @@ class PersonalEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PersonalThreadLink(Base):
+    """删除目标后保留映射，避免重试时重新导入用户已删除的历史。"""
+    __tablename__ = "personal_thread_links"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    thread_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    conversation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), unique=True)
+    imported_pairs: Mapped[int]
+    gap_count: Mapped[int]

@@ -94,3 +94,31 @@ export function publicSourceName(raw: string) {
   } catch {}
   return "地址不可用";
 }
+
+export function reportPreview(letter: {
+  kind: string;
+  title: string;
+  body: string;
+}) {
+  if (letter.kind !== "approval" || !letter.title.startsWith("report.write · "))
+    return null;
+  try {
+    const raw = JSON.parse(letter.body);
+    const args = raw.arguments;
+    if (
+      Object.keys(raw).length !== 2 ||
+      Object.keys(args).length !== 2 ||
+      ![raw.resource, args.content, args.expected_revision_id].every(
+        (value) => typeof value === "string" && value.length > 0,
+      )
+    )
+      return null;
+    return {
+      fileId: String(raw.resource),
+      revisionId: String(args.expected_revision_id),
+      content: String(args.content),
+    };
+  } catch {
+    return null;
+  }
+}

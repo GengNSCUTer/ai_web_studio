@@ -28,6 +28,9 @@ import type {
 } from "@/lib/types";
 
 type ChatAppProps = {
+  personal: boolean;
+  initialThread?: string;
+  initialScope: string;
   initialUser: User | null;
   initialConversations: Conversation[];
   initialConversationId: string | null;
@@ -530,6 +533,7 @@ async function requestVoid(input: RequestInfo, init?: RequestInit): Promise<void
 }
 
 export function ChatApp({
+  personal, initialThread, initialScope,
   initialUser,
   initialConversations,
   initialConversationId,
@@ -550,7 +554,7 @@ export function ChatApp({
   const [providerInfo, setProviderInfo] = useState<ProviderInfo | null>(initialProviderInfo);
   const [projects, setProjects] = useState<Project[]>(initialProjects);
   const [knowledgeBases] = useState<KnowledgeBase[]>(initialKnowledgeBases);
-  const [selectedProjectScope, setSelectedProjectScope] = useState<string>("all");
+  const [selectedProjectScope, setSelectedProjectScope] = useState<string>(initialScope);
   const [workspaceModalMode, setWorkspaceModalMode] = useState<WorkspaceModalMode>(null);
   const [workspaceDraft, setWorkspaceDraft] = useState({
     id: "",
@@ -679,13 +683,17 @@ export function ChatApp({
     return data;
   }
 
+  const projectRequest = useRef(0);
   async function loadProjectDetails(projectId: string) {
+    const ticket = ++projectRequest.current;
     const [files, stats] = await Promise.all([
       requestJson<ProjectFile[]>(`/api/backend/projects/${projectId}/files`),
       requestJson<ProjectStats>(`/api/backend/projects/${projectId}/stats`),
     ]);
-    setProjectFiles(files);
-    setProjectStats(stats);
+    if (ticket === projectRequest.current) {
+      setProjectFiles(files);
+      setProjectStats(stats);
+    }
     return { files, stats };
   }
 
@@ -694,16 +702,18 @@ export function ChatApp({
     setProviderInfo(data);
   }
 
+  const messageRequest = useRef(0);
   async function loadMessages(conversationId: string) {
+    const ticket = ++messageRequest.current;
     setIsLoadingMessages(true);
     try {
       const data = await requestJson<Message[]>(
         `/api/backend/conversations/${conversationId}/messages`
       );
-      setMessages(data);
+      if (ticket === messageRequest.current) setMessages(data);
       return data;
     } finally {
-      setIsLoadingMessages(false);
+      if (ticket === messageRequest.current) setIsLoadingMessages(false);
     }
   }
 
@@ -718,6 +728,8 @@ export function ChatApp({
   }
 
   function handleNewConversation() {
+    messageRequest.current++;
+    setIsLoadingMessages(false);
     setDraftConversationId(null);
     setDraftThreadVersion((current) => current + 1);
     setSelectedConversationId(null);
@@ -727,6 +739,13 @@ export function ChatApp({
   }
 
   function handleSelectProjectScope(projectScope: string) {
+    if (projectScope !== selectedProjectScope && (!selectedConversation ||
+        (projectScope !== "all" && (selectedConversation.project_id || "unassigned") !== projectScope))) {
+      handleNewConversation();
+    }
+    projectRequest.current++;
+    setProjectFiles([]);
+    setProjectStats(null);
     setSelectedProjectScope(projectScope);
     const project = projects.find((item) => item.id === projectScope);
     if (project?.default_model) {
@@ -734,9 +753,6 @@ export function ChatApp({
     }
     if (project) {
       void loadProjectDetails(project.id).catch(() => undefined);
-    } else {
-      setProjectFiles([]);
-      setProjectStats(null);
     }
   }
 
@@ -837,6 +853,7 @@ export function ChatApp({
         }
       );
       await loadProjects();
+      if (selectedProjectScope !== project.id) handleNewConversation();
       setSelectedProjectScope(project.id);
       if (project.default_model) {
         setSelectedModel(project.default_model);
@@ -1332,10 +1349,12 @@ export function ChatApp({
   return (
     <main
       data-theme={resolvedTheme}
-      className="app-shell h-screen overflow-hidden bg-[var(--app-bg)] px-2 py-2 text-[var(--ink-strong)] sm:px-3 lg:px-4"
+      className="app-shell h-dvh overflow-hidden bg-[var(--app-bg)] px-2 py-2 text-[var(--ink-strong)] sm:px-3 lg:px-4"
     >
-      <div className="app-frame mx-auto flex h-[calc(100vh-1rem)] flex-col gap-2.5 lg:flex-row">
+      <div className="app-frame mx-auto flex h-[calc(100dvh-1rem)] flex-col gap-2.5 lg:flex-row">
         <ChatSidebar
+          personal={personal}
+          initialThread={initialThread}
           text={text}
           currentUser={currentUser}
           providerInfo={providerInfo}

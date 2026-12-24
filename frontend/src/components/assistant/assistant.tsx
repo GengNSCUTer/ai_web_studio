@@ -1,5 +1,5 @@
 "use client";
-import { ApprovalBody } from "./evidence";
+import { LetterCard } from "./letter-card";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -516,54 +516,9 @@ export function Assistant({
                     ...pending,
                     ...letters.filter((l) => !pending.includes(l)),
                   ].map((l) => (
-                    <section key={l.id} className="card">
-                      <small>
-                        {time(l.created_at)} · {statuses[l.status] || l.status}
-                      </small>
-                      <h3>{l.title}</h3>
-                      <ApprovalBody letter={l} />
-                      <div className="tools">
-                        {pending.includes(l) &&
-                          ["approve", "reject"].map((a) => (
-                            <button
-                              key={a}
-                              className={a === "approve" ? "primary" : ""}
-                              onClick={() =>
-                                execute(async () => {
-                                  if (
-                                    a === "approve" &&
-                                    !confirm("确认批准「" + l.title + "」？")
-                                  )
-                                    return;
-                                  await request("inbox/" + l.id + "/" + a, {});
-                                })
-                              }
-                            >
-                              {a === "approve"
-                                ? l.kind === "skill"
-                                  ? "批准技能"
-                                  : "仅批准本次"
-                                : "拒绝"}
-                            </button>
-                          ))}
-                        {l.kind === "skill" && l.status === "approved" && (
-                          <button
-                            onClick={() =>
-                              execute(async () => {
-                                await request("inbox/" + l.id + "/revoke", {});
-                              })
-                            }
-                          >
-                            撤回技能
-                          </button>
-                        )}
-                        {tasks.some((t) => t.id === l.task_id) && (
-                          <button onClick={() => navigate("tasks", l.task_id)}>
-                            查看任务
-                          </button>
-                        )}
-                      </div>
-                    </section>
+                    <LetterCard key={l.id} letter={l} execute={execute}
+                      open={tasks.some((t) => t.id === l.task_id) ? (id) => navigate("tasks", id) : undefined} />
+
                   ))}
                 </>
               )}

@@ -27,6 +27,7 @@ from app.schemas.agent_runtime import (
 from app.services.durable_tool_runtime import DurableToolRunService, DurableToolRuntimeError
 from app.services.artifact_delivery_service import ArtifactDeliveryError, ArtifactDeliveryService, SAVE_ACTION
 from app.services.agent_runtime_service import AgentRuntimeError, AgentRuntimeService
+from app.services.workspace_runs import agent_scope
 from app.services.durable_handoff_service import DurableHandoffError, DurableHandoffService
 from app.services.durable_audit_service import DurableAuditError, DurableAuditService
 
@@ -156,13 +157,14 @@ def list_durable_tool_runs(
     run_status: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=100000),
+    project_id: str | None = Query(None, min_length=1, max_length=36, pattern=r"^[^\x00]+$"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[AgentRunResponse]:
     if run_status and run_status not in {"queued", "running", "succeeded", "failed", "dead_letter", "cancelled"}:
         raise HTTPException(status_code=422, detail="不支持的任务状态。")
     query = select(AgentRun).where(
-        AgentRun.user_id == current_user.id,
+        agent_scope(current_user.id, project_id),
         AgentRun.runtime_kind == "durable_tool_workflow",
     )
     if run_status:

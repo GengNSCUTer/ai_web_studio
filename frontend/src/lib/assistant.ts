@@ -63,6 +63,8 @@ export type Grant = {
   revoked_at: string | null;
 };
 export type Letter = {
+  project_id?: string | null;
+  thread_id?: string | null;
   id: string;
   task_id: string;
   kind: string;

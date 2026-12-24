@@ -38,9 +38,15 @@ flowchart LR
 | `summary-worker` | 为单个会话重建摘要并保存进度 | [摘要重建](../backend/app/services/summary_rebuild_worker.py) |
 | `sandbox-worker` | 领取获准执行的任务，与隔离环境交换文件及回执 | [沙箱入口](../backend/scripts/run_sandbox_worker.py) |
 
+## 对话和任务中心如何关联
+
+登录后默认进入 `/chat`。新消息由 ChatRun 执行。`/tasks` 通过[工作区查询](../backend/app/api/routes/workspace_runs.py)读取 `GET /api/workspace/runs` 和 `GET /api/workspace/pending`。[查询服务](../backend/app/services/workspace_runs.py)逐个来源限定账号和工作区，再按更新时间、来源类型和 ID 合并分页。省略 `project_id` 查看全部授权记录，传 `none` 只看无工作区记录。后续请求保持相同筛选并携带 `next_cursor` 的值作为 `cursor`。
+
+已明确关联 ChatRun 的 AgentRun 合并展示。其余运行保留各自的 `kind` 与 `id`。定位单次运行时同时传 `source=chat|agent|personal` 中的一种来源和 `run`。旧任务链接仍支持 `/tasks?run=…` 与 `/tasks?view=artifacts`。任务中心只读取摘要与引用。审批、取消和下载仍由各自的业务接口处理，读取列表不会触发执行。
+
 ## 个人任务如何持续运行
 
-[个人助手路由](../backend/app/api/routes/personal.py)只为指定账号提供服务。Web 消息和周期任务都进入[个人任务表](../backend/app/models/personal.py)。每次运行使用独立的 Gateway 会话。工作台负责触发任务，Gateway 负责当轮规划，原有聊天的 LangGraph 保持独立。
+[个人助手路由](../backend/app/api/routes/personal.py)只为指定账号提供服务。旧助手入口的消息和原周期任务进入[个人任务表](../backend/app/models/personal.py)。每次运行使用独立的 Gateway 会话。工作台负责触发任务，Gateway 负责当轮规划，原有聊天的 LangGraph 保持独立。
 
 工具调用由[内部回调](../backend/app/services/personal_bridge.py)检查服务身份、任务归属、执行状态和授权。[业务工具](../backend/app/services/personal_tools.py)再次校验资源和当前版本。审批或沙箱作业未完成时停止本轮，后续从业务回执恢复。任务结果和飞书投递分别记录，接收方回执不明时先核对收件箱。具体限制见[个人助手指南](assistant.md)。
 

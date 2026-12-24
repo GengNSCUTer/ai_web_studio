@@ -97,7 +97,7 @@ class MemoryExtractionJobService:
         if not setting or not setting.memory_enabled:
             raise ValueError("请先启用长期记忆")
         messages = list(self.db.scalars(select(Message).where(Message.conversation_id == conversation.id,
-            Message.id.in_(source_message_ids(memory)), Message.role == "user").order_by(Message.sequence, Message.id)))
+            Message.id.in_(source_message_ids(memory)), Message.origin == "chat", Message.role == "user").order_by(Message.sequence, Message.id)))
         if not messages or len(messages) != len(source_message_ids(memory)):
             raise ValueError("原消息已删除，请在当前项目提供新的原话")
         messages = [item for item in messages if not requests_no_persistence(item.content)]
@@ -144,7 +144,7 @@ class MemoryExtractionJobService:
                          and (trigger is None or trigger.automatic_enabled))
 
         assistant = self.db.scalar(select(Message).where(Message.conversation_id == conversation_id,
-            Message.id == assistant_message_id, Message.role == "assistant", Message.status == "done")
+            Message.id == assistant_message_id, Message.origin == "chat", Message.role == "assistant", Message.status == "done")
             .options(load_only(Message.id, Message.role, Message.status, Message.sequence)))
         if not assistant:
             if commit:
@@ -174,13 +174,13 @@ class MemoryExtractionJobService:
         deferred_buffer = bool(state.get("semantic_deferred"))
         pending_ids = [item.get("id") for item in state.get("pending", []) if isinstance(item, dict)][:50]
         pending = list(self.db.scalars(select(Message).where(Message.id.in_(pending_ids),
-            Message.conversation_id == conversation_id, Message.role == "user", Message.sequence < assistant.sequence)
+            Message.conversation_id == conversation_id, Message.origin == "chat", Message.role == "user", Message.sequence < assistant.sequence)
             .order_by(Message.sequence))) if pending_ids else []
         cursor = max(conversation.memory_scan_cursor or 0, conversation.memory_extraction_cursor or 0)
         page_size = 50 - len(pending)
         scan_from = (conversation.memory_extraction_cursor or 0) if force else cursor
         new = list(self.db.scalars(select(Message).where(Message.conversation_id == conversation_id,
-            Message.role == "user", Message.sequence > scan_from,
+            Message.origin == "chat", Message.role == "user", Message.sequence > scan_from,
             Message.sequence < assistant.sequence, func.trim(Message.content) != "")
             .order_by(Message.sequence).limit(page_size))) if page_size else []
         digests = {item.id: source_digest(item) for item in [*pending, *new]}
@@ -191,7 +191,7 @@ class MemoryExtractionJobService:
         refused_ids = set()
         # 一轮只查询一次有限历史与有效记忆数量，避免每个来源再查询数据库。
         recent = list(self.db.scalars(select(Message).where(Message.conversation_id == conversation.id,
-            Message.role == "user", Message.sequence < assistant.sequence).order_by(
+            Message.origin == "chat", Message.role == "user", Message.sequence < assistant.sequence).order_by(
                 Message.sequence.desc()).limit(6)))
         active_ids = select(UserMemory.id).where(*UserMemoryRepository(self.db)._retrieval_filter(
             user_id, conversation.project_id)).limit(100).subquery()
@@ -744,7 +744,7 @@ class MemoryCandidateWorker:
             pending_turn = select(ChatRunMemoryTrigger.run_id).join(ChatRun).where(
                 ChatRun.conversation_id == job.conversation_id)
             assistant = db.scalar(select(Message).where(Message.conversation_id == job.conversation_id,
-                Message.role == "assistant", Message.status == "done", ~pending_turn.exists()).order_by(
+                Message.origin == "chat", Message.role == "assistant", Message.status == "done", ~pending_turn.exists()).order_by(
                     *MessageRepository.order_columns(descending=True)).limit(1))
             if assistant:
                 MemoryExtractionJobService(db).enqueue_after_turn(user_id=job.user_id,
@@ -837,7 +837,7 @@ class MemoryCandidateWorker:
             })
             if eligible:
                 recent = list(db.scalars(select(Message).where(Message.conversation_id == job.conversation_id,
-                    Message.role == "user", Message.sequence <= job.cursor_end).order_by(
+                    Message.origin == "chat", Message.role == "user", Message.sequence <= job.cursor_end).order_by(
                         Message.sequence.desc()).limit(4)))
                 result["semantic_call"] = {**provider_call, "temperature": 0.0, "max_tokens": 240,
                     "messages": semantic_prompt(source_text=recent_text,
@@ -866,7 +866,7 @@ class MemoryCandidateWorker:
     def _load_sources(self, db: Session, job: MemoryExtractionJob) -> list:
         ids = set(job.source_message_ids.split(","))
         messages = [item for item in MessageRepository(db).list_by_ids_and_conversation(job.conversation_id, list(ids))
-                    if item.id in ids and item.role == "user"]
+                    if item.id in ids and item.origin == "chat" and item.role == "user"]
         if job.source_snapshot:
             snapshot = json.loads(job.source_snapshot)
             if set(snapshot) != {item.id for item in messages} or any(

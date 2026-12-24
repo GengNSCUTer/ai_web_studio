@@ -96,3 +96,29 @@ test("来源展示隐藏用户信息、查询参数和片段", async () => {
   );
   assert.equal(publicSourceName("unknown"), "地址不可用");
 });
+
+test("只将匹配原报告审批结构的记录渲染为写入预览，完整保留正文", async () => {
+  const { reportPreview } = await import("../src/lib/assistant-evidence.ts");
+  const content = "第一段\n  第二段\n";
+  const data = {
+    resource: "file",
+    arguments: { expected_revision_id: "base", content },
+  };
+  const letter = {
+    kind: "approval",
+    title: "report.write · 示例",
+    body: JSON.stringify(data),
+  };
+  assert.deepEqual(reportPreview(letter), {
+    fileId: "file",
+    revisionId: "base",
+    content,
+  });
+  assert.equal(reportPreview({ ...letter, kind: "skill" }), null);
+  assert.equal(reportPreview({ ...letter, title: "未知" }), null);
+  assert.equal(
+    reportPreview({ ...letter, body: JSON.stringify({ ...data, extra: 1 }) }),
+    null,
+  );
+  assert.equal(reportPreview({ ...letter, body: "原始旧记录" }), null);
+});

@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
 export default async function ChatPage({
   searchParams,
 }: {
-  searchParams: Promise<{ conversation?: string | string[] }>;
+  searchParams: Promise<{ conversation?: string | string[]; thread?: string }>;
 }) {
   const cookieStore = await cookies();
   const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
@@ -42,12 +42,13 @@ export default async function ChatPage({
     return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
   }
 
-  const [providerInfoResult, settingsResult, conversationsResult, projectsResult, knowledgeBasesResult] = await Promise.all([
+  const [providerInfoResult, settingsResult, conversationsResult, projectsResult, knowledgeBasesResult, assistant] = await Promise.all([
     fetchBackendJsonOrNull<ProviderInfo>("/api/models", token),
     fetchBackendJsonOrNull<UserSettings>("/api/settings", token),
     fetchBackendJsonOrNull<Conversation[]>("/api/conversations", token),
     fetchBackendJsonOrNull<Project[]>("/api/projects", token),
     fetchBackendJsonOrNull<KnowledgeBase[]>("/api/knowledge-bases", token),
+    fetchBackendJsonOrNull<{ enabled: boolean }>("/api/assistant/status", token),
   ]);
 
   initialProviderInfo = providerInfoResult;
@@ -55,11 +56,11 @@ export default async function ChatPage({
   initialConversations = conversationsResult ?? [];
   initialProjects = projectsResult ?? [];
   initialKnowledgeBases = knowledgeBasesResult ?? [];
-  const requestedConversation = (await searchParams).conversation;
+  const { conversation: requestedConversation, thread } = await searchParams;
   const requestedId = typeof requestedConversation === "string" ? requestedConversation : null;
   const initialConversationId = initialConversations.some((item) => item.id === requestedId)
     ? requestedId
-    : initialConversations[0]?.id ?? null;
+    : requestedId ? null : initialConversations[0]?.id ?? null;
   if (initialConversationId) {
     initialMessages =
       (await fetchBackendJsonOrNull<Message[]>(
@@ -70,6 +71,10 @@ export default async function ChatPage({
 
   return (
     <ChatApp
+      key={requestedId || thread || "default"}
+      personal={!!assistant?.enabled}
+      initialThread={typeof thread === "string" ? thread : undefined}
+      initialScope={initialConversations.find((c) => c.id === requestedId)?.project_id || "all"}
       initialUser={currentUser}
       initialConversations={initialConversations}
       initialConversationId={initialConversationId}

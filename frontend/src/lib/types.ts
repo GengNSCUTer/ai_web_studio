@@ -647,6 +647,7 @@ export type CitationAudit = {
 };
 
 export type Message = {
+  origin?: string;
   mcp_resources?: Array<{ server_id: string; uri: string }>;
   id: string;
   conversation_id: string;

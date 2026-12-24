@@ -14,6 +14,7 @@ from app.api.routes.personal import router
 from app.core.database import Base
 from app.models.personal import PersonalInbox, PersonalRun, PersonalTask
 from app.models.user import User
+from app.models.project import Project
 from app.services.personal_bridge import PREFIX, reply
 from app.services.personal_tasks import now, occurrence, schedule_due, utc
 from app.services.personal_worker import claim, complete, delivered, delivery
@@ -28,7 +29,7 @@ class PersonalTest(unittest.TestCase):
         engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
         self.addCleanup(engine.dispose)
         Base.metadata.create_all(engine, tables=[t for t in Base.metadata.sorted_tables
-                                                  if t.name.startswith("personal_") or t.name == "users"])
+                                                  if t.name.startswith("personal_") or t.name in ("users", "projects")])
         self.session = sessionmaker(engine, autoflush=False, expire_on_commit=False)
         with self.session.begin() as db:
             db.add(User(id="owner"))
@@ -190,6 +191,7 @@ class PersonalTest(unittest.TestCase):
         with patch.dict(os.environ, AIWS_OPENCLAW_TOKEN="temporary"):
             self.assertEqual(self.tool("studio_task", "list", "bad").status_code, 403)
         with self.session.begin() as db:
+            db.add_all([Project(id=k, user_id="owner", name=k) for k in ("A", "B")])
             db.get(PersonalTask, key).project_id = "A"
         with patch("app.services.personal_tools.validate_resources"):
             other = self.client.post("/personal-tasks", json=dict(title="其他", goal="测试",
@@ -247,8 +249,9 @@ class PersonalTest(unittest.TestCase):
         self.assertNotIn("追加", str(receipts))
 
     def test_script_grant_validates_installed_release(self):
-        with patch("app.services.personal_tools.validate_resources"):
-            key = self.new(project_id="p")
+        with self.session.begin() as db:
+            db.add(Project(id="p", user_id="owner", name="脚本测试"))
+        key = self.new(project_id="p")
         payload = dict(task_id=key, action="sandbox.script", resource_id="test@v1:scripts/run.py",
                        expires_at=(now() + timedelta(hours=1)).isoformat(), max_uses=2)
         with patch("app.services.sandbox_service.SandboxService") as service:

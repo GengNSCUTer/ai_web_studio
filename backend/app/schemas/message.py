@@ -31,6 +31,8 @@ class MessageResponse(BaseModel):
 
     id: str
     conversation_id: str
+    origin: str = "chat"
+    personal_run_id: str | None = None
     role: str
     content: str
     reasoning_content: str | None = None

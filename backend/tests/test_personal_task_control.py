@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from app.models.personal import PersonalTask
+from app.models.project import Project
 from backend.tests import test_personal_tasks as fixtures
 
 
@@ -15,6 +16,8 @@ class TaskControlTest(unittest.TestCase):
 
     def test_running_model_cannot_pause_another_task(self):
         current = self.start()
+        with self.session.begin() as db:
+            db.add_all([Project(id=k, user_id="owner", name=k) for k in ("p", "q")])
         for index, (source, destination) in enumerate((("p", "p"), ("p", "q"), (None, None))):
             with self.subTest(source=source, destination=destination):
                 target = self.client.post("/personal-tasks", json={

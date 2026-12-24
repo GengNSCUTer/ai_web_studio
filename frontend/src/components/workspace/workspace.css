@@ -1,0 +1,125 @@
+.workspace {
+  width: 100%;
+  max-width: 1020px;
+  margin: auto;
+  min-height: 100dvh;
+  padding: 36px clamp(16px, 4vw, 40px);
+  color: var(--ink-strong);
+  overflow-wrap: anywhere;
+  & .categories {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 24px 0 14px;
+    margin-bottom: 24px;
+    border-bottom: 1px solid var(--hairline);
+    font-size: 14px;
+  }
+  & .categories a {
+    padding: 9px 16px;
+    color: var(--ink-soft);
+    border-radius: 14px;
+  }
+  & .categories a:hover {
+    background: var(--soft-bg);
+  }
+  & .categories a[aria-current] {
+    background: var(--accent-strong);
+    color: white;
+  }
+  & .run-card {
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    border: 1px solid var(--panel-border);
+    background: var(--panel-bg);
+    border-radius: 20px;
+    padding: 21px;
+  }
+  & .run-links {
+    display: flex;
+    gap: 12px 20px;
+    flex-wrap: wrap;
+    font-size: 14px;
+    color: var(--accent-strong);
+  }
+  & .run-links:empty {
+    display: none;
+  }
+  & .run-links a:hover {
+    text-decoration: underline;
+  }
+  & .meta,
+  & .review small {
+    color: var(--ink-muted);
+    font-size: 13px;
+  }
+  & .state {
+    padding: 4px 10px;
+    border-radius: 18px;
+    background: var(--soft-bg);
+    color: var(--ink-soft);
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+  & .state[data-status="succeeded"] {
+    background: #e3f3eb;
+    color: #116953;
+  }
+  &
+    .state:is(
+      [data-status="pending"],
+      [data-status="waiting_approval"],
+      [data-status="awaiting_approval"]
+    ) {
+    background: #fff2d9;
+    color: #805121;
+  }
+  & .state[data-status="failed"],
+  & [role="alert"] {
+    background: #fff0ec;
+    color: #9c3323;
+  }
+  & .review {
+    font-size: 14px;
+    display: grid;
+    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  & .review > button {
+    justify-self: start;
+    border: 1px solid var(--control-border);
+    padding: 7px 14px;
+    border-radius: 10px;
+  }
+  & .review pre {
+    max-height: 24rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    background: #f1f5f3;
+    padding: 14px;
+    border-radius: 10px;
+  }
+  & .assistant.panel {
+    display: block;
+    height: auto;
+    background: transparent;
+  }
+  & .assistant.panel .list {
+    padding: 0;
+    max-width: none;
+  }
+  @media (max-width: 600px) {
+    padding-top: 20px;
+    & .categories a {
+      padding: 8px 10px;
+    }
+    & .run-card {
+      padding: 15px;
+    }
+    & .assistant.panel .row {
+      flex-wrap: wrap;
+    }
+  }
+}

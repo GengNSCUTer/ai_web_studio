@@ -7,15 +7,16 @@ from datetime import timedelta
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
-from app.models.personal import PersonalGrant, PersonalInbox, PersonalRun, PersonalTask, PersonalWorkerState, PersonalEvent
+from app.models.personal import PersonalGrant, PersonalInbox, PersonalRun, PersonalTask, PersonalWorkerState, PersonalEvent, PersonalThreadLink
 from app.models.user import User
 from app.schemas.personal import Grant, Message, Task, ToolCall
+from app.services import personal_threads
 from app.services.personal_bridge import PREFIX, SCRIPT, decide, dispatch
 from app.services.personal_tasks import change, create, now, owned, owner_id, utc, validate, occurrence, changed, lock_owner
 
@@ -62,12 +63,17 @@ def post_message(payload: Message, db: DB, uid: Owner):
     if payload.thread_id:
         first = db.scalar(select(PersonalTask).filter_by(user_id=uid, thread_id=payload.thread_id))
         if first:
+            if not db.scalar(personal_threads.visible_threads(uid, payload.thread_id)):
+                raise HTTPException(404, "旧对话不存在")
             if project and project != first.project_id:
                 raise HTTPException(409, "不能跨项目续聊")
             project = first.project_id
+        if db.get(PersonalThreadLink, (uid, payload.thread_id)):
+            raise HTTPException(409, "旧对话已转为只读，请前往续聊会话")
     task = create(db, uid, Task(title=payload.content[:80], goal=payload.content, project_id=project, file_ids=payload.file_ids,
                   idempotency_key=payload.idempotency_key), thread=payload.thread_id or str(uuid4()), source="chat")
-    rid = db.scalar(select(PersonalRun.id).filter_by(task_id=task.id))
+    _task(db, uid, task.id, lock=False)
+    rid = db.scalar(select(PersonalRun.id).filter_by(task_id=task.id, user_id=uid))
     result = dict(task_id=task.id, thread_id=task.thread_id, run_id=rid)
     changed(db, uid)
     db.commit()
@@ -79,9 +85,8 @@ def history(db: DB, uid: Owner, thread_id: str | None = None):
     query = select(PersonalTask.id, PersonalTask.thread_id, PersonalTask.goal, PersonalTask.project_id,
         PersonalTask.file_ids, PersonalTask.created_at, PersonalTask.updated_at, PersonalRun.id.label("run_id"),
         PersonalRun.status, PersonalRun.summary, PersonalRun.error).join(PersonalRun).where(
-        PersonalTask.user_id == uid, PersonalTask.thread_id.is_not(None))
-    if thread_id:
-        query = query.where(PersonalTask.thread_id == thread_id)
+        PersonalTask.user_id == uid, PersonalRun.user_id == uid,
+        PersonalTask.thread_id.in_(personal_threads.visible_threads(uid, thread_id)))
     result = []
     for task in db.execute(query.order_by(PersonalTask.created_at)):
         common = dict(thread_id=task.thread_id, run_id=task.run_id, project_id=task.project_id, file_ids=task.file_ids, run_status=task.status)
@@ -90,6 +95,25 @@ def history(db: DB, uid: Owner, thread_id: str | None = None):
             result.append(dict(**common, id=task.run_id, role="assistant", content=task.error or task.summary,
                                created_at=task.updated_at))
     return result
+
+
+@router.get("/assistant/threads")
+def list_threads(db: DB, uid: Owner, project_id: str | None = None,
+                 cursor: str | None = Query(None, max_length=512), limit: int = Query(20, ge=1, le=100)):
+    return personal_threads.threads(db, uid, project_id, cursor, limit)
+
+
+@router.get("/assistant/thread-messages")
+@router.get("/assistant/threads/{thread_id}/messages")
+def thread_messages(thread_id: str, db: DB, uid: Owner,
+                    cursor: str | None = Query(None, max_length=512), limit: int = Query(20, ge=1, le=100)):
+    return personal_threads.messages(db, uid, thread_id, cursor, limit)
+
+
+@router.post("/assistant/thread-continue")
+@router.post("/assistant/threads/{thread_id}/continue")
+def continue_thread(thread_id: str, db: DB, uid: Owner):
+    return personal_threads.continue_thread(db, uid, thread_id)
 
 
 @router.get("/assistant/events")
@@ -105,15 +129,29 @@ def events(uid: Owner, db: DB, after: int = 0, before: int | None = None):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
+def _visible_task(uid):
+    return (PersonalTask.user_id == uid) & personal_threads.owned_project(uid) & (
+        PersonalTask.thread_id.is_(None) | PersonalTask.thread_id.in_(personal_threads.visible_threads(uid)))
+
+
+def _task(db, uid, key, *, lock=True):
+    query = select(PersonalTask).where(PersonalTask.id == key, _visible_task(uid))
+    task = db.scalar(query.with_for_update() if lock else query)
+    if task is None:
+        raise HTTPException(404, "任务不存在")
+    return task
+
+
 @router.post("/personal-tasks")
 def new_task(payload: Task, db: DB, uid: Owner):
-    return save(db, create(db, uid, payload))
+    task = create(db, uid, payload)
+    return save(db, _task(db, uid, task.id, lock=False))
 
 
 @router.get("/personal-tasks")
 def tasks(db: DB, uid: Owner):
-    return [public(t) for t in db.scalars(select(PersonalTask).filter_by(user_id=uid, thread_id=None)
-                                          .order_by(PersonalTask.created_at.desc()))]
+    query = select(PersonalTask).filter_by(user_id=uid, thread_id=None).where(personal_threads.owned_project(uid))
+    return [public(t) for t in db.scalars(query.order_by(PersonalTask.created_at.desc()))]
 
 
 def receipt(call):
@@ -142,7 +180,7 @@ def receipt(call):
 
 @router.get("/personal-tasks/{task_id}")
 def detail(task_id: str, db: DB, uid: Owner):
-    task = owned(db, PersonalTask, uid, task_id, lock=False)
+    task = _task(db, uid, task_id, lock=False)
     runs = db.scalars(select(PersonalRun).filter_by(user_id=uid, task_id=task.id)
                       .order_by(PersonalRun.created_at.desc()).limit(100))
     return dict(**public(task), runs=[dict(id=r.id, status=r.status, summary=r.summary, error=r.error,
@@ -152,7 +190,7 @@ def detail(task_id: str, db: DB, uid: Owner):
 
 @router.post("/personal-tasks/{task_id}/confirm")
 def confirm(task_id: str, payload: Task, db: DB, uid: Owner):
-    task = owned(db, PersonalTask, uid, task_id)
+    task = _task(db, uid, task_id)
     if task.status != "draft":
         raise HTTPException(409, "任务不是草稿")
     validate(db, uid, payload)
@@ -166,7 +204,7 @@ def confirm(task_id: str, payload: Task, db: DB, uid: Owner):
 
 @router.post("/personal-tasks/{task_id}/{action}")
 def control(task_id: str, action: str, db: DB, uid: Owner):
-    task = owned(db, PersonalTask, uid, task_id)
+    task = _task(db, uid, task_id)
     abort = change(db, task, action)
     result = save(db, task)
     if abort:
@@ -181,13 +219,13 @@ def control(task_id: str, action: str, db: DB, uid: Owner):
 
 @router.get("/permission-grants")
 def grants(db: DB, uid: Owner):
-    return [public(g) for g in db.scalars(select(PersonalGrant).filter_by(user_id=uid)
-                                          .order_by(PersonalGrant.created_at.desc()))]
+    query = select(PersonalGrant).join(PersonalTask).where(PersonalGrant.user_id == uid, _visible_task(uid))
+    return [public(g) for g in db.scalars(query.order_by(PersonalGrant.created_at.desc()))]
 
 
 @router.post("/permission-grants")
 def grant(payload: Grant, db: DB, uid: Owner):
-    task = owned(db, PersonalTask, uid, payload.task_id)
+    task = _task(db, uid, payload.task_id)
     valid = {"report.write": payload.resource_id == task.report_file_id,
              "feishu.notify": task.notify_feishu and payload.resource_id == "self",
              "sandbox.script": bool(task.project_id and SCRIPT.fullmatch(payload.resource_id))}
@@ -221,18 +259,40 @@ def grant(payload: Grant, db: DB, uid: Owner):
 @router.post("/permission-grants/{key}/revoke")
 def revoke(key: str, db: DB, uid: Owner):
     item = owned(db, PersonalGrant, uid, key)
+    _task(db, uid, item.task_id, lock=False)
     item.revoked_at = item.revoked_at or now()
     return save(db, item)
 
 
+def _inbox(uid, project_id):
+    query = select(PersonalInbox, PersonalTask.project_id, PersonalTask.thread_id).select_from(PersonalInbox).join(
+        PersonalTask, PersonalTask.id == PersonalInbox.task_id).join(
+        PersonalRun, PersonalRun.id == PersonalInbox.run_id).where(
+        _visible_task(uid), PersonalRun.user_id == uid, PersonalInbox.user_id == uid,
+        PersonalRun.task_id == PersonalTask.id)
+    if project_id:
+        query = query.where(PersonalTask.project_id == (None if project_id == "none" else project_id))
+    return query
+
+
 @router.get("/inbox")
-def inbox(db: DB, uid: Owner):
-    return [public(i) for i in db.scalars(select(PersonalInbox).filter_by(user_id=uid)
-                                          .order_by(PersonalInbox.created_at.desc()))]
+def inbox(db: DB, uid: Owner, project_id: str | None = None):
+    query = _inbox(uid, project_id).order_by(PersonalInbox.created_at.desc())
+    return [dict(**public(item), project_id=pid, thread_id=tid) for item, pid, tid in db.execute(query)]
+
+
+@router.get("/inbox/{key}")
+def inbox_item(key: str, db: DB, uid: Owner, project_id: str | None = None):
+    row = db.execute(_inbox(uid, project_id).where(PersonalInbox.id == key)).one_or_none()
+    if not row:
+        raise HTTPException(404, "收件箱记录不存在")
+    return dict(**public(row[0]), project_id=row.project_id, thread_id=row.thread_id)
 
 
 @router.post("/inbox/{key}/{action}")
 def decision(key: str, action: str, db: DB, uid: Owner):
+    if not db.scalar(_inbox(uid, None).with_only_columns(PersonalInbox.id).where(PersonalInbox.id == key)):
+        raise HTTPException(404, "收件箱记录不存在")
     return save(db, decide(db, uid, key, action))
 
 

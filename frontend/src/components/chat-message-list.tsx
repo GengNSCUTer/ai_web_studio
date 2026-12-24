@@ -18,6 +18,7 @@ import type { UILanguage } from "@/lib/settings";
 import type { CitationAudit, ExternalSource, ToolTraceEvent, UploadItem } from "@/lib/types";
 
 type ThreadMessage = {
+  origin?: string;
   mcpResources?: Array<{ server_id: string; uri: string }>;
   id: string;
   conversation_id?: string;
@@ -350,7 +351,9 @@ function MessageItem({
             {isUser ? text.user : text.assistant}
           </span>
           <span className={isUser ? "text-white/45" : "text-[var(--ink-muted)]"}>
-            {isWaitingAssistant ? text.thinking : messageStatus}
+            {message.origin === "personal_history"
+              ? (uiLanguage === "zh-CN" ? "来自旧助手" : "Imported history")
+              : isWaitingAssistant ? text.thinking : messageStatus}
           </span>
         </div>
         <span className={isUser ? "text-white/45 text-[11px]" : "text-[var(--ink-muted)] text-[11px]"}>

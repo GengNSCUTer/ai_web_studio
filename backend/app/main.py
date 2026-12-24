@@ -28,6 +28,7 @@ from app.api.routes import (
     shares,              # 会话/内容分享接口
     tools,               # 工具插件调用接口
     uploads,             # 文件上传接口
+    workspace_runs,      # 任务中心只读列表
 )
 # 导入全局配置实例
 from app.core.config import settings as app_settings, validate_runtime_security_settings
@@ -95,6 +96,7 @@ app.include_router(memories.router, prefix="/api")
 app.include_router(messages.router, prefix="/api")
 # 注册提示词模板路由
 app.include_router(personal.router, prefix="/api")
+app.include_router(workspace_runs.router, prefix="/api")
 app.include_router(prompt_templates.router, prefix="/api")
 # 注册项目管理路由
 app.include_router(projects.router, prefix="/api")

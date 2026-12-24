@@ -26,7 +26,8 @@ def prompt_for(db, task, run):
         user_id=task.user_id, task_id=task.id, revoked_at=None, action="sandbox.script")
         .where(PersonalGrant.expires_at > now(), PersonalGrant.used < PersonalGrant.max_uses).limit(32)))
     previous = select(PersonalRun).join(PersonalTask).filter(
-        PersonalTask.user_id == task.user_id, PersonalTask.project_id == task.project_id,
+        PersonalTask.user_id == task.user_id, PersonalRun.user_id == task.user_id,
+        PersonalTask.project_id == task.project_id,
         PersonalRun.status == "succeeded", PersonalRun.created_at < run.created_at)
     if task.thread_id:
         history = previous.where(PersonalTask.thread_id == task.thread_id).with_only_columns(

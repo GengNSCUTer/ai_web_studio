@@ -33,6 +33,9 @@ class Message(Base):
     generation_id: Mapped[str] = mapped_column(String(36), default=lambda: str(uuid4()), nullable=False)
     # role 会被 prompt builder 原样传给模型。公开入口应只允许用户创建 user 消息；
     # assistant/system 消息只能由聊天编排链路内部创建，避免客户端伪造历史角色。
+    # 来源只由服务端写入，导入历史不参与自动记忆提取。
+    origin: Mapped[str] = mapped_column(String(24), default="chat", server_default="chat")
+    personal_run_id: Mapped[str | None] = mapped_column(String(36))
     role: Mapped[str] = mapped_column(String(32))
     content: Mapped[str] = mapped_column(Text)
     # reasoning_content 与 external_sources 是模型输出的附加可视化数据。

@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import type { ReactNode } from "react";
@@ -38,6 +39,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ v
   } catch {
     return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
   }
+
+  if (process.env.AIWS_LEGACY_WORKSPACE !== "1") redirect("/chat");
 
   const connection = await fetchBackendJsonOrNull<Connection>("/api/assistant/status", token);
   if (connection?.enabled && (await searchParams).view !== "studio") {

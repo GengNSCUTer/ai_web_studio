@@ -13,6 +13,12 @@ npm run dev -- --hostname 127.0.0.1 --port 32008
 
 [环境示例](.env.local.example)中的 `BACKEND_BASE_URL` 是 Next.js 服务端可访问的 API 地址，默认 `http://127.0.0.1:32007`，不要追加 `/api`。`AUTH_COOKIE_SECURE` 在开发模式默认关闭，生产模式默认开启。仅本机 HTTP 调试可显式设为 `false`。更改 `.env.local` 后重启前端。
 
+## 验证统一入口与回退
+
+登录后访问 `/` 或 `/?view=studio`，应进入 `/chat`。在 `/tasks` 检查运行记录与待办，再验证原有的 `?run=` 和 `?view=artifacts` 链接。使用第二个普通账号登录，确认看不到绑定账号的旧线程和个人计划。
+
+如需临时恢复旧入口，在 Next.js 服务端设置 `AIWS_LEGACY_WORKSPACE=1` 并重启前端。移除该变量并重启即可恢复统一入口。切换只影响导航，已续聊生成的会话仍保留在 `/chat`。
+
 ## 按症状排查
 
 - **首页能打开，请求失败**。比较 `curl -i http://127.0.0.1:32008/api/health/ready` 和 `curl -i http://127.0.0.1:32007/health/ready`。只有前者失败时检查 Next.js 到后端的地址和网络。

@@ -20,7 +20,7 @@ async function request<T>(path: string): Promise<T> {
 const STAGES: Record<string, string> = { evidence: "取证", draft: "生成草稿", export: "导出", delivery: "保存到工作区（可选）" };
 const SAVE_STATES: Record<string, string> = { planned: "未保存", waiting_approval: "等待保存确认", pending: "保存排队中", running: "正在保存", succeeded: "已保存", failed: "保存失败，仍可下载", dead_letter: "保存失败，待处理", cancelled: "保存已取消，仍可下载" };
 
-export function DocumentTasks({ initialTasks, initialRunId }: { initialTasks: DocumentTask[]; initialRunId: string | null }) {
+export function DocumentTasks({ initialTasks, initialRunId, embedded = false }: { embedded?: boolean; initialTasks: DocumentTask[]; initialRunId: string | null }) {
   const [selectedId, setSelectedId] = useState(initialRunId ?? initialTasks[0]?.id ?? null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -37,7 +37,7 @@ export function DocumentTasks({ initialTasks, initialRunId }: { initialTasks: Do
     <div className="mx-auto max-w-6xl space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">任务产物</h1>
         <p className="mt-2 text-sm text-[var(--ink-muted)]">查看历史文档的预览和导出文件。新产物请在对应聊天中查看。</p></div>
-        <nav className="flex gap-4 text-sm"><Link href="/chat">问答台</Link><Link href="/plugins">插件中心</Link><Link href="/tasks">工具任务</Link></nav></header>
+        {!embedded && <nav className="flex gap-4 text-sm"><Link href="/chat">问答台</Link><Link href="/plugins">插件中心</Link><Link href="/tasks">工具任务</Link></nav>}</header>
       {error ? <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
       <div className="grid gap-5 md:grid-cols-[240px_minmax(0,1fr)]"><aside className="space-y-2">
         {initialTasks.map((t) => <button key={t.id} className={`block w-full break-words rounded-xl border p-3 text-left text-sm ${selectedId === t.id ? "border-[var(--accent-strong)]" : "border-[var(--hairline)]"}`} onClick={() => { setSelectedId(t.id); setPreview(null); }}>

@@ -1,9 +1,11 @@
 "use client";
 
+import { belongs, query } from "@/lib/workspace";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
 export type DurableRun = {
+  project_id: string | null;
   id: string;
   conversation_id: string | null;
   status: string;
@@ -78,11 +80,27 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
+function toolRuns(project: string, filter: string, offset = 0) {
+  const params = query({project_id: project, status: filter === "all" ? "" : filter, offset: String(offset)});
+  return jsonRequest<DurableRun[]>("/api/backend/agent-runtime/tool-runs?" + params)
+    .then((rows) => rows.filter((row) => belongs(project, row.project_id)));
+}
+
+async function loadSnapshot(project: string, id: string) {
+  const result = await jsonRequest<Snapshot>("/api/backend/agent-runtime/runs/" + encodeURIComponent(id));
+  if (!belongs(project, result.run.project_id)) throw Error("当前工作区内未找到该任务。");
+  return result;
+}
+
 export function TaskDashboard({
+  embedded = false,
+  project = "",
   initialRuns,
   initialMetrics,
   initialRunId,
 }: {
+  embedded?: boolean;
+  project?: string;
   initialRuns: DurableRun[];
   initialMetrics: RuntimeMetrics | null;
   initialRunId: string | null;
@@ -99,11 +117,11 @@ export function TaskDashboard({
   useEffect(() => {
     if (!initialRunId) return;
     let active = true;
-    void jsonRequest<Snapshot>(`/api/backend/agent-runtime/runs/${encodeURIComponent(initialRunId)}`)
+    void loadSnapshot(project, initialRunId)
       .then((snapshot) => { if (active) setSelected(snapshot); })
       .catch(() => { if (active) setError("无法读取该任务，或当前账号无权访问。"); });
     return () => { active = false; };
-  }, [initialRunId]);
+  }, [initialRunId, project]);
 
   const selectedRunId = selected?.run.id;
   const hasActiveRun = runs.length <= 50 && runs.some((run) => run.status === "queued" || run.status === "running");
@@ -111,12 +129,11 @@ export function TaskDashboard({
     if (!hasActiveRun) return;
     let active = true;
     const timer = window.setInterval(() => {
-      const query = filter === "all" ? "" : `?status=${encodeURIComponent(filter)}`;
       void Promise.all([
-        jsonRequest<DurableRun[]>(`/api/backend/agent-runtime/tool-runs${query}`),
+        toolRuns(project, filter),
         jsonRequest<RuntimeMetrics>("/api/backend/agent-runtime/metrics"),
         selectedRunId
-          ? jsonRequest<Snapshot>(`/api/backend/agent-runtime/runs/${encodeURIComponent(selectedRunId)}`)
+          ? loadSnapshot(project, selectedRunId)
           : Promise.resolve(null),
       ]).then(([nextRuns, nextMetrics, snapshot]) => {
         if (!active) return;
@@ -126,24 +143,21 @@ export function TaskDashboard({
       }).catch(() => undefined);
     }, 15000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [filter, hasActiveRun, selectedRunId]);
+  }, [filter, hasActiveRun, selectedRunId, project]);
 
   async function refresh(nextFilter = filter, selectedRunId = selected?.run.id) {
     setBusy(true);
     setError("");
     try {
-      const query = nextFilter === "all" ? "" : `?status=${encodeURIComponent(nextFilter)}`;
       const [nextRuns, nextMetrics] = await Promise.all([
-        jsonRequest<DurableRun[]>(`/api/backend/agent-runtime/tool-runs${query}`),
+        toolRuns(project, nextFilter),
         jsonRequest<RuntimeMetrics>("/api/backend/agent-runtime/metrics"),
       ]);
       setRuns(nextRuns);
       setHasMore(nextRuns.length === 50);
       setMetrics(nextMetrics);
       if (selectedRunId) {
-        const snapshot = await jsonRequest<Snapshot>(
-          `/api/backend/agent-runtime/runs/${encodeURIComponent(selectedRunId)}`
-        );
+        const snapshot = await loadSnapshot(project, selectedRunId);
         setSelected(snapshot);
       }
     } catch (cause) {
@@ -157,10 +171,7 @@ export function TaskDashboard({
     setBusy(true);
     setError("");
     try {
-      const filterQuery = filter === "all" ? "" : `&status=${encodeURIComponent(filter)}`;
-      const page = await jsonRequest<DurableRun[]>(
-        `/api/backend/agent-runtime/tool-runs?offset=${runs.length}${filterQuery}`
-      );
+      const page = await toolRuns(project, filter, runs.length);
       setRuns((current) => [...current, ...page.filter((run) => !current.some((item) => item.id === run.id))]);
       setHasMore(page.length === 50);
     } catch (cause) {
@@ -174,7 +185,7 @@ export function TaskDashboard({
     setError("");
     setConfirmStepId(null);
     try {
-      setSelected(await jsonRequest<Snapshot>(`/api/backend/agent-runtime/runs/${encodeURIComponent(runId)}`));
+      setSelected(await loadSnapshot(project, runId));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "无法读取任务详情");
     }
@@ -223,7 +234,7 @@ export function TaskDashboard({
     }
   }
 
-  const health = metrics?.durable_health;
+  const health = project ? undefined : metrics?.durable_health;
   const workers = health?.workers;
 
   return (
@@ -234,20 +245,22 @@ export function TaskDashboard({
             <h1 className="mt-1 text-2xl font-semibold">后台任务</h1>
           </div>
           <nav className="flex items-center gap-4 text-sm text-[var(--ink-soft)]">
+            {!embedded && <>
             <Link href="/tasks?view=artifacts" className="hover:text-[var(--accent-strong)]">任务产物</Link>
             <Link href="/chat" className="hover:text-[var(--accent-strong)]">返回会话</Link>
             <Link href="/" className="hover:text-[var(--accent-strong)]">工作台</Link>
+            </>}
             <button type="button" onClick={() => void refresh()} disabled={busy} className="rounded-md border border-[var(--control-border)] px-3 py-2 disabled:opacity-50">
               {busy ? "刷新中" : "刷新"}
             </button>
           </nav>
         </header>
 
-        <section aria-label="运行状态" className="grid gap-4 border-b border-[var(--hairline)] py-5 sm:grid-cols-3">
+        {!project && <section aria-label="运行状态" className="grid gap-4 border-b border-[var(--hairline)] py-5 sm:grid-cols-3">
           <div><div className="text-xs text-[var(--ink-muted)]">在线 Worker</div><div className="mt-1 text-xl font-semibold">{workers?.online_workers ?? "--"}</div><div className="mt-1 text-xs text-[var(--ink-muted)]">执行中 {workers?.busy_workers ?? "--"} · 最后心跳 {dateText(workers?.last_heartbeat_at ?? null)}</div></div>
           <div><div className="text-xs text-[var(--ink-muted)]">待执行事件</div><div className="mt-1 text-xl font-semibold">{workers?.pending_events ?? "--"}</div></div>
           <div><div className="text-xs text-[var(--ink-muted)]">待人工处理</div><div className="mt-1 text-xl font-semibold">{health?.dead_letter_steps ?? "--"}</div></div>
-        </section>
+        </section>}
         {health?.alerts?.length ? (
           <section aria-label="运行告警" className="border-b border-[var(--hairline)] py-3 text-sm text-[var(--danger-text)]">
             {health.alerts.map((alert) => <p key={alert.code}>{alertLabels[alert.code] ?? alert.code}（{alert.count}）</p>)}

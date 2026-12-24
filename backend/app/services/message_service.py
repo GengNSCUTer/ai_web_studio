@@ -349,6 +349,8 @@ class MessageService:
         return MessageResponse(
             id=message.id,
             conversation_id=message.conversation_id,
+            origin=message.origin,
+            personal_run_id=message.personal_run_id,
             role=message.role,
             content=message.content,
             reasoning_content=message.reasoning_content,

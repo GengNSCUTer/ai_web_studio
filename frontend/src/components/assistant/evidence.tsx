@@ -1,6 +1,7 @@
 import {
   publicSourceName,
   sandboxPreview,
+  reportPreview,
   sourceDescription,
   type Evidence,
 } from "@/lib/assistant-evidence";
@@ -16,6 +17,26 @@ const limitNames: Record<string, string> = {
   disk_bytes: "磁盘（字节）",
 };
 export function ApprovalBody({ letter }: { letter: Letter }) {
+  const report = reportPreview(letter);
+  if (report)
+    return (
+      <div className="space-y-3">
+        <p>目标文件 · {report.fileId}</p>
+        <small>基准修订 · {report.revisionId}</small>
+        <p>
+          <strong>待写入全文</strong>
+        </p>
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {report.content}
+        </pre>
+        <details>
+          <summary>查看原始请求</summary>
+          <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {letter.body}
+          </pre>
+        </details>
+      </div>
+    );
   const p = letter.kind === "approval" ? sandboxPreview(letter.body) : null;
   if (!p) return <p className="prose">{letter.body}</p>;
   return (
