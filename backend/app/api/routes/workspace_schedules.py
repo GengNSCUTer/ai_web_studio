@@ -4,9 +4,8 @@ from fastapi import APIRouter, Query
 
 from app.api.personal_access import DB, Owner, Current
 from app.services import workspace_authorization as auth
-from app.schemas.schedule import Grant, Policy
-from app.schemas.schedule import Draft, Trigger
-from app.services import schedule_service
+from app.schemas.schedule import Draft, FollowupFeedback, Grant, Policy, Trigger
+from app.services import followup_service, schedule_service
 
 router = APIRouter(tags=["workspace_schedules"])
 
@@ -20,6 +19,18 @@ def schedules(db: DB, uid: Owner, project_id: str | None = None,
 @router.get("/workspace/schedules/{key}")
 def schedule_detail(key: str, db: DB, uid: Owner):
     return schedule_service.detail(db, uid, key)
+
+
+@router.get("/workspace/schedules/{key}/followup")
+def followup_detail(key: str, db: DB, uid: Owner, project_id: str = Query(min_length=1, max_length=36),
+                    run_id: str | None = Query(None, min_length=1, max_length=36)):
+    return followup_service.detail(db, uid, key, project_id, run_id)
+
+
+@router.post("/workspace/schedules/{key}/followup/feedback")
+def followup_feedback(key: str, payload: FollowupFeedback, db: DB, uid: Owner,
+                      project_id: str = Query(min_length=1, max_length=36)):
+    return followup_service.feedback(db, uid, key, project_id, payload)
 
 
 @router.post("/workspace/schedules")

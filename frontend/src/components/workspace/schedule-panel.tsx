@@ -12,6 +12,7 @@ import {
   type ProjectChoice,
 } from "@/lib/assistant";
 import { ReportGrants } from "./report-grants";
+import { FollowupPanel } from "./followup-panel";
 import {
   deliveries,
   calendar,
@@ -42,31 +43,44 @@ export function SchedulePanel({
 }) {
   const [page, setPage] = useState<Page>();
   const [error, fail] = useState("");
+  const [revision, refresh] = useState(0);
   useEffect(() => {
     let stale = false;
+    let timer: number | undefined;
     async function load() {
       if (id) {
         const plan = await request<Plan>(path + "/" + encodeURIComponent(id));
-        if (!belongs(project, plan.project_id))
+        if (
+          !belongs(project, plan.project_id) ||
+          (plan.delivery === "followup" &&
+            (!plan.project_id || project !== plan.project_id))
+        )
           throw Error("当前范围内没有该计划。");
         return { items: [plan] };
       }
       return request<Page>(path + "?" + query({ project_id: project, cursor }));
     }
-    void load()
-      .then((data) => {
-        if (!stale) {
-          setPage(data);
-          fail("");
-        }
-      })
-      .catch((e) => {
-        if (!stale) fail(e.message);
-      });
+    function update() {
+      void load()
+        .then((data) => {
+          if (!stale) {
+            setPage(data);
+            fail("");
+            const plan = data.items[0];
+            if (id && plan.delivery === "followup" && inFlight(plan))
+              timer = window.setTimeout(update, document.hidden ? 10000 : 2000);
+          }
+        })
+        .catch((e) => {
+          if (!stale) fail(e.message);
+        });
+    }
+    update();
     return () => {
       stale = true;
+      window.clearTimeout(timer);
     };
-  }, [id, cursor, project, projects]);
+  }, [id, cursor, project, projects, revision]);
   const home = taskLink("schedules", project);
   const name = (plan: Plan) =>
     projects.find((p) => p.id === plan.project_id)?.name ||
@@ -88,6 +102,7 @@ export function SchedulePanel({
         ) : id ? (
           <ScheduleDetail
             key={page.items[0].id}
+            refresh={() => refresh((r) => r + 1)}
             parallelEnabled={parallelEnabled}
             plan={page.items[0]}
             name={name(page.items[0])}
@@ -99,12 +114,20 @@ export function SchedulePanel({
               <Link
                 key={plan.id}
                 className="card row"
-                href={taskLink("schedules", project, { schedule: plan.id })}
+                href={taskLink(
+                  "schedules",
+                  plan.delivery === "followup"
+                    ? plan.project_id || "none"
+                    : project,
+                  { schedule: plan.id },
+                )}
               >
                 <span>
                   {plan.title}
                   <small>
-                    {name(plan)} · {calendar(plan)} · {nextTime(plan)}
+                    {name(plan)} ·{" "}
+                    {plan.delivery === "followup" && "持续跟进 · "}
+                    {calendar(plan)} · {nextTime(plan)}
                   </small>
                 </span>
                 <span className="tag">{statuses[plan.status]}</span>
@@ -129,13 +152,18 @@ function ScheduleDetail({
   plan,
   name,
   parallelEnabled,
+  refresh,
 }: {
   plan: Plan;
   name: string;
   parallelEnabled: boolean;
+  refresh: () => void;
 }) {
   const parallelChoice = useRef<HTMLInputElement>(null);
-  const allowParallel = canReviewPlan(parallelEnabled, plan) && !inFlight(plan);
+  const followup = plan.delivery === "followup";
+  const disabled = followup && !plan.followup_enabled;
+  const allowParallel =
+    !followup && canReviewPlan(parallelEnabled, plan) && !inFlight(plan);
   const files = useFiles(plan.project_id || "");
   const manualKey = useRef("");
   const [busy, lock] = useState(false);
@@ -152,15 +180,21 @@ function ScheduleDetail({
       action === "run" && allowParallel && parallelChoice.current?.checked;
     if (
       action === "cancel" &&
-      !confirm("确定取消计划？将停止未来触发，在途运行需单独停止。")
+      !confirm(
+        followup
+          ? "确定停止跟进？停止后不能恢复，未完成的检查不会发布新建议。历史记录仍保留。"
+          : "确定取消计划？将停止未来触发，在途运行需单独停止。",
+      )
     )
       return;
     if (
       action === "run" &&
       !confirm(
-        parallel
-          ? "确认仅本次并行审阅？最多增加 3 次模型请求，可能产生费用。"
-          : "立即在后台运行一次？本次试跑不会改变下一次触发时间。",
+        followup
+          ? "检查一次所选资料？可能调用模型。结果仅本人可见，不会替你执行。"
+          : parallel
+            ? "确认仅本次并行审阅？最多增加 3 次模型请求，可能产生费用。"
+            : "立即在后台运行一次？本次试跑不会改变下一次触发时间。",
       )
     )
       return;
@@ -175,15 +209,18 @@ function ScheduleDetail({
           idempotency_key: manualKey.current,
           ...(parallel && { parallel_analysis: true }),
         });
-        router.push(runUrl(scope, data.run_id));
+        if (followup) {
+          manualKey.current = "";
+          refresh();
+        } else router.push(runUrl(scope, data.run_id));
         return;
       }
       const result = await request<Plan>(url, {});
       notify("计划" + statuses[result.status]);
-      router.refresh();
+      refresh();
     } catch (e) {
       fail(e instanceof Error ? e.message : "操作失败");
-      router.refresh();
+      refresh();
     } finally {
       lock(false);
     }
@@ -232,6 +269,26 @@ function ScheduleDetail({
             ? "替换前需审批或有效预授权。请在运行详情核对缺失来源、审批和写回回执。"
             : "不会写入工作区文件。"}
         </small>
+        {followup && (
+          <div className="rounded-xl bg-[var(--soft-bg)] p-3">
+            {draft && (
+              <>
+                <p className="prose">
+                  提醒条件 · {plan.followup_spec?.criteria}
+                </p>
+                {plan.followup_spec?.prior_decision && (
+                  <p className="prose">
+                    上次判断 · {plan.followup_spec.prior_decision}
+                  </p>
+                )}
+              </>
+            )}
+            <p>
+              仅本人查看，不会替你执行。手动检查所选资料，可随时暂停或停止跟进。
+            </p>
+            {disabled && <p>持续跟进已停用。历史记录仍可查看。</p>}
+          </div>
+        )}
         {plan.report_file_id && !draft && (
           <ReportGrants
             key={plan.id}
@@ -276,7 +333,11 @@ function ScheduleDetail({
         )}
         <div className="tools" inert={busy}>
           {draft && (
-            <button className="primary" onClick={() => act("confirm")}>
+            <button
+              className="primary"
+              disabled={disabled}
+              onClick={() => act("confirm")}
+            >
               确认并启用计划
             </button>
           )}
@@ -284,27 +345,45 @@ function ScheduleDetail({
             <>
               <button
                 className="primary"
-                disabled={inFlight(plan)}
+                disabled={disabled || inFlight(plan)}
                 onClick={() => act("run")}
               >
-                立即试跑
+                {followup ? "检查一次" : "立即试跑"}
               </button>
               <button onClick={() => act("pause")}>暂停计划</button>
             </>
           )}
           {plan.status === "paused" && (
-            <button onClick={() => act("resume")}>恢复计划</button>
+            <button disabled={disabled} onClick={() => act("resume")}>
+              恢复计划
+            </button>
           )}
           {plan.status !== "cancelled" && (
             <button className="danger" onClick={() => act("cancel")}>
-              取消计划
+              {followup ? "停止跟进" : "取消计划"}
             </button>
           )}
         </div>
         {inFlight(plan) && (
-          <small>已有在途运行。暂停或取消计划不会停止本次运行。</small>
+          <small role="status">
+            {followup
+              ? "检查进行中，结束后自动更新。暂停或停止后，这次检查不会发布建议。"
+              : "已有在途运行。暂停或取消计划不会停止本次运行。"}
+          </small>
         )}
       </section>
+      {followup && !draft && plan.project_id && (
+        <FollowupPanel
+          key={[
+            plan.status,
+            plan.recent_runs?.[0]?.run_id,
+            inFlight(plan),
+          ].join("/")}
+          task={plan.id}
+          project={plan.project_id}
+          active={active && !disabled}
+        />
+      )}
       {!!plan.recent_runs?.length && (
         <section className="card">
           <h3>最近运行（北京时间）</h3>

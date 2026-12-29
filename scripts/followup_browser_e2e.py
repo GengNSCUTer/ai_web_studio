@@ -1,0 +1,323 @@
+"""在临时 PostgreSQL 库运行真实页面、API 与 Worker，只模拟模型列表和流式响应。"""
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+from secrets import token_hex
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from playwright.sync_api import expect, sync_playwright
+from sqlalchemy import create_engine, make_url, text
+import uvicorn
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'backend'))
+HOST = '127.0.0.1'
+API, WEB = 55447, 55448
+BASE = f'http://{HOST}:{WEB}'
+
+
+@contextmanager
+def database():
+    url = make_url(os.environ['TEST_POSTGRES_URL'])
+    if url.host not in (HOST, 'localhost') or not url.port or not url.username or url.query:
+        raise ValueError('需要指定本机隔离 PostgreSQL 的主机、端口及用户名')
+    name = 'aiws_followup_e2e_' + uuid4().hex[:12]
+    admin = create_engine(url.set(database='postgres'), isolation_level='AUTOCOMMIT')
+    with TemporaryDirectory() as folder, admin.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "{name}"'))
+        try:
+            os.environ.update(APP_ENV='test', AUTH_SECRET_KEY=token_hex(32), SECRET_ENCRYPTION_KEY=token_hex(32),
+                              POSTGRES_HOST=url.host, POSTGRES_PORT=str(url.port), POSTGRES_DB=name,
+                              POSTGRES_USER=url.username, POSTGRES_PASSWORD=url.password or '',
+                              AIWS_PERSONAL_FOLLOWUP='1', AIWS_PERSONAL_USER_ID='offline',
+                              UPLOAD_DIR=folder, KNOWLEDGE_INDEX_DIR=folder)
+            # 在导入应用前指定新库。迁移和测试仅操作刚刚创建的库。
+            from app.core.database import engine
+            from app.core.migrations import upgrade_database
+            if engine.url.database != name or engine.url.host != url.host or engine.url.port != url.port:
+                raise RuntimeError('测试连接与新库不符')
+            upgrade_database(engine)
+            yield
+        finally:
+            conn.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
+    admin.dispose()
+
+
+@contextmanager
+def servers():
+    from app.main import app
+    from app.services.chat_provider_service import ChatProviderService
+
+    for port in (API, WEB):
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((HOST, port))
+    server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=API, log_level='warning'))
+    thread = Thread(target=server.run, daemon=True)
+    with patch.object(ChatProviderService, 'list_models', return_value=['fixture']):
+        thread.start()
+        try:
+            env = dict(os.environ, BACKEND_BASE_URL=f'http://{HOST}:{API}', NEXT_TELEMETRY_DISABLED='1')
+            cmd = ['node', 'node_modules/next/dist/bin/next', 'start', '-H', HOST, '-p', str(WEB)]
+            with subprocess.Popen(cmd, cwd=ROOT / 'frontend', env=env) as frontend:
+                try:
+                    deadline = time.monotonic() + 30
+                    while thread.is_alive() and frontend.poll() is None and time.monotonic() < deadline:
+                        with socket.socket() as probe:
+                            if server.started and probe.connect_ex((HOST, WEB)) == 0:
+                                yield
+                                return
+                        time.sleep(.1)
+                    raise RuntimeError('隔离服务未能启动，请检查前端构建和端口')
+                finally:
+                    frontend.terminate()
+                    try:
+                        frontend.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        frontend.kill()
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+
+
+def seed():
+    from app.core.database import SessionLocal
+    from app.models.conversation import Conversation
+    from app.models.project import Project
+    from app.models.project_file import ProjectFile
+    from app.models.user import User
+    from app.repositories.user_repo import UserRepository
+    from app.services.auth_service import AuthService
+
+    tokens = {}
+    with SessionLocal.begin() as db:
+        for uid in ('offline', 'online'):
+            user = User(id=uid, username=uid, email=uid + '@example.org')
+            db.add(user)
+            db.flush()
+            db.add(Project(id=uid, user_id=uid, name='文档解析选型'))
+            db.flush()
+            db.add(Conversation(id=uid, user_id=uid, project_id=uid, title='选型记录', model_name='fixture'))
+            db.add(ProjectFile(id=uid, user_id=uid, project_id=uid, file_name='发布记录.md',
+                               storage_key=f'{uid}/releases.md', kind='text', parsed_text='初始资料'))
+            tokens[uid] = AuthService(UserRepository(db)).create_access_token(user)
+        db.add(Project(id='other', user_id='offline', name='其他工作区'))
+    return tokens
+
+
+def publish(uid, body):
+    from app.core.config import settings
+    from app.core.database import SessionLocal
+    from app.models.project_file import ProjectFile
+    from app.services.workspace_file_provenance import record_file_revision
+
+    with SessionLocal.begin() as db:
+        file = db.get(ProjectFile, uid, with_for_update=True)
+        target = Path(settings.upload_dir) / file.storage_key
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(body, encoding='utf-8')
+        file.file_size = target.stat().st_size
+        revision = record_file_revision(db, file, body, created_by='fixture')
+        db.flush()
+        return revision.id
+
+
+async def stream(**options):
+    """仅根据本轮正文和实际传入的条件生成候选。D4 刻意再次提议相同事件。"""
+    from app.services.chat_provider_service import ChatStreamEvent
+
+    payload = json.loads(options['messages'][1]['content'])
+    source, criteria = payload['sources'][0], payload['criteria']
+    body = source['text']
+    cloud = '新增云端中文表格识别' in body and '允许联网' in criteria
+    offline = '新增离线中文表格识别' in body and ('稳定版' not in criteria or '稳定版' in body)
+    answer = dict(action='quiet', reason='本轮未达到提醒条件。', events=[])
+    if cloud or offline:
+        version = '1.2' if cloud else '1.3-beta1' if '1.3-beta1' in body else '1.3'
+        scope = '云端' if cloud else '离线'
+        quote = '新增' + scope + '中文表格识别'
+        answer = dict(action='notify', reason='新版本值得复测。', events=[dict(
+            subject='解析器 A', version=version, fact=quote, condition=scope, impact='旧阻碍可能消除，尚未复测。',
+            next_step='用旧样例核对表格列名。', evidence=[dict(label=source['label'], quote=body.splitlines()[0].split(' · ')[1])])])
+    yield ChatStreamEvent('answer_delta', json.dumps(answer, ensure_ascii=False))
+    yield ChatStreamEvent('provider_finish', data={'finish_reason': 'stop'})
+
+
+def button(page, name):
+    return page.get_by_role('button', name=name, exact=True)
+
+
+def click_post(page, label, path):
+    with page.expect_response(lambda r: r.request.method == 'POST' and urlsplit(r.url).path.endswith(path)) as reply:
+        button(page, label).click()
+    assert reply.value.ok, (label, reply.value.status)
+    return reply.value.json()
+
+
+def new_plan(page, track, *, followup=True):
+    page.goto(BASE + '/chat?conversation=' + track['id'], wait_until='networkidle')
+    page.get_by_placeholder('输入你的问题').fill(track['goal'])
+    button(page, '保存计划').click()
+    dialog = page.get_by_role('dialog', name='保存计划')
+    if followup:
+        dialog.locator('select[name=delivery]').select_option('followup')
+        dialog.get_by_text('选择输入文件', exact=True).click()
+        dialog.locator('input[name=file]').check()
+        for key in ('criteria', 'prior_decision'):
+            dialog.locator(f'textarea[name={key}]').fill(track[key])
+        expect(dialog.locator('input[name=network]')).to_have_count(0)
+    button(dialog, '保存草稿并预览').click()
+    expect(button(page, '确认并启用计划')).to_be_visible()
+    if followup:
+        expect(page.get_by_text('仅本人', exact=False).first).to_be_visible()
+    click_post(page, '确认并启用计划', '/confirm')
+    expect(button(page, '检查一次' if followup else '立即试跑')).to_be_enabled()
+
+
+def check(page, uid, step, *, restored=False):
+    from app.core.database import SessionLocal
+    from app.models.chat_run import ChatRun
+    from app.models.personal import FollowupCheck
+    from app.services.chat_run_worker import ChatRunWorker
+
+    events = step['events']
+    missing = any(event.get('error') for event in events) and not restored
+    body = '' if missing else '\n'.join(e['source'] + ' · ' + e['text'] for e in events if e.get('text'))
+    revision = publish(uid, body)
+    rid = click_post(page, '检查一次', '/run')['run_id']
+    worker = ChatRunWorker(session_factory=SessionLocal, provider_factory=lambda: SimpleNamespace(stream_chat_events=stream))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        claimed = pool.submit(asyncio.run, worker.run_once('background')).result()
+        assert claimed
+    expected = 'quiet' if restored else step['expected']['action']
+    with SessionLocal() as db:
+        run = db.get(ChatRun, rid)
+        result = db.get(FollowupCheck, rid)
+        assert run.status == 'succeeded', run.error_code
+        assert result.outcome == expected, (uid, step['at'], result.outcome, expected)
+        assert run.model_attempts == int(not missing)
+        if expected == 'notify':
+            assert result.events[0]['version'] == events[0]['version']
+        if not missing:
+            assert result.sources[0]['revision_id'] == revision
+    expect(page.locator(f'a[href*="run={rid}"]')).to_be_visible()
+    expect(button(page, '检查一次')).to_be_enabled()
+    latest = page.locator('section[aria-label=跟进记录] article').first
+    label = {'notify': '建议查看', 'quiet': '无需提醒', 'incomplete': '检查不完整'}[expected]
+    expect(latest).to_contain_text(label)
+    if expected == 'notify':
+        page.reload(wait_until='networkidle')
+        expect(latest).to_contain_text(label)
+        latest.get_by_text('查看原文', exact=True).click()
+        expect(latest.locator('blockquote')).to_have_text(events[0]['text'])
+        expect(latest).to_contain_text(revision)
+        for width in (390, 1440):
+            page.set_viewport_size({'width': width, 'height': 960})
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
+        if uid == 'offline' and 'beta1' in body and os.getenv('FOLLOWUP_SCREENSHOT'):
+            page.screenshot(path=os.environ['FOLLOWUP_SCREENSHOT'], full_page=True)
+    print(uid, step['at'], expected, flush=True)
+
+
+def open_page(browser, token, errors):
+    context = browser.new_context(viewport={'width': 1440, 'height': 960})
+    context.add_cookies([dict(name='aiws_token', value=token, url=BASE, httpOnly=True, sameSite='Lax')])
+    page = context.new_page()
+    page.on('dialog', lambda d: d.accept())
+    page.on('console', lambda msg: errors.append(msg.text[:180]) if msg.type == 'error' else None)
+    page.on('pageerror', lambda exc: errors.append(str(exc)[:180]))
+    page.set_default_timeout(15000)
+    return page
+
+
+def exercise(browser, tokens, errors):
+    dataset = json.loads((ROOT / 'backend/evals/personal_followup_v1.json').read_text(encoding='utf-8'))
+    tracks = {t['id']: t for t in dataset['tracks']}
+    first = tracks['offline']
+    page = open_page(browser, tokens['offline'], errors)
+    new_plan(page, first)
+    plan_url = page.url
+    for day, step in enumerate(first['steps'], 1):
+        check(page, 'offline', step)
+        if day == 5:
+            button(page, '修改条件').first.click()
+            criteria = first['steps'][5]['feedback'][0]['criteria']
+            page.locator('textarea[name=criteria]').fill(criteria)
+            click_post(page, '保存条件', '/feedback')
+            page.reload(wait_until='networkidle')
+            expect(page.get_by_text(criteria, exact=False).first).to_be_visible()
+        elif day == 6:
+            expect(page.get_by_text('检查不完整', exact=False).first).to_be_visible()
+            check(page, 'offline', step, restored=True)
+            expect(button(page, '已处理')).to_have_count(0)
+    expect(page.get_by_text('保留测试版的断网能力', exact=False).first).to_be_visible()
+    useful = click_post(page, '有用', '/feedback')
+    assert useful['checks'][0]['pending']
+    handled = click_post(page, '已处理', '/feedback')
+    assert not handled['checks'][0]['pending']
+    expect(page.get_by_text('待看', exact=True)).to_have_count(0)
+    click_post(page, '暂停计划', '/pause')
+    click_post(page, '恢复计划', '/resume')
+    click_post(page, '停止跟进', '/cancel')
+    expect(page.get_by_text('已停止触发', exact=False)).to_be_visible()
+    page.reload(wait_until='networkidle')
+    expect(page.get_by_text('已停止触发', exact=False)).to_be_visible()
+    expect(button(page, '检查一次')).to_have_count(0)
+    page.goto(plan_url.replace('project_id=offline', 'project_id=other'), wait_until='networkidle')
+    expect(page.get_by_text('当前范围内没有该计划。')).to_be_visible()
+    expect(page.get_by_text('查看原文', exact=True)).to_have_count(0)
+    new_plan(page, first, followup=False)
+    expect(button(page, '检查一次')).to_have_count(0)
+    click_post(page, '暂停计划', '/pause')
+    click_post(page, '恢复计划', '/resume')
+    expect(button(page, '立即试跑')).to_be_enabled()
+    expect(page.get_by_text('仅手动触发', exact=False)).to_be_visible()
+    page.context.close()
+
+    # 用独立账号和工作区读取同一批虚构文本。切换只在当前测试进程生效。
+    other = open_page(browser, tokens['online'], errors)
+    other.goto(plan_url, wait_until='networkidle')
+    expect(other.get_by_role('heading', name='任务中心')).to_be_visible()
+    expect(other.get_by_text(first['criteria'], exact=False)).to_have_count(0)
+    expect(other.get_by_role('link', name='定时计划')).to_have_count(0)
+    other.goto(BASE + '/chat?conversation=online', wait_until='networkidle')
+    expect(button(other, '保存计划')).to_have_count(0)
+    os.environ['AIWS_PERSONAL_USER_ID'] = 'online'
+    second = tracks['online']
+    new_plan(other, second)
+    for step in second['steps'][:4]:
+        check(other, 'online', step)
+    expect(button(other, '已处理')).to_have_count(1)
+    other.context.close()
+
+
+def main():
+    errors = []
+    with database():
+        tokens = seed()
+        with servers(), sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, executable_path=os.getenv('LAB_CHROMIUM'))
+            try:
+                exercise(browser, tokens, errors)
+            finally:
+                browser.close()
+    assert not errors, errors
+    print('真实浏览器与隔离 API、Worker、PostgreSQL 回放通过，控制台错误为 0。')
+
+
+if __name__ == '__main__':
+    main()

@@ -2,7 +2,7 @@
 goal: '在 AI Web Studio 工作区实现能持续跟进个人目标、按证据提醒并吸收反馈的 Personal Agent'
 version: '1.0'
 date_created: '2026-12-29'
-last_updated: '2026-12-29'
+last_updated: '2026-12-30'
 owner: 'AI Web Studio 维护者'
 status: 'In progress'
 tags: [feature, personal-agent, workspace, rag, evaluation]
@@ -116,10 +116,10 @@ tags: [feature, personal-agent, workspace, rag, evaluation]
 
 | Task | Description | Completed | Date |
 |---|---|---|---|
-| TASK-011 | 在 `backend/app/api/routes/workspace_schedules.py` 增加 `GET /workspace/schedules/{key}/followup` 和 `POST /workspace/schedules/{key}/followup/feedback`，沿用 `Owner`。由 `followup_service.py::feedback()` 校验计划、关联运行和期望版本，锁内更新。版本过旧返回 409 并要求刷新。在已有计划列表响应中返回 `followup_enabled`。 | | |
-| TASK-012 | 在 `frontend/src/lib/schedules.ts` 扩展 `Plan`、`deliveries` 和 `researchInput`。在 `workspace/schedule-dialog.tsx` 增加“持续跟进”，收集旧判断、变化条件、可读资料。未启用、计划接口返回 404 或无工作区时隐藏新建入口。确认页明确“仅本人查看、不会替你执行”。 | | |
-| TASK-013 | 前置 TASK-011、TASK-012。在 `workspace/schedule-panel.tsx` 接入新组件 `workspace/followup-panel.tsx`，展示本次变化、为何相关、原文、待查问题和操作。沿用 `request`、`taskLink`、试跑与暂停入口。状态冲突重新加载。更新取消提示，区分现有计划与跟进卡片的行为。 | | |
-| TASK-014 | 前置 TASK-013。新增 `scripts/followup_browser_e2e.py`，把 D1–D7 的模拟发布记录作为本地文件修订逐次手动检查，D6 用暂不可读的资料模拟。重载页面复查条件、卡片和引用。在普通账号、错误工作区和旧计划页面检查不可见性与原有交互。 | | |
+| TASK-011 | 在 `backend/app/api/routes/workspace_schedules.py` 增加 `GET /workspace/schedules/{key}/followup` 和 `POST /workspace/schedules/{key}/followup/feedback`，沿用 `Owner`。由 `followup_service.py::feedback()` 校验计划、关联运行和期望版本，锁内更新。版本过旧返回 409 并要求刷新。在已有计划列表响应中返回 `followup_enabled`。 | ✅ | 2026-12-30 |
+| TASK-012 | 在 `frontend/src/lib/schedules.ts` 扩展 `Plan`、`deliveries` 和 `researchInput`。在 `workspace/schedule-dialog.tsx` 增加“持续跟进”，收集旧判断、变化条件、可读资料。未启用、计划接口返回 404 或无工作区时隐藏新建入口。确认页明确“仅本人查看、不会替你执行”。 | ✅ | 2026-12-30 |
+| TASK-013 | 前置 TASK-011、TASK-012。在 `workspace/schedule-panel.tsx` 接入新组件 `workspace/followup-panel.tsx`，展示本次变化、为何相关、原文、待查问题和操作。沿用 `request`、`taskLink`、试跑与暂停入口。状态冲突重新加载。更新取消提示，区分现有计划与跟进卡片的行为。 | ✅ | 2026-12-30 |
+| TASK-014 | 前置 TASK-013。新增 `scripts/followup_browser_e2e.py`，把 D1–D7 的模拟发布记录作为本地文件修订逐次手动检查，D6 用暂不可读的资料模拟。重载页面复查条件、卡片和引用。在普通账号、错误工作区和旧计划页面检查不可见性与原有交互。 | ✅ | 2026-12-30 |
 
 创建时 `followup_spec` 含 `criteria`（必填，1–1000 字）和 `prior_decision`（可选，最多 1000 字）。普通交付不得携带此对象。反馈提交 `run_id`、`expected_version` 和 `action`。动作限定 `useful`、`handled`、`snooze`、`revise`，后两项分别附带有时区的未来时间 `until`、完整新条件 `criteria`。有用仅记评价，已处理才关闭该项。修改条件使旧建议退出待看区，保留历史。响应返回当前版本和刷新后的状态。
 

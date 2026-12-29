@@ -7,6 +7,30 @@ function draft(data) {
   for (const [key, value] of Object.entries(data)) form.set(key, value);
   return form;
 }
+test("持续跟进只保留手动选择的资料和条件，切换交付后清除旧选项", () => {
+  const form = draft({
+    delivery: "followup",
+    criteria: "  只看稳定版 ",
+    prior_decision: "  尚不能离线识别  ",
+    network: "on",
+    public_query: "原公开主题",
+    urls: "https://example.org/news",
+    target: "报告文件",
+  });
+  assert.deepEqual(researchInput(form, ["selected"]), {
+    delivery: "followup",
+    followup_spec: { criteria: "只看稳定版", prior_decision: "尚不能离线识别" },
+    network: false,
+    report_file_id: null,
+    public_query: null,
+    urls: [],
+  });
+  assert.throws(() => researchInput(form, []), /资料/);
+  form.set("criteria", " ");
+  assert.throws(() => researchInput(form, ["selected"]), /变化/);
+  form.set("delivery", "conversation");
+  assert.equal("followup_spec" in researchInput(form, []), false);
+});
 test("只用本地资料时不提交残留主题、链接或目标", () => {
   assert.deepEqual(
     researchInput(

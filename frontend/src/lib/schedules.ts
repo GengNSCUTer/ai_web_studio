@@ -7,6 +7,7 @@ export const frequencies = {
 };
 export const days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 export type Frequency = keyof typeof frequencies;
+export type FollowupSpec = { criteria: string; prior_decision: string };
 export type Plan = {
   handoff?: boolean;
   id: string;
@@ -22,6 +23,8 @@ export type Plan = {
   public_query: string | null;
   urls: string[];
   delivery: Delivery;
+  followup_spec?: FollowupSpec;
+  followup_enabled?: boolean;
   report_file_id: string | null;
   timezone: string;
   at: string | null;
@@ -45,6 +48,8 @@ export function calendar(plan: Pick<Plan, "schedule" | "at" | "weekday">) {
 }
 export function nextTime(plan: Plan) {
   if (plan.status === "cancelled") return "已停止触发";
+  if (plan.delivery === "followup" && plan.status === "paused")
+    return "已暂停跟进";
   if (plan.status === "paused") return "已暂停自动触发";
   if (plan.schedule === "manual") return "仅手动触发";
   if (!plan.next_run_at) return "暂无下次触发";
@@ -74,10 +79,25 @@ export const deliveries = {
   conversation: "专属会话答复",
   attachment: "私有附件",
   report: "替换项目报告",
+  followup: "持续跟进",
 };
 export type Delivery = keyof typeof deliveries;
 export function researchInput(data: FormData, fileIds: FormDataEntryValue[]) {
   const delivery = String(data.get("delivery")) as Delivery;
+  if (delivery === "followup") {
+    const criteria = String(data.get("criteria") || "").trim();
+    const prior_decision = String(data.get("prior_decision") || "").trim();
+    if (!criteria) throw Error("请填写什么变化值得提醒。");
+    if (!fileIds.length) throw Error("请至少选择一份可读的工作区资料。");
+    return {
+      delivery,
+      followup_spec: { criteria, prior_decision },
+      report_file_id: null,
+      network: false,
+      public_query: null,
+      urls: [],
+    };
+  }
   const report_file_id =
     delivery === "report" ? String(data.get("target") || "") : null;
   if (delivery === "report" && !report_file_id)

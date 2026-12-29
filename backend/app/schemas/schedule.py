@@ -1,9 +1,10 @@
 """新计划只有明确选择的本地资料，日历确认不授予工具权限。"""
 
+from datetime import datetime
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Input(BaseModel):
@@ -20,9 +21,36 @@ class Trigger(Input):
     idempotency_key: Annotated[str, Field(min_length=1, max_length=80)]
 
 
+Criteria = Annotated[str, Field(min_length=1, max_length=1000, pattern=r'^[^\x00]+$')]
+
+
 class FollowupSpec(Input):
-    criteria: Annotated[str, Field(min_length=1, max_length=1000)]
+    criteria: Criteria
     prior_decision: Annotated[str, Field(max_length=1000)] = ''
+
+
+class FollowupFeedback(Input):
+    run_id: Id
+    expected_version: int = Field(ge=1, strict=True)
+    action: Literal['useful', 'handled', 'snooze', 'revise']
+    until: AwareDatetime | None = None
+    criteria: Criteria | None = None
+
+    @field_validator('until', mode='before')
+    @classmethod
+    def explicit_timezone(cls, value):
+        if value is None or isinstance(value, datetime):
+            return value
+        if not isinstance(value, str):
+            raise ValueError('暂缓时间请使用带时区的日期时间')
+        return datetime.fromisoformat(value)
+
+    @model_validator(mode='after')
+    def check_action(self):
+        if ((self.action == 'snooze') != (self.until is not None)
+                or (self.action == 'revise') != (self.criteria is not None)):
+            raise ValueError('仅暂缓需要截止时间，仅修改条件需要完整新条件')
+        return self
 
 
 class Draft(Input):

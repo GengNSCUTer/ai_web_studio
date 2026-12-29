@@ -84,12 +84,12 @@ def get(db, uid, key, *, lock=False):
     return task
 
 
-def check_scope(db, task):
+def check_scope(db, task, *, for_history=False):
     from app.services.schedule_resources import check_enabled, validate_resources
     if task.scheduler != WORKSPACE or task.user_id != owner_id():
         raise HTTPException(404, '计划未启用')
     if task.delivery == 'followup':
-        if not followup_enabled():
+        if not for_history and not followup_enabled():
             raise HTTPException(409, '持续跟进未开启')
         if (not task.project_id or not task.file_ids or not task.followup_spec or task.schedule != 'manual'
                 or task.public_query or task.urls):
@@ -131,7 +131,7 @@ def describe(task):
     for key in ('once_at', 'next_run_at', 'created_at', 'updated_at'):
         if result[key]:
             result[key] = utc(result[key])
-    return dict(network=bool(task.public_query), public_query=task.public_query, **result)
+    return dict(network=bool(task.public_query), public_query=task.public_query, followup_enabled=followup_enabled(), **result)
 
 
 def page(db, uid, project_id, cursor, limit):
@@ -142,7 +142,7 @@ def page(db, uid, project_id, cursor, limit):
         query = query.where(tuple_(Plan.created_at, Plan.id) < _before(cursor))
     rows = db.scalars(query.order_by(Plan.created_at.desc(), Plan.id.desc()).limit(limit + 1)).all()
     after = _cursor(rows[limit-1].created_at, rows[limit-1].id) if len(rows) > limit else None
-    return dict(items=[describe(row) for row in rows[:limit]], next_cursor=after)
+    return dict(items=[describe(row) for row in rows[:limit]], next_cursor=after, followup_enabled=followup_enabled())
 
 
 def detail(db, uid, key):

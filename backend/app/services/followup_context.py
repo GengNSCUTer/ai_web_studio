@@ -19,29 +19,45 @@ from app.services.skill_catalog import SkillCatalog
 from app.services.workspace_file_provenance import ensure_current_revision
 
 
-def sources_current(db, task, sources, *, historical=False) -> bool:
-    """历史可引用仍获准文件的旧修订。本轮须逐份匹配最新修订与当前解析正文。"""
+def _local_sources(task, sources):
     if (not sources or len(sources) != len(task.file_ids)
             or {s.get('file_id') for s in sources} != set(task.file_ids)):
         return False
     for i, source in enumerate(sources, 1):
-        if source.get('label') != f'T{i}' or source.get('url') or not source.get('revision_id'):
+        title = source.get('title')
+        if (source.get('label') != f'T{i}' or source.get('url') or not source.get('revision_id')
+                or not title or safe_summary(title) != title):
+            return False
+    return True
+
+
+def historical_sources(db, task, checks) -> set[str]:
+    """按页一次核对旧修订归属、当前文件名和授权范围，既不加锁也不载入正文。"""
+    refs = {check.run_id: {(item['file_id'], item['title'], item['revision_id']) for item in check.sources}
+            for check in checks if _local_sources(task, check.sources)}
+    if not refs:
+        return set()
+    revisions = {ref[2] for items in refs.values() for ref in items}
+    rows = db.execute(select(ProjectFile.id, ProjectFile.file_name, FileRevision.id)
+                      .join(FileRevision, FileRevision.project_file_id == ProjectFile.id)
+                      .where(ProjectFile.user_id == task.user_id, ProjectFile.project_id == task.project_id,
+                             ProjectFile.id.in_(task.file_ids), FileRevision.id.in_(revisions)))
+    accessible = set(rows)
+    return {run_id for run_id, items in refs.items() if items <= accessible}
+
+
+def sources_current(db, task, sources) -> bool:
+    """本轮必须逐份锁定文件，匹配最新修订与当前解析正文。"""
+    if not _local_sources(task, sources):
+        return False
+    for source in sources:
+        if not source.get('text'):
             return False
         fid = source['file_id']
-        title = source.get('title')
-        if not title or safe_summary(title) != title:
-            return False
         file = select(ProjectFile.id).filter_by(id=fid, user_id=task.user_id, project_id=task.project_id,
-                                                file_name=title)
-        revisions = select(FileRevision.id).where(FileRevision.project_file_id == fid)
-        if historical:
-            # 历史只查修订归属，不重新读取多轮文件全文。
-            revisions = revisions.where(FileRevision.id == source['revision_id'])
-        else:
-            if not source.get('text'):
-                return False
-            file = file.where(ProjectFile.parsed_text == source['text']).with_for_update()
-            revisions = revisions.order_by(FileRevision.revision_number.desc()).limit(1)
+                                                file_name=source['title'], parsed_text=source['text']).with_for_update()
+        revisions = (select(FileRevision.id).where(FileRevision.project_file_id == fid)
+                     .order_by(FileRevision.revision_number.desc()).limit(1))
         if not db.scalar(file) or db.scalar(revisions) != source['revision_id']:
             return False
     return True

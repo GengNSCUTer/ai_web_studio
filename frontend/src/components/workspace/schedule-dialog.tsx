@@ -37,6 +37,9 @@ export function ScheduleDialog({
   const files = useFiles(project || "");
   const [network, connect] = useState(false);
   const [delivery, choose] = useState("conversation");
+  const [enabledProject, enable] = useState<string>();
+  const followup = delivery === "followup";
+  const available = !!project && enabledProject === project;
   const [frequency, change] = useState<Frequency>("manual");
   const [busy, lock] = useState(false);
   const [error, fail] = useState("");
@@ -44,6 +47,22 @@ export function ScheduleDialog({
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+  useEffect(() => {
+    if (!project) return;
+    let stale = false;
+    void request<{ followup_enabled?: boolean }>(
+      "workspace/schedules?limit=1&project_id=" + encodeURIComponent(project),
+    )
+      .then((page) => {
+        if (!stale && page.followup_enabled) enable(project);
+      })
+      .catch(() => {
+        // 无计划权限或后端未升级时，保留原有交付方式。
+      });
+    return () => {
+      stale = true;
+    };
+  }, [project]);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -51,6 +70,7 @@ export function ScheduleDialog({
     fail("");
     lock(true);
     try {
+      if (followup && !available) throw Error("当前工作区未开启持续跟进。");
       const file_ids = data.getAll("file");
       if (file_ids.length > 64) throw Error("最多选择 64 份输入文件。");
       const payload = {
@@ -144,7 +164,7 @@ export function ScheduleDialog({
             </details>
           )}
         </div>
-        {project && (
+        {project && !followup && (
           <ResearchPolicy
             key={project}
             project={project}
@@ -192,11 +212,18 @@ export function ScheduleDialog({
             name="delivery"
             className={field}
             value={delivery}
-            onChange={(e) => choose(e.target.value)}
+            onChange={(e) => {
+              choose(e.target.value);
+              if (e.target.value === "followup") {
+                connect(false);
+                change("manual");
+              }
+            }}
           >
             {Object.entries(deliveries).map(
               ([key, label]) =>
-                (key !== "report" || project) && (
+                (key !== "report" || project) &&
+                (key !== "followup" || available) && (
                   <option key={key} value={key}>
                     {label}
                   </option>
@@ -204,6 +231,34 @@ export function ScheduleDialog({
             )}
           </select>
         </label>
+        {followup && (
+          <>
+            <label>
+              什么变化值得提醒
+              <textarea
+                className={field}
+                name="criteria"
+                required
+                maxLength={1000}
+                rows={2}
+                placeholder="例如，稳定版支持离线识别中文表格时提醒我"
+              />
+            </label>
+            <label>
+              上次判断（可选）
+              <textarea
+                className={field}
+                name="prior_decision"
+                maxLength={1000}
+                rows={2}
+                placeholder="当时为什么没有采用这个方案？"
+              />
+            </label>
+            <p className="text-[var(--ink-soft)]">
+              确认后可手动检查勾选的文件。建议仅本人可见，不联网，不代为执行。
+            </p>
+          </>
+        )}
         {delivery === "report" && (
           <label>
             替换目标（需审批或有效预授权）
@@ -228,6 +283,7 @@ export function ScheduleDialog({
             <select
               className={field}
               value={frequency}
+              disabled={followup}
               onChange={(e) => change(e.target.value as Frequency)}
             >
               {Object.entries(frequencies).map(([id, label]) => (

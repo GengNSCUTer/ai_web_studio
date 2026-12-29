@@ -35,13 +35,15 @@ def _successful(task):
 
 def recent_context(db, task, state) -> list[str]:
     """保留已处理记录，条件变更前的结论不再注入。旧引文和用户反馈不作为新证据。"""
-    from app.services.followup_context import sources_current
+    from app.services.followup_context import historical_sources
     query = (_successful(task).where(FollowupCheck.version.between(state.review_from_version, state.version),
                                      FollowupCheck.outcome.in_(_COMPLETE))
              .order_by(FollowupCheck.created_at.desc(), FollowupCheck.run_id.desc()).limit(3))
     history = []
-    for check in db.scalars(query):
-        if not sources_current(db, task, check.sources, historical=True):
+    rows = db.scalars(query).all()
+    visible = historical_sources(db, task, rows)
+    for check in rows:
+        if check.run_id not in visible:
             continue
         parts = []
         if (check.run_id == state.last_success_run_id and check.outcome == "prepare" and check.events
@@ -184,3 +186,111 @@ def settle(db, run, result: dict) -> str:
     if state.snooze_until and utc(state.snooze_until) <= now():
         state.snooze_until = None
     return _save(db, check, **final, sources=sources)
+
+
+def _load(db, uid, key, project_id, *, lock=False):
+    task = schedule_service.get(db, uid, key, lock=lock)
+    if task.delivery != "followup" or not project_id or task.project_id != project_id:
+        raise HTTPException(404, "跟进计划不存在")
+    state = db.get(FollowupState, task.id, with_for_update=lock, populate_existing=True)
+    if not state:
+        raise HTTPException(409, "跟进条件不可用")
+    return task, state
+
+
+def _actions(task, state, check, visible) -> list[str]:
+    if (not visible or not schedule_service.followup_enabled() or task.status != "active"
+            or check.outcome not in _COMPLETE or check.version > state.version):
+        return []
+    if check.version < state.review_from_version:
+        # 最近一次有效检查仍可用于更正刚改错的条件，旧卡始终不会重新待看。
+        return ["revise"] if check.run_id == state.last_success_run_id else []
+    actions = ["revise"]
+    if check.outcome == "notify" and not check.handled and not state.snooze_until:
+        if not any(item["action"] == "useful" for item in check.feedback):
+            actions.append("useful")
+        actions.extend(("handled", "snooze"))
+    return actions
+
+
+def _describe(db, task, state, run_id=None):
+    from app.services.followup_context import historical_sources
+    try:
+        # 关闭开关仍能回查安全历史，禁用资料或撤权后不向页面返回任何派生文本。
+        schedule_service.check_scope(db, task, for_history=True)
+        readable = True
+    except HTTPException:
+        readable = False
+    query = _successful(task).where(FollowupCheck.outcome.is_not(None))
+    rows = db.scalars(query.order_by(FollowupCheck.created_at.desc(), FollowupCheck.run_id.desc()).limit(20)).all()
+    if run_id and not any(row.run_id == run_id for row in rows):
+        requested = db.scalar(query.where(FollowupCheck.run_id == run_id))
+        if not requested:
+            raise HTTPException(404, "跟进记录不存在")
+        rows.append(requested)
+    allowed = historical_sources(db, task, rows) if readable else set()
+    checks, question = [], ""
+    for check in rows:
+        visible = check.run_id in allowed
+        actions = _actions(task, state, check, visible)
+        if (visible and check.run_id == state.last_success_run_id and check.outcome == "prepare" and check.events
+                and state.pending_question == check.events[0]["next_step"]):
+            question = state.pending_question
+        if visible:
+            reason = check.reason
+        elif check.outcome in _COMPLETE:
+            reason = "来源已不可用，相关内容已隐藏。"
+        else:
+            reason = _SUMMARY[check.outcome]
+        checks.append(dict(run_id=check.run_id, version=check.version, created_at=utc(check.created_at),
+                           outcome=check.outcome, reason=reason, events=check.events if visible else [],
+                           sources=check.sources if visible else [], handled=check.handled,
+                           pending="handled" in actions, actions=actions, feedback=[
+                               {key: item[key] for key in ("action", "created_at", "version", "until", "criteria")
+                                if key in item} for item in check.feedback]))
+    return dict(task_id=task.id, version=state.version, enabled=schedule_service.followup_enabled(),
+                criteria=state.criteria, prior_decision=state.prior_decision, pending_question=question,
+                snooze_until=utc(state.snooze_until) if state.snooze_until else None, checks=checks)
+
+
+def detail(db, uid, key, project_id, run_id=None):
+    task, state = _load(db, uid, key, project_id)
+    return _describe(db, task, state, run_id)
+
+
+def feedback(db, uid, key, project_id, payload):
+    """只锁计划和跟进状态。运行按已提交的成功状态读取，不与在途 Worker 逆序加锁。"""
+    from app.services.followup_context import historical_sources
+    task, state = _load(db, uid, key, project_id, lock=True)
+    if state.version != payload.expected_version:
+        raise HTTPException(409, "跟进状态已变化，请刷新后重试")
+    schedule_service.check_scope(db, task)
+    check = db.scalar(_successful(task).where(FollowupCheck.run_id == payload.run_id))
+    if not check:
+        raise HTTPException(404, "跟进记录不存在")
+    visible = check.run_id in historical_sources(db, task, [check])
+    if payload.action not in _actions(task, state, check, visible):
+        raise HTTPException(409, "此操作已不可用，请刷新后重试")
+    stamp = now()
+    if payload.action == "snooze" and payload.until <= stamp:
+        raise HTTPException(422, "暂缓时间必须晚于当前时间")
+    if payload.action == "revise" and payload.criteria == state.criteria:
+        raise HTTPException(409, "提醒条件未变化")
+    state.version += 1
+    item = dict(action=payload.action, actor_id=uid, version=state.version, created_at=stamp.isoformat())
+    if payload.action == "handled":
+        check.handled = True
+    elif payload.action == "snooze":
+        state.snooze_until = utc(payload.until)
+        item["until"] = state.snooze_until.isoformat()
+    elif payload.action == "revise":
+        state.criteria = item["criteria"] = payload.criteria
+    if payload.action in ("snooze", "revise"):
+        state.review_from_version = state.version
+        state.pending_question = ""
+    check.feedback = [*check.feedback, item]
+    task.updated_at = stamp
+    db.flush()
+    result = _describe(db, task, state, check.run_id)
+    db.commit()
+    return result
