@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
+from datetime import timezone
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 from uuid import uuid4
@@ -14,7 +16,6 @@ from uuid import uuid4
 import httpx
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.models.chat_run import ChatRun
@@ -26,6 +27,7 @@ from app.models.user_setting import UserSetting
 from app.schemas.schedule import Draft, FollowupFeedback, Trigger
 from app.services import followup_service, schedule_service
 from app.services.chat_provider_service import ChatProviderService, ChatStreamEvent
+from app.services.chat_run_service import TERMINAL
 from app.services.chat_run_worker import ChatRunWorker
 from app.services.followup_decision import decide, instructions
 from scripts.evaluate_followup import DECISIONS, replay, score, timestamp
@@ -39,19 +41,23 @@ OWNER = "synthetic-followup"
 
 @contextmanager
 def isolated_workspace():
-    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    try:
-        Base.metadata.create_all(engine)
-        sessions = sessionmaker(engine, autoflush=False, expire_on_commit=False)
-        with sessions.begin() as db:
-            db.add(User(id=OWNER))
-            db.flush()
-            db.add(UserSetting(user_id=OWNER, provider_type="ollama", default_model=MODEL,
-                               ollama_base_url=ENDPOINT, max_tokens=MAX_TOKENS, model_context_window=CONTEXT,
-                               memory_enabled=False))
-        yield sessions
-    finally:
-        engine.dispose()
+    # Worker 心跳和结算需要独立事务。内存库单连接会令另一个 Session 关闭时回滚未完成的结算。
+    with TemporaryDirectory(prefix="followup-") as folder:
+        engine = create_engine(f"sqlite:///{Path(folder) / 'workspace.db'}")
+        try:
+            with engine.connect() as conn:
+                conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+            Base.metadata.create_all(engine)
+            sessions = sessionmaker(engine, autoflush=False, expire_on_commit=False)
+            with sessions.begin() as db:
+                db.add(User(id=OWNER))
+                db.flush()
+                db.add(UserSetting(user_id=OWNER, provider_type="ollama", default_model=MODEL,
+                                   ollama_base_url=ENDPOINT, max_tokens=MAX_TOKENS, model_context_window=CONTEXT,
+                                   memory_enabled=False))
+            yield sessions
+        finally:
+            engine.dispose()
 
 
 def fixture_answer(messages):
@@ -210,7 +216,7 @@ class ScheduledArm:
                         state.review_from_version = state.version
                         state.pending_question = ""
                     if action == "snooze":
-                        state.snooze_until = timestamp(change["until"])
+                        state.snooze_until = timestamp(change["until"]).astimezone(timezone.utc)
                     db.commit()
                     applied.append("condition_only")
         return applied
@@ -236,6 +242,8 @@ class ScheduledArm:
                 raise RuntimeError("隔离 Worker 未领取本轮运行")
         with self.sessions() as db:
             run = db.get(ChatRun, triggered["run_id"])
+            if run.status not in TERMINAL:
+                raise RuntimeError(f"隔离 Worker 返回时运行尚未结算：{run.status}")
             check = db.get(FollowupCheck, run.id)
         latency = round((perf_counter() - start) * 1000, 3) if self.live else None
         raw = "".join(recorder.parts)
@@ -294,7 +302,7 @@ def experiment(dataset: dict, *, live: bool, rounds: int, output: Path | None = 
     payload = dict(dataset=dataset["name"], mode="live" if live else "simulated", rounds=rounds,
                    model=MODEL if live else None, provider="ollama" if live else "fixture",
                    max_tokens=MAX_TOKENS, context_window=CONTEXT, sampling="provider_defaults",
-                   thinking=False, environment="in-memory SQLite / ChatRunWorker", warmup_requests=int(live),
+                   thinking=False, environment="temporary SQLite WAL / ChatRunWorker", warmup_requests=int(live),
                    rows=[], counts={})
     if followup_only:
         payload.update(recheck=True, strategies=["C"])

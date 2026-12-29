@@ -157,6 +157,24 @@ class ExperimentTests(unittest.TestCase):
     def setUp(self):
         self.dataset = json.loads(DATASET.read_text(encoding="utf-8"))
 
+    def test_worker_and_heartbeat_sessions_do_not_share_uncommitted_writes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from sqlalchemy import select
+        from scripts.followup_experiment import MAX_TOKENS, OWNER, UserSetting, isolated_workspace
+
+        settings = select(UserSetting).where(UserSetting.user_id == OWNER)
+
+        def read():
+            with sessions() as db:
+                return db.scalar(settings).max_tokens
+
+        with isolated_workspace() as sessions, ThreadPoolExecutor(1) as pool:
+            with sessions.begin() as db:
+                db.scalar(settings).max_tokens = 99
+                db.flush()
+                self.assertEqual(pool.submit(read).result(), MAX_TOKENS)
+            self.assertEqual(read(), 99)
+
     def test_simulated_worker_arms_share_visible_inputs_and_keep_every_case(self):
         from unittest.mock import patch
         from scripts.followup_experiment import experiment, fixture_answer
@@ -220,6 +238,27 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(rows[4]["actual"], "quiet")
         self.assertEqual(rows[5]["feedback_applied"], ["condition_only"])
         self.assertIn("用户已处理 4.2", rows[5]["criteria"])
+
+    def test_condition_only_snooze_expires_after_sqlite_round_trip(self):
+        from unittest.mock import patch
+        from scripts.followup_experiment import experiment, fixture_answer
+
+        self.dataset["tracks"] = self.dataset["tracks"][-1:]
+        steps = self.dataset["tracks"][0]["steps"]
+
+        def no_initial_card(messages):
+            source = json.loads(messages[1]["content"])["sources"][0]["text"]
+            if steps[2]["events"][0]["text"] in source:
+                return json.dumps({"action": "quiet", "reason": "没有提出建议", "events": []})
+            return fixture_answer(messages)
+
+        # +08:00 的 08:00 到期，次日检查在 09:00，UTC 入库后应已解禁。
+        with patch("scripts.followup_experiment.fixture_answer", side_effect=no_initial_card):
+            result = experiment(self.dataset, live=False, rounds=1, followup_only=True)
+        rows = result["rows"]
+        self.assertEqual(rows[3]["feedback_applied"], ["condition_only"])
+        self.assertEqual(rows[3]["actual"], "quiet")
+        self.assertEqual(rows[4]["actual"], "notify")
 
     def test_no_credit_for_invalid_quotes_or_non_json_answers(self):
         from unittest.mock import patch

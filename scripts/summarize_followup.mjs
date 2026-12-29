@@ -127,22 +127,23 @@ function compare(rows, baseline) {
   return { pairs: cases.size, gains, losses, changed };
 }
 
-export function summarizeFollowup({ rows, mode, rounds: planned }) {
+export function summarizeFollowup({ rows, mode, rounds: planned, recheck = false, interrupted = false }) {
   if (!Array.isArray(rows) || !rows.length) throw new Error('需要非空的回放结果 rows 数组');
   const seen = new Set();
   rows.forEach((row, index) => validate(row, index, seen));
   for (const samples of Map.groupBy(rows, r => r.case_id).values()) {
     const first = samples[0];
     if (samples.some(r => r.expected !== first.expected || r.split !== first.split
-        || r.track !== first.track || r.corrected !== first.corrected)) {
+        || r.track !== first.track || r.corrected !== first.corrected || r.input_complete !== first.input_complete)) {
       throw new Error('比较要求同一题目的分组与评分条件一致');
     }
   }
   const overall = strategies(rows);
   const rounds = grouped(rows, r => r.round, strategies);
+  const expectedArms = recheck ? ['C'] : ['A', 'B', 'C'];
   if (['live', 'simulated'].includes(mode) && (Object.keys(rounds).length !== planned
-      || !['A', 'B', 'C'].every(key => overall[key]))) {
-    throw new Error('三组对照尚未完成，请核对轮次与策略');
+      || Object.keys(overall).length !== expectedArms.length || !expectedArms.every(key => overall[key]))) {
+    throw new Error('回放尚未完成，请核对轮次与策略');
   }
   const unstable = grouped(rows, r => r.strategy, group => {
     const changes = [];
@@ -166,18 +167,39 @@ export function summarizeFollowup({ rows, mode, rounds: planned }) {
   }
   return {
     scope: '仅汇总受控回放。precision 表示备稿准确率，notificationPrecision 表示提醒准确率。',
-    mode, strategies: overall, comparisons,
+    mode, recheck, interrupted, strategies: overall, comparisons,
     ...(Object.keys(rounds).length > 1 ? { rounds, means, unstable } : {}),
     splits: grouped(rows, r => r.split ?? 'unknown', strategies),
     costSources: [...new Set(rows.map(r => r.cost_source ?? null))],
   };
 }
 
+export function summarizeRecheck(original, recheck) {
+  const settings = ['dataset', 'mode', 'model', 'provider', 'rounds', 'max_tokens', 'context_window', 'sampling', 'thinking'];
+  if (original.interrupted || recheck.interrupted || original.recheck || !recheck.recheck
+      || !['live', 'simulated'].includes(original.mode)
+      || settings.some(key => original[key] !== recheck[key])) {
+    throw new Error('请按顺序传入完整的原始对照与仅 C 复测结果，保持题本、模型、预算和轮数相同');
+  }
+  // 先分别校验两批，再配对。A、B 在复测时没有新增样本或消耗。
+  summarizeFollowup(original);
+  summarizeFollowup(recheck);
+  const previous = original.rows.filter(r => r.strategy === 'C').map(r => ({ ...r, strategy: 'previous' }));
+  const reused = original.rows.filter(r => r.strategy !== 'C');
+  const result = summarizeFollowup({ ...original, rows: [...reused, ...recheck.rows] });
+  result.comparisons.previousToC = compare([...previous, ...recheck.rows], 'previous');
+  result.scope += ' 仅复测 C，A 和 B 复用初版结果，时延来自不同批次。';
+  result.recheck = true;
+  return result;
+}
+
 if (import.meta.main) {
   try {
-    if (process.argv.length !== 3) throw new Error('用法 node scripts/summarize_followup.mjs <本地回放结果.json>');
-    const result = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-    console.log(JSON.stringify(summarizeFollowup(result), null, 2));
+    const files = process.argv.slice(2);
+    if (![1, 2].includes(files.length)) throw new Error('用法 node scripts/summarize_followup.mjs <本地回放结果.json> [仅C复测.json]');
+    const [first, second] = files.map(path => JSON.parse(readFileSync(path, 'utf8')));
+    const summary = files.length === 2 ? summarizeRecheck(first, second) : summarizeFollowup(first);
+    console.log(JSON.stringify(summary, null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

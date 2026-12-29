@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { summarizeFollowup } from './summarize_followup.mjs';
+import { summarizeFollowup, summarizeRecheck } from './summarize_followup.mjs';
 
 function row(track, expected, actual, overrides = {}) {
   return {
@@ -179,4 +179,22 @@ test('逐题逐轮配对 A/C 和 B/C，区分改对、改错、同动作引用�
   assert.throws(() => summarizeFollowup({ rows: rows.slice(1) }), /缺测/);
   rows[0].split = 'dev';
   assert.throws(() => summarizeFollowup({ rows }), /比较要求/);
+});
+
+test('仅复测 C 时保持 A/B 原计数，单列初版到复测的翻转，拒绝错配的批次', () => {
+  const original = {
+    mode: 'live', rounds: 1, model: 'fixture', max_tokens: 512,
+    rows: ['A', 'B', 'C'].map(strategy => row('paper', 'notify', 'quiet', { strategy, requests: 1 })),
+  };
+  const repeat = { ...original, recheck: true, rows: [row('paper', 'notify', 'notify', { strategy: 'C', requests: 2 })] };
+  const result = summarizeRecheck(original, repeat);
+  assert.equal(result.recheck, true);
+  assert.equal(result.strategies.B.requests, 1);
+  assert.equal(result.strategies.C.requests, 2);
+  assert.deepEqual(result.comparisons.previousToC.gains, ['paper:D1#1']);
+  assert.equal(summarizeFollowup(original).strategies.C.found, 0);
+  assert.throws(() => summarizeRecheck(original, { ...repeat, interrupted: true }), /完整/);
+  assert.throws(() => summarizeRecheck(original, { ...repeat, max_tokens: 1024 }), /预算/);
+  assert.throws(() => summarizeRecheck(original, { ...repeat, rows: original.rows }), /策略/);
+  assert.throws(() => summarizeRecheck(original, { ...repeat, rows: [{ ...repeat.rows[0], case_id: 'paper:D2' }] }), /同轮同题/);
 });

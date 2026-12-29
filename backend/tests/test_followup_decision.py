@@ -76,6 +76,33 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(_merge([changed], shown, [{**SOURCE, "text": TEXT + "扫描件识别失败"}]), ([changed], False))
         self.assertTrue(_merge([{**EVENT, "subject": "解析器 A"}], shown, [SOURCE])[1])
 
+    def test_once_per_release_needs_explicit_criteria_and_the_same_cited_product(self):
+        def navigation(subject, quote, **fields):
+            return {**EVENT, "subject": subject, "version": "1.2", "fact": "新增室内导航", "condition": "商场",
+                    "evidence": [dict(label="T1", quote=quote)], **fields}
+
+        first = navigation("地图 N", "N 1.2 稳定版支持室内导航。")
+        shown = [SimpleNamespace(events=[first])]
+        once = "只看导航。每个版本只提醒一次。"
+
+        def review(item, criteria=once):
+            return _merge([item], shown, [{**SOURCE, "text": item["evidence"][0]["quote"]}], criteria=criteria)
+
+        repost = navigation("地图 N v1.2 稳定版", "周刊 · 转载 N 1.2 稳定版支持室内导航。仅限商场。",
+                            fact="商场中也能指路", condition="购物中心")
+        self.assertEqual(review(repost), ([], False))
+        self.assertEqual(review(repost, "看导航，同一版本不重复提醒。"), ([], False))
+        self.assertEqual(review(repost, ""), ([repost], True))
+        update = navigation("地图 N", "N 1.2 复测时楼层识别失败。", fact="楼层识别失败", condition="车站")
+        for criteria in ("", "并非每个版本只提醒一次。", "每个版本只提醒一次，重大故障除外。"):
+            self.assertEqual(review(update, criteria), ([update], False))
+        other = navigation("地图 M", "M 1.2 附带车站地图。", fact="附带车站地图", condition="车站")
+        self.assertEqual(review(other), ([other], False))
+        for version in ("11.20", "1.2-beta1", "1.2.1"):
+            changed = navigation("地图 N", f"N {version} 提供楼层图。", version=version)
+            self.assertEqual(review(changed), ([changed], False))
+            self.assertTrue(review({**update, "evidence": changed["evidence"]})[1])
+
 
 class SettlementTests(schedules.Fixture):
     database = schedules.ScheduleTests.database
@@ -131,7 +158,7 @@ class SettlementTests(schedules.Fixture):
             check.handled = True
             state.version += 1
             db.flush()
-            self.assertIn("已处理", recent_context(db, task, state)[0])
+            self.assertIn("已提醒且已处理 A 版本 2.0", recent_context(db, task, state)[0])
             state.review_from_version = state.version
             self.assertEqual(recent_context(db, task, state), [])
 

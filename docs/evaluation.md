@@ -12,7 +12,7 @@
 
 ## 个人跟进离线回放
 
-在仓库根目录用 Python 3.11 和 Node 24 运行。默认对[四组七天合成轨迹](../backend/evals/personal_followup_v1.json)分别执行明示规则 `A` 和预录模拟响应 `recorded`，每组策略各 28 个时点。[回放脚本](../scripts/evaluate_followup.py)不联网、不写业务库，模拟响应故意包含错误和超时，只用于验证流程和计分，未验证真实模型的效果、费用或延迟。
+在仓库根目录用 Python 3.11 和 Node 24 运行。默认对[四组七天合成轨迹](../backend/evals/personal_followup_v1.json)分别执行明示规则 `A` 和预录模拟响应 `recorded`，每组策略各 28 个时点。[回放脚本](../scripts/evaluate_followup.py)默认不联网、不写业务库，预录响应包含错误和超时，仅用于验证流程和计分。实际模型另行对照。
 
 ```bash
 OUT=$(mktemp -d)
@@ -21,7 +21,75 @@ node scripts/summarize_followup.mjs "$OUT/replay.json"
 PYTHON=backend/.venv/bin/python node --test scripts/summarize_followup.test.mjs
 ```
 
-[汇总](../scripts/summarize_followup.mjs)按策略读取逐例 `rows`。命中要求实际提醒、引用合格且无违规或重复。`recall` 的分母为全部应提醒时点，含缺测，`notificationPrecision` 的分母为全部实际提醒，含重复。[Nod](../third_party/README.md#nod) 的 `precision` 只计备稿。`missing` 表示无决策，来源不全与已失效分别计入 `incomplete` 和 `superseded`。分母为零或费用未知时相应指标保留 `null`。
+[汇总](../scripts/summarize_followup.mjs)按策略读取逐例 `rows`。命中要求实际提醒、引用合格且无违规或重复。`recall` 的分母为全部应提醒时点，含缺测，`notificationPrecision` 的分母为全部实际提醒，含重复。[Nod](../third_party/README.md#nod) 的 `precision` 只计备稿。`missing` 表示无决策，有明确判定的来源不全与已失效分别计入 `incomplete` 和 `superseded`。分母为零或费用未知时相应指标保留 `null`。
+
+### 三组跟进对照
+
+[对照脚本](../scripts/followup_experiment.py)用临时 SQLite、合成文件和真实 Worker。先在隔离测试环境用模拟服务核对分母。如需本机推理，另在空闲 GPU 上以单并发运行独立 Ollama，限定回环端口 55446，预先准备 `qwen3:4b-instruct-2507-fp16`。跑完只停止自己启动的服务。以下从仓库根执行。
+
+```bash
+OUT=$(mktemp -d)
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup.py --mode simulated --rounds 3 --output "$OUT/mock.json"
+node scripts/summarize_followup.mjs "$OUT/mock.json"
+# 仅在已准备好隔离模型时执行
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup.py --mode live --rounds 3 --output "$OUT/live.json" --answers "$OUT/local.jsonl"
+node scripts/summarize_followup.mjs "$OUT/live.json"
+# 调整 C 后单独复测。沿用首批 A、B，使用新输出文件
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup.py --mode live --followup-only --rounds 3 --output "$OUT/recheck.json"
+node scripts/summarize_followup.mjs "$OUT/live.json" "$OUT/recheck.json"
+```
+
+A 用关键词、版本和已发生的反馈。B 每次独立创建普通计划，C 在同一条委托内沿用跟进状态。B、C 获得相同的当前要求、上次判断、合成资料和结构化输出要求。C 另用跟进方法、获准历史摘要与服务端判重。题目预期和预录回答不进提示。每轮重建状态，三轮顺序为 ABC、ACB、ABC。模拟服务固定建议查看首条资料，仅检验计分。原始回答只留本地。
+
+保留模型建议 `proposal`，按最终动作 `actual` 计分。B 的每条成功答复都可见，只有在完整 JSON 中明确建议 `notify` 才算提醒。C 的会话状态另计，待看建议单独统计。
+
+- 每个应提醒时点只在当轮命中才计入召回。误报为发出但未命中的提醒，含重复。应提醒但证据不合格的提醒同时产生一次误报和一次漏报。完整检查率为得到 `quiet`、`prepare` 或 `notify` 的时点数除以全部时点，动作有误仍计完整。用户改条件后，按下一次检查起全部时点的合格数计纠正后符合率。
+- `strategies` 合并所有轮次，`splits` 区分开发和留出，`rounds` 保留各轮，`means` 逐项取各轮算术平均。任一轮该指标未知则均值也未知。`comparisons` 的 `题号#轮次` 标出 C 相对 A、B 改对、改错和实际动作变化。`unstable` 列出同策略跨轮动作或判定有变化的题目。
+- 每委托每周按一条完整七天轨迹计。请求含筛查和重试，模型费用与评审费分列。B、C 时延从手动触发计至读取结算结果，含跳过、故障和缺测，排除构造资料、建计划和预热。A 只计规则耗时。P50 取中位数，P95 取升序第 ⌈0.95 × 样本数⌉ 项。缺一项耗时就只报测得条数。
+
+### 本机三轮结果
+
+**建议保持默认关闭。** 复测 C 比 B 少 17 次误报，却漏掉 10 次必要提醒，未达到保留召回率的目标。开发集中的明确规则已能覆盖两人差异。留出集的勘误任务中，C 比 A 少 3 次误报，但两者都漏掉全部 6 次必要提醒。优先修复漏报，避免把少发卡当作节约成本或用户满意的证据。
+
+2026-12-30 用 `f3ac910` 的跟进方法 1.0.0 运行[初版三组](../backend/evals/results/personal_followup_v1.json)。初版 C 有 36 次判断校验失败，其中 29 次模型提议 `quiet` 却省略了 `events`。根据开发集问题，在[方法 1.0.1](../backend/app/skill_manifests/followup/SKILL.md)补齐静默示例和版本表达，明确不额外要求实测，同时改进[历史摘要与转载判重](../backend/app/services/followup_service.py)。[正式复测](../backend/evals/results/personal_followup_v1_recheck.json)只重跑 C，沿用首批 A、B。复测使用相同题目，初版留出结果已知，无法据此推断新任务效果或单独衡量提示词的贡献。
+
+用 Node 24 核算脱敏记录。第二条命令额外列出 C 两批间的翻转 `previousToC`。
+
+```bash
+INITIAL=backend/evals/results/personal_followup_v1.json
+node scripts/summarize_followup.mjs "$INITIAL"
+node scripts/summarize_followup.mjs "$INITIAL" backend/evals/results/personal_followup_v1_recheck.json
+```
+
+模型服务为 Ollama 0.31.2，单张 RTX 3090 24 GiB，Vulkan，关闭思考。每次最多生成 768 token，应用上下文预算 8192，服务分配 32768。服务默认温度 0.7、top_p 0.8、top_k 20。每批单独预热，上限 8 token。题本共 28 个时点，开发集是甲（离线）、乙（允许联网）两条解析器委托，留出集是勘误和依赖升级。三轮重复同一题本，每组 84 次检查、12 个委托周。跨批时延只描述各自执行环境。
+
+| 策略 | 合格/84 | 命中/必要 | 命中/提醒 | 误报 | 重复 | 漏报 | 纠正后合格 | 完整/84 | 缺测 | P50/P95（秒） |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A 规则 | 69 | 18/24 | 18/27 | 9 | 0 | 6 | 6/6 | 75 | 0 | 0.000041/0.000060 |
+| B 独立计划 | 26 | 24/24 | 24/47 | 23 | 11 | 0 | 3/6 | 70 | 14 | 2.844/4.871 |
+| C 初版 | 29 | 14/24 | 14/24 | 10 | 4 | 10 | 6/6 | 39 | 0 | 2.887/4.305 |
+| C 复测 | 61 | 14/24 | 14/20 | 6 | 0 | 10 | 6/6 | 65 | 0 | 1.579/4.138 |
+
+开发集、留出集每组各 42 次检查、12 次必要提醒。两列依次为命中、误报、漏报。翻转列按合格判定比较，顺序为改对、改错。
+
+| 策略 | 开发集 | 留出集 | 每轮平均命中/误报/漏报 | 相对 A 翻转 | 相对 B 翻转 |
+|---|---:|---:|---:|---:|---:|
+| A | 12/0/0 | 6/9/6 | 6/3/2 | — | — |
+| B | 12/11/0 | 12/12/0 | 8/7.67/0 | — | — |
+| C 初版 | 9/3/3 | 5/7/7 | 4.67/3.33/3.33 | 2/42 | 14/11 |
+| C 复测 | 9/0/3 | 5/6/7 | 4.67/2/3.33 | 5/13 | 46/11 |
+
+A 无模型调用。B、C 初版、C 复测各 78 次请求，每委托周 6.5 次，无额外筛查或重试。三组输入/输出 token 分别为 36,507/12,621、58,559/12,545、68,478/9,944。含下列异常批次在内，共 346 次推理请求，另有 4 次成功预热和 1 次因设备忙中止且未收到答复的预热。本机推理与评审均无费用数据，周费用和总费用保留 `null`。
+
+- **检查与提醒。** B 有 78 份可见答复、6 次来源失败。8 份答复无法解析，含两份开头建议提醒。另有 19 份可解析答复未通过结构或引文校验，仍计入动作分母。C 两批各 84 条会话状态，模型提议提醒 41、34 次，结算后 24、20 次。复测相对初版改对 39 次、改错 7 次。扣除两条解析器委托的 D6 来源故障与依赖升级 D7 结算前停止，仅诊断其余 75 次，B、C 初版、C 复测分别合格 26、20、52 次。
+- **反馈局限。** 纠正后的 6 次检查仅来自甲修改条件后的 D6、D7，其中 3 次是来源故障。剧本有反馈但先前未发对应卡时，仅同步用户当前约束，记 `condition_only`，C 初版和复测各 4 次，不能当作用户实际采纳。
+- **复测漏报。** 甲 D5 测试版 3 次均漏，首轮沿用静默示例。勘误 D4、D7 均提议提醒，但 5 次被转为待核草稿，1 次因额外顶层字段未通过校验。依赖 D3 漏 1 次，暂缓到期的 D5 三次均准时提醒。
+- **原文抽查。** 初版首轮甲 D3，B 引用“断网不可用”仍建议提醒，C 提议静默却漏写空数组。乙 D3 两组均命中，D4 转载时 C 初版重复提醒。复测三轮均正确区分甲乙 D3 并在乙 D4 静默。初版首轮勘误 D4，B 引用齐全、计分命中，却声称作者未预告疑点，与 D3 说明冲突。复测首轮依赖 D2，C 的理由写明版本不兼容，动作却选了提醒。计分只核对动作、引用和题本标记，不能验证事实蕴含或排除虚称已复测等错误。
+
+**另存的异常批次**可分别传给汇总脚本，不并入正式复测。
+
+- [中断批](../backend/evals/results/personal_followup_v1_interrupted.json)完成 28 个时点，命中 5/8、误报 2，执行 26 次请求。第二轮另有 8 次请求未保存结果，随后出现运行冲突。初版和中断批的内存库可复现心跳与结算共用连接互相回滚，未取得故障当时的 SQL。之后改用独立连接和临时 SQLite WAL 库，逐次核对终态。
+- [时区修复前](../backend/evals/results/personal_followup_v1_pre_utc.json)完成 84 个时点，命中 11/24、误报 8，执行 78 次请求。回放直接同步暂缓条件时，SQLite 丢失时区。初版 C 第三轮和此批第一轮的依赖升级 D5 都因此晚解禁 8 小时，模型建议提醒却被抑制，后续历史也可能受影响。保留两批原始计数，修正 UTC 转换后按事先约定重新采样三轮。
 
 ### 浏览器验收持续跟进
 

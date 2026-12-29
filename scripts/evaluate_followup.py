@@ -145,7 +145,11 @@ def replay(dataset: dict, strategy: str = "A", *, decide: Callable[[dict], dict]
                 policy = lambda _, response=response: response
             if arm:
                 # 运行中到达的控制事件只在收完候选之后传给结算，禁止提前放进模型消息。
-                result = arm.execute(deepcopy(view), lambda: step.get("during_check", []))
+                try:
+                    result = arm.execute(deepcopy(view), lambda: step.get("during_check", []))
+                except Exception as exc:
+                    exc.add_note(f"评测中断，策略 {strategy}，第 {round_number} 轮，时点 {case_id}")
+                    raise
                 if step.get("after_check"):
                     result["feedback_applied"].extend(arm.feedback(step["after_check"]))
             else:
