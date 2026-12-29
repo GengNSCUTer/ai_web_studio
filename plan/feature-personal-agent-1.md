@@ -4,13 +4,13 @@ version: '1.0'
 date_created: '2026-12-29'
 last_updated: '2026-12-29'
 owner: 'AI Web Studio 维护者'
-status: 'Planned'
+status: 'In progress'
 tags: [feature, personal-agent, workspace, rag, evaluation]
 ---
 
 # Introduction
 
-![Status: Planned](https://img.shields.io/badge/status-Planned-blue)
+![Status: In progress](https://img.shields.io/badge/status-In%20progress-yellow)
 
 **Personal Agent 实施计划 · 从持续跟进一项技术决策开始**
 
@@ -81,10 +81,10 @@ tags: [feature, personal-agent, workspace, rag, evaluation]
 
 | Task | Description | Completed | Date |
 |---|---|---|---|
-| TASK-001 | 在 `backend/evals/personal_followup_v1.json` 编写 4 组各 7 个时点的合成轨迹。开发组为离线甲、联网乙，留出组为论文勘误、依赖升级。每一步分开保存可见事件、当时已给出的反馈、预期动作、必要引用和禁做动作。另设来源未变的重复检查，仅作单测，不混入 28 个时点。 | | |
-| TASK-002 | 按 DEP-002 复核两个 Hermes 文件，改编为 `backend/app/skill_manifests/followup/SKILL.md`。用 `skill_bundle.load_skill_bundle` 解析，新增 `SkillCatalog.followup_method()`，仅按固定路径读取审核过的方法，工具列表为空。原始技能仅作兼容性样本，不自动导入账户。 | | |
-| TASK-003 | 按 DEP-003 处理 Nod 汇总文件，在 `scripts/summarize_followup.mjs` 加离线转换。用 4 组合成记录验证成功、重复、漏报、零分母和费用未知。运行时只读取指定的本地结果文件。 | | |
-| TASK-004 | 前置 TASK-001、TASK-003。新增 `scripts/evaluate_followup.py` 的 `replay()` 和 `score()`，按模拟时钟逐步开放资料。先实现明确规则组与预录决策回放，输出逐例证据和原始计数。任何策略不得读取未来信息或评分字段。 | | |
+| TASK-001 | 在 `backend/evals/personal_followup_v1.json` 编写 4 组各 7 个时点的合成轨迹。开发组为离线甲、联网乙，留出组为论文勘误、依赖升级。每一步分开保存可见事件、当时已给出的反馈、预期动作、必要引用和禁做动作。另设来源未变的重复检查，仅作单测，不混入 28 个时点。 | ✅ | 2026-12-29 |
+| TASK-002 | 按 DEP-002 复核两个 Hermes 文件，改编为 `backend/app/skill_manifests/followup/SKILL.md`。用 `skill_bundle.load_skill_bundle` 解析，新增 `SkillCatalog.followup_method()`，仅按固定路径读取审核过的方法，工具列表为空。原始技能仅作兼容性样本，不自动导入账户。 | ✅ | 2026-12-29 |
+| TASK-003 | 按 DEP-003 处理 Nod 汇总文件，在 `scripts/summarize_followup.mjs` 加离线转换。用 4 组合成记录验证成功、重复、漏报、零分母和费用未知。运行时只读取指定的本地结果文件。 | ✅ | 2026-12-29 |
+| TASK-004 | 前置 TASK-001、TASK-003。新增 `scripts/evaluate_followup.py` 的 `replay()` 和 `score()`，按模拟时钟逐步开放资料。先实现明确规则组与预录决策回放，输出逐例证据和原始计数。任何策略不得读取未来信息或评分字段。 | ✅ | 2026-12-29 |
 
 ### Implementation Phase 2
 

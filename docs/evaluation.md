@@ -10,6 +10,19 @@
 - 保留每次原始输出、失败题号、脱敏 Trace 和产物校验值。新批次用新目录，区分重跑、同答案复评、仅修评分器和子集冒烟。
 - 报告总题数、实际执行数、有效评审数、失败和跳过原因。先定通过标准，保留限流、超时及降级样本，禁止根据分数替换 Gold。
 
+## 个人跟进离线回放
+
+在仓库根目录用 Python 3.11 和 Node 24 运行。默认对[四组七天合成轨迹](../backend/evals/personal_followup_v1.json)分别执行明示规则 `A` 和预录模拟响应 `recorded`，每组策略各 28 个时点。[回放脚本](../scripts/evaluate_followup.py)不联网、不写业务库，模拟响应故意包含错误和超时，只用于验证流程和计分，未验证真实模型的效果、费用或延迟。
+
+```bash
+OUT=$(mktemp -d)
+backend/.venv/bin/python scripts/evaluate_followup.py --output "$OUT/replay.json"
+node scripts/summarize_followup.mjs "$OUT/replay.json"
+PYTHON=backend/.venv/bin/python node --test scripts/summarize_followup.test.mjs
+```
+
+[汇总](../scripts/summarize_followup.mjs)按策略读取逐例 `rows`。命中要求实际提醒、引用合格且无违规或重复。`recall` 的分母为全部应提醒时点，含缺测，`notificationPrecision` 的分母为全部实际提醒，含重复。[Nod](../third_party/README.md#nod) 的 `precision` 只计备稿。`missing` 表示无决策，来源不全与已失效分别计入 `incomplete` 和 `superseded`。分母为零或费用未知时相应指标保留 `null`。
+
 ## Agent 业务闭环
 
 [评分入口](../scripts/evaluate_agent_tasks.py)默认读取[试题集](../backend/evals/agent_task_pilot_v1.json)。完整批次显式指定[原始 200 题](../backend/evals/agent_tasks_200_v1.json)。

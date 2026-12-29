@@ -12,9 +12,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.tool_config import SkillInstallationRevision, UserSkillInstallation
+from app.services.skill_bundle import SkillBundleError, load_skill_bundle
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.credentials import ToolCredentialResolver
 from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
+
+
+_FOLLOWUP_METHOD = Path(__file__).resolve().parents[1] / "skill_manifests" / "followup" / "SKILL.md"
 
 
 class SkillCatalogError(ValueError):
@@ -125,6 +129,26 @@ class SkillCatalog:
     def research_report_method(self) -> str:
         """计划仅复用内置报告写作方法，不激活会话技能或增加工具权限。"""
         return "\n".join(self._definitions["research.source-brief"]["output_contract"])
+
+    @classmethod
+    def followup_method(cls) -> SkillExecutionContext:
+        """仅跟进流程按需读取仓库内的说明，不查询账户安装或授予工具权限。"""
+        try:
+            if _FOLLOWUP_METHOD.resolve() != _FOLLOWUP_METHOD:
+                raise SkillCatalogError("跟进方法不支持链接到其他路径。")
+            key, description, instructions, tools, _, details = load_skill_bundle(
+                "SKILL.md", _FOLLOWUP_METHOD.read_bytes()
+            )
+        except (OSError, SkillBundleError) as exc:
+            raise SkillCatalogError("无法读取内置跟进方法。") from exc
+        version = details["metadata"].get("version", "")
+        if key != "followup" or not cls.VERSION_PATTERN.fullmatch(version) or tools or details["dependencies"]:
+            raise SkillCatalogError("跟进方法必须有版本且仅包含说明。")
+        return SkillExecutionContext(
+            skill_key=key, version=version, display_name="持续跟进", description=description,
+            planner_instructions=(instructions,), output_contract=(), allowed_tool_keys=(),
+            required_tool_keys=(), optional_tool_keys=(), requires_tool_execution=False,
+        )
 
     def list_for_user(
         self,

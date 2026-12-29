@@ -4,6 +4,7 @@ import unittest
 import json
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -30,6 +31,41 @@ class SkillCatalogTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.engine.dispose()
+
+    def test_followup_method_only_reads_the_bundled_instructions(self) -> None:
+        from app.services import skill_catalog
+
+        # 验证实际文件并记录所有读取，避免退回到账户目录或加载其他说明。
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read:
+            method = SkillCatalog.followup_method()
+        read.assert_called_once_with(skill_catalog._FOLLOWUP_METHOD)
+        self.assertEqual(method.skill_key, "followup")
+        self.assertTrue(method.version)
+        self.assertEqual(method.allowed_tool_keys, ())
+        self.assertEqual(method.required_tool_keys, ())
+        self.assertEqual(method.optional_tool_keys, ())
+        self.assertEqual(method.script_paths, ())
+        self.assertFalse(method.requires_tool_execution)
+        body, = method.planner_instructions
+        self.assertIn("逐字短引文", body)
+        self.assertIn("转载", body)
+        self.assertNotRegex(body, r"~[/\\]|cronjob|web_search|web_extract|https?://|\bdeliver=")
+        self.assertNotIn(method.skill_key, SkillCatalog()._definitions)
+
+    def test_followup_method_is_isolated_from_ordinary_schedules(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "SKILL.md"
+            with patch("app.services.skill_catalog._FOLLOWUP_METHOD", path):
+                self.assertTrue(SkillCatalog().research_report_method())
+                with self.assertRaises(SkillCatalogError):
+                    SkillCatalog.followup_method()
+                path.write_text(
+                    "---\nname: followup\ndescription: 非说明型\nmetadata: {version: '1'}\n"
+                    "allowed-tools: workspace.files.read\n---\n读取额外资料。", encoding="utf-8"
+                )
+                with self.assertRaises(SkillCatalogError):
+                    SkillCatalog.followup_method()
+                self.assertTrue(SkillCatalog().research_report_method())
 
     def test_optional_public_credentials_keep_skills_ready_but_explicit_disable_blocks(self) -> None:
         """匿名可安装；保存 Key 后仍隔离到用户，关闭 Provider 后不可匿名绕过。"""

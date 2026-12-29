@@ -16,7 +16,7 @@
 
 ## 按工作查找
 
-- 查看个人助手如何从定时计划扩展到持续跟进、站内提醒和反馈学习，查阅 [Personal Agent 实施计划](../plan/feature-personal-agent-1.md)（规划中）。
+- 查看个人助手如何从定时计划扩展到持续跟进、站内提醒和反馈学习，查阅 [Personal Agent 实施计划](../plan/feature-personal-agent-1.md)（开发中）。
 - 了解运行架构、DeepSeek Harness 对照和权限边界，查阅[统一执行的设计取舍](architecture.md#统一执行的设计取舍)。
 - 开发页面、代理转发或 API，分别看[前端入口](../frontend/README.md)和[后端入口](../backend/README.md)。
 - 安装、升级、备份、恢复或检查进程，按[部署手册](../deploy/README.md)操作。需要执行代码时另查[沙箱手册](../deploy/SANDBOX.md)。
