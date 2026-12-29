@@ -44,7 +44,7 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 
 ## 升级
 
-当前迁移头为 `20261229_01`。先核对旧库版本、旧应用与配置，保留可恢复的旧发布包。检查跨越的[迁移脚本](../backend/migrations/versions/)，安排停写窗口。
+当前迁移头为 `20261230_01`。先核对旧库版本、旧应用与配置，保留可恢复的旧发布包。检查跨越的[迁移脚本](../backend/migrations/versions/)，安排停写窗口。
 
 - `20261118_01` 清理旧聊天快照。`20261126_01` 遇到重复非空消息序号会阻断升级，先核对会话、摘要和记忆游标。
 - `20261129_02` 起迁移聊天归属和检查点。后续迁移拒绝未收口的旧任务或审批。`20261130_03` 至 `_05` 转移结果并移除旧产物、步骤表。旧应用无法直接复用新状态。
@@ -56,6 +56,9 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 - `20261224_05` 增加个人计划交接记录。升级本身不会切换调度归属。需要移交时在恢复服务之前执行[移交与回退](#移交旧计划与回退)。
 - `20261224_06` 增加只读子任务及其父运行的累计请求和工具计数。迁移不会启用[并行分析](../docs/chat.md#什么时候使用并行分析)。仅在需要试用时，在 API 和 Agent Worker 同时配置 `AIWS_PARALLEL_ANALYSIS=1`，并核对 `AIWS_PERSONAL_USER_ID`。回退时先关闭开关，核对等待中的主任务和已提交的调用。已有启用记录时禁止删除计数和子任务表。
 - `20261229_01` 增加持续跟进的初始条件、当前状态和检查记录。旧计划保留原交付方式，初始条件为空。开关默认关闭。停写、备份和升级后，同步更新 API、Agent Worker 与前端，禁止新旧 Worker 混跑。核对绑定账号 `AIWS_PERSONAL_USER_ID`，在隔离环境用虚构资料完成一次手动检查后，再按需在 API 和 Agent Worker 同时设置 `AIWS_PERSONAL_FOLLOWUP=1` 并重启这两个角色。
+- `20261230_01` 给私有发行记录增加工作区和纠正来源，在跟进状态及每次检查中记录选用的具体版本。旧行为空。升级后保持 `AIWS_PERSONAL_FOLLOWUP_LEARNING=0`，无需为已有跟进开启学习。需要在隔离环境验证[个人方法](../docs/assistant.md#从纠正中提炼个人方法)时，先确认持续跟进可用，再在 API 与 Agent Worker 同时设置 `AIWS_PERSONAL_FOLLOWUP_LEARNING=1` 并重启两者。用两次不同检查的纠正试验预览、保存和选用，确认保存后未选用的计划不受影响。
+
+**仅停用学习。** 先核对使用方法的计划，逐项停用方法或暂停计划，取消或等候在途检查结束。将 API 与 Agent Worker 的 `AIWS_PERSONAL_FOLLOWUP_LEARNING` 同时改回 `0` 并重启。若仍有计划绑定方法，先在该计划明确停用方法再恢复常规检查。不要单独切回旧程序，旧版可能把专用发行当作普通插件。已有私有方法记录时，数据库拒绝删除其工作区边界，确需降级按[恢复演练与回退](#恢复演练与回退)核对备份。
 
 **停用持续跟进。** 先暂停所有启用中的跟进，取消或等候在途运行结束，核对待看建议不再增加。将 API 和 Agent Worker 的 `AIWS_PERSONAL_FOLLOWUP` 同时设为 `0` 并重启。核对 Worker 完成调度后，手动、未到期和仍有在途运行的跟进均已暂停，不能创建或触发新跟进，原有普通计划仍能执行。保留新版程序和历史表。重新开启开关后，由本人逐项恢复，周期跟进从下一个日历时刻继续。核对[工作区的待看建议](../docs/assistant.md#持续跟进一项决定)没有重新出现已经失效的结果。已有跟进记录时降级会被拒绝，确需切回旧程序时按[恢复演练与回退](#恢复演练与回退)核对备份后的新增数据。
 
@@ -107,7 +110,7 @@ PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database check
 ```bash
 EXPECTED_CODE="$(git rev-parse --short=12 HEAD)"
 backend/.venv/bin/python deploy/check_services.py \
-  --expect-code "$EXPECTED_CODE" --expect-schema 20261229_01 --expect-legacy-disabled
+  --expect-code "$EXPECTED_CODE" --expect-schema 20261230_01 --expect-legacy-disabled
 ```
 
 巡检核对代码、迁移头、库版本、API 旧执行停用标记、受管角色和服务心跳。新版配置中两个旧角色均不存在时，巡检输出两项 `ABSENT` 且允许通过。过渡配置中两者均须 `STOPPED`。仅缺一项、状态不可判断或旧角色运行都会失败。另行核对沙箱、账号绑定、旧历史、审批和下载内容。

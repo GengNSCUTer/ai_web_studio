@@ -28,8 +28,21 @@ class PluginMarketError(ValueError):
 
 
 class PluginMarket:
-    def __init__(self, db):
+    def __init__(self, db, *, followup_project=None):
         self.db = db
+        self.followup_project = followup_project
+
+    def finish(self):
+        # 专属方法的发布、安装、授权与计划版本共用调用方的一次事务。
+        if self.followup_project is None:
+            self.db.commit()
+        else:
+            self.db.flush()
+
+    @staticmethod
+    def method_keys(user_id):
+        return select(PluginPublication.plugin_key).where(
+            PluginPublication.user_id == user_id, PluginPublication.followup_project_id.is_not(None))
 
     @staticmethod
     def can_review(user_id):
@@ -48,7 +61,7 @@ class PluginMarket:
             raise PluginMarketError("所选工具必须属于本人、已启用并通过 MCP 只读审核。")
         return reviews
 
-    def submit(self, user_id, payload):
+    def submit(self, user_id, payload, *, followup_sources=None):
         keys = list(dict.fromkeys(payload.tool_keys))
         if any(len(key) > 220 for key in keys) or any(SECRET.search(value) for value in (
                 payload.name, payload.description, payload.instructions, payload.output_contract)):
@@ -61,7 +74,11 @@ class PluginMarket:
         elif (payload.visibility == "public" and not set(keys).issubset(PUBLIC_TOOLS)) or (
                 payload.visibility == "private" and keys):
             raise PluginMarketError("私有 Skill 仅导入编排说明，公开 Skill 只能申请目录允许的只读工具。")
-        return self._submit(user_id, {**payload.model_dump(), "tool_keys": keys, "mcp_reviews": reviews})
+        if self.followup_project and (not followup_sources or payload.kind != "skill"
+                                      or payload.visibility != "private" or keys):
+            raise PluginMarketError("跟进方法仅允许私有无工具说明。")
+        return self._submit(user_id, {**payload.model_dump(), "tool_keys": keys, "mcp_reviews": reviews},
+                            followup_sources=followup_sources)
 
     def submit_bundle(self, user_id, name, content, *, version, visibility, source=None):
         slug, description, instructions, tools, entries, metadata = load_skill_bundle(name, content)
@@ -92,25 +109,29 @@ class PluginMarket:
             "bundle": entries, "skill_metadata": metadata, "source": source,
             "optional_tool_keys": sorted(optional.difference(tools))}, review_required=True)
 
-    def _submit(self, user_id, payload, *, review_required=False):
+    def _submit(self, user_id, payload, *, review_required=False, followup_sources=None):
         key = f"market.{user_id.replace('-', '')}.{payload['slug']}"
         self.db.scalar(select(User.id).where(User.id == user_id).with_for_update())
-        existing_visibility = self.db.scalar(select(PluginPublication.visibility).where(PluginPublication.plugin_key == key).limit(1))
-        if existing_visibility and existing_visibility != payload["visibility"]:
+        previous = self.db.execute(select(PluginPublication.visibility, PluginPublication.followup_project_id)
+                                   .where(PluginPublication.plugin_key == key).limit(1)).first()
+        if previous and previous.followup_project_id != self.followup_project:
+            raise PluginMarketError("此标识已由其他范围的发行使用。")
+        if previous and previous.visibility != payload["visibility"]:
             raise PluginMarketError("同一插件的新版须保持可见范围，更改范围请使用新的标识。")
         ready = payload["visibility"] == "private" and not review_required
         row = PluginPublication(user_id=user_id, plugin_key=key, version=payload["version"], visibility=payload["visibility"],
             status="private_ready" if ready else "pending_review", manifest_json=json.dumps(payload, ensure_ascii=False),
-            published_at=utcnow() if ready else None)
+            published_at=utcnow() if ready else None, followup_project_id=self.followup_project,
+            followup_sources=followup_sources)
         self.db.add(row)
-        self.db.commit()
+        self.finish()
         return self.public(row, include_manifest=True)
 
     def review(self, user_id, release_id, payload):
         if SECRET.search(payload.reason):
             raise PluginMarketError("审核说明不能包含凭据。")
         row = self.db.scalar(select(PluginPublication).where(PluginPublication.id == release_id).with_for_update())
-        if not row:
+        if not row or row.followup_project_id != self.followup_project:
             raise PluginMarketError("发行版本不存在。")
         owner_revoke = row.user_id == user_id and payload.decision == "revoke"
         if not owner_revoke and (not self.can_review(user_id) or row.user_id == user_id or (row.visibility != "public" and "bundle" not in json.loads(row.manifest_json))):
@@ -123,7 +144,7 @@ class PluginMarket:
         row.reviewer_id, row.review_reason = user_id, payload.reason
         if payload.decision == "approve":
             row.published_at = utcnow()
-        self.db.commit()
+        self.finish()
         return self.public(row, include_manifest=True)
 
     @staticmethod
@@ -139,23 +160,26 @@ class PluginMarket:
 
     def submissions(self, user_id):
         review = self.can_review(user_id)
-        query = select(PluginPublication).where(or_(PluginPublication.user_id == user_id,
+        query = select(PluginPublication).where(PluginPublication.followup_project_id.is_(None), or_(PluginPublication.user_id == user_id,
             PluginPublication.status.in_(("pending_review", "approved")) if review else False))
         return {"can_review": review, "submissions": [{**self.public(row, include_manifest=True), "is_author": row.user_id == user_id}
             for row in self.db.scalars(query.order_by(PluginPublication.created_at.desc()).limit(100))]}
 
     def review_resource(self, user_id, release_id, path):
         row = self.db.get(PluginPublication, release_id)
-        if not row or (row.user_id != user_id and not self.can_review(user_id)):
+        if not row or row.followup_project_id is not None or (row.user_id != user_id and not self.can_review(user_id)):
             raise PluginMarketError("无权访问 Skill 审核资源。")
         value = json.loads(row.manifest_json).get("bundle", {}).get(path)
         if value is None:
             raise PluginMarketError("Skill 审核资源不存在。")
         return value
 
-    @staticmethod
-    def _available_query(user_id) -> Select:
-        return select(PluginPublication).where(or_(
+    def _available_query(self, user_id) -> Select:
+        if self.followup_project is not None:
+            return select(PluginPublication).where(PluginPublication.followup_project_id == self.followup_project,
+                PluginPublication.user_id == user_id, PluginPublication.visibility == "private",
+                PluginPublication.status == "private_ready")
+        return select(PluginPublication).where(PluginPublication.followup_project_id.is_(None), or_(
             and_(PluginPublication.status == "approved", PluginPublication.visibility == "public"),
             and_(PluginPublication.status.in_(("private_ready", "approved")), PluginPublication.user_id == user_id)))
 
@@ -217,6 +241,8 @@ class PluginMarket:
         query = (select(PluginInstallation, PluginRelease).join(PluginRelease, PluginRelease.id == PluginInstallation.release_id)
             .where(PluginInstallation.user_id == user_id, PluginInstallation.plugin_key.like("market.%"),
                    PluginRelease.user_id == user_id, PluginRelease.plugin_key == PluginInstallation.plugin_key))
+        if self.followup_project is None:
+            query = query.where(PluginInstallation.plugin_key.not_in(self.method_keys(user_id)))
         if key is not None:
             query = query.where(PluginInstallation.plugin_key == key)
         pairs = self.db.execute(query.execution_options(populate_existing=True)).all()

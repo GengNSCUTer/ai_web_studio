@@ -7,6 +7,7 @@ import unicodedata
 from fastapi import HTTPException
 from sqlalchemy import or_, select
 
+from app.core.config import settings
 from app.models.chat_run import ChatRun
 from app.models.personal import FollowupCheck, FollowupState
 from app.services import schedule_service
@@ -102,7 +103,8 @@ def _normalize(value: str) -> str:
 
 def _version_pattern(version: str) -> str:
     # 保留完整版本边界，避免将正式版与更长版本、预发布版混同。
-    return r"(?<![a-z0-9_.])v?" + re.escape(version) + r"(?![a-z0-9_]|[.+-][a-z0-9])"
+    body = r"\s+".join(map(re.escape, version.split()))
+    return r"(?<![a-z0-9_.])v?" + body + r"(?![a-z0-9_]|[.+-][a-z0-9])"
 
 
 def _release(event: dict, version: str) -> tuple[str, set[str]]:
@@ -125,7 +127,9 @@ def _release(event: dict, version: str) -> tuple[str, set[str]]:
 
 
 def _identity(event: dict) -> tuple:
-    version = re.sub(r"^v(?=\d)", "", _normalize(event.get("version", "")))
+    # 版本内的空白只合并，不删除。否则两个独立数字也会拼成另一个版本。
+    version = " ".join(_normalize(part) for part in event.get("version", "").split())
+    version = re.sub(r"^v(?=\d)", "", version)
     subject, claims = _release(event, version)
     return (subject, version, _normalize(event["fact"]), _normalize(event["condition"]),
             {_normalize(ref["quote"]) for ref in event["evidence"]}, claims)
@@ -236,12 +240,15 @@ def settle(db, run, result: dict) -> str:
         return _SUMMARY[check.outcome]
     if (not task or not state or not schedule_service.followup_enabled() or task.delivery != "followup"
             or task.status != "active" or check.version != state.version or run.source != "schedule"
+            or check.method_release_id != state.method_release_id
             or run.branch_requests is not None
             or task.project_id != run.project_id or task.conversation_id != run.conversation_id
             or result.get("outcome") == "superseded"):
         return _save(db, check, "superseded")
     try:
+        from app.services.followup_learning import resolve_method
         schedule_service.check_scope(db, task)
+        resolve_method(db, task, state)
     except HTTPException:
         return _save(db, check, "superseded")
     sources = result.get("sources")
@@ -328,6 +335,7 @@ def _describe(db, task, state, run_id=None):
                                 if key in item} for item in check.feedback]))
     return dict(task_id=task.id, version=state.version, enabled=schedule_service.followup_enabled(),
                 plan_status=task.status, progress=task.progress,
+                learning_enabled=settings.personal_followup_learning, method_release_id=state.method_release_id,
                 criteria=state.criteria, prior_decision=state.prior_decision, pending_question=question,
                 snooze_until=utc(state.snooze_until) if state.snooze_until else None, checks=checks)
 

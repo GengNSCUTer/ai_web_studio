@@ -184,6 +184,10 @@ class Settings:
     def personal_followup(self) -> bool:
         return _env_bool("AIWS_PERSONAL_FOLLOWUP")
 
+    @property
+    def personal_followup_learning(self) -> bool:
+        return self.personal_followup and _env_bool("AIWS_PERSONAL_FOLLOWUP_LEARNING")
+
     # 只读属性：拼接生成SQLAlchemy数据库连接字符串
     @property
     def sqlalchemy_database_uri(self) -> str:

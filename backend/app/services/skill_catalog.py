@@ -157,11 +157,13 @@ class SkillCatalog:
         user_id: str,
         project_id: str | None = None,
     ) -> list[dict[str, Any]]:
+        from app.services.plugin_market import PluginMarket
         installations = {
             item.skill_key: item
-            for item in db.scalars(select(UserSkillInstallation).where(UserSkillInstallation.user_id == user_id)).all()
+            for item in db.scalars(select(UserSkillInstallation).where(
+                UserSkillInstallation.user_id == user_id,
+                UserSkillInstallation.skill_key.not_in(PluginMarket.method_keys(user_id))))
         }
-        from app.services.plugin_market import PluginMarket
         market = {key: self._normalize_record(raw) for key, raw in PluginMarket(db).installed_skills(user_id).items()}
         availability = self._availability(db=db, user_id=user_id, project_id=project_id, extras=market)
         result: list[dict[str, Any]] = []
@@ -317,13 +319,15 @@ class SkillCatalog:
         """Auto 仅接受唯一的名称、标识或完整示例命中。匹配结果仍受原始问题范围约束。"""
         from app.models.plugin import PluginInstallation, PluginRelease, ProjectPlugin
         from app.services.skill_guides import approved_guides
+        from app.services.plugin_market import PluginMarket
 
         query = " ".join(query.casefold().split())
         if not query or re.search(r"(?:不要|不用|禁止|别|无需).{0,12}(?:技能|说明|skill)|no skills?\b", query):
             return None
         keys = set(db.scalars(select(UserSkillInstallation.skill_key).where(
             UserSkillInstallation.user_id == user_id, UserSkillInstallation.is_enabled.is_(True),
-            UserSkillInstallation.manifest_digest.is_not(None)).limit(101)))
+            UserSkillInstallation.manifest_digest.is_not(None),
+            UserSkillInstallation.skill_key.not_in(PluginMarket.method_keys(user_id))).limit(101)))
         names = approved_guides(db, user_id, project_id, titles_only=True)
         if len(keys) > 100 or len(names) > 100:
             return None
@@ -357,6 +361,7 @@ class SkillCatalog:
         user_id: str,
         project_id: str | None,
         skill_key: str,
+        followup_release_id: str | None = None,
     ) -> SkillExecutionContext:
         skill_key = (skill_key or "").strip()
         skill = self._definitions.get(skill_key)
@@ -375,11 +380,13 @@ class SkillCatalog:
         if skill_key.startswith("market."):
             from app.services.plugin_market import PluginMarket
             from app.services.plugin_service import PluginError, PluginService
-            raw = PluginMarket(db).installed_skills(user_id, key=skill_key).get(skill_key)
+            project = project_id if followup_release_id else None
+            raw = PluginMarket(db, followup_project=project).installed_skills(user_id, key=skill_key).get(skill_key)
             skill = self._normalize_record(raw) if raw else None
             if skill:
                 try:
-                    installation, manifest = PluginService(db).require_enabled(user_id, skill_key, project_id)
+                    installation, manifest = PluginService(db, followup_project=project).require_enabled(
+                        user_id, skill_key, project_id)
                 except PluginError as exc:
                     raise SkillCatalogError("发行版本或项目权限不可用。") from exc
                 release_id = installation.release_id
@@ -401,7 +408,11 @@ class SkillCatalog:
         if not installation.is_enabled:
             raise SkillCatalogError("Skill 已停用。")
         from app.services.plugin_service import require_plugin_skill_scope
-        require_plugin_skill_scope(db, user_id, project_id, skill_key)
+        if followup_release_id is not None:
+            if not project_id or release_id != followup_release_id:
+                raise SkillCatalogError("所选方法版本已变化。")
+        else:
+            require_plugin_skill_scope(db, user_id, project_id, skill_key)
         installed_digest = getattr(installation, "manifest_digest", None)
         if not installed_digest:
             raise SkillCatalogError("Skill 安装缺少版本锁，请先显式升级或重新安装。")
@@ -454,6 +465,10 @@ class SkillCatalog:
 
     def rollback(self, *, db: Session, user_id: str, skill_key: str) -> UserSkillInstallation:
         """Restore the previous reviewed snapshot; never accepts a client manifest."""
+        if skill_key.startswith("market."):
+            from app.services.plugin_market import PluginMarket
+            if db.scalar(PluginMarket.method_keys(user_id).filter_by(plugin_key=skill_key).limit(1)):
+                raise SkillCatalogError("请在跟进计划中管理私有方法。")
         installation = db.scalars(
             select(UserSkillInstallation).where(
                 UserSkillInstallation.user_id == user_id,

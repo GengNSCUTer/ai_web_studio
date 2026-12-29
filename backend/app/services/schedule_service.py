@@ -36,6 +36,12 @@ def _lock_followup(db, task):
     return state
 
 
+def _require_method(db, task):
+    if task.delivery == 'followup':
+        from app.services.followup_learning import resolve_method
+        resolve_method(db, task, _lock_followup(db, task))
+
+
 def _invalidate_followup(db, task):
     state = _lock_followup(db, task)
     state.version += 1
@@ -224,6 +230,7 @@ def control(db, uid, key, action):
         task.status = 'paused'
     elif action == 'resume' and task.status == 'paused':
         check_scope(db, task)
+        _require_method(db, task)
         if task.delivery == 'followup':
             task.next_run_at = occurrence(task, stamp, 1)
         task.status = 'active'
@@ -252,7 +259,8 @@ def _enqueue(db, task, *, request_id, scheduled_at, parallel_analysis=False):
                                     schedule_id=task.id, scheduled_at=scheduled_at, commit=False)
     if task.delivery == 'followup':
         state = _lock_followup(db, task)
-        db.add(FollowupCheck(task_id=task.id, run_id=run.id, version=state.version, created_at=utcnow()))
+        db.add(FollowupCheck(task_id=task.id, run_id=run.id, version=state.version, created_at=utcnow(),
+                             method_release_id=state.method_release_id))
     return run
 
 
@@ -264,6 +272,7 @@ def manual(db, uid, key, payload):
         ChatRun.client_request_id == request_id))
     if run is None:
         check_scope(db, task)
+        _require_method(db, task)
         run = _enqueue(db, task, request_id=request_id, scheduled_at=None, parallel_analysis=payload.parallel_analysis)
     elif json.loads(run.request_json)['payload'].get('parallel_analysis', False) != payload.parallel_analysis:
         raise HTTPException(409, '请为不同的运行方式提供新的请求标识')
@@ -336,6 +345,7 @@ def schedule_due(db):
                 instant = occurrence(task, stamp, -1)
                 try:
                     check_scope(db, task)
+                    _require_method(db, task)
                 except HTTPException as exc:
                     task.status, task.progress, task.updated_at = 'paused', exc.detail, stamp
                     if task.delivery == 'followup':

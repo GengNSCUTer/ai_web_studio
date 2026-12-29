@@ -59,6 +59,7 @@ class FollowupState(Base):
 
     task_id: Mapped[str] = mapped_column(ForeignKey("personal_tasks.id", ondelete="CASCADE"), primary_key=True)
     version: Mapped[int] = mapped_column(default=1)
+    method_release_id: Mapped[str | None] = mapped_column(ForeignKey("plugin_releases.id"))
     review_from_version: Mapped[int] = mapped_column(default=1)
     criteria: Mapped[str] = mapped_column(Text)
     prior_decision: Mapped[str] = mapped_column(Text, default="")
@@ -69,6 +70,7 @@ class FollowupState(Base):
 
 class FollowupCheck(Base):
     __tablename__ = "followup_checks"
+    method_release_id: Mapped[str | None] = mapped_column(ForeignKey("plugin_releases.id"))
     __table_args__ = (Index("ix_followup_checks_task_created", "task_id", "created_at", "run_id"),)
 
     run_id: Mapped[str] = mapped_column(ForeignKey("chat_runs.id", ondelete="CASCADE"), primary_key=True)

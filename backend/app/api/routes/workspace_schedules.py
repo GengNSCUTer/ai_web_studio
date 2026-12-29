@@ -4,8 +4,8 @@ from fastapi import APIRouter, Query
 
 from app.api.personal_access import DB, Owner, Current
 from app.services import workspace_authorization as auth
-from app.schemas.schedule import Draft, FollowupFeedback, Grant, Policy, Trigger
-from app.services import followup_inbox, followup_service, schedule_service
+from app.schemas.schedule import Draft, FollowupFeedback, FollowupMethodRequest, Grant, Policy, Trigger
+from app.services import followup_inbox, followup_learning, followup_service, schedule_service
 
 router = APIRouter(tags=["workspace_schedules"])
 
@@ -31,6 +31,17 @@ def schedule_detail(key: str, db: DB, uid: Owner):
 def followup_detail(key: str, db: DB, uid: Owner, project_id: str = Query(min_length=1, max_length=36),
                     run_id: str | None = Query(None, min_length=1, max_length=36)):
     return followup_service.detail(db, uid, key, project_id, run_id)
+
+
+@router.get("/workspace/schedules/{key}/followup/methods")
+def followup_methods(key: str, db: DB, uid: Owner, project_id: str = Query(min_length=1, max_length=36)):
+    return followup_learning.describe(db, uid, key, project_id)
+
+
+@router.post("/workspace/schedules/{key}/followup/methods")
+def followup_method_change(key: str, payload: FollowupMethodRequest, db: DB, uid: Owner,
+                           project_id: str = Query(min_length=1, max_length=36)):
+    return followup_learning.manage(db, uid, key, project_id, payload)
 
 
 @router.post("/workspace/schedules/{key}/followup/feedback")

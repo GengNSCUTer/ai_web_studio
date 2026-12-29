@@ -64,6 +64,15 @@ export function nextTime(plan: Plan) {
     (plan.timezone === "Asia/Shanghai" ? "北京时间" : plan.timezone)
   );
 }
+export function planTiming(plan: Plan) {
+  if (
+    plan.delivery === "followup" &&
+    plan.schedule === "manual" &&
+    plan.status === "active"
+  )
+    return nextTime(plan);
+  return calendar(plan) + " · " + nextTime(plan);
+}
 export function inFlight(plan: Plan) {
   return !!plan.recent_runs?.some((run) =>
     [

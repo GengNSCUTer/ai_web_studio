@@ -76,7 +76,7 @@ class Recorder:
     def __init__(self, live, before_finish):
         self.live, self.before_finish = live, before_finish
         self.requests, self.usage, self.parts = 0, [], []
-        self.finish_reason = None
+        self.finish_reason = self.input_payload = None
 
     async def stream_chat_events(self, **options):
         if (options["provider_type"] != "ollama" or options["base_url"] != ENDPOINT
@@ -84,6 +84,7 @@ class Recorder:
                 or options["max_tokens"] != MAX_TOKENS):
             raise RuntimeError("评测模型、地址或预算不一致")
         self.requests += 1
+        self.input_payload = json.loads(options["messages"][1]["content"])
         if not self.live:
             self.parts.append(fixture_answer(options["messages"]))
             yield ChatStreamEvent("answer_delta", self.parts[-1])
@@ -246,6 +247,7 @@ class ScheduledArm:
                 raise RuntimeError(f"隔离 Worker 返回时运行尚未结算：{run.status}")
             check = db.get(FollowupCheck, run.id)
         latency = round((perf_counter() - start) * 1000, 3) if self.live else None
+        self.last_input = recorder.input_payload
         raw = "".join(recorder.parts)
         self.answers.append(raw)
         suggested = proposal(raw)

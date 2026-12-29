@@ -4,13 +4,13 @@ version: '1.0'
 date_created: '2026-12-29'
 last_updated: '2026-12-30'
 owner: 'AI Web Studio 维护者'
-status: 'In progress'
+status: 'Completed'
 tags: [feature, personal-agent, workspace, rag, evaluation]
 ---
 
 # Introduction
 
-![Status: In progress](https://img.shields.io/badge/status-In%20progress-yellow)
+![Status: Completed](https://img.shields.io/badge/status-Completed-brightgreen)
 
 **Personal Agent 实施计划 · 从持续跟进一项技术决策开始**
 
@@ -153,9 +153,9 @@ tags: [feature, personal-agent, workspace, rag, evaluation]
 
 | Task | Description | Completed | Date |
 |---|---|---|---|
-| TASK-023 | 新增 `followup_learning.py::propose_method()`。用户在同一工作区选中至少两次本人纠正并主动发起提炼，生成适用范围、操作步骤、例外和依据。去除私有正文、标识和工具授权。候选仅预览，用户可编辑、拒绝或删除。 | | |
-| TASK-024 | 前置 TASK-023。复用 `PluginMarket.submit` 私有说明、[PluginService](../backend/app/services/plugin_service.py) 的 `install/enable/rollback` 和 `SkillCatalog.resolve_for_execution`。确认保存和选择在某计划使用分别操作，按工作区和具体发行版本复核。工具列表为空。撤回或版本变化后旧运行不得沿用。 | | |
-| TASK-025 | 前置 TASK-024。在 `workspace/followup-panel.tsx` 展示启用位置、来源、停用和回退。用未参与提炼的同类任务比较启用前后重复纠正数、漏报和费用。无收益则默认停用。完成后把有效设计并回长期文档，从导航移除本计划并保留 Git 历史。 | | |
+| TASK-023 | 新增 `followup_learning.py::propose_method()`。用户在同一工作区选中至少两次本人纠正并主动发起提炼，生成适用范围、操作步骤、例外和依据。去除私有正文、标识和工具授权。候选仅预览，用户可编辑、拒绝或删除。 | ✅ | 2026-12-30 |
+| TASK-024 | 前置 TASK-023。复用 `PluginMarket.submit` 私有说明、[PluginService](../backend/app/services/plugin_service.py) 的 `install/enable/rollback` 和 `SkillCatalog.resolve_for_execution`。确认保存和选择在某计划使用分别操作，按工作区和具体发行版本复核。工具列表为空。撤回或版本变化后旧运行不得沿用。 | ✅ | 2026-12-30 |
+| TASK-025 | 前置 TASK-024。在 `workspace/followup-panel.tsx` 展示启用位置、来源、停用和回退。用未参与提炼的同类任务比较启用前后重复纠正数、漏报和费用。无收益则默认停用。完成后把有效设计并回长期文档，从导航移除本计划并保留 Git 历史。 | ✅ | 2026-12-30 |
 
 ## 3. Alternatives
 

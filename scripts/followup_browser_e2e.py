@@ -43,7 +43,8 @@ def database():
             os.environ.update(APP_ENV='test', AUTH_SECRET_KEY=token_hex(32), SECRET_ENCRYPTION_KEY=token_hex(32),
                               POSTGRES_HOST=url.host, POSTGRES_PORT=str(url.port), POSTGRES_DB=name,
                               POSTGRES_USER=url.username, POSTGRES_PASSWORD=url.password or '',
-                              AIWS_PERSONAL_FOLLOWUP='1', AIWS_PERSONAL_USER_ID='offline',
+                              AIWS_PERSONAL_FOLLOWUP='1', AIWS_PERSONAL_FOLLOWUP_LEARNING='0',
+                              AIWS_PERSONAL_USER_ID='offline',
                               UPLOAD_DIR=folder, KNOWLEDGE_INDEX_DIR=folder)
             # 在导入应用前指定新库。迁移和测试仅操作刚刚创建的库。
             from app.core.database import engine
@@ -172,7 +173,9 @@ def click_post(page, label, path):
 
 def new_plan(page, track, *, followup=True):
     page.goto(BASE + '/chat?conversation=' + track['id'], wait_until='networkidle')
-    page.get_by_placeholder('输入你的问题').fill(track['goal'])
+    # 等待输入建议返回，快速切到计划页会取消聊天页尚未完成的请求。
+    with page.expect_response(lambda r: urlsplit(r.url).path.endswith('/tools/skill-recommendations')):
+        page.get_by_placeholder('输入你的问题').fill(track['goal'])
     button(page, '保存计划').click()
     dialog = page.get_by_role('dialog', name='保存计划')
     if followup:
@@ -279,6 +282,105 @@ def refocus(page, inbox):
         session.detach()
 
 
+def exercise_learning(page, second):
+    """同一条检查的两次修订不算两次独立纠正。仅在本进程显式开启学习。"""
+    panel = page.locator('section[aria-label=个人方法]')
+    expect(panel).to_have_count(0)
+    os.environ['AIWS_PERSONAL_FOLLOWUP_LEARNING'] = '1'
+    page.reload(wait_until='networkidle')
+    expect(panel).to_have_count(0)
+
+    def revise(text):
+        button(page, '修改条件').first.click()
+        page.locator('textarea[name=criteria]').fill(text)
+        click_post(page, '保存条件', '/feedback')
+        expect(page.get_by_text('提醒条件 · ' + text, exact=True)).to_be_visible()
+
+    revise('只看稳定版。')
+    revise('只看稳定版的识别改进。')
+    page.reload(wait_until='networkidle')
+    expect(panel).to_have_count(0)
+    check(page, 'online', second['steps'][4])
+    revise('只看稳定版新增的中文表格识别。')
+    panel.locator('summary').first.click()
+    choices = panel.get_by_role('checkbox')
+    expect(choices).to_have_count(3)
+    choices.nth(1).check()
+    expect(choices.nth(2)).to_be_disabled()
+    expect(button(page, '预览方法')).to_be_disabled()
+    choices.first.check()
+    click_post(page, '预览方法', '/methods')
+    expect(panel).to_contain_text('候选方法 · 尚未保存')
+    for width in (390, 1440):
+        page.set_viewport_size({'width': width, 'height': 960})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
+    button(page, '放弃候选').click()
+    expect(button(page, '用于本计划')).to_have_count(0)
+    click_post(page, '预览方法', '/methods')
+    steps = panel.locator('select[name=steps]')
+    original = steps.input_value()
+    alternate = next(option.get_attribute('value') for option in steps.locator('option').all()
+                     if option.get_attribute('value') != original)
+    steps.select_option(alternate)
+    button(page, '恢复原选项').click()
+    expect(steps).to_have_value(original)
+    steps.select_option(alternate)
+    saved = click_post(page, '保存方法', '/methods')
+    method = saved['methods'][0]
+    assert not saved['method_release_id'] and not method['in_use']
+    assert method['selection']['steps'] == alternate
+    panel.get_by_text('来源 · 2 次检查', exact=True).click()
+    expect(panel.locator('details details')).to_contain_text('只看稳定版的识别改进。')
+    messages = []
+    page.on('dialog', lambda dialog: messages.append(dialog.message))
+    selected = click_post(page, '用于本计划', '/methods')
+    assert selected['method_release_id'] == method['release_id']
+    plan = selected['methods'][0]['in_use'][0]['title']
+    expect(panel).to_contain_text('使用中的计划 · ' + plan)
+    for width in (390, 1440):
+        page.set_viewport_size({'width': width, 'height': 960})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
+    other_title = '第二份选型复核计划'
+    previous = page.url
+    new_plan(page, {**second, 'goal': other_title})
+    panel.locator('summary').first.click()
+    assert len(click_post(page, '用于本计划', '/methods')['methods'][0]['in_use']) == 2
+    expect(button(page, '停用此方法')).to_be_visible()
+    page.goto(previous, wait_until='networkidle')
+    panel.locator('summary').first.click()
+    expect(panel).to_contain_text(other_title)
+    button(page, '编辑方法').click()
+    expect(button(page, '保存新版本')).to_be_disabled()
+    steps.select_option(original)
+    updated = click_post(page, '保存新版本', '/methods')
+    assert plan in messages[-1] and other_title in messages[-1] and '恢复常规跟进' in messages[-1]
+    assert not updated['methods'][0]['in_use']
+    assert not updated['method_release_id'] and updated['methods'][0]['release_id'] != method['release_id']
+    click_post(page, '用于本计划', '/methods')
+    rolled = click_post(page, '回退至 ' + method['version'], '/methods')
+    assert plan in messages[-1] and not rolled['method_release_id']
+    assert rolled['methods'][0]['release_id'] == method['release_id']
+    click_post(page, '用于本计划', '/methods')
+    assert not click_post(page, '停用此方法', '/methods')['method_release_id']
+    click_post(page, '用于本计划', '/methods')
+    expect(button(page, '停用此方法')).to_be_visible()
+    os.environ['AIWS_PERSONAL_FOLLOWUP_LEARNING'] = '0'
+    page.reload(wait_until='networkidle')
+    expect(panel).to_have_count(0)
+    assert not click_post(page, '停用此方法', '/methods')['method_release_id']
+    expect(button(page, '停用此方法')).to_have_count(0)
+    os.environ['AIWS_PERSONAL_FOLLOWUP_LEARNING'] = '1'
+    page.reload(wait_until='networkidle')
+    panel.locator('summary').first.click()
+    click_post(page, '用于本计划', '/methods')
+    withdrawn = click_post(page, '撤回方法', '/methods')
+    assert plan in messages[-1] and not withdrawn['method_release_id'] and not withdrawn['methods']
+    expect(button(page, '预览方法')).to_be_visible()
+    page.reload(wait_until='networkidle')
+    expect(button(page, '用于本计划')).to_have_count(0)
+    print('个人方法已验证不同检查、预览和放弃、编辑保存、按计划启用、更新、回退、停用及撤回。', flush=True)
+
+
 def exercise(browser, tokens, errors):
     dataset = json.loads((ROOT / 'backend/evals/personal_followup_v1.json').read_text(encoding='utf-8'))
     tracks = {t['id']: t for t in dataset['tracks']}
@@ -353,6 +455,7 @@ def exercise(browser, tokens, errors):
     expect(page.get_by_text('查看原文', exact=True)).to_have_count(0)
     new_plan(page, first, followup=False)
     expect(button(page, '检查一次')).to_have_count(0)
+    expect(page.locator('section[aria-label=个人方法]')).to_have_count(0)
     click_post(page, '暂停计划', '/pause')
     click_post(page, '恢复计划', '/resume')
     expect(button(page, '立即试跑')).to_be_enabled()
@@ -375,6 +478,7 @@ def exercise(browser, tokens, errors):
         if day == 3:
             print('D3 乙接受云端稳定版，收到同一份 1.2 公告的建议。', flush=True)
     expect(button(other, '已处理')).to_have_count(1)
+    exercise_learning(other, second)
     other.context.close()
 
 

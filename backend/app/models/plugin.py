@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -121,6 +121,9 @@ class PluginPublication(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     plugin_key: Mapped[str] = mapped_column(String(128), index=True)
     version: Mapped[str] = mapped_column(String(32))
+    # 删除项目时仍保留原范围，避免历史发行转为普通插件。使用前另查项目所有权。
+    followup_project_id: Mapped[str | None] = mapped_column(String(36))
+    followup_sources: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     visibility: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(24), index=True)
     manifest_json: Mapped[str] = mapped_column(Text)

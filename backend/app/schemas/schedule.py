@@ -53,6 +53,37 @@ class FollowupFeedback(Input):
         return self
 
 
+class Correction(Input):
+    run_id: Id
+    version: int = Field(ge=1, strict=True)
+
+
+class MethodSelection(Input):
+    scope: Id
+    steps: Id
+    exception: Id
+
+
+class FollowupMethodRequest(Input):
+    action: Literal['preview', 'save', 'enable', 'disable', 'update', 'rollback', 'revoke']
+    expected_version: int = Field(ge=1, strict=True)
+    sources: list[Correction] | None = Field(None, min_length=2, max_length=8)
+    selection: MethodSelection | None = None
+    release_id: Id | None = None
+    affected_task_ids: list[Id] | None = None
+
+    @model_validator(mode='after')
+    def check_action(self):
+        creating = self.action in ('preview', 'save')
+        if ((self.sources is not None) != creating or (self.release_id is None) != creating
+                or (self.selection is not None) != (self.action in ('save', 'update'))
+                or (self.affected_task_ids is not None) != (self.action in ('update', 'rollback', 'revoke'))):
+            raise ValueError('请核对来源、版本、编辑选项和受影响的计划')
+        if self.sources and len({item.run_id for item in self.sources}) != len(self.sources):
+            raise ValueError('请从不同的检查中各选一次纠正')
+        return self
+
+
 class Draft(Input):
     idempotency_key: Key
     title: Annotated[str, Field(min_length=1, max_length=200)]

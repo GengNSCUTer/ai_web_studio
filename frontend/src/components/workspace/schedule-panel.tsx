@@ -14,13 +14,7 @@ import {
 import { ReportGrants } from "./report-grants";
 import { FollowupPanel } from "./followup-panel";
 import { FollowupInbox } from "./followup-inbox";
-import {
-  deliveries,
-  calendar,
-  nextTime,
-  inFlight,
-  type Plan,
-} from "@/lib/schedules";
+import { deliveries, planTiming, inFlight, type Plan } from "@/lib/schedules";
 import { taskLink, query, belongs } from "@/lib/workspace";
 import { useFiles } from "../assistant/tasks";
 import { useFeedback } from "./feedback";
@@ -145,7 +139,7 @@ export function SchedulePanel({
                   <small>
                     {name(plan)} ·{" "}
                     {plan.delivery === "followup" && "持续跟进 · "}
-                    {calendar(plan)} · {nextTime(plan)}
+                    {planTiming(plan)}
                   </small>
                 </span>
                 <span className="tag">{statuses[plan.status]}</span>
@@ -258,7 +252,7 @@ function ScheduleDetail({
         </div>
         <p>
           {followup && "持续跟进 · "}
-          {calendar(plan)} · {nextTime(plan)}
+          {planTiming(plan)}
         </p>
         {followup && !draft ? (
           <details>

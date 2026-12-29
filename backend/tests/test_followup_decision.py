@@ -76,6 +76,24 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(_merge([changed], shown, [{**SOURCE, "text": TEXT + "扫描件识别失败"}]), ([changed], False))
         self.assertTrue(_merge([{**EVENT, "subject": "解析器 A"}], shown, [SOURCE])[1])
 
+    def test_version_whitespace_and_release_boundaries(self):
+        def synth(version, source, *, shown=(), subject="合成器 S", fact="增加双声道"):
+            quote = f"S {source} 增加双声道。"
+            event = {**EVENT, "subject": subject, "version": version, "fact": fact, "condition": "录音",
+                     "evidence": [dict(label="T1", quote=quote)]}
+            return _merge([event], shown, [{**SOURCE, "text": quote}], criteria="每个版本只提醒一次。")
+
+        events, uncertain = synth("7.4 正式版", "7.4 正式版")
+        self.assertFalse(uncertain)
+        shown = [SimpleNamespace(events=events)]
+        self.assertEqual(synth("v7.4  正式版", "7.4\t正式版", shown=shown,
+                               subject="合成器 S v7.4　正式版", fact="支持立体声"), ([], False))
+        self.assertFalse(synth("7.4-beta2 测试版", "7.4-beta2　测试版")[1])
+        for version, source in (("1.2", "11.20"), ("1.2", "1.2-beta"), ("1.2-beta", "1.2-beta2"),
+                                ("12 3", "123"), ("123", "12 3")):
+            with self.subTest(version=version, source=source):
+                self.assertTrue(synth(version, source)[1])
+
     def test_once_per_release_needs_explicit_criteria_and_the_same_cited_product(self):
         def navigation(subject, quote, **fields):
             return {**EVENT, "subject": subject, "version": "1.2", "fact": "新增室内导航", "condition": "商场",

@@ -21,10 +21,10 @@ class PluginError(ValueError):
 
 
 class PluginService:
-    def __init__(self, db: Session, catalog_path: Path | None = None):
+    def __init__(self, db: Session, catalog_path: Path | None = None, *, followup_project=None):
         self.db = db
         self.skills = SkillCatalog()
-        self.market = PluginMarket(db)
+        self.market = PluginMarket(db, followup_project=followup_project)
         path = catalog_path or Path(__file__).resolve().parents[1] / "plugin_manifests/reviewed_plugins.json"
         self.definitions = {item["plugin_key"]: item for item in json.loads(path.read_text())}
         for item in self.definitions.values():
@@ -34,6 +34,8 @@ class PluginService:
                 raise PluginError("插件引用了未审核 Skill。")
 
     def check_project(self, user_id: str, project_id: str):
+        if self.market.followup_project is not None and self.market.followup_project != project_id:
+            raise PluginError("跟进方法仅限原工作区。")
         if not ProjectRepository(self.db).get_by_user(project_id, user_id):
             raise PluginError("工作区不存在或无权访问。")
 
@@ -111,6 +113,7 @@ class PluginService:
         installed_markets = self.db.execute(select(PluginInstallation, PluginRelease).join(
             PluginRelease, PluginRelease.id == PluginInstallation.release_id).where(
                 PluginInstallation.user_id == user_id, PluginInstallation.plugin_key.like("market.%"),
+                PluginInstallation.plugin_key.not_in(self.market.method_keys(user_id)),
                 PluginRelease.user_id == user_id, PluginRelease.plugin_key == PluginInstallation.plugin_key))
         for installation, release in installed_markets:
             if installation.plugin_key not in definitions:
@@ -176,7 +179,7 @@ class PluginService:
         for row in self.db.scalars(select(ProjectPlugin).where(
                 ProjectPlugin.user_id == user_id, ProjectPlugin.plugin_key == key)):
             row.is_enabled = False
-        self.db.commit()
+        self.market.finish()
 
     def enable(self, user_id: str, key: str, project_id: str, enabled: bool):
         self.check_project(user_id, project_id)
@@ -194,7 +197,7 @@ class PluginService:
             for skill in self.db.scalars(select(UserSkillInstallation).where(
                     UserSkillInstallation.user_id == user_id, UserSkillInstallation.skill_key.in_(manifest["skills"]))):
                 skill.is_enabled = True
-        self.db.commit()
+        self.market.finish()
 
     def require_enabled(self, user_id: str, key: str, project_id: str):
         self.check_project(user_id, project_id)
@@ -208,16 +211,19 @@ class PluginService:
             raise PluginError("插件依赖或已锁定 Skill 版本发生变化，请先重新审核。")
         return item, manifest
 
+    def previous_release(self, user_id, current):
+        releases = list(self.db.scalars(select(PluginRelease).where(
+            PluginRelease.user_id == user_id, PluginRelease.plugin_key == current.plugin_key)
+            .order_by(PluginRelease.created_at.desc(), PluginRelease.id.desc())))
+        return next((r for r in releases if r.id != current.id and
+                         r.manifest_json != current.manifest_json), None)
+
     def rollback(self, user_id: str, key: str):
         item = self.installation(user_id, key)
         current = self.db.get(PluginRelease, item.release_id) if item else None
         if not current or current.user_id != user_id or current.plugin_key != key:
             raise PluginError("插件尚未安装或版本记录缺失。")
-        releases = list(self.db.scalars(select(PluginRelease).where(
-            PluginRelease.user_id == user_id, PluginRelease.plugin_key == key)
-            .order_by(PluginRelease.created_at.desc(), PluginRelease.id.desc())))
-        previous = next((r for r in releases if r.id != item.release_id and
-                         r.manifest_json != current.manifest_json), None)
+        previous = self.previous_release(user_id, current)
         if not previous:
             raise PluginError("暂无可回滚的不同审核版本。")
         manifest = json.loads(previous.manifest_json)
@@ -234,9 +240,11 @@ class PluginService:
         for row in self.db.scalars(select(ProjectPlugin).where(
                 ProjectPlugin.user_id == user_id, ProjectPlugin.plugin_key == key)):
             row.is_enabled = False
-        self.db.commit()
+        self.market.finish()
 
     def uninstall(self, user_id: str, key: str):
+        if self.db.scalar(self.market.method_keys(user_id).filter_by(plugin_key=key).limit(1)):
+            raise PluginError("请在跟进计划中管理私有方法。")
         item = self.installation(user_id, key)
         if not item:
             raise PluginError("插件尚未安装。")
@@ -244,7 +252,7 @@ class PluginService:
                 ProjectPlugin.user_id == user_id, ProjectPlugin.plugin_key == key)):
             self.db.delete(row)
         self.db.delete(item)
-        self.db.commit()
+        self.market.finish()
 
 
 def require_plugin_skill_scope(db: Session, user_id: str, project_id: str | None, skill_key: str):

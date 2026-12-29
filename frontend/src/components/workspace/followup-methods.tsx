@@ -1,0 +1,394 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { request, time } from "@/lib/assistant";
+import { useFeedback } from "./feedback";
+
+const fields = { scope: "适用范围", steps: "操作步骤", exception: "例外" };
+type Field = keyof typeof fields;
+type Source = { run_id: string; version: number };
+type Correction = Source & {
+  criteria: string;
+  task_title: string;
+  created_at: string;
+};
+type Selection = Record<Field, string>;
+type Draft = {
+  options: Record<Field, { key: string; text: string }[]>;
+  selection: Selection;
+  basis: string;
+};
+type Method = Draft & {
+  release_id: string;
+  version: string;
+  title: string;
+  sources: Source[];
+  in_use: { task_id: string; title: string }[];
+  rollback_version: string | null;
+  available: boolean;
+};
+type Methods = {
+  version: number;
+  corrections: Correction[];
+  methods: Method[];
+};
+const changes = "旧建议将退出待看，待查问题会清空，在途检查不会发布新建议。";
+
+function MethodText({
+  draft,
+  version,
+  edit,
+}: {
+  draft: Draft;
+  version?: string;
+  edit?: (s: Selection) => void;
+}) {
+  return (
+    <div className="grid min-w-0 gap-2">
+      {(Object.keys(fields) as Field[]).map((field) => {
+        const key = draft.selection[field];
+        const values = draft.options[field];
+        return edit ? (
+          <label key={field} className="min-w-0">
+            {fields[field]}
+            <select
+              name={field}
+              value={key}
+              onChange={(e) => edit({ ...draft.selection, [field]: e.target.value })}
+            >
+              {values.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.text}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs sm:hidden">
+              {values.find((item) => item.key === key)?.text}
+            </span>
+          </label>
+        ) : (
+          <p key={field} className={field === "scope" ? "font-semibold" : undefined}>
+            {fields[field]} · {values.find((item) => item.key === key)?.text}
+            {field === "scope" && <span className="tag ml-2">版本 {version}</span>}
+          </p>
+        );
+      })}
+      <small>依据 · {draft.basis}</small>
+    </div>
+  );
+}
+
+function sourceLabel(item: Correction) {
+  return item.task_title + " · " + time(item.created_at) + " · 修订 " + item.version;
+}
+
+type Props = {
+  url: string;
+  version: number;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  active: boolean;
+  enabled: boolean;
+  release: string | null;
+  busy: boolean;
+  lock: (busy: boolean) => void;
+  refresh: () => void;
+};
+
+export function FollowupMethods({
+  url,
+  version,
+  open,
+  onOpen,
+  active,
+  enabled,
+  release,
+  busy,
+  lock,
+  refresh,
+}: Props) {
+  const [data, show] = useState<Methods>();
+  const [error, fail] = useState("");
+  const [sources, select] = useState<Source[]>([]);
+  const [draft, edit] = useState<Draft>();
+  const [original, restore] = useState<Draft>();
+  const [editing, setEditing] = useState<Method>();
+  const notify = useFeedback();
+  useEffect(() => {
+    if (!enabled) return;
+    let stale = false;
+    void request<Methods>(url)
+      .then((next) => {
+        if (!stale) show(next);
+      })
+      .catch((e) => {
+        if (!stale) fail(e.message);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [enabled, url, version]);
+
+  function start(input?: Draft, method?: Method) {
+    setEditing(method);
+    restore(input);
+    edit(input);
+  }
+
+  async function act(action: string, body: object, message?: string) {
+    if (busy) return;
+    lock(true);
+    fail("");
+    const payload = { action, expected_version: version, ...body };
+    try {
+      if (action === "preview") {
+        start(await request<Draft>(url, payload));
+        return;
+      }
+      show(await request<Methods>(url, payload));
+      start();
+      select([]);
+      refresh();
+      if (message) notify(message);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : "方法状态已变化，请刷新记录。");
+      show(undefined);
+      start();
+      select([]);
+      refresh();
+    } finally {
+      lock(false);
+    }
+  }
+
+  function change(action: "rollback" | "revoke" | "update", method: Method) {
+    const intent =
+      action === "rollback"
+        ? "回退到版本 " + method.rollback_version
+        : action === "update"
+          ? "保存新版本"
+          : "撤回全部版本";
+    const plans = method.in_use.map((t) => "· " + t.title).join("\n");
+    const effect = plans
+      ? "以下计划将解除方法选择，恢复常规跟进，计划不会停止。\n" + plans + "\n" + changes
+      : "目前没有计划使用该版本。";
+    if (
+      !confirm(
+        "「" +
+          method.title +
+          "」当前为版本 " +
+          method.version +
+          "，确定" +
+          intent +
+          "？\n" +
+          effect,
+      )
+    )
+      return;
+    void act(
+      action,
+      {
+        release_id: method.release_id,
+        affected_task_ids: method.in_use.map((t) => t.task_id),
+        ...(action === "update" && { selection: draft?.selection }),
+      },
+      action === "revoke" ? "方法已撤回。" : "版本已变更，请重新选择在哪个计划使用。",
+    );
+  }
+
+  const disable = (
+    <button
+      onClick={() => {
+        if (confirm("停用当前计划的方法并恢复常规跟进？其他计划不受影响。" + changes))
+          void act("disable", { release_id: release }, "已恢复常规跟进。");
+      }}
+    >
+      停用此方法
+    </button>
+  );
+  if (error) return <p role="alert">{error} 请刷新记录后核对。</p>;
+  if (!enabled)
+    return (
+      <div className="tools" inert={busy}>
+        <p>个人方法已关闭。请停用原方法，或联系管理员恢复后再检查。</p>
+        {disable}
+      </div>
+    );
+  if (!data) return null;
+  if (data.version !== version) return <small>方法或跟进状态已变化，请刷新记录。</small>;
+  const current = data.methods.find((m) => m.release_id === release);
+  const canLearn = active && new Set(data.corrections.map((c) => c.run_id)).size >= 2;
+  if (!canLearn && !data.methods.length && !release) return null;
+  return (
+    <section aria-label="个人方法" inert={busy}>
+      {release && !current?.available && (
+        <div className="tools">
+          <p>所选方法暂不可用。请修复来源或停用此方法再检查。</p>
+          {disable}
+        </div>
+      )}
+      <details
+        open={open}
+        onToggle={(event) => {
+          if (event.target === event.currentTarget) onOpen(event.currentTarget.open);
+        }}
+      >
+        <summary>
+          个人方法 ·{" "}
+          {current?.available
+            ? "已选用「" + current.title + "」版本 " + current.version
+            : release
+              ? "需核对"
+              : "未使用"}
+        </summary>
+        <div className="grid min-w-0 gap-3 text-[var(--ink-strong)]">
+          <small>仅在本工作区使用，当前提醒条件优先。方法不会增加联网、工具或写入权限。</small>
+          {draft && active ? (
+            <div className="grid min-w-0 gap-3 rounded-xl bg-[var(--soft-bg)] p-4">
+              <strong>
+                {editing
+                  ? "编辑「" + editing.title + "」版本 " + editing.version
+                  : "候选方法 · 尚未保存"}
+              </strong>
+              <MethodText draft={draft} edit={(selection) => edit({ ...draft, selection })} />
+              <small>保存到本工作区后，还需单独选择使用方法的计划。</small>
+              <div className="tools">
+                <button
+                  className="primary"
+                  disabled={
+                    editing &&
+                    (Object.keys(fields) as Field[]).every(
+                      (field) => editing.selection[field] === draft.selection[field],
+                    )
+                  }
+                  onClick={() =>
+                    editing
+                      ? change("update", editing)
+                      : void act(
+                          "save",
+                          { sources, selection: draft.selection },
+                          "方法已保存，尚未用于任何计划。",
+                        )
+                  }
+                >
+                  {editing ? "保存新版本" : "保存方法"}
+                </button>
+                <button onClick={() => edit(original)}>恢复原选项</button>
+                <button onClick={() => start()}>{editing ? "取消编辑" : "放弃候选"}</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {data.methods.map((method) => (
+                <div className="entry grid min-w-0 gap-2" key={method.release_id}>
+                  {method.available ? (
+                    <>
+                      <MethodText draft={method} version={method.version} />
+                      <details>
+                        <summary>来源 · {method.sources.length} 次检查</summary>
+                        {method.sources.map((s) => {
+                          const c = data.corrections.find(
+                            (c) => c.run_id === s.run_id && c.version === s.version,
+                          );
+                          return (
+                            <small key={s.run_id}>
+                              {c ? sourceLabel(c) + " · " + c.criteria : "该纠正已不可用"}
+                            </small>
+                          );
+                        })}
+                      </details>
+                    </>
+                  ) : (
+                    <small>版本 {method.version} 或来源已失效，无法使用。</small>
+                  )}
+                  <p>使用中的计划 · {method.in_use.map((t) => t.title).join("、") || "无"}</p>
+                  <div className="tools">
+                    {current === method && method.available && disable}
+                    {active && method.available && (
+                      <>
+                        {!release && (
+                          <button
+                            className="primary"
+                            onClick={() => {
+                              if (
+                                confirm(
+                                  "仅在本计划使用「" +
+                                    method.title +
+                                    "」版本 " +
+                                    method.version +
+                                    "？" +
+                                    changes,
+                                )
+                              )
+                                void act(
+                                  "enable",
+                                  { release_id: method.release_id },
+                                  "本计划已启用所选版本。",
+                                );
+                            }}
+                          >
+                            用于本计划
+                          </button>
+                        )}
+                        <button onClick={() => start(method, method)}>编辑方法</button>
+                        {method.rollback_version && (
+                          <button onClick={() => change("rollback", method)}>
+                            回退至 {method.rollback_version}
+                          </button>
+                        )}
+                      </>
+                    )}
+                    <button className="danger" onClick={() => change("revoke", method)}>
+                      撤回方法
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {canLearn && (
+                <div className="grid gap-2">
+                  <strong>从我的纠正中提炼方法</strong>
+                  <small>
+                    选择 2 至 8 次不同检查，每次选一条。预览不会自动保存。
+                    目前可提炼共同的稳定版或离线要求，无法识别时只提供通用选项。
+                  </small>
+                  <div className="grid max-h-64 gap-2 overflow-y-auto">
+                    {data.corrections.map((correction) => {
+                      const { run_id, version } = correction;
+                      const picked = sources.find((s) => s.run_id === run_id);
+                      return (
+                        <label key={run_id + ":" + version}>
+                          <input
+                            type="checkbox"
+                            checked={picked?.version === version}
+                            disabled={picked ? picked.version !== version : sources.length >= 8}
+                            onChange={() =>
+                              select(
+                                picked
+                                  ? sources.filter((s) => s !== picked)
+                                  : [...sources, { run_id, version }],
+                              )
+                            }
+                          />
+                          {sourceLabel(correction)} · {correction.criteria}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div className="tools">
+                    <button
+                      disabled={sources.length < 2}
+                      onClick={() => void act("preview", { sources })}
+                    >
+                      预览方法
+                    </button>
+                    <small>已选 {sources.length} 次检查</small>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </details>
+    </section>
+  );
+}

@@ -1,12 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { researchInput, grantState } from "../src/lib/schedules.ts";
+import { researchInput, grantState, planTiming } from "../src/lib/schedules.ts";
 import { reviewed, source, toolEnabled } from "../src/lib/catalog.ts";
 function draft(data) {
   const form = new FormData();
   for (const [key, value] of Object.entries(data)) form.set(key, value);
   return form;
 }
+test("启用的手动跟进只显示一次触发方式，暂停及停止仍能看到状态", () => {
+  const plan = { delivery: "followup", schedule: "manual", status: "active" };
+  assert.equal(planTiming(plan), "仅手动触发");
+  assert.equal(planTiming({ ...plan, status: "paused" }), "手动 · 已暂停跟进");
+  assert.equal(
+    planTiming({ ...plan, status: "cancelled" }),
+    "手动 · 已停止触发",
+  );
+  assert.equal(
+    planTiming({ ...plan, schedule: "daily", at: "09:00" }),
+    "每天 09:00 · 暂无下次触发",
+  );
+});
 test("持续跟进只保留选择的资料和条件，切换交付后清除旧选项", () => {
   const form = draft({
     delivery: "followup",

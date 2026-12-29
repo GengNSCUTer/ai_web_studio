@@ -5,6 +5,7 @@ import { request, time } from "@/lib/assistant";
 import type { FollowupSpec } from "@/lib/schedules";
 import { query } from "@/lib/workspace";
 import { useFeedback } from "./feedback";
+import { FollowupMethods } from "./followup-methods";
 
 const labels = {
   useful: "有用",
@@ -51,6 +52,8 @@ type Details = FollowupSpec & {
   task_id: string;
   version: number;
   enabled: boolean;
+  learning_enabled: boolean;
+  method_release_id: string | null;
   plan_status: string;
   pending_question: string;
   snooze_until: string | null;
@@ -221,6 +224,7 @@ export function FollowupPanel({
   const [error, fail] = useState("");
   const [busy, lock] = useState(false);
   const [attempt, reload] = useState(0);
+  const [methodsOpen, setMethodsOpen] = useState(false);
   const notify = useFeedback();
   useEffect(() => {
     let stale = false;
@@ -299,6 +303,21 @@ export function FollowupPanel({
             <p>
               暂缓至北京时间 {time(details.snooze_until)}，到期后须重新检查。
             </p>
+          )}
+          {(details.learning_enabled || details.method_release_id) && (
+            <FollowupMethods
+              key={details.version}
+              open={methodsOpen}
+              onOpen={setMethodsOpen}
+              url={base + "/methods" + scope}
+              version={details.version}
+              active={active && details.plan_status === "active"}
+              enabled={details.learning_enabled}
+              release={details.method_release_id}
+              busy={busy}
+              lock={lock}
+              refresh={() => reload((n) => n + 1)}
+            />
           )}
           {!details.checks.length && <small>暂无已完成的检查。</small>}
           {ordered.map((check, index) => {
