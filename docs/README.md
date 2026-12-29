@@ -16,7 +16,7 @@
 
 ## 按工作查找
 
-- 查看个人助手如何从定时计划扩展到持续跟进、站内提醒和反馈学习，查阅 [Personal Agent 实施计划](../plan/feature-personal-agent-1.md)（开发中）。
+- 设置[持续跟进](assistant.md#持续跟进一项决定)，在任务中心核对建议和原文，或从多次纠正中提炼[个人方法](assistant.md#从纠正中提炼个人方法)。效果与局限见[跟进评测与回放](evaluation.md#个人跟进离线回放)。
 - 了解运行架构、DeepSeek Harness 对照和权限边界，查阅[统一执行的设计取舍](architecture.md#统一执行的设计取舍)。
 - 开发页面、代理转发或 API，分别看[前端入口](../frontend/README.md)和[后端入口](../backend/README.md)。
 - 安装、升级、备份、恢复或检查进程，按[部署手册](../deploy/README.md)操作。需要执行代码时另查[沙箱手册](../deploy/SANDBOX.md)。

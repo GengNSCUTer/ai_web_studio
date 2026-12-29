@@ -63,7 +63,9 @@ flowchart LR
 
 ### 持续跟进如何结算
 
-[持续跟进](assistant.md#持续跟进一项决定)沿用计划与 ChatRun。入队时每个运行记录当前条件版本。[检查上下文](../backend/app/services/followup_context.py)只使用本次获准资料、用户指定的上次判断和当前条件下仍可见的最近检查摘要。公开检索单独使用公开主题，指定来源须取得正文。本地修订未变且无需复查时可跳过模型，仍须提交本次检查。模型与网络请求在事务锁外执行。
+[持续跟进](assistant.md#持续跟进一项决定)沿用计划与 ChatRun。入队时每个运行记录当前条件版本。[检查上下文](../backend/app/services/followup_context.py)包含用户目标、当前提醒条件、本次获准资料和用户指定的上次判断。历史只取当前条件下仍有权查看的最近 3 次检查摘要，每次最多 400 字。旧判断只供比较，不能作为本轮证据。[跟进说明](../backend/app/skill_manifests/followup/SKILL.md)改编自 [Hermes Agent 的监测和引用技能](../third_party/README.md#hermes-agent)，不授予工具权限。
+
+公开检索单独使用公开主题，指定来源须取得正文。本地修订未变且无需复查时可跳过模型，仍须提交本次检查。模型与网络请求在事务锁外执行。
 
 [运行服务](../backend/app/services/chat_run_service.py)核对租约、停止状态和预算后，调用[跟进结算](../backend/app/services/followup_service.py)。在同一事务中依次锁定计划与跟进状态，复查版本、资料权限、来源与[原文引用](../backend/app/services/followup_decision.py)，合并重复事实。反馈也按计划、状态的顺序加锁并递增版本。过期结果记为 `superseded`，读取或判断不完整记为 `incomplete`，两者均不推进最近完整检查。运行失败或取消沿用 ChatRun 终态。
 
