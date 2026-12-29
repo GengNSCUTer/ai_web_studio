@@ -33,7 +33,10 @@ test('四组样例分别命中、重复、漏报和正确备稿，提醒和备�
     expected: 2, found: 1, missed: 1, recall: 0.5,
     prepared: 1, falsePrepared: 0, precision: 1,
     notifications: 2, relevantNotified: 1, unwanted: 1, duplicates: 1, notificationPrecision: 0.5,
-    costUsd: 1, judgeCostUsd: 0, medianSeconds: 2,
+    costUsd: 1, judgeCostUsd: 0, timed: 4, medianSeconds: 2, p95Seconds: 5,
+    completeRate: 1, conditionOnly: 0, corrected: 0, correctedValid: 0, correctedRate: null,
+    requests: null, retries: null, visibleMessages: null, statusMessages: null, inputTokens: null, outputTokens: null,
+    weeks: null, requestsPerWeek: null, costUsdPerWeek: null,
   });
 });
 
@@ -89,6 +92,10 @@ test('直接读取 Python 回放结果，按策略核对共同指标', () => {
     assert.equal(group.passed, counts.valid);
     assert.equal(group.complete, counts.complete);
     assert.equal(group.found, counts.hits);
+    assert.equal(group.corrected, counts.corrected);
+    assert.equal(group.correctedValid, counts.corrected_valid);
+    assert.equal(group.requests, counts.requests);
+    assert.equal(group.weeks, 4);
     assert.equal(group.missed, counts.missed);
     assert.equal(group.unwanted, counts.false_positives);
     assert.equal(group.duplicates, counts.duplicates);
@@ -98,4 +105,78 @@ test('直接读取 Python 回放结果，按策略核对共同指标', () => {
     assert.equal(group.costUsd, counts.cost_usd);
     assert.equal(group.judgeCostUsd, counts.judge_cost_usd);
   }
+});
+
+test('完整七天按委托和轮次计费，失败也计重试、请求、耗时和纠正后的分母', () => {
+  const rows = [];
+  for (const round of [1, 2, 3]) {
+    for (const track of ['online', 'offline']) {
+      for (let day = 1; day <= 7; day++) {
+        const failed = day === 7;
+        rows.push(row(track, failed ? 'notify' : 'quiet', failed ? null : 'quiet', {
+          strategy: 'B', case_id: track + ':D' + day, round, split: 'dev', corrected: day >= 6,
+          latency_ms: failed ? 9000 : day * 1000, requests: failed ? 2 : 1, retries: Number(failed),
+          visible_messages: Number(!failed), cost_usd: failed ? 2 : 1, cost_source: 'meter',
+          input_tokens: 100, output_tokens: failed ? null : 20, judge_cost_usd: null,
+        }));
+      }
+    }
+  }
+  const result = summarizeFollowup({ rows });
+  const { B } = result.strategies;
+  assert.equal(B.completeRate, 6 / 7);
+  assert.equal(B.correctedRate, 0.5);
+  assert.equal(B.missed, 6);
+  assert.equal(B.missing, 6);
+  assert.equal(B.weeks, 6);
+  assert.equal(B.requestsPerWeek, 8);
+  assert.equal(B.retries, 6);
+  assert.equal(B.inputTokens, 4200);
+  assert.equal(B.outputTokens, null);
+  assert.equal(B.costUsdPerWeek, 8);
+  assert.deepEqual(result.costSources, ['meter']);
+  assert.equal(B.judgeCostUsd, null);
+  assert.equal(B.medianSeconds, 4);
+  assert.equal(B.p95Seconds, 9);
+  assert.equal(B.visibleMessages, 36);
+  assert.equal(B.notifications, 0);
+  assert.equal(result.means.B.requests, 16);
+  assert.equal(result.means.B.notificationPrecision, null);
+  rows[0].cost_usd = null;
+  rows[0].latency_ms = null;
+  const partial = summarizeFollowup({ rows });
+  assert.equal(partial.strategies.B.timed, 41);
+  assert.equal(partial.strategies.B.costUsdPerWeek, null);
+  assert.equal(partial.means.B.p95Seconds, null);
+});
+
+test('逐题逐轮配对 A/C 和 B/C，区分改对、改错、同动作引用错误与跨轮变化', () => {
+  const rows = [];
+  for (const round of [1, 2]) {
+    for (const strategy of ['A', 'B', 'C']) {
+      const first = strategy !== 'C' || round === 1;
+      rows.push(row('paper', 'notify', first ? 'notify' : 'quiet',
+        { round, strategy, split: 'holdout', valid: first && strategy !== 'A', proposal: 'notify' }));
+      rows.push(row('online', 'quiet', strategy === 'B' ? null : 'quiet',
+        { round, strategy, split: 'dev' }));
+    }
+  }
+  assert.throws(() => summarizeFollowup({ rows, mode: 'live', rounds: 3 }), /尚未完成/);
+  rows[4].feedback_applied = ['condition_only', 'cancel'];
+  const { comparisons, unstable, splits, rounds, means } = summarizeFollowup({ rows, mode: 'simulated', rounds: 2 });
+  assert.equal(rounds[1].C.conditionOnly, 1);
+  assert.deepEqual(comparisons.AtoC, {
+    pairs: 4, gains: ['paper:D1#1'], losses: [], changed: ['paper:D1#2'],
+  });
+  assert.deepEqual(comparisons.BtoC.losses, ['paper:D1#2']);
+  assert.deepEqual(comparisons.BtoC.gains, ['online:D1#1', 'online:D1#2']);
+  assert.deepEqual(unstable, { A: [], B: [], C: ['paper:D1'] });
+  assert.equal(splits.dev.B.missing, 2);
+  assert.equal(splits.holdout.C.recall, 0.5);
+  assert.equal(rounds[1].C.found, 1);
+  assert.equal(means.C.found, 0.5);
+  assert.equal(means.C.notificationPrecision, null);
+  assert.throws(() => summarizeFollowup({ rows: rows.slice(1) }), /缺测/);
+  rows[0].split = 'dev';
+  assert.throws(() => summarizeFollowup({ rows }), /比较要求/);
 });

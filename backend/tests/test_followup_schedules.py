@@ -88,6 +88,25 @@ class FollowupCalendar(schedules.Fixture):
         self.assertEqual(self.manual().status_code, 409)
         self.assertEqual(self.client.post(self.path + '/resume').status_code, 200)
 
+    def test_disabled_followup_backlog_leaves_room_for_ordinary_plans(self):
+        daily = dict(schedule='daily', at='09:00')
+        backlog = [self.confirm(**FOLLOWUP, **daily, idempotency_key=f'older-{i}') for i in range(4)]
+        ordinary = self.confirm(**daily, idempotency_key='ordinary')
+        missing_delivery = self.confirm(**daily, idempotency_key='missing')
+        with self.sessions.begin() as db:
+            for task in backlog:
+                db.get(PersonalTask, task['id']).next_run_at = STAMP - timedelta(days=3)
+            db.get(PersonalTask, ordinary['id']).next_run_at = STAMP - timedelta(days=1)
+            missing = db.get(PersonalTask, missing_delivery['id'])
+            missing.next_run_at, missing.delivery = STAMP - timedelta(days=2), None
+        with patch.dict(os.environ, AIWS_PERSONAL_FOLLOWUP='0'), patch.object(plans, '_SCHEDULE_BATCH_SIZE', 2):
+            self.assertEqual(self.tick(), 1)
+        with self.sessions() as db:
+            self.assertEqual(db.scalars(select(ChatRun.schedule_id)).all(), [ordinary['id']])
+            self.assertEqual(sum(db.get(PersonalTask, t['id']).status == 'paused' for t in backlog), 2)
+            # 缺少交付方式的旧记录仍须进入原有的范围校验，不能被 SQL 的空值比较遗漏。
+            self.assertEqual(db.get(PersonalTask, missing_delivery['id']).status, 'paused')
+
     def test_public_revocation_and_local_tool_revocation_are_independent(self):
         self.enable_public()
         local = self.confirm(**FOLLOWUP)

@@ -147,6 +147,8 @@ async def stream(**options):
     offline = '新增离线中文表格识别' in body and ('稳定版' not in criteria or '稳定版' in body)
     answer = dict(action='quiet', reason='本轮未达到提醒条件。', events=[])
     if cloud or offline:
+        if cloud and '转载' in body:
+            print('D4 受控误判：模拟模型把 1.2 转载再次判为值得提醒。', flush=True)
         version = '1.2' if cloud else '1.3-beta1' if '1.3-beta1' in body else '1.3'
         scope = '云端' if cloud else '离线'
         quote = '新增' + scope + '中文表格识别'
@@ -213,6 +215,9 @@ def check(page, uid, step, *, restored=False, unchanged=False):
         if unchanged:
             from app.services.followup_service import UNCHANGED_REASON
             assert result.reason == UNCHANGED_REASON
+        if uid == 'online' and '转载' in body:
+            assert result.reason == '相同事实已经提醒或处理。'
+            print('D4 去重：乙已收到过同一事实，未新增建议。', flush=True)
         if expected == 'notify':
             assert result.events[0]['version'] == events[0]['version']
         if not missing and not unchanged:
@@ -247,6 +252,7 @@ def observe(page, errors):
     page.on('dialog', lambda d: d.accept())
     page.on('console', lambda msg: errors.append(msg.text[:180]) if msg.type == 'error' else None)
     page.on('pageerror', lambda exc: errors.append(str(exc)[:180]))
+    page.on('response', lambda r: errors.append(f'{r.status} {urlsplit(r.url).path}') if r.status >= 500 else None)
     page.set_default_timeout(15000)
     return page
 
@@ -290,6 +296,8 @@ def exercise(browser, tokens, errors):
         rid = check(page, 'offline', step)
         if day == 2:
             check(page, 'offline', step, unchanged=True)
+        if day == 3:
+            print('D3 甲只接受离线识别，云端 1.2 未提醒。', flush=True)
         if day == 5:
             # 另一个标签页保持在列表上，重新聚焦必须出现刚生成的待看卡。
             refocus(page, inbox)
@@ -308,11 +316,13 @@ def exercise(browser, tokens, errors):
             expect(page.get_by_text(criteria, exact=False).first).to_be_visible()
             refocus(page, inbox)
             expect(pending).to_contain_text('当前工作区暂无待看建议。')
+            print('D5 甲收到 1.3-beta1 建议后改为只看稳定版，旧建议退出待看。', flush=True)
             page.bring_to_front()
         elif day == 6:
             expect(page.get_by_text('检查不完整', exact=False).first).to_be_visible()
             check(page, 'offline', step, restored=True)
             expect(button(page, '已处理')).to_have_count(0)
+            print('D6 资料中断，检查不完整。恢复后重查，1.3-beta2 未提醒。', flush=True)
     expect(page.get_by_text('保留测试版的断网能力', exact=False).first).to_be_visible()
     useful = click_post(page, '有用', '/feedback')
     assert useful['checks'][0]['pending']
@@ -336,6 +346,8 @@ def exercise(browser, tokens, errors):
     page.reload(wait_until='networkidle')
     expect(page.get_by_text('已停止触发', exact=False)).to_be_visible()
     expect(button(page, '检查一次')).to_have_count(0)
+    expect(page.locator('section[aria-label=跟进记录] article').first).to_contain_text('1.3')
+    print('D7 甲查看并处理 1.3 稳定版建议，停止跟进，刷新后仍已停止。', flush=True)
     page.goto(plan_url.replace('project_id=offline', 'project_id=other'), wait_until='networkidle')
     expect(page.get_by_text('当前范围内没有该计划。')).to_be_visible()
     expect(page.get_by_text('查看原文', exact=True)).to_have_count(0)
@@ -358,18 +370,22 @@ def exercise(browser, tokens, errors):
     os.environ['AIWS_PERSONAL_USER_ID'] = 'online'
     second = tracks['online']
     new_plan(other, second)
-    for step in second['steps'][:4]:
+    for day, step in enumerate(second['steps'][:4], 1):
         check(other, 'online', step)
+        if day == 3:
+            print('D3 乙接受云端稳定版，收到同一份 1.2 公告的建议。', flush=True)
     expect(button(other, '已处理')).to_have_count(1)
     other.context.close()
 
 
 def main():
     errors = []
+    demo = os.getenv('FOLLOWUP_DEMO') == '1'
     with database():
         tokens = seed()
         with servers(), sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, executable_path=os.getenv('LAB_CHROMIUM'))
+            browser = playwright.chromium.launch(headless=not demo, slow_mo=300 if demo else 0,
+                                                 executable_path=os.getenv('LAB_CHROMIUM'))
             try:
                 exercise(browser, tokens, errors)
             finally:

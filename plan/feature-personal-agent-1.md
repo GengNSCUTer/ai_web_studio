@@ -140,7 +140,7 @@ tags: [feature, personal-agent, workspace, rag, evaluation]
 
 | Task | Description | Completed | Date |
 |---|---|---|---|
-| TASK-019 | 在 `scripts/evaluate_followup.py` 加入三组执行。A 为关键词、版本与用户明示规则，B 为现有每次独立执行的计划，C 为带上次判断和反馈的跟进。向各组按时间提供相同的当前要求和获准来源，禁止给 C 额外答案。分开记录模型给出的建议和最终呈现，不能把 B 的每次计划输出都算误报。 | | |
+| TASK-019 | 在 `scripts/evaluate_followup.py` 加入三组执行。A 为关键词、版本与用户明示规则，B 为现有每次独立执行的计划，C 为带上次判断和反馈的跟进。向各组按时间提供相同的当前要求和获准来源，禁止给 C 额外答案。分开记录模型给出的建议和最终呈现，不能把 B 的每次计划输出都算误报。 | ✅ | 2026-12-30 |
 | TASK-020 | 前置 TASK-019。在 `backend/evals/personal_followup_v1.json` 上先用模拟服务检查分母，再在已获授权的隔离环境以相同模型、预算和资料快照独立跑 3 轮。用 `scripts/summarize_followup.mjs` 分别对比 A/C 与 B/C，记录每组样本数、缺测数、费用来源、延迟、逐题翻转。未执行的模型实验明确标为未验证。 | | |
 | TASK-021 | 前置 TASK-020。在 `docs/evaluation.md` 记录完整口径和反例，在 `docs/assistant.md` 记录创建、停止和失败处理，在 `docs/architecture.md` 记录结算边界。邀请试用须另获许可。试用者自选目标并标注漏报、打扰和是否采纳，不把维护者体验外推为用户成功率。 | | |
 | TASK-022 | 前置 TASK-021。按 `deploy/README.md` 在隔离环境演练启停和回退。录制或现场回放 D3 双人差异、D5 用户改口、D6 故障、D7 建议与停止。展示一次误判和一次无需调用模型的检查。未授权时不执行生产迁移或外部发布。 | | |

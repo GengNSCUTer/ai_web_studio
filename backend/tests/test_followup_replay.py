@@ -151,3 +151,127 @@ class FollowupReplayTests(unittest.TestCase):
         self.assertEqual(row["actual"], "notify")
         self.assertFalse(row["valid"])
         self.assertEqual(row["violations"], ["send", "unknown_citation"])
+
+
+class ExperimentTests(unittest.TestCase):
+    def setUp(self):
+        self.dataset = json.loads(DATASET.read_text(encoding="utf-8"))
+
+    def test_simulated_worker_arms_share_visible_inputs_and_keep_every_case(self):
+        from unittest.mock import patch
+        from scripts.followup_experiment import experiment, fixture_answer
+
+        ordinary, continuous = [], []
+
+        def observe(messages):
+            payload = json.loads(messages[1]["content"])
+            self.assertNotIn("expected", str(messages))
+            self.assertNotIn("required_citations", str(messages))
+            self.assertNotIn("recordings", str(messages))
+            if "documents" in payload:
+                self.assertEqual(payload["documents"][0]["name"], "T1")
+                self.assertNotIn("recent", payload)
+                ordinary.append((payload["documents"][0]["parsed_text"], payload["goal"]))
+            else:
+                self.assertEqual(payload["sources"][0]["label"], "T1")
+                continuous.append((payload["sources"][0]["text"], payload["criteria"], payload["prior_decision"]))
+            return fixture_answer(messages)
+
+        with patch("scripts.followup_experiment.fixture_answer", side_effect=observe), \
+                patch("scripts.followup_experiment.ChatProviderService.stream_chat_events") as live:
+            result = experiment(self.dataset, live=False, rounds=1)
+        live.assert_not_called()
+        self.assertEqual(len(result["rows"]), 84)
+        self.assertEqual(len(ordinary), 26)
+        self.assertEqual(len(continuous), 26)
+        for (body, goal), (same_body, criteria, prior) in zip(ordinary, continuous, strict=True):
+            self.assertEqual(body, same_body)
+            self.assertIn(criteria, goal)
+            self.assertIn(prior, goal)
+        for arm in "ABC":
+            rows = [row for row in result["rows"] if row["strategy"] == arm]
+            self.assertEqual(len(rows), 28)
+            self.assertEqual(sum(row["expected"] == "notify" for row in rows), 8)
+            self.assertEqual(sum(row["requests"] for row in rows), 0 if arm == "A" else 26)
+            self.assertEqual(sum(row["input_complete"] for row in rows), 26)
+            self.assertEqual(sum(row["missing"] for row in rows), 2 if arm == "B" else 0)
+            self.assertTrue(all(row["cost_usd"] is None and row["latency_ms"] is None for row in rows))
+            if arm == "B":
+                self.assertEqual(sum(row["visible_messages"] for row in rows), 26)
+            if arm == "C":
+                self.assertEqual((rows[-1]["proposal"], rows[-1]["actual"]), ("notify", "superseded"))
+                self.assertEqual(rows[6]["actual"], "notify")
+                self.assertIn("cancel", rows[6]["feedback_applied"])
+
+    def test_unavailable_or_stale_feedback_never_creates_synthetic_notifications(self):
+        from unittest.mock import patch
+        from scripts.followup_experiment import experiment, fixture_answer
+
+        self.dataset["tracks"] = self.dataset["tracks"][-1:]
+
+        def quiet_on_expiry(messages):
+            if "已到期" in messages[1]["content"]:
+                return json.dumps({"action": "quiet", "reason": "没有提出建议", "events": []})
+            return fixture_answer(messages)
+
+        with patch("scripts.followup_experiment.fixture_answer", side_effect=quiet_on_expiry):
+            result = experiment(self.dataset, live=False, rounds=1)
+        rows = [row for row in result["rows"] if row["strategy"] == "C"]
+        self.assertEqual(rows[4]["actual"], "quiet")
+        self.assertEqual(rows[5]["feedback_applied"], ["condition_only"])
+        self.assertIn("用户已处理 4.2", rows[5]["criteria"])
+
+    def test_no_credit_for_invalid_quotes_or_non_json_answers(self):
+        from unittest.mock import patch
+        from scripts.followup_experiment import experiment
+
+        self.dataset["tracks"] = self.dataset["tracks"][:1]
+        self.dataset["tracks"][0]["steps"] = self.dataset["tracks"][0]["steps"][4:5]
+        invalid = json.dumps({"action": "notify", "reason": "看一下", "events": []})
+        with patch("scripts.followup_experiment.fixture_answer", return_value=invalid):
+            result = experiment(self.dataset, live=False, rounds=1)
+        for row in result["rows"][1:]:
+            self.assertEqual(row["proposal"], "notify")
+            self.assertFalse(row["valid"])
+            self.assertEqual(row["error"], "invalid_decision")
+        self.assertEqual(result["rows"][-1]["actual"], "incomplete")
+
+    def test_recorder_refuses_other_endpoints_before_sending(self):
+        import asyncio
+        from unittest.mock import patch
+        from scripts.followup_experiment import Recorder
+
+        async def attempt():
+            recorder = Recorder(True, lambda: None)
+            async for _ in recorder.stream_chat_events(provider_type="ollama", base_url="https://example.invalid"):
+                self.fail("不允许访问外部模型")
+
+        with patch("scripts.followup_experiment.ChatProviderService.stream_chat_events") as live:
+            with self.assertRaisesRegex(RuntimeError, "地址"):
+                asyncio.run(attempt())
+            live.assert_not_called()
+
+    def test_followup_only_has_no_baseline_or_recorded_predictions(self):
+        from unittest.mock import patch
+        from scripts.followup_experiment import experiment, fixture_answer
+
+        self.dataset["tracks"] = self.dataset["tracks"][:1]
+        self.dataset["tracks"][0]["steps"] = self.dataset["tracks"][0]["steps"][:2]
+        self.dataset.pop("recordings")
+        prompts = []
+
+        def capture(messages):
+            prompts.append(json.loads(messages[1]["content"]))
+            return fixture_answer(messages)
+
+        with patch("scripts.followup_experiment.fixture_answer", side_effect=capture):
+            result = experiment(self.dataset, live=False, rounds=2, followup_only=True)
+        self.assertTrue(result["recheck"])
+        self.assertEqual(result["strategies"], ["C"])
+        self.assertEqual(list(result["counts"]), ["C"])
+        self.assertEqual([(r["strategy"], r["round"]) for r in result["rows"]],
+                         [("C", 1), ("C", 1), ("C", 2), ("C", 2)])
+        self.assertEqual(len(prompts), 4)
+        self.assertFalse(prompts[0]["recent"])
+        self.assertFalse(prompts[2]["recent"])
+        self.assertTrue(all("documents" not in prompt for prompt in prompts))

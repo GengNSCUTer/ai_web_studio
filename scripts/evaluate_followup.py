@@ -1,4 +1,4 @@
-"""只回放本地合成资料。模拟响应与评分标准分开，默认不调用模型或业务服务。"""
+"""默认离线回放。显式选择 simulated 或 live 时使用隔离 Worker 和合成资料。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from copy import deepcopy
 from datetime import datetime
 import json
 from pathlib import Path
+from time import perf_counter
+import sys
 
 DATASET = Path(__file__).resolve().parents[1] / "backend/evals/personal_followup_v1.json"
 DECISIONS = {"quiet", "prepare", "notify"}
@@ -111,12 +113,14 @@ def _score_case(expected: dict, result: dict, events: list[dict], prior_notifica
 
 
 def replay(dataset: dict, strategy: str = "A", *, decide: Callable[[dict], dict] | None = None,
-           round_number: int = 1) -> list[dict]:
+           round_number: int = 1, arm=None, measure=False) -> list[dict]:
     """每条轨迹独立推进，只向策略提供本轮快照和该委托已发生的反馈与呈现记录。"""
-    if decide is None and strategy not in {"A", "recorded"}:
+    if decide is None and arm is None and strategy not in {"A", "recorded"}:
         raise ValueError("请指定决策函数")
     rows = []
     for track in dataset["tracks"]:
+        if arm:
+            arm.start_track()
         criteria, keywords = track["criteria"], track["keywords"]
         feedback, history = [], []
         notified_at = {}
@@ -139,17 +143,33 @@ def replay(dataset: dict, strategy: str = "A", *, decide: Callable[[dict], dict]
             if decide is None and strategy == "recorded":
                 response = dataset["recordings"].get(case_id)
                 policy = lambda _, response=response: response
-            stale = bool(step.get("during_check"))
-            if any(change["action"] == "cancel" for change in feedback):
-                result = {"proposal": None, "actual": "superseded", "reason": "已取消"}
+            if arm:
+                # 运行中到达的控制事件只在收完候选之后传给结算，禁止提前放进模型消息。
+                result = arm.execute(deepcopy(view), lambda: step.get("during_check", []))
+                if step.get("after_check"):
+                    result["feedback_applied"].extend(arm.feedback(step["after_check"]))
             else:
-                result = _decide(view, policy, stale)
+                start = perf_counter()
+                stale = bool(step.get("during_check"))
+                if any(change["action"] == "cancel" for change in feedback):
+                    result = {"proposal": None, "actual": "superseded", "reason": "已取消"}
+                else:
+                    result = _decide(view, policy, stale)
+                if measure:
+                    result["latency_ms"] = round((perf_counter() - start) * 1000, 4)
             row = {
                 "case_id": case_id, "strategy": strategy, "round": round_number,
                 "track": track["id"], "split": track["split"], "at": step["at"],
                 "corrected": any(change["action"] == "revise" for change in feedback),
                 **_score_case(step["expected"], result, events, prior_notifications),
             }
+            row.update(input_complete=bool(events) and all(item.get("text") and not item.get("error") for item in events),
+                       criteria=result.get("criteria", criteria), visible_messages=result.get("visible_messages", 0),
+                       status_messages=result.get("status_messages", 0), retries=result.get("retries", 0),
+                       input_tokens=result.get("input_tokens", 0), output_tokens=result.get("output_tokens", 0),
+                       model=result.get("model"), cost_source=None, proposal_citations=result.get("proposal_citations", []),
+                       run_status=result.get("run_status"), finish_reason=result.get("finish_reason"),
+                       feedback_applied=result.get("feedback_applied", []))
             rows.append(row)
             # 历史只取已呈现的原始决策，禁止将是否答对、参考答案等带到下一轮。
             if row["actual"] in DECISIONS:
@@ -190,10 +210,32 @@ def score(rows: list[dict]) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=DATASET)
+    parser.add_argument("--mode", choices=("offline", "simulated", "live"), default="offline",
+                        help="simulated 使用模拟服务，live 仅向本机 Ollama 发送内置合成资料")
+    parser.add_argument("--followup-only", action="store_true", help="仅复测持续跟进 C，结果独立保存")
+    parser.add_argument("--rounds", type=int, choices=range(1, 4), default=3, help="三组对比的独立轮数")
     parser.add_argument("--strategy", choices=("A", "recorded"), help="默认依次回放两组")
+    parser.add_argument("--answers", type=Path, help="三组对比时可选的本地答复 JSONL，不含推理")
     parser.add_argument("--output", type=Path, help="省略时将完整结果写到标准输出")
     args = parser.parse_args()
+    if args.mode == "offline" and (args.followup_only or args.answers):
+        parser.error("复测和保存原始答复仅适用于 simulated 或 live")
+    if args.mode != "offline" and (args.strategy or args.dataset.resolve() != DATASET.resolve()):
+        parser.error("模型评测仅支持内置合成题本，不能指定离线策略")
+    if args.followup_only and args.output and args.output.exists():
+        parser.error("请为复测选择新文件，保留原有结果")
     dataset = json.loads(args.dataset.read_text(encoding="utf-8"))
+    if args.mode != "offline":
+        root = DATASET.parents[2]
+        sys.path[:0] = [str(root), str(root / "backend")]
+        from scripts.followup_experiment import experiment
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+        result = experiment(dataset, live=args.mode == "live", rounds=args.rounds, output=args.output,
+                            answers=args.answers, followup_only=args.followup_only)
+        if not args.output:
+            print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return
     groups = {key: replay(dataset, key) for key in ([args.strategy] if args.strategy else ["A", "recorded"])}
     counts = {key: score(rows) for key, rows in groups.items()}
     payload = {"dataset": dataset["name"], "mode": "offline", "counts": counts,

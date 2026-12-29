@@ -21,6 +21,7 @@ from app.services.schedule_calendar import occurrence
 
 logger = logging.getLogger(__name__)
 WORKSPACE = 'workspace'
+_SCHEDULE_BATCH_SIZE = 100
 
 
 def followup_enabled():
@@ -300,7 +301,7 @@ def _pause_unavailable(db, uid, stamp):
     enabled = followup_enabled()
     if enabled:
         scope = scope.where(_revoked_scope(db, uid))
-    for task in db.scalars(scope.order_by(Plan.id).limit(100).with_for_update(skip_locked=True)):
+    for task in db.scalars(scope.order_by(Plan.id).limit(_SCHEDULE_BATCH_SIZE).with_for_update(skip_locked=True)):
         task.status, task.updated_at = 'paused', stamp
         task.progress = '资料或工作区授权已变化，请核对后手动恢复' if enabled else '持续跟进已停用，请在启用后手动恢复'
         _invalidate_followup(db, task)
@@ -320,7 +321,10 @@ def schedule_due(db):
         logger.error('跟进授权复核失败，保留原计划调度，异常类型 %s', type(exc).__name__)
     due = and_(Plan.scheduler == WORKSPACE, Plan.user_id == uid, Plan.status == 'active',
                Plan.next_run_at <= stamp, ~_active())
-    keys = db.scalars(select(Plan.id).where(due).order_by(Plan.next_run_at, Plan.id).limit(100)).all()
+    if not followup_enabled():
+        # 停用后由上方分批暂停跟进，积压项不能占满普通计划的调度名额。
+        due = and_(due, Plan.delivery.is_distinct_from('followup'))
+    keys = db.scalars(select(Plan.id).where(due).order_by(Plan.next_run_at, Plan.id).limit(_SCHEDULE_BATCH_SIZE)).all()
     db.rollback()
     count = 0
     for key in keys:
