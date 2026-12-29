@@ -141,8 +141,12 @@ class ChatRunService:
                 PersonalTask.project_id.is_not_distinct_from(Conversation.project_id)))
             if not linked:
                 raise HTTPException(404, "计划会话不存在")
-            if linked.delivery == "followup" and (parallel or scheduled_at is not None):
-                raise HTTPException(422, "持续跟进只支持手动检查，不能并行分析")
+            if linked.delivery == "followup":
+                from app.services.schedule_service import followup_enabled
+                if not followup_enabled():
+                    raise HTTPException(409, "持续跟进未开启")
+                if parallel or (scheduled_at is not None and linked.schedule == "manual"):
+                    raise HTTPException(422, "持续跟进不支持并行分析或未授权的定时触发")
             if parallel and (len(linked.file_ids) < 2 or not linked.public_query and linked.delivery == "conversation"):
                 raise HTTPException(422, "并行分析需要选择至少两份计划资料")
         elif payload.conversation_id:

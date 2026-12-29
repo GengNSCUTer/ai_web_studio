@@ -84,19 +84,15 @@ export const deliveries = {
 export type Delivery = keyof typeof deliveries;
 export function researchInput(data: FormData, fileIds: FormDataEntryValue[]) {
   const delivery = String(data.get("delivery")) as Delivery;
+  const network = data.has("network");
+  let followup_spec: FollowupSpec | undefined;
   if (delivery === "followup") {
     const criteria = String(data.get("criteria") || "").trim();
     const prior_decision = String(data.get("prior_decision") || "").trim();
     if (!criteria) throw Error("请填写什么变化值得提醒。");
-    if (!fileIds.length) throw Error("请至少选择一份可读的工作区资料。");
-    return {
-      delivery,
-      followup_spec: { criteria, prior_decision },
-      report_file_id: null,
-      network: false,
-      public_query: null,
-      urls: [],
-    };
+    if (!fileIds.length && !network)
+      throw Error("请选择工作区资料或指定公开主题。");
+    followup_spec = { criteria, prior_decision };
   }
   const report_file_id =
     delivery === "report" ? String(data.get("target") || "") : null;
@@ -104,7 +100,6 @@ export function researchInput(data: FormData, fileIds: FormDataEntryValue[]) {
     throw Error("请选择要替换的 Markdown 报告。");
   if (report_file_id && fileIds.includes(report_file_id))
     throw Error("报告目标不能同时作为输入文件。");
-  const network = data.has("network");
   const public_query = network
     ? String(data.get("public_query") || "").trim()
     : null;
@@ -132,7 +127,14 @@ export function researchInput(data: FormData, fileIds: FormDataEntryValue[]) {
     )
       throw Error("请提供不含凭据、查询参数和片段的公开 HTTPS 地址。");
   }
-  return { delivery, report_file_id, network, public_query, urls };
+  return {
+    delivery,
+    report_file_id,
+    network,
+    public_query,
+    urls,
+    ...(followup_spec && { followup_spec }),
+  };
 }
 export type Grant = {
   id: string;

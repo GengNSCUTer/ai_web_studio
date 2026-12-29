@@ -114,10 +114,23 @@ class FollowupWorkerTests(schedules.Fixture):
         self.assertEqual(payload['recent'], [])
         self.assertEqual(payload['sources'], [dict(label='T1', title='selected.txt', text='body-selected')])
         self.assertNotIn('body-unselected', str(self.prompts))
-        second = self.enqueue('repeat')
+        from app.services.followup_service import UNCHANGED_REASON
+        with patch('app.services.followup_context.gather_research') as planner:
+            for i in range(4):
+                second = self.enqueue(f'repeat{i}')
+                self.execute()
+                skipped, check = self.verify(second, 'quiet')
+                self.assertEqual((skipped.model_attempts, check.reason), (0, UNCHANGED_REASON))
+            planner.assert_not_called()
+        self.assertEqual(len(self.prompts), 1)
+        with self.sessions.begin() as db:
+            db.get(ProjectFile, 'selected').parsed_text += '更新说明'
+        changed = self.enqueue('changed')
         self.execute()
-        self.verify(second, 'quiet')
-        self.assertIn('新增中文表格', json.loads(self.prompts[1][1]['content'])['recent'][0])
+        self.verify(changed, 'quiet')
+        recent = json.loads(self.prompts[1][1]['content'])['recent']
+        self.assertEqual(len(recent), 1)
+        self.assertIn('新增中文表格', recent[0])
 
     def test_incomplete_and_stale_inputs_skip_model(self):
         with self.sessions.begin() as db:

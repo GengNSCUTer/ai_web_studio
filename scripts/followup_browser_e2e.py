@@ -188,7 +188,7 @@ def new_plan(page, track, *, followup=True):
     expect(button(page, '检查一次' if followup else '立即试跑')).to_be_enabled()
 
 
-def check(page, uid, step, *, restored=False):
+def check(page, uid, step, *, restored=False, unchanged=False):
     from app.core.database import SessionLocal
     from app.models.chat_run import ChatRun
     from app.models.personal import FollowupCheck
@@ -197,7 +197,7 @@ def check(page, uid, step, *, restored=False):
     events = step['events']
     missing = any(event.get('error') for event in events) and not restored
     body = '' if missing else '\n'.join(e['source'] + ' · ' + e['text'] for e in events if e.get('text'))
-    revision = publish(uid, body)
+    revision = None if unchanged else publish(uid, body)
     rid = click_post(page, '检查一次', '/run')['run_id']
     worker = ChatRunWorker(session_factory=SessionLocal, provider_factory=lambda: SimpleNamespace(stream_chat_events=stream))
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -209,10 +209,13 @@ def check(page, uid, step, *, restored=False):
         result = db.get(FollowupCheck, rid)
         assert run.status == 'succeeded', run.error_code
         assert result.outcome == expected, (uid, step['at'], result.outcome, expected)
-        assert run.model_attempts == int(not missing)
+        assert run.model_attempts == int(not missing and not unchanged)
+        if unchanged:
+            from app.services.followup_service import UNCHANGED_REASON
+            assert result.reason == UNCHANGED_REASON
         if expected == 'notify':
             assert result.events[0]['version'] == events[0]['version']
-        if not missing:
+        if not missing and not unchanged:
             assert result.sources[0]['revision_id'] == revision
     expect(page.locator(f'a[href*="run={rid}"]')).to_be_visible()
     expect(button(page, '检查一次')).to_be_enabled()
@@ -230,18 +233,44 @@ def check(page, uid, step, *, restored=False):
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
         if uid == 'offline' and 'beta1' in body and os.getenv('FOLLOWUP_SCREENSHOT'):
             page.screenshot(path=os.environ['FOLLOWUP_SCREENSHOT'], full_page=True)
-    print(uid, step['at'], expected, flush=True)
+    print(uid, step['at'], expected, '资料未变，零模型调用' if unchanged else '', flush=True)
+    return rid
 
 
 def open_page(browser, token, errors):
     context = browser.new_context(viewport={'width': 1440, 'height': 960})
     context.add_cookies([dict(name='aiws_token', value=token, url=BASE, httpOnly=True, sameSite='Lax')])
-    page = context.new_page()
+    return observe(context.new_page(), errors)
+
+
+def observe(page, errors):
     page.on('dialog', lambda d: d.accept())
     page.on('console', lambda msg: errors.append(msg.text[:180]) if msg.type == 'error' else None)
     page.on('pageerror', lambda exc: errors.append(str(exc)[:180]))
     page.set_default_timeout(15000)
     return page
+
+
+def refocus(page, inbox):
+    # 跨文档跳转会重置 Chromium 的焦点模拟，切换前在本轮页面关闭它。
+    sessions = [tab.context.new_cdp_session(tab) for tab in (page, inbox)]
+    for session in sessions:
+        session.send('Emulation.setFocusEmulationEnabled', {'enabled': False})
+    page.bring_to_front()
+    inbox.evaluate("window.addEventListener('focus', event => window.trustedFocus = event.isTrusted, {once:true})")
+    before = inbox.evaluate('() => [document.visibilityState, document.hasFocus()]')
+    with inbox.expect_response(lambda r: urlsplit(r.url).path.endswith('/workspace/followups')) as response:
+        inbox.bring_to_front()
+        if before == ['visible', True]:
+            # 只在无法区分焦点的 headless shell 中补发事件，完整 Chromium 使用真实的标签切换。
+            inbox.evaluate("window.dispatchEvent(new FocusEvent('focus'))")
+    assert response.value.ok, response.value.status
+    trusted = inbox.evaluate('window.trustedFocus')
+    if not before[1]:
+        assert trusted
+    print('待看页切换前状态', before, '真实焦点' if trusted else '显式事件', response.value.status, flush=True)
+    for session in sessions:
+        session.detach()
 
 
 def exercise(browser, tokens, errors):
@@ -251,15 +280,35 @@ def exercise(browser, tokens, errors):
     page = open_page(browser, tokens['offline'], errors)
     new_plan(page, first)
     plan_url = page.url
+    home = page.locator('a', has_text='全部计划').get_attribute('href')
+    inbox = observe(page.context.new_page(), errors)
+    inbox.goto(BASE + home, wait_until='networkidle')
+    pending = inbox.locator('section[aria-label=待看建议]')
+    expect(pending).to_contain_text('当前工作区暂无待看建议。')
+    page.bring_to_front()
     for day, step in enumerate(first['steps'], 1):
-        check(page, 'offline', step)
+        rid = check(page, 'offline', step)
+        if day == 2:
+            check(page, 'offline', step, unchanged=True)
         if day == 5:
+            # 另一个标签页保持在列表上，重新聚焦必须出现刚生成的待看卡。
+            refocus(page, inbox)
+            alert = pending.locator(f'a[href*="run={rid}"]')
+            expect(alert).to_contain_text('新版本值得复测。')
+            alert.click()
+            expect(inbox.locator('section[aria-label=跟进记录] article').first).to_contain_text('1.3-beta1')
+            inbox.locator('a', has_text='全部计划').click()
+            expect(alert).to_be_visible()
+            page.bring_to_front()
             button(page, '修改条件').first.click()
             criteria = first['steps'][5]['feedback'][0]['criteria']
             page.locator('textarea[name=criteria]').fill(criteria)
             click_post(page, '保存条件', '/feedback')
             page.reload(wait_until='networkidle')
             expect(page.get_by_text(criteria, exact=False).first).to_be_visible()
+            refocus(page, inbox)
+            expect(pending).to_contain_text('当前工作区暂无待看建议。')
+            page.bring_to_front()
         elif day == 6:
             expect(page.get_by_text('检查不完整', exact=False).first).to_be_visible()
             check(page, 'offline', step, restored=True)
@@ -267,9 +316,19 @@ def exercise(browser, tokens, errors):
     expect(page.get_by_text('保留测试版的断网能力', exact=False).first).to_be_visible()
     useful = click_post(page, '有用', '/feedback')
     assert useful['checks'][0]['pending']
+    refocus(page, inbox)
+    expect(pending.locator(f'a[href*="run={rid}"]')).to_be_visible()
+    page.bring_to_front()
     handled = click_post(page, '已处理', '/feedback')
     assert not handled['checks'][0]['pending']
     expect(page.get_by_text('待看', exact=True)).to_have_count(0)
+    inbox.bring_to_front()
+    with inbox.expect_response(lambda r: urlsplit(r.url).path.endswith('/workspace/followups')) as response:
+        button(inbox, '刷新').click()
+    assert response.value.ok, response.value.status
+    expect(pending).to_contain_text('当前工作区暂无待看建议。')
+    inbox.close()
+    page.bring_to_front()
     click_post(page, '暂停计划', '/pause')
     click_post(page, '恢复计划', '/resume')
     click_post(page, '停止跟进', '/cancel')

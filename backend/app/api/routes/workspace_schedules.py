@@ -5,9 +5,15 @@ from fastapi import APIRouter, Query
 from app.api.personal_access import DB, Owner, Current
 from app.services import workspace_authorization as auth
 from app.schemas.schedule import Draft, FollowupFeedback, Grant, Policy, Trigger
-from app.services import followup_service, schedule_service
+from app.services import followup_inbox, followup_service, schedule_service
 
 router = APIRouter(tags=["workspace_schedules"])
+
+
+@router.get("/workspace/followups")
+def followup_inbox_page(db: DB, uid: Owner, project_id: str = Query(min_length=1, max_length=36),
+                        cursor: str | None = Query(None, max_length=512), limit: int = Query(20, ge=1, le=100)):
+    return followup_inbox.page(db, uid, project_id, cursor, limit)
 
 
 @router.get("/workspace/schedules")

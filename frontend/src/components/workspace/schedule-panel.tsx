@@ -13,6 +13,7 @@ import {
 } from "@/lib/assistant";
 import { ReportGrants } from "./report-grants";
 import { FollowupPanel } from "./followup-panel";
+import { FollowupInbox } from "./followup-inbox";
 import {
   deliveries,
   calendar,
@@ -24,7 +25,11 @@ import { taskLink, query, belongs } from "@/lib/workspace";
 import { useFiles } from "../assistant/tasks";
 import { useFeedback } from "./feedback";
 const path = "workspace/schedules";
-type Page = { items: Plan[]; next_cursor?: string | null };
+type Page = {
+  items: Plan[];
+  next_cursor?: string | null;
+  followup_enabled?: boolean;
+};
 function runUrl(project: string, id: string) {
   return taskLink("runs", project, { source: "chat", run: id });
 }
@@ -32,12 +37,14 @@ export function SchedulePanel({
   parallelEnabled,
   project,
   id,
+  selectedRun,
   cursor,
   projects,
 }: {
   parallelEnabled: boolean;
   project: string;
   id?: string;
+  selectedRun?: string;
   cursor?: string;
   projects: ProjectChoice[];
 }) {
@@ -102,6 +109,7 @@ export function SchedulePanel({
         ) : id ? (
           <ScheduleDetail
             key={page.items[0].id}
+            selectedRun={selectedRun}
             refresh={() => refresh((r) => r + 1)}
             parallelEnabled={parallelEnabled}
             plan={page.items[0]}
@@ -109,6 +117,16 @@ export function SchedulePanel({
           />
         ) : (
           <>
+            {page.followup_enabled &&
+              !cursor &&
+              project &&
+              project !== "none" && (
+                <FollowupInbox
+                  key={project}
+                  project={project}
+                  plans={page.items}
+                />
+              )}
             {!page.items.length && <p>当前范围内暂无计划。</p>}
             {page.items.map((plan) => (
               <Link
@@ -153,18 +171,19 @@ function ScheduleDetail({
   name,
   parallelEnabled,
   refresh,
+  selectedRun,
 }: {
   plan: Plan;
   name: string;
   parallelEnabled: boolean;
   refresh: () => void;
+  selectedRun?: string;
 }) {
   const parallelChoice = useRef<HTMLInputElement>(null);
   const followup = plan.delivery === "followup";
   const disabled = followup && !plan.followup_enabled;
   const allowParallel =
     !followup && canReviewPlan(parallelEnabled, plan) && !inFlight(plan);
-  const files = useFiles(plan.project_id || "");
   const manualKey = useRef("");
   const [busy, lock] = useState(false);
   const [error, fail] = useState("");
@@ -211,6 +230,11 @@ function ScheduleDetail({
         });
         if (followup) {
           manualKey.current = "";
+          if (selectedRun)
+            router.replace(
+              taskLink("schedules", scope, { schedule: plan.id }),
+              { scroll: false },
+            );
           refresh();
         } else router.push(runUrl(scope, data.run_id));
         return;
@@ -232,97 +256,21 @@ function ScheduleDetail({
           <h3>{plan.title}</h3>
           <span className="tag">{statuses[plan.status]}</span>
         </div>
-        <p className="whitespace-pre-wrap">目标 · {plan.goal}</p>
         <p>
+          {followup && "持续跟进 · "}
           {calendar(plan)} · {nextTime(plan)}
         </p>
-        <p>
-          {name} · {plan.file_ids.length ? "已选输入文件" : "不读取项目文件"}
-        </p>
-        {plan.file_ids.map((id) => (
-          <small key={id}>
-            {files?.find((f) => f.id === id)?.file_name || id}
-          </small>
-        ))}
-        <p>
-          {plan.network
-            ? "公开主题 · " + plan.public_query
-            : "仅本地资料 · 不联网"}
-        </p>
-        {plan.urls?.map((url, i) => (
-          <small key={i}>
-            来源 {i + 1} · {url.split(/[?#]/)[0]}
-          </small>
-        ))}
-        <p>
-          交付 · {deliveries[plan.delivery]}
-          {plan.report_file_id &&
-            " · " +
-              (files?.find((f) => f.id === plan.report_file_id)?.file_name ||
-                "目标待核对") +
-              " · " +
-              plan.report_file_id}
-        </p>
-        <small>
-          启用计划不会授予额外权限。
-          {plan.delivery === "report"
-            ? "替换前需审批或有效预授权。请在运行详情核对缺失来源、审批和写回回执。"
-            : "不会写入工作区文件。"}
-        </small>
-        {followup && (
-          <div className="rounded-xl bg-[var(--soft-bg)] p-3">
-            {draft && (
-              <>
-                <p className="prose">
-                  提醒条件 · {plan.followup_spec?.criteria}
-                </p>
-                {plan.followup_spec?.prior_decision && (
-                  <p className="prose">
-                    上次判断 · {plan.followup_spec.prior_decision}
-                  </p>
-                )}
-              </>
-            )}
-            <p>
-              仅本人查看，不会替你执行。手动检查所选资料，可随时暂停或停止跟进。
-            </p>
-            {disabled && <p>持续跟进已停用。历史记录仍可查看。</p>}
-          </div>
+        {followup && !draft ? (
+          <details>
+            <summary>计划范围</summary>
+            <div className="grid gap-2 text-[var(--ink-strong)]">
+              <PlanScope plan={plan} name={name} />
+            </div>
+          </details>
+        ) : (
+          <PlanScope plan={plan} name={name} />
         )}
-        {plan.report_file_id && !draft && (
-          <ReportGrants
-            key={plan.id}
-            plan={plan}
-            file={files?.find((f) => f.id === plan.report_file_id)?.file_name}
-          />
-        )}
-        <div className="flex gap-4 text-[var(--accent-strong)]">
-          {!plan.source_conversation_id && <span>来源 · 新对话草稿</span>}
-          {plan.source_conversation_id && (
-            <Link
-              href={
-                "/chat?conversation=" +
-                encodeURIComponent(plan.source_conversation_id)
-              }
-            >
-              来源会话
-            </Link>
-          )}
-          {plan.conversation_id && (
-            <Link
-              href={
-                "/chat?conversation=" + encodeURIComponent(plan.conversation_id)
-              }
-            >
-              专属会话
-            </Link>
-          )}
-        </div>
-        {plan.handoff && (
-          <Link href={taskLink("plans", scope, { task: plan.id })}>
-            查看移交前的运行记录与授权 →
-          </Link>
-        )}
+        {disabled && <p>持续跟进已停用。历史记录仍可查看。</p>}
         {plan.progress && <p>{plan.progress}</p>}
         {once && (
           <p role="alert">如果确认时已过单次执行时间，系统将立即补跑一次。</p>
@@ -381,6 +329,8 @@ function ScheduleDetail({
           ].join("/")}
           task={plan.id}
           project={plan.project_id}
+          selectedRun={selectedRun}
+          refreshPlan={refresh}
           active={active && !disabled}
         />
       )}
@@ -399,6 +349,102 @@ function ScheduleDetail({
             </Link>
           ))}
         </section>
+      )}
+    </>
+  );
+}
+
+function PlanScope({ plan, name }: { plan: Plan; name: string }) {
+  const files = useFiles(plan.project_id || "");
+  const draft = plan.status === "draft";
+  const followup = plan.delivery === "followup";
+  const scope = plan.project_id || "none";
+  return (
+    <>
+      {(!followup || draft || plan.title !== plan.goal) && (
+        <p className="whitespace-pre-wrap">目标 · {plan.goal}</p>
+      )}
+      <p>
+        {name} · {plan.file_ids.length ? "已选输入文件" : "不读取项目文件"}
+      </p>
+      {plan.file_ids.map((id) => (
+        <small key={id}>
+          {files?.find((f) => f.id === id)?.file_name || id}
+        </small>
+      ))}
+      <p>
+        {plan.network
+          ? "公开主题 · " + plan.public_query
+          : "仅本地资料 · 不联网"}
+      </p>
+      {plan.urls?.map((url, i) => (
+        <small key={i}>
+          来源 {i + 1} · {url.split(/[?#]/)[0]}
+        </small>
+      ))}
+      <p>
+        交付 · {deliveries[plan.delivery]}
+        {plan.report_file_id &&
+          " · " +
+            (files?.find((f) => f.id === plan.report_file_id)?.file_name ||
+              "目标待核对") +
+            " · " +
+            plan.report_file_id}
+      </p>
+      <small>
+        启用计划不会授予额外权限。
+        {plan.delivery === "report"
+          ? "替换前需审批或有效预授权。请在运行详情核对缺失来源、审批和写回回执。"
+          : "不会写入工作区文件。"}
+      </small>
+      {followup && (
+        <div className="rounded-xl bg-[var(--soft-bg)] p-3">
+          {draft && (
+            <>
+              <p className="prose">提醒条件 · {plan.followup_spec?.criteria}</p>
+              {plan.followup_spec?.prior_decision && (
+                <p className="prose">
+                  上次判断 · {plan.followup_spec.prior_decision}
+                </p>
+              )}
+            </>
+          )}
+          <p>仅本人查看，不会替你执行。可随时暂停或停止跟进。</p>
+        </div>
+      )}
+      {plan.report_file_id && !draft && (
+        <ReportGrants
+          key={plan.id}
+          plan={plan}
+          file={files?.find((f) => f.id === plan.report_file_id)?.file_name}
+        />
+      )}
+      <div className="flex gap-4 text-[var(--accent-strong)]">
+        {!plan.source_conversation_id && <span>来源 · 新对话草稿</span>}
+        {plan.source_conversation_id && (
+          <Link
+            href={
+              "/chat?conversation=" +
+              encodeURIComponent(plan.source_conversation_id)
+            }
+          >
+            来源会话
+          </Link>
+        )}
+        {plan.conversation_id && (
+          <Link
+            href={
+              "/chat?conversation=" + encodeURIComponent(plan.conversation_id)
+            }
+          >
+            专属会话
+          </Link>
+        )}
+      </div>
+      {plan.handoff && (
+        <Link href={taskLink("plans", scope, { task: plan.id })}>
+          查看移交前的运行记录与授权 →
+        </Link>
       )}
     </>
   );

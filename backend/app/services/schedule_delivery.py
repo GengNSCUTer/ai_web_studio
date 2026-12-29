@@ -75,7 +75,19 @@ def collect_evidence(scope, target, baseline, external, public):
                 gaps=gaps, query=scope.query, urls=list(scope.urls), delivery=scope.delivery)
 
 
-def _recheck(db, run, evidence, *, lock=True):
+def require_read_tools(db, task, tools, *, historical=False):
+    """历史核对现有来源权限，本轮还要复查取证时的执行快照。"""
+    resolver = ToolCredentialResolver(db)
+    catalog = ToolCatalog(db=db, user_id=task.user_id, project_id=task.project_id)
+    for key, snapshot in tools.items():
+        tool = catalog.get_or_none(key)
+        if (not tool or not tool.enabled_by_default or (not historical and snapshot != tool_execution_snapshot(tool))
+                or not resolver.is_tool_enabled_for_workspace(project_id=task.project_id, tool_key=key)
+                or not ToolInvocationRuntime.credential_allowed(resolver, task.user_id, tool)):
+            raise ArtifactDeliveryError('读取工具或授权已变化。')
+
+
+def recheck_evidence(db, run, evidence, *, lock=True):
     try:
         plan = get(db, run.user_id, run.schedule_id)
         check_scope(db, plan)
@@ -90,14 +102,7 @@ def _recheck(db, run, evidence, *, lock=True):
         raise ArtifactDeliveryError('计划与本次触发的范围不一致。')
     if plan.report_file_id and write_forbidden(plan.goal):
         raise ArtifactDeliveryError('按计划要求只保留草稿，不写入工作区。')
-    resolver = ToolCredentialResolver(db)
-    catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
-    for key, snapshot in evidence['tools'].items():
-        tool = catalog.get_or_none(key)
-        if (not tool or not tool.enabled_by_default or snapshot != tool_execution_snapshot(tool)
-                or not resolver.is_tool_enabled_for_workspace(project_id=run.project_id, tool_key=key)
-                or not ToolInvocationRuntime.credential_allowed(resolver, run.user_id, tool)):
-            raise ArtifactDeliveryError('读取工具或授权已变化。')
+    require_read_tools(db, plan, evidence['tools'])
     versions = dict(evidence['files'])
     if plan.report_file_id:
         if not may_replace(db, run.project_id):
@@ -119,7 +124,7 @@ def require_schedule_delivery(db, run, payload, target_id, *, lock=True):
     if (not evidence or evidence.get('gaps') or evidence.get('target_id') != target_id
             or evidence.get('delivery') != 'report' or not evidence.get('references')):
         raise ArtifactDeliveryError('计划交付不完整或不允许替换该文件。')
-    _recheck(db, run, evidence, lock=lock)
+    recheck_evidence(db, run, evidence, lock=lock)
 
 
 def _store(db, run, evidence):
@@ -166,7 +171,7 @@ def finish_report(db, run, evidence):
     if not gaps:
         try:
             with db.begin_nested():
-                plan = _recheck(db, run, evidence)
+                plan = recheck_evidence(db, run, evidence)
                 artifact = _store(db, run, evidence)
                 stage = (_propose(db, plan, run, artifact, evidence['baseline']) if plan.report_file_id
                          else '已生成可下载附件')

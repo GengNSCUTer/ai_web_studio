@@ -1,4 +1,4 @@
-"""新计划只有明确选择的本地资料，日历确认不授予工具权限。"""
+"""计划只采用明确选择的资料和公开主题，日历确认不授予工具权限。"""
 
 from datetime import datetime
 from typing import Annotated, Literal
@@ -84,14 +84,16 @@ class Draft(Input):
             raise ValueError('请按日历类型指定时间和星期')
         if len(set(self.file_ids)) != len(self.file_ids) or self.file_ids and not self.project_id:
             raise ValueError('请在当前项目中选择不重复的资料')
+        from app.services.research_scope import safe_topic, safe_link, forbids_network
         if self.delivery == 'followup':
-            if not self.followup_spec or not self.project_id or not self.file_ids:
-                raise ValueError('持续跟进需要指定工作区、提醒条件和可读资料')
-            if self.schedule != 'manual' or self.network or self.report_file_id:
-                raise ValueError('持续跟进仅支持手动检查本地资料，不支持写回报告')
+            if not self.followup_spec or not self.project_id or not (self.file_ids or self.network):
+                raise ValueError('持续跟进需要工作区、提醒条件和可读资料或公开主题')
+            if self.schedule == 'once' or self.report_file_id:
+                raise ValueError('持续跟进不支持单次日历或写回报告')
+            if self.network and forbids_network(self.followup_spec.criteria):
+                raise ValueError('联网与提醒条件冲突')
         elif self.followup_spec is not None:
             raise ValueError('仅持续跟进可填写提醒条件')
-        from app.services.research_scope import safe_topic, safe_link, forbids_network
         if self.network != bool(self.public_query) or self.network and (
                 not self.project_id or not safe_topic(self.public_query) or forbids_network(self.goal)):
             raise ValueError('联网需要工作区和明确公开主题，不能与禁网要求冲突')

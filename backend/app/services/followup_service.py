@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.models.chat_run import ChatRun
 from app.models.personal import FollowupCheck, FollowupState
@@ -13,6 +13,7 @@ from app.services import schedule_service
 from app.services.followup_decision import validated
 from app.services.personal_tasks import now, utc
 from app.services.personal_threads import safe_summary
+from app.services.research_scope import RESEARCH_KEYS, forbids_network
 
 
 _SUMMARY = {
@@ -23,6 +24,35 @@ _SUMMARY = {
     "superseded": "已失效。计划、授权或资料已变化，本次未发布建议。",
 }
 _COMPLETE = ("quiet", "prepare", "notify")
+UNCHANGED_REASON = "所选资料修订和提醒条件未变，本次未调用模型。"
+_SOURCE_KEYS = ("label", "title", "file_id", "revision_id", "url")
+
+
+def _source_ref(source):
+    return {key: source.get(key) for key in _SOURCE_KEYS}
+
+
+def needs_check(db, task, state, sources, *, run_id) -> bool:
+    """只有完整的本地快照可免模型。按上一轮实际终态判定，不能跳过失败或缺口去找旧成功。"""
+    from app.services.followup_context import sources_current
+    if (task.public_query or task.urls or not task.file_ids or not state.last_success_run_id
+            or state.pending_question or (state.snooze_until and utc(state.snooze_until) <= now())):
+        return True
+    previous = db.execute(
+        select(ChatRun.status, FollowupCheck).outerjoin(FollowupCheck, FollowupCheck.run_id == ChatRun.id)
+        .where(ChatRun.schedule_id == task.id, ChatRun.id != run_id, ChatRun.user_id == task.user_id,
+               ChatRun.project_id == task.project_id, ChatRun.conversation_id == task.conversation_id,
+               ChatRun.source == "schedule")
+        .order_by(ChatRun.finished_at.desc().nulls_first(), ChatRun.created_at.desc()).limit(1)
+    ).first()
+    if not previous:
+        return True
+    status, last = previous
+    if (status != "succeeded" or not last or last.task_id != task.id or last.run_id != state.last_success_run_id
+            or last.outcome not in _COMPLETE or last.version != state.version
+            or last.sources != [_source_ref(item) for item in sources]):
+        return True
+    return not sources_current(db, task, sources)
 
 
 def _successful(task):
@@ -37,7 +67,8 @@ def recent_context(db, task, state) -> list[str]:
     """保留已处理记录，条件变更前的结论不再注入。旧引文和用户反馈不作为新证据。"""
     from app.services.followup_context import historical_sources
     query = (_successful(task).where(FollowupCheck.version.between(state.review_from_version, state.version),
-                                     FollowupCheck.outcome.in_(_COMPLETE))
+                                     FollowupCheck.outcome.in_(_COMPLETE),
+                                     or_(ChatRun.model_attempts > 0, FollowupCheck.reason != UNCHANGED_REASON))
              .order_by(FollowupCheck.created_at.desc(), FollowupCheck.run_id.desc()).limit(3))
     history = []
     rows = db.scalars(query).all()
@@ -139,10 +170,14 @@ def _save(db, check, outcome, *, reason=None, events=None, sources=None) -> str:
     check.outcome = outcome
     check.reason = reason or _SUMMARY[outcome]
     check.events = events or []
-    check.sources = [
-        {key: source.get(key) for key in ("label", "title", "file_id", "revision_id", "url")}
-        for source in sources or []
-    ]
+    refs = []
+    for source in sources or []:
+        ref = _source_ref(source)
+        # 仅保留回查公开授权所需的工具名。执行快照和工具参数均不落库。
+        if source.get("tool_keys"):
+            ref["tool_keys"] = sorted((RESEARCH_KEYS | {"workspace.files.read"}).intersection(source["tool_keys"]))
+        refs.append(ref)
+    check.sources = refs
     db.flush()
     return _SUMMARY[outcome]
 
@@ -174,7 +209,11 @@ def settle(db, run, result: dict) -> str:
     if result.get("outcome") == "incomplete" or not sources:
         return _save(db, check, "incomplete")
     try:
-        if not sources_current(db, task, sources):
+        if result.get("skipped"):
+            if (run.model_attempts or result.get("outcome") != "quiet" or result.get("reason") != UNCHANGED_REASON
+                    or needs_check(db, task, state, sources, run_id=run.id)):
+                return _save(db, check, "incomplete")
+        elif not sources_current(db, task, sources, run=run, evidence=result.get("evidence")):
             return _save(db, check, "superseded")
         decision = validated(dict(action=result.get("outcome"), reason=result.get("reason"),
                                   events=result.get("events")), sources)
@@ -244,11 +283,12 @@ def _describe(db, task, state, run_id=None):
             reason = _SUMMARY[check.outcome]
         checks.append(dict(run_id=check.run_id, version=check.version, created_at=utc(check.created_at),
                            outcome=check.outcome, reason=reason, events=check.events if visible else [],
-                           sources=check.sources if visible else [], handled=check.handled,
+                           sources=[_source_ref(s) for s in check.sources] if visible else [], handled=check.handled,
                            pending="handled" in actions, actions=actions, feedback=[
                                {key: item[key] for key in ("action", "created_at", "version", "until", "criteria")
                                 if key in item} for item in check.feedback]))
     return dict(task_id=task.id, version=state.version, enabled=schedule_service.followup_enabled(),
+                plan_status=task.status, progress=task.progress,
                 criteria=state.criteria, prior_decision=state.prior_decision, pending_question=question,
                 snooze_until=utc(state.snooze_until) if state.snooze_until else None, checks=checks)
 
@@ -285,6 +325,10 @@ def feedback(db, uid, key, project_id, payload):
         item["until"] = state.snooze_until.isoformat()
     elif payload.action == "revise":
         state.criteria = item["criteria"] = payload.criteria
+        if task.public_query and forbids_network(state.criteria):
+            task.status = "paused"
+            task.next_run_at = None
+            task.progress = "新条件禁止联网，请新建仅使用本地资料的跟进。"
     if payload.action in ("snooze", "revise"):
         state.review_from_version = state.version
         state.pending_question = ""

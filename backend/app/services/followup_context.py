@@ -1,6 +1,7 @@
 """只读跟进输入。调用模型前和结算时分别从数据库核对授权与修订。"""
 
 import json
+import re
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -10,33 +11,62 @@ from app.models.agent_runtime import FileRevision
 from app.models.personal import FollowupCheck, FollowupState
 from app.models.project_file import ProjectFile
 from app.services import schedule_service as schedules
-from app.services.chat_tool_runtime import current_tool_persistence
+from app.services.artifact_delivery_service import ArtifactDeliveryError
+from app.services.chat_tool_runtime import ChatToolStateUnavailable, current_tool_persistence
 from app.services.context_governance_service import ContextBudgetExceeded
 from app.services.followup_decision import instructions
 from app.services.personal_threads import safe_summary
+from app.services.research_scope import DOCUMENT, SEARCH, safe_link, schedule_scope
 from app.services.schedule_context import local_context, schedule_files
+from app.services.schedule_delivery import collect_evidence, recheck_evidence, require_read_tools
+from app.services.schedule_research import gather_research
 from app.services.skill_catalog import SkillCatalog
 from app.services.workspace_file_provenance import ensure_current_revision
 
 
-def _local_sources(task, sources):
-    if (not sources or len(sources) != len(task.file_ids)
-            or {s.get('file_id') for s in sources} != set(task.file_ids)):
+def _covers_plan(task, sources):
+    if not sources or len({item.get('label') for item in sources}) != len(sources):
         return False
-    for i, source in enumerate(sources, 1):
-        title = source.get('title')
-        if (source.get('label') != f'T{i}' or source.get('url') or not source.get('revision_id')
-                or not title or safe_summary(title) != title):
+    if not task.public_query and (len(sources) != len(task.file_ids)
+            or any(s['label'] != f'T{i}' for i, s in enumerate(sources, 1))):
+        return False
+    files, urls = set(), set()
+    for source in sources:
+        title, url = source.get('title'), source.get('url')
+        if not title or safe_summary(title) != title:
             return False
-    return True
+        if url:
+            tools = set(source.get('tool_keys', []))
+            if (not task.public_query or not safe_link(url) or source.get('file_id') or source.get('revision_id')
+                    or DOCUMENT not in tools or (url not in task.urls and not tools.intersection(SEARCH))):
+                return False
+            urls.add(url)
+        elif source.get('file_id') and source.get('revision_id'):
+            files.add(source['file_id'])
+        else:
+            return False
+    return files == set(task.file_ids) and bool(urls) == bool(task.public_query) and set(task.urls) <= urls
 
 
 def historical_sources(db, task, checks) -> set[str]:
-    """按页一次核对旧修订归属、当前文件名和授权范围，既不加锁也不载入正文。"""
-    refs = {check.run_id: {(item['file_id'], item['title'], item['revision_id']) for item in check.sources}
-            for check in checks if _local_sources(task, check.sources)}
-    if not refs:
-        return set()
+    """批量复核旧修订和读取权限，不重新下载历史证据。"""
+    refs, permissions = {}, {}
+    for check in checks:
+        if not _covers_plan(task, check.sources):
+            continue
+        if task.public_query:
+            keys = frozenset(key for item in check.sources for key in item.get('tool_keys', []))
+            if keys not in permissions:
+                try:
+                    require_read_tools(db, task, dict.fromkeys(keys), historical=True)
+                    permissions[keys] = True
+                except ArtifactDeliveryError:
+                    permissions[keys] = False
+            if not permissions[keys]:
+                continue
+        refs[check.run_id] = {(s['file_id'], s['title'], s['revision_id']) for s in check.sources if s.get('file_id')}
+    if not refs or not task.file_ids:
+        return set(refs)
     revisions = {ref[2] for items in refs.values() for ref in items}
     rows = db.execute(select(ProjectFile.id, ProjectFile.file_name, FileRevision.id)
                       .join(FileRevision, FileRevision.project_file_id == ProjectFile.id)
@@ -46,10 +76,21 @@ def historical_sources(db, task, checks) -> set[str]:
     return {run_id for run_id, items in refs.items() if items <= accessible}
 
 
-def sources_current(db, task, sources) -> bool:
+def sources_current(db, task, sources, *, run=None, evidence=None) -> bool:
     """本轮必须逐份锁定文件，匹配最新修订与当前解析正文。"""
-    if not _local_sources(task, sources):
+    if not _covers_plan(task, sources):
         return False
+    if task.public_query:
+        if (not run or not evidence or evidence['gaps'] or evidence['delivery'] != 'followup'
+                or set(evidence['references']) != {f"[{s['label']}]" for s in sources}
+                or any(not s.get('text') or set(s.get('tool_keys', [])) != set(evidence['tools']) for s in sources)
+                or any(s.get('url') and evidence['references'][f"[{s['label']}]"] != s['url'] for s in sources)):
+            return False
+        try:
+            recheck_evidence(db, run, evidence)
+        except ArtifactDeliveryError:
+            return False
+        return True
     for source in sources:
         if not source.get('text'):
             return False
@@ -63,22 +104,58 @@ def sources_current(db, task, sources) -> bool:
     return True
 
 
-def _state(db, plan, chat):
+def require_current_state(db, plan, chat):
     if (not schedules.followup_enabled() or plan.delivery != 'followup' or plan.status != 'active'
             or chat.schedule_id != plan.id or chat.conversation_id != plan.conversation_id
             or chat.project_id != plan.project_id or chat.user_id != plan.user_id
             or chat.source != 'schedule' or chat.branch_requests is not None):
         raise HTTPException(409)
     schedules.check_scope(db, plan)
-    check = db.get(FollowupCheck, chat.id)
-    state = db.get(FollowupState, plan.id)
+    check = db.get(FollowupCheck, chat.id, populate_existing=True)
+    state = db.get(FollowupState, plan.id, populate_existing=True)
     if not state or not check or check.task_id != plan.id or check.outcome or check.version != state.version:
         raise HTTPException(409)
     return state
 
 
+def _local_files(db, plan, budget):
+    rows = schedule_files(db, plan, budget.max_total_chars, lock=True)
+    if not rows or any(safe_summary(value) != value for row in rows for value in (row.file_name, row.parsed_text)):
+        return []
+    sources = []
+    for i, row in enumerate(rows, 1):
+        revision = ensure_current_revision(db=db, project_file=db.get(ProjectFile, row.id))
+        sources.append(dict(label=f'T{i}', title=row.file_name, text=row.parsed_text,
+                            file_id=row.id, revision_id=revision.id, url=None))
+    return sources
+
+
+async def _research(service, turn, runtime, scope, stats):
+    # 只把用户单独批准的公开主题交给规划，不带条件、反馈、旧结论或私有目标。
+    external, public = await gather_research(service, turn, runtime, scope, scope.query, stats)
+    stats.update(external.diagnostics)
+    evidence = collect_evidence(scope, None, None, external, public)
+    sources = []
+    if not evidence['gaps']:
+        for item in public:
+            label = item['citation_label']
+            if label not in evidence['references']:
+                continue
+            meta, text = item['metadata'], item['display_text']
+            if safe_summary(text) != text:
+                return [], evidence, None
+            url = item.get('url') if meta['tool_key'] == DOCUMENT else None
+            # 跟进协议用 T1，研究工具的 [T1] 及本地显示行号不属于可逐字引用的正文。
+            if not url:
+                text = re.sub(r'(?m)^\d+: ', '', text)
+            sources.append(dict(label=label.strip('[]'), title=url or meta.get('file_name'), text=text,
+                                file_id=meta.get('file_id'), revision_id=meta.get('revision_id'), url=url,
+                                tool_keys=sorted(evidence['tools'])))
+    return sources, evidence, external.verify_tool_evidence
+
+
 async def prepare_followup(service, turn, plan):
-    from app.services.followup_service import recent_context
+    from app.services.followup_service import recent_context, needs_check, UNCHANGED_REASON
 
     db, uid, key = service.db, service.current_user.id, plan.id
     runtime = service._build_runtime_config(turn.conversation, output_token_limit=turn.output_token_limit)
@@ -94,26 +171,37 @@ async def prepare_followup(service, turn, plan):
             or turn.user_message.content != plan.goal or turn.conversation.id != plan.conversation_id):
         raise HTTPException(409)
     messages, tokens = [], 0
+    stats = {}
     result = dict(sources=[])
+    verify_external = None
 
     def stale():
         result.update(outcome='superseded', reason='计划、权限或资料已变化。', events=[], sources=[])
 
     try:
-        state = _state(db, plan, chat)
-    except HTTPException:
-        stale()
-    else:
+        state = require_current_state(db, plan, chat)
         version, goal = state.version, plan.goal
-        try:
-            rows = schedule_files(db, plan, runtime.budget.max_total_chars, lock=True)
-            if not rows or any(safe_summary(value) != value for row in rows for value in (row.file_name, row.parsed_text)):
+        if plan.public_query:
+            scope = schedule_scope(plan, chat.id)
+            db.commit()
+            sources, evidence, verify_external = await _research(service, turn, runtime, scope, stats)
+            chat = persistence._lock(db)
+            plan = schedules.get(db, uid, key)
+            state = require_current_state(db, plan, chat)
+            if version != state.version or scope != schedule_scope(plan, chat.id):
                 raise HTTPException(409)
-            sources = []
-            for i, row in enumerate(rows, 1):
-                revision = ensure_current_revision(db=db, project_file=db.get(ProjectFile, row.id))
-                sources.append(dict(label=f'T{i}', title=row.file_name, text=row.parsed_text,
-                                    file_id=row.id, revision_id=revision.id, url=None))
+            result['evidence'] = evidence
+        else:
+            try:
+                sources = _local_files(db, plan, runtime.budget)
+            except HTTPException:
+                sources = []
+        result['sources'] = sources
+        if not sources:
+            result.update(outcome='incomplete', reason='未能完整读取获准资料。', events=[])
+        elif not plan.public_query and not needs_check(db, plan, state, sources, run_id=chat.id):
+            result.update(outcome='quiet', reason=UNCHANGED_REASON, events=[], skipped=True)
+        else:
             method = SkillCatalog.followup_method()
             payload = dict(goal=goal, criteria=state.criteria, prior_decision=state.prior_decision,
                            recent=recent_context(db, plan, state),
@@ -122,24 +210,33 @@ async def prepare_followup(service, turn, plan):
             messages = [dict(role='system', content=prompt),
                         dict(role='user', content=json.dumps(payload, ensure_ascii=False))]
             _, tokens = runtime.governance_service.require_fit(messages)
-            result['sources'] = sources
-        except (HTTPException, ContextBudgetExceeded):
-            messages = []
-            result.update(outcome='incomplete', reason='未能完整读取获准资料或必要输入超出预算。', events=[])
+    except ContextBudgetExceeded:
+        messages = []
+        result.update(outcome='incomplete', reason='必要输入超出预算。', events=[])
+    except (HTTPException, ChatToolStateUnavailable):
+        stale()
     bind = db.get_bind()
 
     async def verify():
         if 'outcome' in result:
             return
         try:
+            if verify_external:
+                await verify_external()
             with Session(bind) as fresh:
                 run = persistence._lock(fresh)
                 current = schedules.get(fresh, uid, key)
-                latest = _state(fresh, current, run)
+                latest = require_current_state(fresh, current, run)
                 if (latest.version != version or current.goal != goal
-                        or not sources_current(fresh, current, result['sources'])):
+                        or not sources_current(fresh, current, result['sources'], run=run,
+                                               evidence=result.get('evidence'))):
                     stale()
-        except HTTPException:
+        except (HTTPException, ChatToolStateUnavailable):
             stale()
 
-    return local_context(service, turn, runtime, messages, tokens, verify, followup=result)
+    public_research = bool(plan.public_query)
+    context = local_context(service, turn, runtime, messages, tokens, verify, followup=result)
+    if public_research:
+        context.context_notices = ['仅按已确认的公开主题和指定范围核验来源，不写回或外发建议。']
+        context.context_stats.update(stats)
+    return context

@@ -129,10 +129,10 @@ tags: [feature, personal-agent, workspace, rag, evaluation]
 
 | Task | Description | Completed | Date |
 |---|---|---|---|
-| TASK-015 | 在 `schedule_service.py::schedule_due/control` 放开每天、工作日、每周。按现有日历去重、合并错过的触发。开关关闭时暂停新跟进并拒绝创建与执行，保留查看和取消。暂停、取消、撤权或反馈更新后，旧运行即使完成也不发布卡片。恢复需主动操作。 | | |
-| TASK-016 | 在 `schedule_research.py::prepare_research` 提取共用证据获取，供 `prepare_followup` 使用。联网跟进允许仅公开来源或混合所选文件，必须有公开主题。调整 `research_scope.py::planner_hint` 避免误承诺报告。拆用 `schedule_delivery.py::collect_evidence` 和只读复查，禁止调用 `finish_report`。公开链接须经完整读取，指定来源缺失时标记缺口。 | | |
-| TASK-017 | 前置 TASK-015、TASK-016。新增 `followup_service.py::needs_check()`。仅在本地全部有可核验修订、资料未变、规则未变、上次完整、没有到期事项时跳过模型。跳过仍记录检查和原因，`start_generation(uses_model=False)`。联网来源没有可靠变化信号时继续检查。上次漏读、暂缓到期、资料恢复均要重查。 | | |
-| TASK-018 | 前置 TASK-015。通过 `GET /workspace/followups` 返回本人当前工作区的待看卡片，沿用计划游标和所有权过滤。在 `workspace/schedule-panel.tsx` 列表顶部集中展示，刷新和页面重新聚焦时更新。暂缓和已处理卡片退出待看区，原记录从计划详情回查。无需新消息渠道。 | | |
+| TASK-015 | 在 `schedule_service.py::schedule_due/control` 放开每天、工作日、每周。按现有日历去重、合并错过的触发。开关关闭时暂停新跟进并拒绝创建与执行，保留查看和取消。暂停、取消、撤权或反馈更新后，旧运行即使完成也不发布卡片。恢复需主动操作。 | ✅ | 2026-12-30 |
+| TASK-016 | 在 `schedule_research.py::prepare_research` 提取共用证据获取，供 `prepare_followup` 使用。联网跟进允许仅公开来源或混合所选文件，必须有公开主题。调整 `research_scope.py::planner_hint` 避免误承诺报告。拆用 `schedule_delivery.py::collect_evidence` 和只读复查，禁止调用 `finish_report`。公开链接须经完整读取，指定来源缺失时标记缺口。 | ✅ | 2026-12-30 |
+| TASK-017 | 前置 TASK-015、TASK-016。新增 `followup_service.py::needs_check()`。仅在本地全部有可核验修订、资料未变、规则未变、上次完整、没有到期事项时跳过模型。跳过仍记录检查和原因，`start_generation(uses_model=False)`。联网来源没有可靠变化信号时继续检查。上次漏读、暂缓到期、资料恢复均要重查。 | ✅ | 2026-12-30 |
+| TASK-018 | 前置 TASK-015。通过 `GET /workspace/followups` 返回本人当前工作区的待看卡片，沿用计划游标和所有权过滤。在 `workspace/schedule-panel.tsx` 列表顶部集中展示，刷新和页面重新聚焦时更新。暂缓和已处理卡片退出待看区，原记录从计划详情回查。无需新消息渠道。 | ✅ | 2026-12-30 |
 
 ### Implementation Phase 5
 

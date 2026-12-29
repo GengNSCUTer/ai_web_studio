@@ -1,0 +1,146 @@
+"""待看建议的可见范围、历史翻页与免模型检查。"""
+
+from datetime import timedelta
+import os
+import unittest
+from unittest.mock import patch
+
+from app.models.chat_run import ChatRun
+from app.models.personal import FollowupCheck, FollowupState
+from app.models.project_file import ProjectFile
+from app.models.tool_config import WorkspaceToolSetting
+from app.services.chat_run_service import ChatRunService
+from app.services.followup_service import UNCHANGED_REASON
+from app.services.personal_tasks import now
+from backend.tests import test_workspace_schedules as schedules
+from backend.tests.test_followup import FOLLOWUP
+from backend.tests.test_followup_feedback import FeedbackFixture
+
+
+class InboxFixture(FeedbackFixture):
+    def page(self, **params):
+        return self.client.get("/workspace/followups", params={"project_id": "p", **params})
+
+    def pending(self):
+        response = self.page()
+        self.assertEqual(response.status_code, 200, response.text)
+        return {item["run_id"] for item in response.json()["items"]}
+
+
+class InboxTests(InboxFixture):
+    database = schedules.ScheduleTests.database
+
+    def test_project_owner_disabled_and_source_permissions(self):
+        rid = self.issue()
+        self.assertEqual(self.pending(), {rid})
+        self.assertEqual(self.page(project_id="not-my-project").json()["items"], [])
+        self.assertEqual(self.client.get("/workspace/followups").status_code, 422)
+        self.assertEqual(self.page(cursor="bad").status_code, 422)
+        self.uid = "other"
+        self.assertEqual(self.page().status_code, 404)
+        self.uid = "owner"
+        with patch.dict(os.environ, AIWS_PERSONAL_FOLLOWUP="0"):
+            self.assertFalse(self.pending())
+        with self.sessions.begin() as db:
+            db.add(WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False))
+        self.assertFalse(self.pending())
+        with self.sessions.begin() as db:
+            db.get(ProjectFile, "selected").user_id = "other"
+            for item in db.query(WorkspaceToolSetting).all():
+                db.delete(item)
+        self.assertFalse(self.pending())
+
+    def test_feedback_removes_only_outdated_cards(self):
+        first, second = self.issue(), self.issue("2.1")
+        self.assertEqual(self.pending(), {first, second})
+        self.assertTrue(self.send(first, "useful").is_success)
+        self.assertEqual(self.pending(), {first, second})
+        self.assertTrue(self.send(first, "handled", 2).is_success)
+        self.assertEqual(self.pending(), {second})
+        self.assertTrue(self.send(second, "revise", 3, criteria="只看稳定版").is_success)
+        self.assertFalse(self.pending())
+        third = self.issue("2.2")
+        until = now() + timedelta(hours=1)
+        self.assertTrue(self.send(third, "snooze", 4, until=until.isoformat()).is_success)
+        self.assertFalse(self.pending())
+        with patch("app.services.followup_service.now", return_value=until + timedelta(days=1)):
+            self.assertFalse(self.pending())
+            refreshed = self.issue("2.2")
+            self.assertEqual(self.pending(), {refreshed})
+        for action in ("pause", "resume", "cancel"):
+            self.assertEqual(self.client.post(self.path + "/" + action).status_code, 200)
+            self.assertFalse(self.pending())
+
+    def test_prepared_and_invalid_results_are_never_pending(self):
+        self.issue(action="prepare")
+        self.assertFalse(self.pending())
+        repeat = self.issue()
+        self.assertEqual(len(self.prompts), 2)
+        with self.sessions.begin() as db:
+            db.get(ChatRun, repeat).status = "failed"
+        self.assertFalse(self.pending())
+
+
+@unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离 PostgreSQL")
+class InboxPostgresTests(InboxFixture):
+    database = schedules.PostgresScheduleTests.database
+
+    def test_paging_skips_revoked_checks_even_when_first_batch_is_hidden(self):
+        first, second = self.issue(), self.issue("2.1")
+        self.confirm(**{**FOLLOWUP, "file_ids": ["unselected"]}, idempotency_key="other")
+        for i in range(3):
+            with self.sessions.begin() as db:
+                db.get(ProjectFile, "unselected").parsed_text = f"解析器 3.{i} 新增中文表格。"
+            self.issue(f"3.{i}")
+        with self.sessions.begin() as db:
+            db.get(ProjectFile, "unselected").user_id = "other"
+        start = self.page(limit=1).json()
+        self.assertEqual([r["run_id"] for r in start["items"]], [second])
+        self.assertNotIn("events", start["items"][0])
+        self.assertTrue(start["next_cursor"])
+        tail = self.page(limit=1, cursor=start["next_cursor"]).json()
+        self.assertEqual([r["run_id"] for r in tail["items"]], [first])
+        self.assertIsNone(tail["next_cursor"])
+
+    def test_missing_then_restored_or_failed_check_forces_fresh_lookup(self):
+        first = self.issue()
+        with self.sessions.begin() as db:
+            db.get(ProjectFile, "selected").parsed_text = ""
+        missing = self.manual("missing").json()["run_id"]
+        self.execute()
+        with self.sessions() as db:
+            self.assertEqual(db.get(FollowupCheck, missing).outcome, "incomplete")
+            self.assertEqual(db.get(FollowupState, self.key).last_success_run_id, first)
+        restored = self.issue()
+        self.assertEqual(len(self.prompts), 2)
+        with self.sessions() as db:
+            self.assertEqual(db.get(FollowupCheck, restored).sources, db.get(FollowupCheck, first).sources)
+        cancelled = self.manual("cancelled").json()["run_id"]
+        with self.sessions() as db:
+            ChatRunService(db).cancel(cancelled, "owner")
+        self.issue()
+        self.assertEqual(len(self.prompts), 3)
+        self.issue()
+        self.assertEqual(len(self.prompts), 3)
+        self.assertTrue(self.send(first, "revise", criteria="只看正式版").is_success)
+        self.issue()
+        self.assertEqual(len(self.prompts), 4)
+
+    def test_body_changes_between_unchanged_check_and_settlement(self):
+        first = self.issue()
+        original = ChatRunService.start_generation
+
+        def change_file(service, *args, **kwargs):
+            started = original(service, *args, **kwargs)
+            with self.sessions.begin() as db:
+                db.get(ProjectFile, "selected").parsed_text += "内容已更新"
+            return started
+
+        with patch.object(ChatRunService, "start_generation", change_file):
+            repeat = self.issue()
+        with self.sessions() as db:
+            check = db.get(FollowupCheck, repeat)
+            self.assertEqual(check.outcome, "incomplete")
+            self.assertNotEqual(check.reason, UNCHANGED_REASON)
+            self.assertEqual(db.get(FollowupState, self.key).last_success_run_id, first)
+            self.assertEqual(db.get(ChatRun, repeat).model_attempts, 0)

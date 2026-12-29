@@ -4,7 +4,7 @@ import json
 import logging
 
 from fastapi import HTTPException
-from sqlalchemy import and_, select, tuple_
+from sqlalchemy import and_, func, or_, select, tuple_
 
 from app.core.config import settings
 from app.models.chat_run import ChatRun
@@ -16,6 +16,7 @@ from app.models.user_setting import UserSetting
 from app.schemas.message import ChatStreamRequest
 from app.services.personal_tasks import lock_owner, now, owner_id, utc
 from app.services.personal_threads import _before, _cursor, owned_project
+from app.services.runtime_lease import utcnow
 from app.services.schedule_calendar import occurrence
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,13 @@ def _lock_followup(db, task):
     if not state:
         raise HTTPException(409, '跟进条件不可用')
     return state
+
+
+def _invalidate_followup(db, task):
+    state = _lock_followup(db, task)
+    state.version += 1
+    state.review_from_version = state.version
+    state.pending_question = ''
 
 
 def _active():
@@ -86,15 +94,20 @@ def get(db, uid, key, *, lock=False):
 
 def check_scope(db, task, *, for_history=False):
     from app.services.schedule_resources import check_enabled, validate_resources
+    from app.services.research_scope import enabled, safe_topic, safe_link, forbids_network
     if task.scheduler != WORKSPACE or task.user_id != owner_id():
         raise HTTPException(404, '计划未启用')
     if task.delivery == 'followup':
         if not for_history and not followup_enabled():
             raise HTTPException(409, '持续跟进未开启')
-        if (not task.project_id or not task.file_ids or not task.followup_spec or task.schedule != 'manual'
-                or task.public_query or task.urls):
-            raise HTTPException(409, '持续跟进仅支持手动检查所选工作区资料')
-    from app.services.research_scope import enabled, safe_topic, safe_link, forbids_network
+        if (not task.project_id or not (task.file_ids or task.public_query) or not task.followup_spec
+                or task.schedule not in ('manual', 'daily', 'weekdays', 'weekly')):
+            raise HTTPException(409, '持续跟进的工作区、资料或日历不可用')
+        if task.public_query and not for_history:
+            criteria = (db.scalar(select(FollowupState.criteria).where(FollowupState.task_id == task.id))
+                        if task.id else task.followup_spec['criteria'])
+            if not criteria or forbids_network(criteria):
+                raise HTTPException(409, '当前条件禁止联网，请新建仅使用本地资料的跟进')
     if task.public_query and (not enabled(db, task.user_id, task.project_id) or not safe_topic(task.public_query)
                                or forbids_network(task.goal)):
         raise HTTPException(409, '公开检索未启用或主题不符合授权范围')
@@ -210,6 +223,8 @@ def control(db, uid, key, action):
         task.status = 'paused'
     elif action == 'resume' and task.status == 'paused':
         check_scope(db, task)
+        if task.delivery == 'followup':
+            task.next_run_at = occurrence(task, stamp, 1)
         task.status = 'active'
     elif action == 'cancel' and task.status != 'cancelled':
         task.status = 'cancelled'
@@ -217,10 +232,7 @@ def control(db, uid, key, action):
     else:
         raise HTTPException(409, '计划状态与操作不匹配')
     if task.delivery == 'followup' and action != 'confirm':
-        state = _lock_followup(db, task)
-        state.version += 1
-        state.review_from_version = state.version
-        state.pending_question = ''
+        _invalidate_followup(db, task)
     task.updated_at, task.progress = stamp, ''
     return _save(db, task)
 
@@ -229,8 +241,8 @@ def _enqueue(db, task, *, request_id, scheduled_at, parallel_analysis=False):
     from app.services.chat_run_service import ChatRunService
     if task.status != 'active':
         raise HTTPException(409, '请先确认或恢复计划')
-    if task.delivery == 'followup' and (parallel_analysis or scheduled_at is not None):
-        raise HTTPException(422, '持续跟进仅支持手动检查，不能使用并行分析')
+    if task.delivery == 'followup' and parallel_analysis:
+        raise HTTPException(422, '持续跟进不能使用并行分析')
     if db.scalar(select(Plan.id).where(Plan.id == task.id, _active())):
         raise HTTPException(409, '该计划已有在途运行')
     payload = ChatStreamRequest(conversation_id=task.conversation_id, content=task.goal, execution_mode='background',
@@ -239,7 +251,7 @@ def _enqueue(db, task, *, request_id, scheduled_at, parallel_analysis=False):
                                     schedule_id=task.id, scheduled_at=scheduled_at, commit=False)
     if task.delivery == 'followup':
         state = _lock_followup(db, task)
-        db.add(FollowupCheck(task_id=task.id, run_id=run.id, version=state.version))
+        db.add(FollowupCheck(task_id=task.id, run_id=run.id, version=state.version, created_at=utcnow()))
     return run
 
 
@@ -259,12 +271,53 @@ def manual(db, uid, key, payload):
     return result
 
 
+def _revoked_scope(db, uid):
+    """用一次范围查询筛选失去授权的跟进，避免每轮调度逐计划加载资料和历史。"""
+    from app.models.project_file import ProjectFile
+    from app.models.tool_config import WorkspaceAgentPolicy, WorkspaceToolSetting
+
+    expand = func.json_array_elements_text if db.get_bind().dialect.name == 'postgresql' else func.json_each
+    selected = expand(Plan.file_ids).table_valued('value')
+    readable = select(ProjectFile.id).where(ProjectFile.id == selected.c.value, ProjectFile.user_id == uid,
+        ProjectFile.project_id == Plan.project_id).correlate(Plan, selected).exists()
+    missing_file = select(1).select_from(selected).where(~readable).correlate(Plan).exists()
+    read_disabled = select(WorkspaceToolSetting.id).where(WorkspaceToolSetting.project_id == Plan.project_id,
+        WorkspaceToolSetting.tool_key == 'workspace.files.read', WorkspaceToolSetting.is_enabled.is_(False)).exists()
+    public_allowed = select(WorkspaceAgentPolicy.project_id).where(WorkspaceAgentPolicy.project_id == Plan.project_id,
+        WorkspaceAgentPolicy.public_research_enabled.is_(True)).exists()
+    conversation = select(Conversation.id).where(Conversation.user_id == uid,
+        Conversation.project_id == Plan.project_id)
+    return or_(~owned_project(uid), ~conversation.where(Conversation.id == Plan.conversation_id).exists(),
+        Plan.source_conversation_id.is_not(None) & ~conversation.where(Conversation.id == Plan.source_conversation_id).exists(),
+        Plan.public_query.is_not(None) & ~public_allowed,
+        (func.json_array_length(Plan.file_ids) > 0) & (read_disabled | missing_file))
+
+
+def _pause_unavailable(db, uid, stamp):
+    # 手动、未到期和仍有在途运行的跟进都必须失效。仅锁定需要暂停的计划。
+    scope = select(Plan).where(Plan.user_id == uid, Plan.scheduler == WORKSPACE,
+        Plan.status == 'active', Plan.delivery == 'followup')
+    enabled = followup_enabled()
+    if enabled:
+        scope = scope.where(_revoked_scope(db, uid))
+    for task in db.scalars(scope.order_by(Plan.id).limit(100).with_for_update(skip_locked=True)):
+        task.status, task.updated_at = 'paused', stamp
+        task.progress = '资料或工作区授权已变化，请核对后手动恢复' if enabled else '持续跟进已停用，请在启用后手动恢复'
+        _invalidate_followup(db, task)
+    db.commit()
+
+
 def schedule_due(db):
     """逐计划短事务。候选页不持锁，取得行锁后再次判断到期和在途状态。"""
     uid = owner_id()
     if not uid:
         return 0
     stamp = now()
+    try:
+        _pause_unavailable(db, uid, stamp)
+    except Exception as exc:
+        db.rollback()
+        logger.error('跟进授权复核失败，保留原计划调度，异常类型 %s', type(exc).__name__)
     due = and_(Plan.scheduler == WORKSPACE, Plan.user_id == uid, Plan.status == 'active',
                Plan.next_run_at <= stamp, ~_active())
     keys = db.scalars(select(Plan.id).where(due).order_by(Plan.next_run_at, Plan.id).limit(100)).all()
@@ -281,6 +334,8 @@ def schedule_due(db):
                     check_scope(db, task)
                 except HTTPException as exc:
                     task.status, task.progress, task.updated_at = 'paused', exc.detail, stamp
+                    if task.delivery == 'followup':
+                        _invalidate_followup(db, task)
                     continue
                 request_id = f'scheduled:{key}:{instant.isoformat()}'
                 _enqueue(db, task, request_id=request_id, scheduled_at=instant)

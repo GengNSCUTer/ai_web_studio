@@ -7,12 +7,11 @@ function draft(data) {
   for (const [key, value] of Object.entries(data)) form.set(key, value);
   return form;
 }
-test("持续跟进只保留手动选择的资料和条件，切换交付后清除旧选项", () => {
+test("持续跟进只保留选择的资料和条件，切换交付后清除旧选项", () => {
   const form = draft({
     delivery: "followup",
     criteria: "  只看稳定版 ",
     prior_decision: "  尚不能离线识别  ",
-    network: "on",
     public_query: "原公开主题",
     urls: "https://example.org/news",
     target: "报告文件",
@@ -26,6 +25,14 @@ test("持续跟进只保留手动选择的资料和条件，切换交付后清�
     urls: [],
   });
   assert.throws(() => researchInput(form, []), /资料/);
+  form.set("network", "on");
+  assert.equal(researchInput(form, []).public_query, "原公开主题");
+  assert.deepEqual(researchInput(form, ["selected"]).urls, [
+    "https://example.org/news",
+  ]);
+  form.set("public_query", "");
+  assert.throws(() => researchInput(form, ["selected"]), /公开主题/);
+  form.delete("network");
   form.set("criteria", " ");
   assert.throws(() => researchInput(form, ["selected"]), /变化/);
   form.set("delivery", "conversation");

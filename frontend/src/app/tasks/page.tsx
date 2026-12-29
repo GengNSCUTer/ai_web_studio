@@ -159,6 +159,7 @@ export default async function TasksPage({
                 project={project}
                 projects={projects}
                 id={params.schedule}
+                selectedRun={params.run}
                 cursor={params.cursor}
               />
             ) : personal?.enabled && (view === "plans" || view === "inbox") ? (

@@ -56,7 +56,7 @@ class FollowupTests(schedules.Fixture):
             dict(followup_spec={'criteria': '   '}), dict(followup_spec={'criteria': '条' * 1001}),
             dict(followup_spec={**SPEC, 'prior_decision': '旧' * 1001}),
             dict(followup_spec={**SPEC, 'tools': ['write']}), dict(delivery='conversation'),
-            dict(schedule='daily', at='09:00'), dict(network=True, public_query='公开信息'),
+            dict(schedule='once', once_at=schedules.STAMP.isoformat()), dict(network=True),
             dict(report_file_id='unselected'), dict(urls=['https://example.org/test']),
         ]:
             with self.subTest(extra=extra):

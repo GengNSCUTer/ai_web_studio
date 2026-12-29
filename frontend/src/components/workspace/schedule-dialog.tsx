@@ -164,7 +164,7 @@ export function ScheduleDialog({
             </details>
           )}
         </div>
-        {project && !followup && (
+        {project && (
           <ResearchPolicy
             key={project}
             project={project}
@@ -216,7 +216,7 @@ export function ScheduleDialog({
               choose(e.target.value);
               if (e.target.value === "followup") {
                 connect(false);
-                change("manual");
+                if (frequency === "once") change("manual");
               }
             }}
           >
@@ -255,7 +255,10 @@ export function ScheduleDialog({
               />
             </label>
             <p className="text-[var(--ink-soft)]">
-              确认后可手动检查勾选的文件。建议仅本人可见，不联网，不代为执行。
+              {network
+                ? "搜索只使用填写的公开主题。请勿在主题或链接中包含私人信息。"
+                : "仅检查勾选的本地资料。"}
+              建议仅本人可见，不代为执行。
             </p>
           </>
         )}
@@ -283,14 +286,15 @@ export function ScheduleDialog({
             <select
               className={field}
               value={frequency}
-              disabled={followup}
               onChange={(e) => change(e.target.value as Frequency)}
             >
-              {Object.entries(frequencies).map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
+              {Object.entries(frequencies)
+                .filter(([id]) => !followup || id !== "once")
+                .map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
             </select>
           </label>
           {frequency === "weekly" && (

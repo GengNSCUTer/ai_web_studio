@@ -44,12 +44,14 @@ type Check = {
     title: string;
     file_id: string | null;
     revision_id: string | null;
+    url?: string | null;
   }[];
 };
 type Details = FollowupSpec & {
   task_id: string;
   version: number;
   enabled: boolean;
+  plan_status: string;
   pending_question: string;
   snooze_until: string | null;
   checks: Check[];
@@ -69,6 +71,24 @@ function Evidence({ check, project }: { check: Check; project: string }) {
         <summary>查看原文</summary>
         {event.evidence.map(({ label, quote }, j) => {
           const source = check.sources.find((s) => s.label === label);
+          if (source?.url?.startsWith("https://"))
+            return (
+              <div key={j} className="grid gap-2 py-2">
+                <strong>{source.title}</strong>
+                <blockquote className="whitespace-pre-wrap border-l-2 border-[var(--green)] pl-3 text-[var(--ink-strong)]">
+                  {quote}
+                </blockquote>
+                <a
+                  className="underline"
+                  href={source.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  访问公开来源 · {source.url}
+                </a>
+                <small>网页可能已更新，以上为检查时的原文。</small>
+              </div>
+            );
           if (!source?.file_id || !source.revision_id)
             return <small key={j}>来源已不可核验。</small>;
           return (
@@ -184,13 +204,19 @@ export function FollowupPanel({
   task,
   project,
   active,
+  selectedRun,
+  refreshPlan,
 }: {
   task: string;
   project: string;
   active: boolean;
+  selectedRun?: string;
+  refreshPlan: () => void;
 }) {
   const base = "workspace/schedules/" + encodeURIComponent(task) + "/followup";
   const scope = "?" + query({ project_id: project });
+  const readUrl =
+    base + "?" + query({ project_id: project, run_id: selectedRun });
   const [details, show] = useState<Details>();
   const [error, fail] = useState("");
   const [busy, lock] = useState(false);
@@ -198,7 +224,7 @@ export function FollowupPanel({
   const notify = useFeedback();
   useEffect(() => {
     let stale = false;
-    void request<Details>(base + scope)
+    void request<Details>(readUrl)
       .then((next) => {
         if (next.task_id !== task) throw Error("当前工作区没有该跟进。");
         if (!stale) show(next);
@@ -209,7 +235,7 @@ export function FollowupPanel({
     return () => {
       stale = true;
     };
-  }, [base, scope, task, attempt]);
+  }, [readUrl, task, attempt]);
 
   async function send(run_id: string, feedback: Feedback) {
     if (busy || !details) return;
@@ -223,6 +249,7 @@ export function FollowupPanel({
       });
       if (next.task_id !== task) throw Error("当前工作区没有该跟进。");
       show(next);
+      if (next.plan_status !== "active") refreshPlan();
       notify(
         feedback.action === "useful"
           ? "已记录有用，建议仍待处理。"
@@ -230,12 +257,18 @@ export function FollowupPanel({
       );
     } catch (e) {
       fail(e instanceof Error ? e.message : "请重新核对最新的检查结果。");
+      refreshPlan();
       show(undefined);
       reload((n) => n + 1);
     } finally {
       lock(false);
     }
   }
+  const checks = details?.checks ?? [];
+  const selected = checks.find((check) => check.run_id === selectedRun);
+  const ordered = selected
+    ? [selected, ...checks.filter((check) => check !== selected)]
+    : checks;
   return (
     <section className="card" aria-label="跟进记录" aria-busy={busy}>
       <div className="row">
@@ -268,7 +301,7 @@ export function FollowupPanel({
             </p>
           )}
           {!details.checks.length && <small>暂无已完成的检查。</small>}
-          {details.checks.map((check, index) => {
+          {ordered.map((check, index) => {
             const body = (
               <div className="grid gap-3">
                 <p>{check.reason}</p>
@@ -295,6 +328,7 @@ export function FollowupPanel({
             const title = (
               <>
                 {time(check.created_at)} · {results[check.outcome]}
+                {check === selected && " · 所选检查"}
                 {check.handled && " · 已处理"}
               </>
             );
