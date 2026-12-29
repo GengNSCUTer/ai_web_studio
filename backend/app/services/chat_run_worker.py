@@ -104,6 +104,28 @@ class ChatRunWorker:
             self.active.discard(task)
         return True
 
+    async def _followup(self, claim, context):
+        from app.services.chat_stream_service import collect_followup, _public_stream_error
+        from app.services.followup_decision import decide
+
+        result = context.followup
+        uses_model = 'outcome' not in result
+        if not await asyncio.to_thread(self._call, 'start_generation', claim, uses_model=uses_model):
+            raise ChatLeaseLost()
+        status, error_code = 'succeeded', None
+        if uses_model:
+            await context.verify_tool_evidence()
+            if 'outcome' not in result:
+                try:
+                    raw = await collect_followup(context, self.provider_factory())
+                except Exception as exc:
+                    status, error_code = 'failed', _public_stream_error(exc)[0]
+                else:
+                    result.update(decide(raw, result['sources']))
+        await asyncio.to_thread(self._call, 'finish', claim, status=status, error_code=error_code,
+            followup=result, metric={'provider_type': context.provider_type,
+                'model_name': context.resolved_model, 'stats': context.context_stats})
+
     async def _execute(self, claim, partial):
         from app.services.chat_stream_service import generate_chat_events, _stream_citation_audit, _public_stream_error
 
@@ -119,6 +141,13 @@ class ChatRunWorker:
                 if not run:
                     return
                 request = json.loads(run.request_json)["payload"]
+                if run.schedule_id:
+                    from app.models.personal import FollowupCheck, PersonalTask
+                    plan = db.get(PersonalTask, run.schedule_id)
+                    is_followup = db.get(FollowupCheck, run.id) is not None
+                    if (not plan or is_followup != (plan.delivery == 'followup')
+                            or is_followup and (request.get("parallel_analysis") or run.agent_wait_json)):
+                        raise HTTPException(409, "计划资料或范围已变化")
                 if request.get("parallel_analysis") is True:
                     from app.services.chat_provider_service import bounded_requests
                     retry_token = bounded_requests.set(True)
@@ -148,6 +177,9 @@ class ChatRunWorker:
                     output_token_limit=run.max_output_tokens, schedule_id=run.schedule_id, **options))
                 context.context_stats.update(chat_run_id=claim.run_id, chat_run_lease_version=claim.version,
                                              chat_run_output_token_limit=context.max_tokens)
+                if getattr(context, 'followup', None) is not None:
+                    await self._followup(claim, context)
+                    return
                 if persistence.parallel:
                     from app.services.branch_service import prepare_branches
                     verify_parent(db, run, context=context)

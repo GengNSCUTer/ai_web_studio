@@ -44,7 +44,7 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 
 ## 升级
 
-当前迁移头为 `20261224_06`。先核对旧库版本、旧应用与配置，保留可恢复的旧发布包。检查跨越的[迁移脚本](../backend/migrations/versions/)，安排停写窗口。
+当前迁移头为 `20261229_01`。先核对旧库版本、旧应用与配置，保留可恢复的旧发布包。检查跨越的[迁移脚本](../backend/migrations/versions/)，安排停写窗口。
 
 - `20261118_01` 清理旧聊天快照。`20261126_01` 遇到重复非空消息序号会阻断升级，先核对会话、摘要和记忆游标。
 - `20261129_02` 起迁移聊天归属和检查点。后续迁移拒绝未收口的旧任务或审批。`20261130_03` 至 `_05` 转移结果并移除旧产物、步骤表。旧应用无法直接复用新状态。
@@ -55,6 +55,9 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 - `20261224_04` 增加工作区公开检索开关、计划公开主题和限定授权信息。存量工作区默认关闭公开检索。新版[聊天工具运行时](../backend/app/services/chat_tool_runtime.py)采用 v8。停写前尽量等待旧版工具执行、审批和排队恢复结束。无法兼容的已启动运行会标记为中断，重新发起前先对账已有回执和实际文件。升级后按项目核对需要联网的任务及[公开资料范围](../docs/tools.md#工作区公开检索)。回退前暂停依赖新版交付或联网的计划，保留新字段及已消耗次数。存在依赖这些字段的计划或授权时降级会被拒绝。
 - `20261224_05` 增加个人计划交接记录。升级本身不会切换调度归属。需要移交时在恢复服务之前执行[移交与回退](#移交旧计划与回退)。
 - `20261224_06` 增加只读子任务及其父运行的累计请求和工具计数。迁移不会启用[并行分析](../docs/chat.md#什么时候使用并行分析)。仅在需要试用时，在 API 和 Agent Worker 同时配置 `AIWS_PARALLEL_ANALYSIS=1`，并核对 `AIWS_PERSONAL_USER_ID`。回退时先关闭开关，核对等待中的主任务和已提交的调用。已有启用记录时禁止删除计数和子任务表。
+- `20261229_01` 增加持续跟进的初始条件、当前状态和检查记录。旧计划保留原交付方式，初始条件为空。开关默认关闭。停写、备份和升级后，同步更新 API、Agent Worker 与前端，禁止新旧 Worker 混跑。核对绑定账号 `AIWS_PERSONAL_USER_ID`，在隔离环境用虚构资料完成一次手动检查后，再按需在 API 和 Agent Worker 同时设置 `AIWS_PERSONAL_FOLLOWUP=1` 并重启这两个角色。
+
+**停用持续跟进。** 先暂停所有启用中的跟进，取消或等候在途运行结束，核对待看建议不再增加。将 API 和 Agent Worker 的 `AIWS_PERSONAL_FOLLOWUP` 同时设为 `0` 并重启，确认不能创建或触发新跟进，旧计划仍能执行。保留新版程序和历史表。重新开启开关后，由本人逐项恢复已暂停的跟进。已有跟进记录时降级会被拒绝，确需切回旧程序时按[恢复演练与回退](#恢复演练与回退)核对备份后的新增数据。
 
 **停写。** 暂停新请求，让旧 Worker 排空聊天、后台工具、文档保存和沙箱任务，处理待审批项。记录 `ctl status`，保持 Supervisor 控制端可用。先手动停止已启用的 `sandbox-worker`、其他实例和独立写入脚本。旧部署按实际状态停止 `chat-worker`、`durable-worker`。当前六个必需角色可这样暂停。
 
@@ -104,7 +107,7 @@ PYTHONPATH=backend backend/.venv/bin/python -m scripts.migrate_database check
 ```bash
 EXPECTED_CODE="$(git rev-parse --short=12 HEAD)"
 backend/.venv/bin/python deploy/check_services.py \
-  --expect-code "$EXPECTED_CODE" --expect-schema 20261224_06 --expect-legacy-disabled
+  --expect-code "$EXPECTED_CODE" --expect-schema 20261229_01 --expect-legacy-disabled
 ```
 
 巡检核对代码、迁移头、库版本、API 旧执行停用标记、受管角色和服务心跳。新版配置中两个旧角色均不存在时，巡检输出两项 `ABSENT` 且允许通过。过渡配置中两者均须 `STOPPED`。仅缺一项、状态不可判断或旧角色运行都会失败。另行核对沙箱、账号绑定、旧历史、审批和下载内容。

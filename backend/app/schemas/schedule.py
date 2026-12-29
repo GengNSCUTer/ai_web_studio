@@ -20,6 +20,11 @@ class Trigger(Input):
     idempotency_key: Annotated[str, Field(min_length=1, max_length=80)]
 
 
+class FollowupSpec(Input):
+    criteria: Annotated[str, Field(min_length=1, max_length=1000)]
+    prior_decision: Annotated[str, Field(max_length=1000)] = ''
+
+
 class Draft(Input):
     idempotency_key: Key
     title: Annotated[str, Field(min_length=1, max_length=200)]
@@ -30,7 +35,8 @@ class Draft(Input):
     urls: list[str] = Field(default_factory=list, max_length=8)
     report_file_id: Id | None = None
     public_query: str | None = Field(None, min_length=1, max_length=160)
-    delivery: Literal['conversation', 'report', 'attachment'] = 'conversation'
+    delivery: Literal['conversation', 'report', 'attachment', 'followup'] = 'conversation'
+    followup_spec: FollowupSpec | None = None
     network: bool = Field(False, strict=True)
     schedule: Literal['manual', 'once', 'daily', 'weekdays', 'weekly']
     timezone: Key = 'Asia/Shanghai'
@@ -50,6 +56,13 @@ class Draft(Input):
             raise ValueError('请按日历类型指定时间和星期')
         if len(set(self.file_ids)) != len(self.file_ids) or self.file_ids and not self.project_id:
             raise ValueError('请在当前项目中选择不重复的资料')
+        if self.delivery == 'followup':
+            if not self.followup_spec or not self.project_id or not self.file_ids:
+                raise ValueError('持续跟进需要指定工作区、提醒条件和可读资料')
+            if self.schedule != 'manual' or self.network or self.report_file_id:
+                raise ValueError('持续跟进仅支持手动检查本地资料，不支持写回报告')
+        elif self.followup_spec is not None:
+            raise ValueError('仅持续跟进可填写提醒条件')
         from app.services.research_scope import safe_topic, safe_link, forbids_network
         if self.network != bool(self.public_query) or self.network and (
                 not self.project_id or not safe_topic(self.public_query) or forbids_network(self.goal)):

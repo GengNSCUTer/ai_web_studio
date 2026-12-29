@@ -9,7 +9,7 @@ from sqlalchemy import and_, select, tuple_
 from app.core.config import settings
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
-from app.models.personal import PersonalHandoff, PersonalTask as Plan
+from app.models.personal import FollowupCheck, FollowupState, PersonalHandoff, PersonalTask as Plan
 from app.models.project import Project
 from app.models.user import User
 from app.models.user_setting import UserSetting
@@ -20,6 +20,18 @@ from app.services.schedule_calendar import occurrence
 
 logger = logging.getLogger(__name__)
 WORKSPACE = 'workspace'
+
+
+def followup_enabled():
+    return settings.personal_followup
+
+
+def _lock_followup(db, task):
+    # 调用方先持有计划行锁，后续条件修改和运行入队共用同一版本。
+    state = db.get(FollowupState, task.id, with_for_update=True, populate_existing=True)
+    if not state:
+        raise HTTPException(409, '跟进条件不可用')
+    return state
 
 
 def _active():
@@ -76,11 +88,17 @@ def check_scope(db, task):
     from app.services.schedule_resources import check_enabled, validate_resources
     if task.scheduler != WORKSPACE or task.user_id != owner_id():
         raise HTTPException(404, '计划未启用')
+    if task.delivery == 'followup':
+        if not followup_enabled():
+            raise HTTPException(409, '持续跟进未开启')
+        if (not task.project_id or not task.file_ids or not task.followup_spec or task.schedule != 'manual'
+                or task.public_query or task.urls):
+            raise HTTPException(409, '持续跟进仅支持手动检查所选工作区资料')
     from app.services.research_scope import enabled, safe_topic, safe_link, forbids_network
     if task.public_query and (not enabled(db, task.user_id, task.project_id) or not safe_topic(task.public_query)
                                or forbids_network(task.goal)):
         raise HTTPException(409, '公开检索未启用或主题不符合授权范围')
-    if (task.notify_feishu or task.delivery not in ('conversation', 'attachment', 'report')
+    if (task.notify_feishu or task.delivery not in ('conversation', 'attachment', 'report', 'followup')
             or (task.delivery == 'report') != bool(task.report_file_id) or task.report_file_id in task.file_ids
             or task.urls and (not task.public_query or not all(safe_link(u) for u in task.urls))):
         raise HTTPException(409, '该交付方式不可用')
@@ -108,6 +126,8 @@ def describe(task):
               'file_ids', 'urls', 'report_file_id', 'schedule', 'timezone', 'at', 'weekday', 'once_at',
               'next_run_at', 'status', 'created_at', 'updated_at', 'progress')
     result = {name: getattr(task, name) for name in fields}
+    if task.delivery == 'followup':
+        result['followup_spec'] = task.followup_spec
     for key in ('once_at', 'next_run_at', 'created_at', 'updated_at'):
         if result[key]:
             result[key] = utc(result[key])
@@ -130,6 +150,9 @@ def detail(db, uid, key):
     query = select(ChatRun.id.label('run_id'), ChatRun.status, ChatRun.scheduled_at, ChatRun.created_at).where(
         ChatRun.user_id == uid, ChatRun.schedule_id == key, ChatRun.project_id == task.project_id,
         ChatRun.conversation_id == task.conversation_id).order_by(ChatRun.created_at.desc(), ChatRun.id.desc())
+    if task.delivery == 'followup':
+        query = query.outerjoin(FollowupCheck, and_(FollowupCheck.run_id == ChatRun.id,
+            FollowupCheck.task_id == key)).add_columns(FollowupCheck.version, FollowupCheck.outcome)
     handoff = db.scalar(select(PersonalHandoff.task_id).where(PersonalHandoff.task_id == task.id,
         PersonalHandoff.user_id == uid, PersonalHandoff.returned_at.is_(None)))
     return dict(**describe(task), handoff=bool(handoff), recent_runs=db.execute(query.limit(20)).mappings().all())
@@ -162,6 +185,9 @@ def draft(db, uid, payload):
     check_scope(db, task)
     task.next_run_at = occurrence(task, stamp, 1)
     db.add(task)
+    if task.delivery == 'followup':
+        db.flush()
+        db.add(FollowupState(task_id=task.id, **task.followup_spec))
     return _save(db, task)
 
 
@@ -190,6 +216,11 @@ def control(db, uid, key, action):
         task.next_run_at = None
     else:
         raise HTTPException(409, '计划状态与操作不匹配')
+    if task.delivery == 'followup' and action != 'confirm':
+        state = _lock_followup(db, task)
+        state.version += 1
+        state.review_from_version = state.version
+        state.pending_question = ''
     task.updated_at, task.progress = stamp, ''
     return _save(db, task)
 
@@ -198,12 +229,18 @@ def _enqueue(db, task, *, request_id, scheduled_at, parallel_analysis=False):
     from app.services.chat_run_service import ChatRunService
     if task.status != 'active':
         raise HTTPException(409, '请先确认或恢复计划')
+    if task.delivery == 'followup' and (parallel_analysis or scheduled_at is not None):
+        raise HTTPException(422, '持续跟进仅支持手动检查，不能使用并行分析')
     if db.scalar(select(Plan.id).where(Plan.id == task.id, _active())):
         raise HTTPException(409, '该计划已有在途运行')
     payload = ChatStreamRequest(conversation_id=task.conversation_id, content=task.goal, execution_mode='background',
         **(dict(tool_run_mode='auto', parallel_analysis=True) if parallel_analysis else {}))
-    return ChatRunService(db).create(user=db.get(User, task.user_id), payload=payload, request_id=request_id,
+    run = ChatRunService(db).create(user=db.get(User, task.user_id), payload=payload, request_id=request_id,
                                     schedule_id=task.id, scheduled_at=scheduled_at, commit=False)
+    if task.delivery == 'followup':
+        state = _lock_followup(db, task)
+        db.add(FollowupCheck(task_id=task.id, run_id=run.id, version=state.version))
+    return run
 
 
 def manual(db, uid, key, payload):

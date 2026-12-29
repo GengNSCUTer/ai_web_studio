@@ -24,24 +24,36 @@ def _evidence(db, uid, schedule_id, conversation_id, user_message_id, assistant_
             ChatRun.generation_id == generation_id, ChatRun.status.in_(('queued', 'running')))):
         raise HTTPException(409, '计划触发记录已变化')
     check_scope(db, task)
-    documents = []
+    documents = [dict(name=safe_summary(row.file_name), parsed_text=safe_summary(row.parsed_text))
+                 for row in schedule_files(db, task, max_chars)]
+    return json.dumps(dict(goal=task.goal, documents=documents), ensure_ascii=False)
+
+
+def schedule_files(db, task, max_chars, *, lock=False):
+    """仅限所选文件，超出预算时拒绝整轮，禁止将截断的正文作为完整证据。"""
     remaining = max_chars - len(task.goal)
     if remaining < 0:
         raise ContextBudgetExceeded()
-    if task.file_ids:
-        query = select(ProjectFile.file_name, func.substr(ProjectFile.parsed_text, 1, max_chars + 1)).where(
-            ProjectFile.project_id == task.project_id, ProjectFile.user_id == uid,
-            ProjectFile.id.in_(task.file_ids)).order_by(ProjectFile.id)
-        for name, text in db.execute(query.execution_options(yield_per=1)):
-            if not text or not text.strip():
+    if not task.file_ids:
+        return []
+    query = select(ProjectFile.id, ProjectFile.file_name,
+                   func.substr(ProjectFile.parsed_text, 1, max_chars + 1).label('parsed_text')).where(
+        ProjectFile.project_id == task.project_id, ProjectFile.user_id == task.user_id,
+        ProjectFile.id.in_(task.file_ids)).order_by(ProjectFile.id)
+    documents = []
+    if lock:
+        query = query.with_for_update()
+    with db.execute(query.execution_options(yield_per=1)) as rows:
+        for row in rows:
+            if not row.parsed_text or not row.parsed_text.strip():
                 raise HTTPException(409, '计划资料没有可读正文')
-            remaining -= len(text)
+            remaining -= len(row.parsed_text)
             if remaining < 0:
                 raise ContextBudgetExceeded()
-            documents.append(dict(name=safe_summary(name), parsed_text=safe_summary(text)))
-        if len(documents) != len(task.file_ids):
-            raise HTTPException(409, '计划资料已变化')
-    return json.dumps(dict(goal=task.goal, documents=documents), ensure_ascii=False)
+            documents.append(row)
+    if len(documents) != len(task.file_ids):
+        raise HTTPException(409, '计划资料已变化')
+    return documents
 
 
 def prepare_schedule(service, turn):
@@ -73,6 +85,11 @@ def prepare_schedule(service, turn):
         except HTTPException:
             raise HTTPException(409, '计划资料或范围已变化') from None
 
+    return local_context(service, turn, runtime, messages, tokens, verify)
+
+
+def local_context(service, turn, runtime, messages, tokens, verify, *, followup=None):
+    budget = runtime.budget
     context = ChatExecutionContext(conversation_repo=service.conversation_repo, message_service=service.message_service,
         conversation=turn.conversation, user_message=turn.user_message, assistant_message=turn.assistant_message,
         generation_id=turn.assistant_message.generation_id, history_messages=messages, resolved_model=runtime.resolved_model,
@@ -80,6 +97,7 @@ def prepare_schedule(service, turn):
         temperature=runtime.settings.temperature, top_p=runtime.settings.top_p, max_tokens=budget.reserved_output_tokens,
         context_stats={'prompt_total_tokens': tokens}, context_details={'context_phases': ['schedule']},
         context_notices=['本轮仅使用计划目标和已选资料的解析文本，未启用联网和写回。'], context_summary=None,
-        thinking_enabled=False, thinking_budget=None, tool_events=[], external_sources=[], verify_tool_evidence=verify)
-    db.commit()
+        thinking_enabled=False, thinking_budget=None, tool_events=[], external_sources=[], verify_tool_evidence=verify,
+        followup=followup)
+    service.db.commit()
     return context

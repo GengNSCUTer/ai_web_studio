@@ -96,6 +96,9 @@ class ChatExecutionService:
                 try:
                     from app.services.schedule_service import get
                     plan = get(self.db, self.current_user.id, execution_input.schedule_id)
+                    if plan.delivery == 'followup':
+                        from app.services.followup_context import prepare_followup
+                        return await prepare_followup(self, execution_input, plan)
                     if plan.public_query or plan.delivery != 'conversation':
                         from app.services.schedule_research import prepare_research
                         return await prepare_research(self, execution_input, plan)

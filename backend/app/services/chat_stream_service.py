@@ -348,6 +348,61 @@ async def _persist_stream_result_nonblocking(
     return await persist_stream_result(snapshot)
 
 
+def _provider_events(context, provider_service):
+    return provider_service.stream_chat_events(
+        provider_type=context.provider_type,
+        base_url=context.base_url,
+        api_key=context.api_key,
+        model_name=context.resolved_model,
+        messages=context.history_messages,
+        temperature=context.temperature,
+        top_p=context.top_p,
+        max_tokens=context.max_tokens,
+        thinking_enabled=context.thinking_enabled,
+        thinking_budget=context.thinking_budget,
+        prompt_cache_key=context.prompt_cache_key,
+        prompt_cache_breakpoint=context.prompt_cache_breakpoint,
+    )
+
+
+def _timed_events(provider_events):
+    return _iter_with_stream_timeouts(
+        provider_events,
+        first_token_timeout_seconds=settings.chat_first_token_timeout_seconds,
+        idle_timeout_seconds=settings.chat_stream_idle_timeout_seconds,
+        total_timeout_seconds=settings.chat_stream_total_timeout_seconds,
+    )
+
+
+async def collect_followup(context, provider_service) -> str:
+    """只在内存中收集候选。推理、原始响应和 Provider 自定义字段都不进入消息或事件。"""
+    parts, size, finished = [], 0, False
+    async with aclosing(_timed_events(_provider_events(context, provider_service))) as stream:
+        async for event in stream:
+            if event.type == 'provider_usage' and event.data:
+                for key in ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_creation_input_tokens'):
+                    value = event.data.get(key)
+                    if type(value) is int and value >= 0:
+                        context.context_stats['provider_' + key] = value
+            elif event.type == 'provider_finish':
+                reason = (event.data or {}).get('finish_reason')
+                if reason == 'length':
+                    raise ChatOutputLimitError()
+                if finished or reason != 'stop':
+                    raise ValueError('跟进判断未正常结束')
+                finished = True
+            elif event.type == 'answer_delta':
+                if finished:
+                    raise ValueError('跟进判断结束后仍有输出')
+                size += len(event.text)
+                if size > settings.chat_run_max_chars:
+                    raise ChatOutputLimitError('storage')
+                parts.append(event.text)
+    if not finished:
+        raise ValueError('跟进判断缺少完整结束信号')
+    return ''.join(parts)
+
+
 def generate_chat_events(
     context: ChatExecutionContext,
     provider_service: ChatProviderService,
@@ -360,6 +415,8 @@ def generate_chat_events(
     persist_callback让ChatRun在自己的租约保护事务中同时保存消息与任务终态。
     """
 
+    if getattr(context, 'followup', None) is not None:
+        raise ValueError('跟进候选不能经普通会话流式发布')
     # 先把 ORM 对象身份冻结为普通字符串。后续模型流可能持续数分钟，不能让
     # 请求 Session 因一次 ORM 属性刷新在 PostgreSQL 中保持 idle-in-transaction。
     db = context.message_service.repo.db
@@ -419,26 +476,8 @@ def generate_chat_events(
                     await verify_tool_evidence()
                 if verify_memory:
                     await verify_memory()
-                provider_events = provider_service.stream_chat_events(
-                    provider_type=context.provider_type,
-                    base_url=context.base_url,
-                    api_key=context.api_key,
-                    model_name=context.resolved_model,
-                    messages=context.history_messages,
-                    temperature=context.temperature,
-                    top_p=context.top_p,
-                    max_tokens=context.max_tokens,
-                    thinking_enabled=context.thinking_enabled,
-                    thinking_budget=context.thinking_budget,
-                    prompt_cache_key=context.prompt_cache_key,
-                    prompt_cache_breakpoint=context.prompt_cache_breakpoint,
-                )
-            provider_events = _iter_with_stream_timeouts(
-                provider_events,
-                first_token_timeout_seconds=settings.chat_first_token_timeout_seconds,
-                idle_timeout_seconds=settings.chat_stream_idle_timeout_seconds,
-                total_timeout_seconds=settings.chat_stream_total_timeout_seconds,
-            )
+                provider_events = _provider_events(context, provider_service)
+            provider_events = _timed_events(provider_events)
             draft_parts = []
             output_chars = 0
             length_stopped = False

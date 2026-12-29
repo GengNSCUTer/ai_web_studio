@@ -49,6 +49,7 @@ class ChatExecutionContext:
     verified_file_edit_answer: str | None = None
     review_required: bool = False
     schedule_evidence: dict | None = None
+    followup: dict | None = None
     verify_memory: Callable[[], Awaitable[None]] | None = None
     verify_tool_evidence: Callable[[], Awaitable[None]] | None = None
 

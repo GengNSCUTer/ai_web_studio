@@ -92,12 +92,12 @@ tags: [feature, personal-agent, workspace, rag, evaluation]
 
 | Task | Description | Completed | Date |
 |---|---|---|---|
-| TASK-005 | 在 `backend/app/models/personal.py`、`backend/app/models/__init__.py` 和 `backend/migrations/versions/20261229_01_持续跟进.py` 实现下表持久化。当前父修订 `20261224_06`，实施前核对实际唯一 head。旧数据保持空值。在 `backend/app/core/config.py` 增加默认关闭的 `AIWS_PERSONAL_FOLLOWUP`。 | | |
-| TASK-006 | 前置 TASK-005。在 `backend/app/schemas/schedule.py` 的 `Draft`、`schedule_service.py` 的 `draft/check_scope/describe/detail/_enqueue` 接入 `delivery=followup`。初始要求工作区、手动、至少一份本地资料，禁用报告目标和并行试跑。复用现有幂等键，重试按创建参数比较。入队时同事务保存当前规则版本。确认起即支持暂停、取消和恢复时更新版本。 | | |
-| TASK-007 | 在新文件 `followup_decision.py` 实现 `FollowupDecision`、`decide()`。模型仅可提议 `quiet/prepare/notify`，逐项给出事件、变化、影响、下一步、证据标签和短引文。Pydantic 拒绝额外字段，标签必须指向本轮可见正文，短引文须与原文一致。缺证、格式错误或截断不得计为成功沉默。 | | |
-| TASK-008 | 前置 TASK-006、TASK-007。由 `chat_execution_service.py::prepare_existing_turn_execution` 优先分流，新增 `followup_context.py::prepare_followup()`。从 `schedule_context.py::_evidence` 提取共用的受限文件读取，附文件 ID、当前修订和正文标签，保留原路径输出。核对版本和正文，按下表组装上下文，调用 `require_fit`。 | | |
-| TASK-009 | 前置 TASK-008。给 `chat_execution_models.py::ChatExecutionContext` 增加可空跟进上下文。在 `chat_run_worker.py::_execute` 复用租约、取消、`start_generation` 和原 Provider。由 `chat_stream_service.py` 共享受超时约束的事件读取，私下收齐结构化候选并统计用量。原始 JSON、推理片段不经 `append` 和 SSE 发布。 | | |
-| TASK-010 | 前置 TASK-009。新增 `followup_service.py::settle()`，在 `chat_run_service.py::finish` 已处理租约、取消、时限、长度限制后、正式写消息和发事件前，同事务提交判断及用户可见摘要。跟进上下文与 `schedule_evidence` 互斥。验证停用、版本冲突、重复结算时没有新提醒、附件、审批或文件修订。 | | |
+| TASK-005 | 在 `backend/app/models/personal.py`、`backend/app/models/__init__.py` 和 `backend/migrations/versions/20261229_01_持续跟进.py` 实现下表持久化。当前父修订 `20261224_06`，实施前核对实际唯一 head。旧数据保持空值。在 `backend/app/core/config.py` 增加默认关闭的 `AIWS_PERSONAL_FOLLOWUP`。 | ✅ | 2026-12-29 |
+| TASK-006 | 前置 TASK-005。在 `backend/app/schemas/schedule.py` 的 `Draft`、`schedule_service.py` 的 `draft/check_scope/describe/detail/_enqueue` 接入 `delivery=followup`。初始要求工作区、手动、至少一份本地资料，禁用报告目标和并行试跑。复用现有幂等键，重试按创建参数比较。入队时同事务保存当前规则版本。确认起即支持暂停、取消和恢复时更新版本。 | ✅ | 2026-12-29 |
+| TASK-007 | 在新文件 `followup_decision.py` 实现 `FollowupDecision`、`decide()`。模型仅可提议 `quiet/prepare/notify`，逐项给出事件、变化、影响、下一步、证据标签和短引文。Pydantic 拒绝额外字段，标签必须指向本轮可见正文，短引文须与原文一致。缺证、格式错误或截断不得计为成功沉默。 | ✅ | 2026-12-29 |
+| TASK-008 | 前置 TASK-006、TASK-007。由 `chat_execution_service.py::prepare_existing_turn_execution` 优先分流，新增 `followup_context.py::prepare_followup()`。从 `schedule_context.py::_evidence` 提取共用的受限文件读取，附文件 ID、当前修订和正文标签，保留原路径输出。核对版本和正文，按下表组装上下文，调用 `require_fit`。 | ✅ | 2026-12-29 |
+| TASK-009 | 前置 TASK-008。给 `chat_execution_models.py::ChatExecutionContext` 增加可空跟进上下文。在 `chat_run_worker.py::_execute` 复用租约、取消、`start_generation` 和原 Provider。由 `chat_stream_service.py` 共享受超时约束的事件读取，私下收齐结构化候选并统计用量。原始 JSON、推理片段不经 `append` 和 SSE 发布。 | ✅ | 2026-12-29 |
+| TASK-010 | 前置 TASK-009。新增 `followup_service.py::settle()`，在 `chat_run_service.py::finish` 已处理租约、取消、时限、长度限制后、正式写消息和发事件前，同事务提交判断及用户可见摘要。跟进上下文与 `schedule_evidence` 互斥。验证停用、版本冲突、重复结算时没有新提醒、附件、审批或文件修订。 | ✅ | 2026-12-29 |
 
 **持久化与结算约定**
 

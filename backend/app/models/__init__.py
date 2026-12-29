@@ -1,4 +1,7 @@
-from app.models.personal import PersonalHandoff, PersonalThreadLink, PersonalRun, PersonalTask, PersonalGrant, PersonalInbox, PersonalWorkerState, PersonalEvent
+from app.models.personal import (
+    FollowupCheck, FollowupState, PersonalHandoff, PersonalThreadLink, PersonalRun,
+    PersonalTask, PersonalGrant, PersonalInbox, PersonalWorkerState, PersonalEvent,
+)
 from app.models.attachment import Attachment
 from app.models.agent_runtime import (
     AgentApproval,
@@ -61,6 +64,8 @@ __all__ = [
     "PersonalEvent",
     "PersonalGrant", "PersonalInbox", "PersonalWorkerState",
     "PersonalTask",
+    "FollowupCheck",
+    "FollowupState",
     "Attachment",
     "AgentRun",
     "AgentRunAuditEvent",

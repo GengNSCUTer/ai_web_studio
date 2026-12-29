@@ -180,6 +180,10 @@ class Settings:
     # 用户存储密钥等敏感信息的加密密钥
     secret_encryption_key: str = os.getenv("SECRET_ENCRYPTION_KEY", "")
 
+    @property
+    def personal_followup(self) -> bool:
+        return _env_bool("AIWS_PERSONAL_FOLLOWUP")
+
     # 只读属性：拼接生成SQLAlchemy数据库连接字符串
     @property
     def sqlalchemy_database_uri(self) -> str:

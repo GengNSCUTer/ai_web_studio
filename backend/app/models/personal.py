@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -26,6 +26,8 @@ class PersonalTask(Owned, Base):
     source_conversation_id: Mapped[str | None] = mapped_column(String(36))
     conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id", ondelete="SET NULL"))
     delivery: Mapped[str | None] = mapped_column(String(24))
+    # 保留创建时的参数用于幂等重放，后续反馈仅更新跟进状态。
+    followup_spec: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     key: Mapped[str] = mapped_column(String(200))
@@ -50,6 +52,35 @@ class PersonalTask(Owned, Base):
         Index("ix_personal_task_scheduler", "user_id", "scheduler", "status", "next_run_at"),
         Index("ix_personal_task_due", "user_id", "status", "next_run_at"),
     )
+
+
+class FollowupState(Base):
+    __tablename__ = "followup_states"
+
+    task_id: Mapped[str] = mapped_column(ForeignKey("personal_tasks.id", ondelete="CASCADE"), primary_key=True)
+    version: Mapped[int] = mapped_column(default=1)
+    review_from_version: Mapped[int] = mapped_column(default=1)
+    criteria: Mapped[str] = mapped_column(Text)
+    prior_decision: Mapped[str] = mapped_column(Text, default="")
+    pending_question: Mapped[str] = mapped_column(Text, default="")
+    snooze_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_run_id: Mapped[str | None] = mapped_column(ForeignKey("chat_runs.id", ondelete="SET NULL"))
+
+
+class FollowupCheck(Base):
+    __tablename__ = "followup_checks"
+    __table_args__ = (Index("ix_followup_checks_task_created", "task_id", "created_at", "run_id"),)
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("chat_runs.id", ondelete="CASCADE"), primary_key=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("personal_tasks.id", ondelete="CASCADE"))
+    version: Mapped[int]
+    outcome: Mapped[str | None] = mapped_column(String(24))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    events: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    sources: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    feedback: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    handled: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class TaskChild(Owned):

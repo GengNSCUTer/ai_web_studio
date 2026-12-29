@@ -141,6 +141,8 @@ class ChatRunService:
                 PersonalTask.project_id.is_not_distinct_from(Conversation.project_id)))
             if not linked:
                 raise HTTPException(404, "计划会话不存在")
+            if linked.delivery == "followup" and (parallel or scheduled_at is not None):
+                raise HTTPException(422, "持续跟进只支持手动检查，不能并行分析")
             if parallel and (len(linked.file_ids) < 2 or not linked.public_query and linked.delivery == "conversation"):
                 raise HTTPException(422, "并行分析需要选择至少两份计划资料")
         elif payload.conversation_id:
@@ -495,7 +497,7 @@ class ChatRunService:
         return True
 
     def finish(self, claim, *, status, content=None, reasoning=None, sources=None, audit=None,
-               error_code=None, metric=None, schedule_evidence=None):
+               error_code=None, metric=None, schedule_evidence=None, followup=None):
         run = self._locked_claim(claim, allow_cancel=True)
         if not run:
             return False
@@ -509,13 +511,23 @@ class ChatRunService:
         if error_code == "output_budget_exhausted":
             # append 超限时回滚整批，不能再从 Worker 的内存把该批写到历史快照。
             content = reasoning = audit = None
+        if followup is not None:
+            if (run.source != "schedule" or not run.schedule_id or schedule_evidence is not None
+                    or any(item is not None for item in (content, reasoning, sources, audit))):
+                raise ValueError("跟进结果不能混用普通回答或报告交付")
+            if status == "succeeded":
+                from app.services.followup_service import settle
+                content = settle(self.db, run, followup)
         answer_event = ({"type": "answer_delta", "text": content}
-                        if run.phase == "review" and status == "succeeded" and content else None)
+                        if (run.phase == "review" or followup is not None) and status == "succeeded" and content else None)
         final_chars = len(run.content if content is None else content) + len(
             run.reasoning_content if reasoning is None else reasoning)
         answer_bytes = len(json.dumps(answer_event, ensure_ascii=False).encode("utf-8")) if answer_event else 0
         if (final_chars > settings.chat_run_max_chars
                 or run.event_bytes + answer_bytes > settings.chat_run_event_max_bytes):
+            if followup is not None and status == "succeeded":
+                self.db.rollback()
+                raise ChatRunOutputBudgetExceeded()
             # 保留已提交片段，超限的正式正文和对应审核结果都不进入快照或 SSE。
             if status not in {"expired", "cancelled"}:
                 status, error_code = "failed", "output_budget_exhausted"
@@ -545,6 +557,10 @@ class ChatRunService:
             artifact_id, stage = finish_report(self.db, run, schedule_evidence)
             self.progress(run, step=stage, artifact_id=artifact_id)
         self._terminal(run, status, error_code)
+        if followup is not None and status == "succeeded" and run.event_bytes > settings.chat_run_event_max_bytes:
+            # 进度和终态也占事件预算。回滚本轮建议后由 Worker 单独结算为失败。
+            self.db.rollback()
+            raise ChatRunOutputBudgetExceeded()
         if status == "succeeded" and run.source != "schedule":
             scope = self.db.execute(select(Conversation.project_id, UserSetting.memory_enabled,
                 UserSetting.memory_auto_candidate_enabled).outerjoin(UserSetting, UserSetting.user_id == run.user_id)

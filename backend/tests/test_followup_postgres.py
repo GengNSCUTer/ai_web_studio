@@ -1,0 +1,238 @@
+"""真实 PostgreSQL 计划、租约、Worker 和事件，仅替换流式模型。"""
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import timedelta
+import json
+import os
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from sqlalchemy import select
+
+from backend.tests import test_workspace_schedules as schedules
+from backend.tests.test_followup import FOLLOWUP
+from app.core.config import settings
+from app.models.agent_runtime import AgentApproval, AgentRun, FileRevision
+from app.models.chat_run import ChatRun, ChatRunEvent, ChatRunMemoryTrigger
+from app.models.message import Message
+from app.models.observability import ChatRuntimeMetric
+from app.models.personal import FollowupCheck, FollowupState
+from app.models.project_file import ProjectFile
+from app.models.tool_config import WorkspaceToolSetting
+from app.services.chat_provider_service import ChatStreamEvent
+from app.services.chat_run_service import ChatRunService
+from app.services.chat_run_worker import ChatRunWorker
+from app.services.runtime_lease import utcnow
+
+
+def notify(quote='body-selected'):
+    return dict(action='notify', reason='内部候选', events=[
+        dict(subject='解析器', fact='新增中文表格', condition='离线', impact='旧阻碍有望消失',
+             next_step='复测旧样例', evidence=[dict(label='T1', quote=quote)])])
+
+
+@unittest.skipUnless(os.getenv('TEST_POSTGRES_URL'), '需要隔离 PostgreSQL')
+class FollowupWorkerTests(schedules.Fixture):
+    database = schedules.PostgresScheduleTests.database
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, AIWS_PERSONAL_FOLLOWUP='1'))
+        self.key = self.confirm(**FOLLOWUP)['id']
+        self.prompts = []
+
+    def enqueue(self, key='manual'):
+        response = self.manual(key)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()['run_id']
+
+    def worker(self, *, answer=None, observe=None, finish='stop'):
+        async def generate(**options):
+            self.prompts.append(options['messages'])
+            yield ChatStreamEvent('reasoning_delta', '私密推理')
+            raw = json.dumps(answer or notify(), ensure_ascii=False)
+            yield ChatStreamEvent('answer_delta', raw[:8])
+            if observe:
+                await observe()
+            yield ChatStreamEvent('answer_delta', raw[8:])
+            yield ChatStreamEvent('provider_usage', data=dict(input_tokens=77, output_tokens=32, other='私密字段'))
+            if finish:
+                yield ChatStreamEvent('provider_finish', data=dict(finish_reason=finish))
+
+        return ChatRunWorker(session_factory=self.sessions,
+                             provider_factory=lambda: SimpleNamespace(stream_chat_events=generate))
+
+    def execute(self, **options):
+        self.assertTrue(asyncio.run(self.worker(**options).run_once('background')))
+
+    def verify(self, rid, outcome, *, status='succeeded'):
+        with self.sessions() as db:
+            chat = db.get(ChatRun, rid)
+            check = db.get(FollowupCheck, rid)
+            self.assertEqual(chat.status, status, chat.error_code)
+            self.assertEqual(check.outcome, outcome)
+            message = db.get(Message, chat.assistant_message_id)
+            self.assertEqual(chat.content, message.content)
+            self.assertFalse(chat.reasoning_content or message.reasoning_content)
+            events = list(db.scalars(select(ChatRunEvent.event_json).filter_by(run_id=rid)))
+            metric = db.scalar(select(ChatRuntimeMetric).filter_by(assistant_message_id=message.id))
+            public = str([ChatRunService.snapshot(chat), events, metric.stats_json if metric else None])
+            for text in ('内部候选', '私密推理', '私密字段', 'body-selected', 'action', 'quote'):
+                self.assertNotIn(text, public)
+            answers = [e['text'] for e in map(json.loads, events) if e['type'] == 'answer_delta']
+            self.assertEqual(answers, [chat.content] if status == 'succeeded' else [])
+            self.assertFalse(db.get(ChatRunMemoryTrigger, rid))
+            self.assertFalse(db.scalar(select(AgentRun.id)))
+            self.assertFalse(db.scalar(select(AgentApproval.id)))
+            self.assertFalse(json.loads(chat.public_progress_json or '{}').get('artifact_ids'))
+            if outcome != 'notify':
+                self.assertFalse(check.events)
+            return chat, check
+
+    def test_duplicate_trigger_and_events_private_until_settlement(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, retry = pool.map(self.enqueue, ('same', 'same'))
+        self.assertEqual(first, retry)
+        self.assertEqual(self.manual('overlap').status_code, 409)
+        self.execute()
+        chat, check = self.verify(first, 'notify')
+        self.assertEqual(chat.model_attempts, 1)
+        self.assertEqual(json.loads(chat.public_progress_json)['usage']['output_tokens'], 32)
+        self.assertNotIn('text', check.sources[0])
+        with self.sessions() as db:
+            file = db.get(ProjectFile, 'selected')
+            self.assertEqual(file.parsed_text, 'body-selected')
+            revision = db.get(FileRevision, check.sources[0]['revision_id'])
+            self.assertEqual((revision.project_file_id, revision.created_by), (file.id, 'baseline'))
+            self.assertEqual(db.get(FollowupState, self.key).last_success_run_id, first)
+        payload = json.loads(self.prompts[0][1]['content'])
+        self.assertEqual(payload['criteria'], FOLLOWUP['followup_spec']['criteria'])
+        self.assertEqual(payload['prior_decision'], FOLLOWUP['followup_spec']['prior_decision'])
+        self.assertEqual(payload['recent'], [])
+        self.assertEqual(payload['sources'], [dict(label='T1', title='selected.txt', text='body-selected')])
+        self.assertNotIn('body-unselected', str(self.prompts))
+        second = self.enqueue('repeat')
+        self.execute()
+        self.verify(second, 'quiet')
+        self.assertIn('新增中文表格', json.loads(self.prompts[1][1]['content'])['recent'][0])
+
+    def test_incomplete_and_stale_inputs_skip_model(self):
+        with self.sessions.begin() as db:
+            db.get(ProjectFile, 'selected').parsed_text = ' '
+        empty = self.enqueue()
+        self.execute()
+        chat, _ = self.verify(empty, 'incomplete')
+        self.assertEqual(chat.model_attempts, 0)
+        with self.sessions.begin() as db:
+            db.get(ProjectFile, 'selected').parsed_text = 'body-selected'
+        old = self.enqueue('stale')
+        for action in ('pause', 'resume'):
+            self.assertEqual(self.client.post(self.path + '/' + action).status_code, 200)
+        self.execute()
+        chat, _ = self.verify(old, 'superseded')
+        self.assertEqual(chat.model_attempts, 0)
+        self.assertEqual(self.prompts, [])
+
+    def test_invalid_quote_interrupted_and_truncated_model(self):
+        rid = self.enqueue()
+        self.execute(answer=notify('body-unselected'))
+        self.verify(rid, 'incomplete')
+
+        async def interrupted():
+            raise RuntimeError('私密字段')
+
+        for key, options in [('broken', dict(observe=interrupted)), ('length', dict(finish='length')),
+                             ('eof', dict(finish=None))]:
+            rid = self.enqueue(key)
+            self.execute(**options)
+            self.verify(rid, None, status='failed')
+        with self.sessions() as db:
+            self.assertIsNone(db.get(FollowupState, self.key).last_success_run_id)
+
+    def test_cancel_run_and_stop_plan_during_stream(self):
+        rid = self.enqueue()
+
+        async def cancel():
+            with self.sessions() as db:
+                ChatRunService(db).cancel(rid, 'owner')
+
+        self.execute(observe=cancel)
+        self.verify(rid, None, status='cancelled')
+        rid = self.enqueue('stop')
+
+        async def stop():
+            self.assertEqual(self.client.post(self.path + '/cancel').status_code, 200)
+
+        self.execute(observe=stop)
+        self.verify(rid, 'superseded')
+
+    def test_recovery_ignores_old_worker_and_settles_once(self):
+        rid = self.enqueue()
+
+        async def takeover():
+            with self.sessions.begin() as db:
+                db.get(ChatRun, rid).lease_expires_at = utcnow() - timedelta(seconds=1)
+            with self.sessions() as db:
+                self.assertEqual(ChatRunService(db).reconcile(), 1)
+            replacement = self.worker(answer=dict(action='quiet', reason='接管后核验', events=[]))
+            self.assertTrue(await replacement.run_once('background'))
+
+        self.execute(observe=takeover)
+        chat, check = self.verify(rid, 'quiet')
+        self.assertEqual((chat.lease_version, chat.model_attempts, check.reason), (2, 2, '接管后核验'))
+
+    def test_revision_change_and_read_revocation_during_stream(self):
+        async def replace_source():
+            with self.sessions.begin() as db:
+                db.get(ProjectFile, 'selected').parsed_text = '已变化'
+
+        async def revoke():
+            with self.sessions.begin() as db:
+                db.add(WorkspaceToolSetting(project_id='p', tool_key='workspace.files.read', is_enabled=False))
+
+        for key, observe in [('changed', replace_source), ('revoked', revoke)]:
+            rid = self.enqueue(key)
+            self.execute(observe=observe)
+            self.verify(rid, 'superseded')
+
+    def test_revocation_after_preparation_prevents_provider_call(self):
+        rid = self.enqueue()
+        original = ChatRunService.start_generation
+
+        def revoke(service, *args, **kwargs):
+            started = original(service, *args, **kwargs)
+            with self.sessions.begin() as db:
+                db.add(WorkspaceToolSetting(project_id='p', tool_key='workspace.files.read', is_enabled=False))
+            return started
+
+        with patch.object(ChatRunService, 'start_generation', revoke):
+            self.execute()
+        self.verify(rid, 'superseded')
+        self.assertEqual(self.prompts, [])
+
+    def test_input_budget_and_sensitive_text_never_reach_model(self):
+        from app.services.context_governance_service import ContextBudgetExceeded, ContextGovernanceService
+
+        rid = self.enqueue()
+        with patch.object(ContextGovernanceService, 'require_fit', side_effect=ContextBudgetExceeded):
+            self.execute()
+        chat, _ = self.verify(rid, 'incomplete')
+        self.assertEqual(chat.model_attempts, 0)
+        with self.sessions.begin() as db:
+            db.get(ProjectFile, 'selected').parsed_text = 'authorization: example'
+        rid = self.enqueue('private')
+        self.execute()
+        self.verify(rid, 'incomplete')
+        self.assertEqual(self.prompts, [])
+
+    def test_event_limit_rolls_back_card_and_state(self):
+        rid = self.enqueue()
+        with patch('app.services.chat_run_service.settings', replace(settings, chat_run_event_max_bytes=1)):
+            self.execute()
+        chat, _ = self.verify(rid, None, status='failed')
+        self.assertEqual(chat.error_code, 'output_budget_exhausted')
+        with self.sessions() as db:
+            self.assertIsNone(db.get(FollowupState, self.key).last_success_run_id)

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import os
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
@@ -20,6 +21,57 @@ from fastapi import HTTPException
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要隔离 PostgreSQL 测试环境")
 class MigrationPostgresTest(unittest.TestCase):
+    def test_followup_upgrade_preserves_existing_schedule_and_protects_history(self):
+        from app.models.personal import FollowupState, PersonalTask
+        from app.schemas.schedule import Trigger
+        from app.services import schedule_service
+
+        def downgrade():
+            with self.engine.begin() as conn:
+                config = migration_config()
+                config.attributes['connection'] = conn
+                command.downgrade(config, '20261224_06')
+
+        upgrade_database(self.engine, target='20261224_06')
+        with self.engine.begin() as conn:
+            self._seed_sequence_conversations(conn)
+            conn.execute(text("""
+                INSERT INTO personal_tasks
+                (id, user_id, key, title, goal, scheduler, conversation_id, delivery, status, schedule, timezone,
+                 file_ids, urls, notify_feishu, progress, created_at, updated_at)
+                VALUES ('old', 'sequence-user', 'schedule:old', '旧计划', '查看进度', 'workspace', 'seq-a',
+                        'conversation', 'active', 'manual', 'Asia/Shanghai', '[]', '[]', false, '', now(), now())
+            """))
+        upgrade_database(self.engine)
+        with self.engine.connect() as conn:
+            self.assertTrue(conn.scalar(text("SELECT followup_spec IS NULL FROM personal_tasks WHERE id='old'")))
+            self.assertEqual(conn.scalar(text('SELECT count(*) FROM followup_states')), 0)
+        downgrade()
+        self.assertFalse(inspect(self.engine).has_table('followup_checks'))
+        upgrade_database(self.engine)
+        sessions = sessionmaker(self.engine, autoflush=False)
+        with patch.dict(os.environ, AIWS_PERSONAL_USER_ID='sequence-user', AIWS_PERSONAL_FOLLOWUP='0'):
+            with sessions() as db:
+                old = schedule_service.detail(db, 'sequence-user', 'old')
+                self.assertEqual((old['goal'], old['delivery']), ('查看进度', 'conversation'))
+                run = schedule_service.manual(db, 'sequence-user', 'old', Trigger(idempotency_key='retry'))
+                self.assertEqual(run['conversation_id'], 'seq-a')
+        with sessions.begin() as db:
+            # 新建跟进后即使停用，旧程序也不能安全接管它。
+            db.add(PersonalTask(id='followup', user_id='sequence-user', key='schedule:followup',
+                title='跟进', goal='复查', scheduler='workspace', delivery='followup', schedule='manual',
+                status='cancelled', timezone='Asia/Shanghai', file_ids=['file'], urls=[], notify_feishu=False,
+                created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
+                followup_spec={'criteria': '稳定版'}))
+            db.flush()
+            db.add(FollowupState(task_id='followup', criteria='稳定版'))
+        with self.assertRaisesRegex(RuntimeError, '禁止降级'):
+            downgrade()
+        require_current_schema(self.engine)
+        with sessions() as db:
+            state = db.get(FollowupState, 'followup')
+            self.assertEqual((state.version, state.review_from_version, state.criteria), (1, 1, '稳定版'))
+
     @staticmethod
     def _seed_sequence_conversations(conn):
         conn.execute(text("insert into users(id,email) values ('sequence-user','sequence-migration@example.test')"))

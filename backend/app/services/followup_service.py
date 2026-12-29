@@ -1,0 +1,186 @@
+"""在既有运行事务里复核计划、证据、事件和交付状态。"""
+
+from difflib import SequenceMatcher
+import re
+import unicodedata
+
+from fastapi import HTTPException
+from sqlalchemy import select
+
+from app.models.chat_run import ChatRun
+from app.models.personal import FollowupCheck, FollowupState
+from app.services import schedule_service
+from app.services.followup_decision import validated
+from app.services.personal_tasks import now, utc
+from app.services.personal_threads import safe_summary
+
+
+_SUMMARY = {
+    "quiet": "无需提醒。本次检查已完成。",
+    "prepare": "已备好草稿。可在计划详情中查看待核实的变化。",
+    "notify": "建议查看。请在计划详情中核对变化、原文和下一步建议。",
+    "incomplete": "检查不完整。未能核验全部资料或判断，请稍后重试。",
+    "superseded": "已失效。计划、授权或资料已变化，本次未发布建议。",
+}
+_COMPLETE = ("quiet", "prepare", "notify")
+
+
+def _successful(task):
+    return (select(FollowupCheck).join(ChatRun, ChatRun.id == FollowupCheck.run_id)
+            .where(FollowupCheck.task_id == task.id, ChatRun.schedule_id == task.id,
+                   ChatRun.project_id == task.project_id, ChatRun.conversation_id == task.conversation_id,
+                   ChatRun.user_id == task.user_id, ChatRun.source == "schedule", ChatRun.status == "succeeded")
+            .execution_options(populate_existing=True))
+
+
+def recent_context(db, task, state) -> list[str]:
+    """保留已处理记录，条件变更前的结论不再注入。旧引文和用户反馈不作为新证据。"""
+    from app.services.followup_context import sources_current
+    query = (_successful(task).where(FollowupCheck.version.between(state.review_from_version, state.version),
+                                     FollowupCheck.outcome.in_(_COMPLETE))
+             .order_by(FollowupCheck.created_at.desc(), FollowupCheck.run_id.desc()).limit(3))
+    history = []
+    for check in db.scalars(query):
+        if not sources_current(db, task, check.sources, historical=True):
+            continue
+        parts = []
+        if (check.run_id == state.last_success_run_id and check.outcome == "prepare" and check.events
+                and state.pending_question == check.events[0]["next_step"]):
+            parts.append("待查问题：" + state.pending_question)
+        parts.append(check.reason)
+        parts.extend(event["fact"] for event in check.events)
+        summary = "已处理" if check.handled else _SUMMARY[check.outcome].split("。")[0]
+        for part in parts:
+            if len(summary) + len(part) + 1 <= 400:
+                summary += " " + part
+        if safe_summary(summary) == summary:
+            history.append(summary)
+    return history[::-1]
+
+
+def _normalize(value: str) -> str:
+    return re.sub(r"[\s，,。；;：:！!、]+", "", unicodedata.normalize("NFKC", value).casefold())
+
+
+def _identity(event: dict) -> tuple:
+    version = re.sub(r"^v(?=\d)", "", _normalize(event.get("version", "")))
+    return (_normalize(event["subject"]), version, _normalize(event["fact"]), _normalize(event["condition"]),
+            {_normalize(ref["quote"]) for ref in event["evidence"]})
+
+
+def _compare(current, previous) -> str:
+    subject, version, fact, condition, quotes = current
+    old_subject, old_version, old_fact, old_condition, old_quotes = previous
+    if version and old_version and version != old_version:
+        return "new"
+    same_quote = bool(quotes & old_quotes)
+    if subject == old_subject and condition == old_condition:
+        if fact == old_fact:
+            return "repeat"
+        # 相同引文可包含多项变化。事实不能确定为同一项时先留给用户核对。
+        if same_quote or SequenceMatcher(None, fact, old_fact).ratio() >= 0.7:
+            return "uncertain"
+    if same_quote or (fact == old_fact and condition == old_condition):
+        return "uncertain"
+    return "new"
+
+
+def _merge(events: list[dict], notified, sources: list[dict]) -> tuple[list[dict], bool]:
+    """同轮转载合并出处，跨轮已提醒事件不发布。URL 和模型自拟的标题都不是事件标识。"""
+    previous = [_identity(event) for check in notified for event in check.events]
+    documents = {item["label"]: unicodedata.normalize("NFKC", item["text"]).casefold() for item in sources}
+    kept, uncertain = [], False
+    for event in events:
+        key = _identity(event)
+        comparisons = {_compare(key, other) for other in previous}
+        if "repeat" in comparisons:
+            continue
+        match = next((item for item in kept if _compare(key, _identity(item)) == "repeat"), None)
+        if match:
+            for ref in event["evidence"]:
+                if ref not in match["evidence"]:
+                    match["evidence"].append(ref)
+            continue
+        # 版本必须在引用的正文里可查，不能靠更换模型生成的版本绕过判重。
+        version = key[1]
+        if version:
+            pattern = re.compile(r"(?<![\d.])" + re.escape(version) + r"(?!\d|\.\d)")
+            if not any(pattern.search(documents[ref["label"]]) for ref in event["evidence"]):
+                uncertain = True
+        if "uncertain" in comparisons or any(_compare(key, _identity(item)) == "uncertain" for item in kept):
+            uncertain = True
+        kept.append(event)
+    return kept, uncertain
+
+
+def _result(db, task, state, decision, sources):
+    if decision["outcome"] == "quiet":
+        return decision
+    notified = _successful(task).where(FollowupCheck.outcome == "notify")
+    history = db.scalars(notified)
+    # 暂缓到期只放行被暂缓的那次建议，仍须有本轮重新取得的证据。
+    eligible = (check for check in history if check.handled or not any(
+        item["action"] == "snooze" for item in check.feedback))
+    events, uncertain = _merge(decision["events"], eligible, sources)
+    if not events:
+        return dict(outcome="quiet", events=[], reason="相同事实已经提醒或处理。")
+    if state.snooze_until and utc(state.snooze_until) > now():
+        return dict(outcome="quiet", events=[], reason="仍在暂缓期内，到期后重新核对。")
+    if uncertain:
+        return dict(outcome="prepare", events=events, reason="版本或变化是否独立尚待核对。")
+    if len(events) != len(decision["events"]):
+        return dict(outcome=decision["outcome"], events=events, reason="已合并重复信息，以下为本轮变化。")
+    return {**decision, "events": events}
+
+
+def _save(db, check, outcome, *, reason=None, events=None, sources=None) -> str:
+    check.outcome = outcome
+    check.reason = reason or _SUMMARY[outcome]
+    check.events = events or []
+    check.sources = [
+        {key: source.get(key) for key in ("label", "title", "file_id", "revision_id", "url")}
+        for source in sources or []
+    ]
+    db.flush()
+    return _SUMMARY[outcome]
+
+
+def settle(db, run, result: dict) -> str:
+    """调用方已锁 ChatRun。按计划、状态的次序加锁，和正式消息共用一次提交。"""
+    from app.services.followup_context import sources_current
+    try:
+        task = schedule_service.get(db, run.user_id, run.schedule_id, lock=True)
+    except HTTPException:
+        task = None
+    state = db.get(FollowupState, run.schedule_id, with_for_update=True, populate_existing=True)
+    check = db.get(FollowupCheck, run.id, populate_existing=True)
+    if not check or check.task_id != run.schedule_id:
+        raise HTTPException(409, "未找到本次跟进的入队记录")
+    if check.outcome:
+        return _SUMMARY[check.outcome]
+    if (not task or not state or not schedule_service.followup_enabled() or task.delivery != "followup"
+            or task.status != "active" or check.version != state.version or run.source != "schedule"
+            or run.branch_requests is not None
+            or task.project_id != run.project_id or task.conversation_id != run.conversation_id
+            or result.get("outcome") == "superseded"):
+        return _save(db, check, "superseded")
+    try:
+        schedule_service.check_scope(db, task)
+    except HTTPException:
+        return _save(db, check, "superseded")
+    sources = result.get("sources")
+    if result.get("outcome") == "incomplete" or not sources:
+        return _save(db, check, "incomplete")
+    try:
+        if not sources_current(db, task, sources):
+            return _save(db, check, "superseded")
+        decision = validated(dict(action=result.get("outcome"), reason=result.get("reason"),
+                                  events=result.get("events")), sources)
+    except (ValueError, HTTPException):
+        return _save(db, check, "incomplete")
+    final = _result(db, task, state, decision, sources)
+    state.last_success_run_id = run.id
+    state.pending_question = final["events"][0]["next_step"] if final["outcome"] == "prepare" else ""
+    if state.snooze_until and utc(state.snooze_until) <= now():
+        state.snooze_until = None
+    return _save(db, check, **final, sources=sources)
