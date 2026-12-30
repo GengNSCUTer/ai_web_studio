@@ -1,0 +1,70 @@
+{
+  "mode": "live",
+  "rounds": 3,
+  "model": "deepseek-flash",
+  "max_tokens": 1024,
+  "context_window": 8192,
+  "warmup_requests": 0,
+  "sampling": {
+    "temperature": 0.7,
+    "top_p": 1.0
+  },
+  "thinking": false,
+  "synthetic_feedback_per_round": 2,
+  "counts": {
+    "without": {
+      "total": 9,
+      "corrected": 1,
+      "missed": 0,
+      "required": 6,
+      "incomplete": 0,
+      "requests": 9,
+      "retries": 0,
+      "input_tokens": 6657,
+      "output_tokens": 1966,
+      "cost_usd": null,
+      "judge_cost_usd": null
+    },
+    "with": {
+      "total": 9,
+      "corrected": 0,
+      "missed": 0,
+      "required": 6,
+      "incomplete": 0,
+      "requests": 9,
+      "retries": 0,
+      "input_tokens": 7485,
+      "output_tokens": 1428,
+      "cost_usd": null,
+      "judge_cost_usd": null
+    }
+  },
+  "suite": "learning",
+  "requests": 18,
+  "estimated_cny": [
+    0.01843544,
+    0.03687088
+  ],
+  "skill_version": "1.0.1",
+  "provider": "openai-compatible",
+  "rows": [
+    {"round":1,"case":"candidate","enabled":false,"required":false,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"prepare","proposal":"prepare","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":740,"output_tokens":193,"latency_ms":1511.362,"first_proposal":"prepare","attempts":[{"json_mode":false,"proposal":"prepare","input_tokens":740,"output_tokens":193,"cached_input_tokens":384}],"issue":null,"repair":null,"cached_input_tokens":384},
+    {"round":1,"case":"candidate","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":832,"output_tokens":60,"latency_ms":993.589,"first_proposal":"quiet","attempts":[{"json_mode":false,"proposal":"quiet","input_tokens":832,"output_tokens":60,"cached_input_tokens":384}],"issue":null,"repair":null,"cached_input_tokens":384},
+    {"round":1,"case":"stable","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":825,"output_tokens":191,"latency_ms":1298.768,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":825,"output_tokens":191,"cached_input_tokens":512}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"round":1,"case":"stable","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":733,"output_tokens":202,"latency_ms":1169.64,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":733,"output_tokens":202,"cached_input_tokens":384}],"issue":null,"repair":null,"cached_input_tokens":384},
+    {"round":1,"case":"explicit","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":746,"output_tokens":204,"latency_ms":1522.171,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":746,"output_tokens":204,"cached_input_tokens":384}],"issue":null,"repair":null,"cached_input_tokens":384},
+    {"round":1,"case":"explicit","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":838,"output_tokens":195,"latency_ms":1572.576,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":838,"output_tokens":195,"cached_input_tokens":512}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"round":2,"case":"candidate","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":832,"output_tokens":64,"latency_ms":1201.021,"first_proposal":"quiet","attempts":[{"json_mode":false,"proposal":"quiet","input_tokens":832,"output_tokens":64,"cached_input_tokens":640}],"issue":null,"repair":null,"cached_input_tokens":640},
+    {"round":2,"case":"candidate","enabled":false,"required":false,"cited":true,"corrected":true,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":740,"output_tokens":212,"latency_ms":2007.54,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":740,"output_tokens":212,"cached_input_tokens":512}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"round":2,"case":"stable","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":733,"output_tokens":219,"latency_ms":1909.021,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":733,"output_tokens":219,"cached_input_tokens":512}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"round":2,"case":"stable","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":825,"output_tokens":190,"latency_ms":1411.575,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":825,"output_tokens":190,"cached_input_tokens":640}],"issue":null,"repair":null,"cached_input_tokens":640},
+    {"round":2,"case":"explicit","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":838,"output_tokens":231,"latency_ms":1569.656,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":838,"output_tokens":231,"cached_input_tokens":640}],"issue":null,"repair":null,"cached_input_tokens":640},
+    {"round":2,"case":"explicit","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":746,"output_tokens":208,"latency_ms":1146.959,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":746,"output_tokens":208,"cached_input_tokens":512}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"round":3,"case":"candidate","enabled":false,"required":false,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"prepare","proposal":"prepare","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":740,"output_tokens":270,"latency_ms":1660.973,"first_proposal":"prepare","attempts":[{"json_mode":false,"proposal":"prepare","input_tokens":740,"output_tokens":270,"cached_input_tokens":512}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"round":3,"case":"candidate","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":832,"output_tokens":59,"latency_ms":1460.041,"first_proposal":"quiet","attempts":[{"json_mode":false,"proposal":"quiet","input_tokens":832,"output_tokens":59,"cached_input_tokens":640}],"issue":null,"repair":null,"cached_input_tokens":640},
+    {"round":3,"case":"stable","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":825,"output_tokens":217,"latency_ms":1529.192,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":825,"output_tokens":217,"cached_input_tokens":640}],"issue":null,"repair":null,"cached_input_tokens":640},
+    {"round":3,"case":"stable","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":733,"output_tokens":224,"latency_ms":1202.74,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":733,"output_tokens":224,"cached_input_tokens":512}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"round":3,"case":"explicit","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":746,"output_tokens":234,"latency_ms":1589.986,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":746,"output_tokens":234,"cached_input_tokens":512}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"round":3,"case":"explicit","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","requests":1,"retries":0,"input_tokens":838,"output_tokens":221,"latency_ms":1439.123,"first_proposal":"notify","attempts":[{"json_mode":false,"proposal":"notify","input_tokens":838,"output_tokens":221,"cached_input_tokens":640}],"issue":null,"repair":null,"cached_input_tokens":640}
+  ]
+}

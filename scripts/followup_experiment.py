@@ -130,7 +130,10 @@ class Recorder:
 def current_criteria(view):
     """两组共享用户给出的当前约束；已处理和暂缓仅使用操作本身，不附带旧模型判断。"""
     lines = [view["criteria"]]
-    for change in view["feedback"]:
+    # 同一版本以后一次操作为准，避免处理后仍要求在暂缓期满时重新核验。
+    latest = {change["version"]: change for change in view["feedback"]
+              if change["action"] in ("handled", "snooze")}
+    for change in latest.values():
         if change["action"] == "handled":
             lines.append(f"用户已处理 {change['version']}，不重复提醒。")
         if change["action"] == "snooze":

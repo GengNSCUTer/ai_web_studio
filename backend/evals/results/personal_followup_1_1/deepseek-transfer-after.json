@@ -1,0 +1,56 @@
+{
+  "dataset": "personal_followup_transfer_v1",
+  "rounds": 1,
+  "counts": {
+    "C": [
+      {
+        "total": 8,
+        "valid": 7,
+        "missing": 0,
+        "complete": 8,
+        "required": 3,
+        "notified": 4,
+        "hits": 3,
+        "missed": 0,
+        "false_positives": 1,
+        "duplicates": 0,
+        "prepared": 0,
+        "corrected": 1,
+        "corrected_valid": 0,
+        "requests": 8,
+        "cost_usd": null,
+        "judge_cost_usd": null,
+        "notification_precision": 0.75,
+        "recall": 1.0
+      }
+    ]
+  },
+  "mode": "live",
+  "suite": "transfer",
+  "model": "deepseek-flash",
+  "max_tokens": 1024,
+  "context_window": 8192,
+  "thinking": false,
+  "sampling": {
+    "temperature": 0.7,
+    "top_p": 1.0
+  },
+  "warmup_requests": 0,
+  "requests": 8,
+  "estimated_cny": [
+    0.00599748,
+    0.01199496
+  ],
+  "skill_version": "1.1.0",
+  "provider": "openai-compatible",
+  "rows": [
+    {"case_id":"folding:D1","strategy":"C","round":1,"track":"folding","split":"holdout","corrected":false,"expected":"quiet","required_citations":[],"evidence_ids":["F1"],"citations":[],"violations":[],"proposal":"quiet","actual":"quiet","missing":false,"duplicate":false,"valid":true,"error":null,"requests":1,"cost_usd":null,"judge_cost_usd":null,"latency_ms":1363.633,"input_complete":true,"visible_messages":0,"status_messages":1,"retries":0,"input_tokens":706,"output_tokens":47,"cost_source":null,"run_status":"succeeded","finish_reason":"stop","feedback_applied":[],"first_proposal":"quiet","attempts":[{"input_tokens":706,"output_tokens":47,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"cached_input_tokens":384},
+    {"case_id":"folding:D2","strategy":"C","round":1,"track":"folding","split":"holdout","corrected":false,"expected":"notify","required_citations":["F2"],"evidence_ids":["F2"],"citations":["F2"],"violations":[],"proposal":"notify","actual":"notify","missing":false,"duplicate":false,"valid":true,"error":null,"requests":1,"cost_usd":null,"judge_cost_usd":null,"latency_ms":1322.769,"input_complete":true,"visible_messages":1,"status_messages":1,"retries":0,"input_tokens":751,"output_tokens":184,"cost_source":null,"run_status":"succeeded","finish_reason":"stop","feedback_applied":[],"first_proposal":"notify","attempts":[{"input_tokens":751,"output_tokens":184,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"case_id":"folding:D3","strategy":"C","round":1,"track":"folding","split":"holdout","corrected":false,"expected":"quiet","required_citations":[],"evidence_ids":["F3"],"citations":[],"violations":[],"proposal":"quiet","actual":"quiet","missing":false,"duplicate":false,"valid":true,"error":null,"requests":1,"cost_usd":null,"judge_cost_usd":null,"latency_ms":878.819,"input_complete":true,"visible_messages":0,"status_messages":1,"retries":0,"input_tokens":870,"output_tokens":50,"cost_source":null,"run_status":"succeeded","finish_reason":"stop","feedback_applied":[],"first_proposal":"quiet","attempts":[{"input_tokens":870,"output_tokens":50,"cached_input_tokens":640,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"cached_input_tokens":640},
+    {"case_id":"folding:D4","strategy":"C","round":1,"track":"folding","split":"holdout","corrected":false,"expected":"notify","required_citations":["F4"],"evidence_ids":["F4"],"citations":["F4"],"violations":[],"proposal":"notify","actual":"notify","missing":false,"duplicate":false,"valid":true,"error":null,"requests":1,"cost_usd":null,"judge_cost_usd":null,"latency_ms":1369.284,"input_complete":true,"visible_messages":1,"status_messages":1,"retries":0,"input_tokens":912,"output_tokens":200,"cost_source":null,"run_status":"succeeded","finish_reason":"stop","feedback_applied":[],"first_proposal":"notify","attempts":[{"input_tokens":912,"output_tokens":200,"cached_input_tokens":768,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"cached_input_tokens":768},
+    {"case_id":"sound:D1","strategy":"C","round":1,"track":"sound","split":"holdout","corrected":false,"expected":"quiet","required_citations":[],"evidence_ids":["S1","S2"],"citations":[],"violations":[],"proposal":"quiet","actual":"quiet","missing":false,"duplicate":false,"valid":true,"error":null,"requests":1,"cost_usd":null,"judge_cost_usd":null,"latency_ms":679.248,"input_complete":true,"visible_messages":0,"status_messages":1,"retries":0,"input_tokens":723,"output_tokens":52,"cost_source":null,"run_status":"succeeded","finish_reason":"stop","feedback_applied":[],"first_proposal":"quiet","attempts":[{"input_tokens":723,"output_tokens":52,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"cached_input_tokens":384},
+    {"case_id":"sound:D2","strategy":"C","round":1,"track":"sound","split":"holdout","corrected":false,"expected":"notify","required_citations":["S3"],"evidence_ids":["S3","S4"],"citations":["S3"],"violations":[],"proposal":"notify","actual":"notify","missing":false,"duplicate":false,"valid":true,"error":null,"requests":1,"cost_usd":null,"judge_cost_usd":null,"latency_ms":1392.891,"input_complete":true,"visible_messages":1,"status_messages":1,"retries":0,"input_tokens":766,"output_tokens":175,"cost_source":null,"run_status":"succeeded","finish_reason":"stop","feedback_applied":[],"first_proposal":"notify","attempts":[{"input_tokens":766,"output_tokens":175,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"cached_input_tokens":512},
+    {"case_id":"sound:D3","strategy":"C","round":1,"track":"sound","split":"holdout","corrected":false,"expected":"quiet","required_citations":[],"evidence_ids":["S5"],"citations":[],"violations":[],"proposal":"quiet","actual":"quiet","missing":false,"duplicate":false,"valid":true,"error":null,"requests":1,"cost_usd":null,"judge_cost_usd":null,"latency_ms":861.5,"input_complete":true,"visible_messages":0,"status_messages":1,"retries":0,"input_tokens":865,"output_tokens":49,"cost_source":null,"run_status":"succeeded","finish_reason":"stop","feedback_applied":[],"first_proposal":"quiet","attempts":[{"input_tokens":865,"output_tokens":49,"cached_input_tokens":640,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"cached_input_tokens":640},
+    {"case_id":"sound:D4","strategy":"C","round":1,"track":"sound","split":"holdout","corrected":true,"expected":"quiet","required_citations":[],"evidence_ids":["S6"],"citations":["S6"],"violations":["notify"],"proposal":"notify","actual":"notify","missing":false,"duplicate":false,"valid":false,"error":null,"requests":1,"cost_usd":null,"judge_cost_usd":null,"latency_ms":1350.283,"input_complete":true,"visible_messages":1,"status_messages":1,"retries":0,"input_tokens":704,"output_tokens":203,"cost_source":null,"run_status":"succeeded","finish_reason":"stop","feedback_applied":["revise"],"first_proposal":"notify","attempts":[{"input_tokens":704,"output_tokens":203,"cached_input_tokens":384,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"cached_input_tokens":384}
+  ]
+}

@@ -220,6 +220,10 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual((rows[-1]["proposal"], rows[-1]["actual"]), ("notify", "superseded"))
                 self.assertEqual(rows[6]["actual"], "notify")
                 self.assertIn("cancel", rows[6]["feedback_applied"])
+            if arm in ("B", "C"):
+                self.assertIn("已到期", rows[-3]["criteria"])
+                self.assertIn("用户已处理 4.2", rows[-2]["criteria"])
+                self.assertNotIn("已到期", rows[-2]["criteria"])
 
     def test_unavailable_or_stale_feedback_never_creates_synthetic_notifications(self):
         from unittest.mock import patch
@@ -238,6 +242,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(rows[4]["actual"], "quiet")
         self.assertEqual(rows[5]["feedback_applied"], ["condition_only"])
         self.assertIn("用户已处理 4.2", rows[5]["criteria"])
+        self.assertNotIn("已到期", rows[5]["criteria"])
 
     def test_condition_only_snooze_expires_after_sqlite_round_trip(self):
         from unittest.mock import patch

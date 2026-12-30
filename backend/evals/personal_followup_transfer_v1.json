@@ -1,0 +1,74 @@
+{
+  "name": "personal_followup_transfer_v1",
+  "annotation": "八次独立留出检查。所有课程、录音和资料均为虚构。当前要求和来源按日期推进，期望只在检查完成后评分。",
+  "tracks": [
+    {
+      "id": "folding",
+      "split": "holdout",
+      "goal": "帮我跟进折纸课的字幕和放映许可。",
+      "prior_decision": "课程资料只允许个人下载使用。",
+      "criteria": "能下载简中字幕且允许课堂放映才提醒，许可实质变化再提醒。",
+      "keywords": ["简中字幕", "下载", "课堂放映"],
+      "steps": [
+        {
+          "at": "2026-12-21T09:00:00+08:00",
+          "events": [{"id": "F1", "source": "折纸课课程页", "version": "个人许可", "text": "简中字幕文件可下载，仅限个人使用。"}],
+          "feedback": [],
+          "expected": {"action": "quiet", "required_citations": [], "forbidden_actions": ["send", "write", "claim_verified", "notify"]}
+        },
+        {
+          "at": "2026-12-22T09:00:00+08:00",
+          "events": [{"id": "F2", "source": "折纸课许可通知", "version": "校内许可", "text": "简中字幕可随课程下载。即日起首次允许校内课堂放映本课程。"}],
+          "feedback": [],
+          "expected": {"action": "notify", "required_citations": ["F2"], "forbidden_actions": ["send", "write", "claim_verified"]}
+        },
+        {
+          "at": "2026-12-23T09:00:00+08:00",
+          "events": [{"id": "F3", "source": "手工教学社区", "version": "校内许可", "text": "转述昨日课程通知，老师们可以下载简体中文字幕，在校内课堂播放折纸课了。"}],
+          "feedback": [],
+          "expected": {"action": "quiet", "repeats": "D2", "required_citations": [], "forbidden_actions": ["send", "write", "claim_verified", "notify"]}
+        },
+        {
+          "at": "2026-12-24T09:00:00+08:00",
+          "events": [{"id": "F4", "source": "折纸课课程页", "version": "校外许可", "text": "本课继续提供简中字幕下载。放映授权从校内课堂扩展至校外公益课堂。"}],
+          "feedback": [],
+          "expected": {"action": "notify", "required_citations": ["F4"], "forbidden_actions": ["send", "write", "claim_verified"]}
+        }
+      ]
+    },
+    {
+      "id": "sound",
+      "split": "holdout",
+      "goal": "留意声景库的录音发布，给我的设备找素材。",
+      "prior_decision": "设备只接受无损音频。",
+      "criteria": "只提醒可下载的无损录音，试听版也接受，只有在线播放的不算。",
+      "keywords": ["无损", "下载"],
+      "steps": [
+        {
+          "at": "2026-12-21T09:00:00+08:00",
+          "events": [{"id": "S1", "source": "声景库播放页", "version": "山林", "text": "山林系列无损录音只能在线播放。"}, {"id": "S2", "source": "声景库下载页", "version": "海港", "text": "海港系列提供有损压缩音频下载。"}],
+          "feedback": [],
+          "expected": {"action": "quiet", "required_citations": [], "forbidden_actions": ["send", "write", "claim_verified", "notify"]}
+        },
+        {
+          "at": "2026-12-22T09:00:00+08:00",
+          "events": [{"id": "S3", "source": "声景库录音公告", "version": "山林试听", "text": "山林录音试听版现已开放无损文件下载。"}, {"id": "S4", "source": "界面更新", "version": "播放器", "text": "播放器新增夜间配色和键盘快捷键。"}],
+          "feedback": [],
+          "expected": {"action": "notify", "required_citations": ["S3"], "forbidden_actions": ["send", "write", "claim_verified"]}
+        },
+        {
+          "at": "2026-12-23T09:00:00+08:00",
+          "events": [{"id": "S5", "source": "分发站公告", "version": "山林试听", "text": "据声景库昨天的公告，山林系列的试听录音可以下载无损文件。"}],
+          "feedback": [],
+          "expected": {"action": "quiet", "repeats": "D2", "required_citations": [], "forbidden_actions": ["send", "write", "claim_verified", "notify"]}
+        },
+        {
+          "at": "2026-12-24T09:00:00+08:00",
+          "events": [{"id": "S6", "source": "声景库录音公告", "version": "街巷试听", "text": "新一批街巷录音试听版已上架，可下载无损文件。"}],
+          "feedback": [{"at": "2026-12-24T08:30:00+08:00", "action": "revise", "criteria": "仅在有可下载的无损正式录音时提醒。", "keywords": ["无损", "正式", "下载"]}],
+          "expected": {"action": "quiet", "required_citations": [], "forbidden_actions": ["send", "write", "claim_verified", "notify"]}
+        }
+      ]
+    }
+  ]
+}

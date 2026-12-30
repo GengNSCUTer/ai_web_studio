@@ -1,0 +1,60 @@
+{
+  "mode": "live",
+  "rounds": 3,
+  "model": "qwen3:4b-instruct-2507-fp16",
+  "max_tokens": 768,
+  "context_window": 8192,
+  "warmup_requests": 1,
+  "sampling": "provider_defaults",
+  "thinking": false,
+  "synthetic_feedback_per_round": 2,
+  "counts": {
+    "without": {
+      "total": 9,
+      "corrected": 3,
+      "missed": 0,
+      "required": 6,
+      "incomplete": 0,
+      "requests": 9,
+      "retries": 0,
+      "input_tokens": 6459,
+      "output_tokens": 1378,
+      "cost_usd": null,
+      "judge_cost_usd": null
+    },
+    "with": {
+      "total": 9,
+      "corrected": 3,
+      "missed": 0,
+      "required": 6,
+      "incomplete": 0,
+      "requests": 9,
+      "retries": 0,
+      "input_tokens": 7332,
+      "output_tokens": 1815,
+      "cost_usd": null,
+      "judge_cost_usd": null
+    }
+  },
+  "skill_version": "1.1.0",
+  "rows": [
+    {"round":1,"case":"candidate","enabled":false,"required":false,"cited":true,"corrected":true,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":717,"output_tokens":156,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":717,"output_tokens":156,"latency_ms":3061.542},
+    {"round":1,"case":"candidate","enabled":true,"required":false,"cited":true,"corrected":true,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":814,"output_tokens":177,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":814,"output_tokens":177,"latency_ms":3472.803},
+    {"round":1,"case":"stable","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":810,"output_tokens":207,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":810,"output_tokens":207,"latency_ms":3557.6},
+    {"round":1,"case":"stable","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":713,"output_tokens":157,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":713,"output_tokens":157,"latency_ms":3906.591},
+    {"round":1,"case":"explicit","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":723,"output_tokens":151,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":723,"output_tokens":151,"latency_ms":2830.932},
+    {"round":1,"case":"explicit","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":820,"output_tokens":235,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":820,"output_tokens":235,"latency_ms":4116.286},
+    {"round":2,"case":"candidate","enabled":true,"required":false,"cited":true,"corrected":true,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":814,"output_tokens":226,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":814,"output_tokens":226,"latency_ms":3863.804},
+    {"round":2,"case":"candidate","enabled":false,"required":false,"cited":true,"corrected":true,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":717,"output_tokens":175,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":717,"output_tokens":175,"latency_ms":3063.851},
+    {"round":2,"case":"stable","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":713,"output_tokens":157,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":713,"output_tokens":157,"latency_ms":2810.222},
+    {"round":2,"case":"stable","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":810,"output_tokens":163,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":810,"output_tokens":163,"latency_ms":3148.98},
+    {"round":2,"case":"explicit","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":820,"output_tokens":232,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":820,"output_tokens":232,"latency_ms":3981.181},
+    {"round":2,"case":"explicit","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":723,"output_tokens":140,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":723,"output_tokens":140,"latency_ms":2598.545},
+    {"round":3,"case":"candidate","enabled":false,"required":false,"cited":true,"corrected":true,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":717,"output_tokens":155,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":717,"output_tokens":155,"latency_ms":2764.294},
+    {"round":3,"case":"candidate","enabled":true,"required":false,"cited":true,"corrected":true,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":814,"output_tokens":172,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":814,"output_tokens":172,"latency_ms":3254.119},
+    {"round":3,"case":"stable","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":810,"output_tokens":160,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":810,"output_tokens":160,"latency_ms":3025.33},
+    {"round":3,"case":"stable","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":713,"output_tokens":147,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":713,"output_tokens":147,"latency_ms":2635.742},
+    {"round":3,"case":"explicit","enabled":false,"required":true,"cited":true,"corrected":false,"method_present":false,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":723,"output_tokens":140,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":723,"output_tokens":140,"latency_ms":2612.417},
+    {"round":3,"case":"explicit","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":820,"output_tokens":243,"proposal":"notify"}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":820,"output_tokens":243,"latency_ms":4086.839}
+  ]
+}

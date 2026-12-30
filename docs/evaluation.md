@@ -121,6 +121,90 @@ APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup_learning.py --li
   --output "$OUT/paired.json" --answers "$OUT/local.jsonl"
 ```
 
+### 1.1.0 版的模型对照
+
+**保持默认关闭。** 2026-12-30，新版在固定题本中减少了漏报，但两版 DeepSeek 都在新任务中忽略了一次用户改口。Qwen 仍会重复提醒，个人方法也没有减少纠正。
+
+对照使用 `4a7a989` 的 1.0.1 与 `3ac6c60` 的 1.1.0。每版的 C 组沿用原题 28 个时点，独立运行三轮。六次来源不全、三次结算前停止都保留在分母里，每批实际请求 78 次。旧版 DeepSeek 首轮完成后继续余下两轮，全量保留。Qwen 对照沿用上文的历史复测，旧学习批使用 RTX 4090，其余本地批次用 RTX 3090，模型、采样、预算与上文一致。
+
+| 模型与批次 | 合格/84 | 各轮命中/8 | 命中/必要 | 误报（含重复） | 重复 | 完整/84 | 输入/输出 token |
+|---|---:|---|---:|---:|---:|---:|---:|
+| [DeepSeek 旧](../backend/evals/results/personal_followup_1_1/deepseek-followup-before.json) | 81 | 7、7、8 | 22/24 | 1 | 0 | 75 | 69,902/11,112 |
+| [DeepSeek 新](../backend/evals/results/personal_followup_1_1/deepseek-followup-after.json) | 83 | 7、8、8 | 23/24 | 0 | 0 | 75 | 69,294/10,927 |
+| [Qwen 旧](../backend/evals/results/personal_followup_v1_recheck.json) | 61 | 4、5、5 | 14/24 | 6 | 0 | 65 | 68,478/9,944 |
+| [Qwen 新](../backend/evals/results/personal_followup_1_1/qwen-followup-after.json) | 69 | 6、5、6 | 17/24 | 5 | 2 | 75 | 70,774/11,487 |
+
+- DeepSeek 两版首轮都把甲 D5 的厂商演示留作待核，错过了用户需要的复测机会。旧版第二轮在勘误 D4 提议提醒，版本字段“修订附表”未获原文支持，结算为待核。随后 D5 转述时误报。新版三轮在这两天均符合预期。
+- Qwen 新版相对历史按题号和轮次改对 18 次、改错 10 次。漏报集中在甲 D5 一次、乙 D7 三次额外要求实际测试，以及勘误 D7 三次未识别恢复结论。误报为甲 D1 三次把旧缺陷当新进展，以及依赖 D6 两次重复提醒。
+- 新版增加 JSON 输出约束、调整跟进说明、获准历史和证据核验。记录器按请求保留 `attempts`、首答 `first_proposal` 和末答 `proposal`，按检查结算的 `actual` 判分。重试用量累计，回答不拼接，控制操作只触发一次。本次真实对照未触发二次请求，只有[模拟测试](../backend/tests/test_followup_deepseek.py)覆盖了纠正重试。样本重复且多项改动同时生效，不能据此归因到某一项。
+
+**新增留出与个人方法。** 在新版实测前固定[折纸课、声景库八个时点](../backend/evals/personal_followup_transfer_v1.json)。[旧版](../backend/evals/results/personal_followup_1_1/deepseek-transfer-before.json)与[新版](../backend/evals/results/personal_followup_1_1/deepseek-transfer-after.json) DeepSeek 各跑一轮，均合格 7/8、命中 3/3、误报 1 次。声景库 D4 已成功提交仅看正式录音的修改。两次答复都指出“试听版”是否算正式录音存疑，却仍发出提醒。引文真实也可能误解用户的条件。
+
+沿用上文三项新任务各三轮、每批 18 次请求。下表每格依次为未启用和启用个人方法的结果。新 Qwen 将候选版六次全发为提醒，两组均需三次纠正。旧 Qwen 的候选版均被拦截，零纠正受校验行为影响。DeepSeek 新版两组均无此错误，无法从中测出学习收益。
+
+| 个人方法批次 | 实际纠正次数 | 漏报次数（各 6 次必要） |
+|---|---:|---:|
+| [DeepSeek 旧](../backend/evals/results/personal_followup_1_1/deepseek-learning-before.json) | 1 / 0 | 0 / 0 |
+| [DeepSeek 新](../backend/evals/results/personal_followup_1_1/deepseek-learning-after.json) | 0 / 0 | 0 / 0 |
+| [Qwen 旧](../backend/evals/results/personal_followup_learning_v1_recheck.json) | 0 / 0 | 0 / 2 |
+| [Qwen 新](../backend/evals/results/personal_followup_1_1/qwen-learning-after.json) | 3 / 3 | 0 / 0 |
+
+#### 暂缓到期与已处理的输入干扰
+
+正式批次的依赖 D6 已处理 4.2，原回放器仍在“用户已处理 4.2，不重复提醒”前追加“用户此前暂缓的 4.2 已到期，应根据本轮原文重新核验”。生产 Worker 不追加此句。正式 Qwen 新版三轮为静默、提醒、提醒。
+
+[仅本机的六次配对诊断](../backend/evals/results/personal_followup_1_1/qwen-snooze-diagnostic.json)独立于主分数。复现时用下方 `3ac6c60` 的本机命令保存本次回答，每轮分别建两个空库，通过 `ScheduledArm` 重放依赖 D1–D5，将 `fixture_answer` 替换为该轮同题本地记录的 `answer`。逐日核对结算、反馈、引文与合格判定，确认 D5 后暂缓已清空、D6 操作返回 `handled`、获准历史标明已处理。D6 切回同一真实模型，A 保留原条件，B 只删除上述到期句及换行。确认其余请求正文相同，三轮按 AB、BA、AB 顺序各采样一次。A 三次提醒，B 三次静默。第一轮 A 与正式批次不同，说明重新采样也有波动。三个配对仅提示存在干扰，不能修订原得分或推断线上重复率。
+
+当前脚本按版本只保留最后一次操作。依赖 D5 仍有到期说明，D6、D7 只追加已处理。[修正后的独立本地三轮](../backend/evals/results/personal_followup_1_1/qwen-followup-latest-action.json)重新采样全部 84 个时点，合格 75 次，各轮命中 6、7、7 次，共命中 20/24，误报 4、重复 0。依赖 D6 均静默。乙 D7 仍漏三次，勘误 D7 漏一次。甲 D1 误报三次，依赖 D2 误报一次。输入条件仅依赖 D6、D7 改变，但其他时点的生成结果也有波动，故单列此批，不并入同条件对照。
+
+本次新增本机推理共 180 次，含两个 C 批次各 78 次、个人方法 18 次、配对诊断 6 次，另有 3 次预热。修正后的独立批次输入 71,086、输出 11,201 token。本地成本未知。
+
+#### 官方接口与复现
+
+使用[官方价格表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)中的 `deepseek-flash`，关闭思考，温度 0.7、top_p 1，应用上下文预算 8,192，每次最多生成 1,024 token。旧版仅在评测适配器补齐关闭思考与流式用量选项。新版由生产适配器设置两项，并启用 `response_format=json_object`。新版 Ollama 使用 `format=json`。两版均通过真实 Worker 和隔离 SQLite 处理内置合成资料，禁用 SDK 自动重试。
+
+按当日空闲至高峰两档估算，每百万 token 缓存命中输入 0.02–0.04 元、未命中输入 1–2 元、输出 4–8 元。209 次官方请求含一次可用性探测（输入 11、缓存命中 0、输出 1），合计输入 179,732、命中缓存 123,384、输出 30,530，估计 0.181–0.362 元，实际扣款以账单为准。各批次的 `estimated_cny` 记录未取整区间。未知成本和评审费保留为空。
+
+| DeepSeek 批次 | 旧/新请求数 | 旧/新命中缓存 token | 旧版估算（元） | 新版估算（元） |
+|---|---:|---:|---:|---:|
+| C 组 | 78 / 78 | 47,992 / 48,128 | 0.06732–0.13464 | 0.06584–0.13167 |
+| 留出 | 8 / 8 | 4,352 / 4,224 | 0.00613–0.01225 | 0.00600–0.01199 |
+| 个人方法 | 18 / 18 | 9,472 / 9,216 | 0.01844–0.03687 | 0.01721–0.03441 |
+
+离线核对时，单独运行的 C 组和学习结果可直接读各自的 `counts`。对照脚本的 Node 三组汇总需要完整的 A、B、C，不能直接用来合并这些独立批次。
+
+在仓库根运行。先用以下命令取出两版生产代码并统一为历史回放输入。[官方评测入口](../scripts/evaluate_followup_deepseek.py)来自当前仓库。归档仅复制指定代码与合成题本，不带本地配置和凭据。
+
+```bash
+OUT=$(mktemp -d)
+for rev in 4a7a989 3ac6c60
+do
+  dir="$OUT/$rev"
+  mkdir -p "$dir"
+  git archive "$rev" backend/app backend/evals/personal_followup_v1.json | tar -x -C "$dir"
+  git archive 3ac6c60 scripts/evaluate_followup.py scripts/followup_experiment.py scripts/evaluate_followup_learning.py | tar -x -C "$dir"
+  cp scripts/evaluate_followup_deepseek.py "$dir/scripts/"
+  cp backend/evals/personal_followup_transfer_v1.json "$dir/backend/evals/"
+done
+```
+
+**以下官方调用会计费。** 先通过安全方式给当前进程提供 `DEEPSEEK_API_KEY`。入口仅支持三个固定题本，校验 HTTPS 主机与完整路径，拒绝重定向。示例只跑两版 C 组，另测新留出和个人方法时分别改用 `transfer`、`learning` 并更换输出文件。每次执行均重新采样。
+
+```bash
+for rev in 4a7a989 3ac6c60
+do
+  APP_ENV=test backend/.venv/bin/python "$OUT/$rev/scripts/evaluate_followup_deepseek.py" \
+    --deepseek --suite followup --output "$OUT/$rev-followup.json"
+done
+```
+
+仅需本机对照时，按上文准备专用 Ollama 后运行下列命令。当前默认条件的独立复测将脚本路径换为工作树的 `scripts/evaluate_followup.py`，另选新的输出和回答路径。发布的脱敏记录保留计数与逐项结算，原始合成答复只供本地检查。
+
+```bash
+APP_ENV=test backend/.venv/bin/python "$OUT/3ac6c60/scripts/evaluate_followup.py" \
+  --mode live --followup-only --rounds 3 --output "$OUT/qwen.json" --answers "$OUT/qwen.jsonl"
+```
+
 ### 浏览器验收持续跟进
 
 先将 `TEST_POSTGRES_URL` 指向本机可建库的隔离 PostgreSQL，明确填写主机、端口和用户名。Python 环境需要 Playwright 和 Chromium，可用 `LAB_CHROMIUM` 指定浏览器路径。确认本机端口 55447、55448 空闲，从仓库根目录运行。

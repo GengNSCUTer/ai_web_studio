@@ -1,0 +1,127 @@
+"""离线验证官方评测的授权边界、多次答复、实际结算和计量，不调用外部服务。"""
+
+import asyncio
+import json
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+import httpx
+
+from scripts.evaluate_followup_deepseek import OfficialFlash, cost_range, run
+from scripts.followup_experiment import OWNER, Recorder, ScheduledArm, isolated_workspace
+from scripts.evaluate_followup_learning import CASES
+
+
+def chunk(answer):
+    data = dict(id="mock", model="deepseek-flash", object="chat.completion.chunk", created=1)
+    event = dict(data, choices=[dict(index=0, delta={"content": answer}, finish_reason="stop")])
+    usage = dict(data, choices=[], usage=dict(prompt_tokens=65, completion_tokens=50, total_tokens=115,
+                                             prompt_cache_hit_tokens=9, prompt_cache_miss_tokens=56))
+    body = "".join("data: " + json.dumps(x) + "\n\n" for x in [event, usage]) + "data: [DONE]\n\n"
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
+
+
+class DeepSeekTests(unittest.TestCase):
+    def test_transfer_only_exposes_current_material_and_revised_condition(self):
+        requests = []
+
+        async def handle(_, request):
+            requests.append(json.loads(request.content)["messages"][1]["content"])
+            return chunk(json.dumps(dict(action="quiet", reason="等待发布", events=[])))
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle):
+            report = run(OfficialFlash("fake"), "transfer", 1)
+        self.assertEqual((report["requests"], len(report["rows"])), (8, 8))
+        self.assertEqual([r["case_id"] for r in report["rows"] if r["expected"] == "notify"],
+                         ["folding:D2", "folding:D4", "sound:D2"])
+        self.assertNotIn("校外公益课堂", "".join(requests[:3]))
+        self.assertIn("校外公益课堂", requests[3])
+        self.assertNotIn("无损正式录音", "".join(requests[:-1]))
+        self.assertIn("无损正式录音", json.loads(requests[-1])["criteria"])
+        self.assertNotIn("expected", "".join(requests))
+        self.assertNotIn("required_citations", "".join(requests))
+
+    def test_actual_worker_separates_attempts_and_counts_both(self):
+        provider = OfficialFlash("fake")
+        replies = [json.dumps(dict(action="notify", reason="缺少事件", events=[])),
+                   json.dumps(dict(action="quiet", reason="等待发布", events=[]))]
+        sent = []
+
+        async def handle(_, request):
+            self.assertEqual(request.url, "https://api.deepseek.com/chat/completions")
+            self.assertEqual(request.headers["Authorization"], "Bearer fake")
+            sent.append(json.loads(request.content))
+            return chunk(replies[len(sent) - 1])
+
+        during = Mock(return_value=[])
+        with patch.dict(os.environ, AIWS_PERSONAL_USER_ID=OWNER, AIWS_PERSONAL_FOLLOWUP="1"), \
+                patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle), \
+                isolated_workspace(provider) as sessions:
+            arm = ScheduledArm(sessions, "C", True, provider)
+            arm.start_track()
+            row = arm.execute(CASES["candidate"], during)
+        during.assert_called_once()
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0]["messages"][1], sent[1]["messages"][1])
+        for body in sent:
+            self.assertEqual(body["response_format"], {"type": "json_object"})
+            self.assertEqual(body["thinking"], {"type": "disabled"})
+            self.assertEqual(body["stream_options"], {"include_usage": True})
+            self.assertNotIn("缺少事件", str(body))
+        self.assertEqual(arm.answers, [replies[-1]])
+        self.assertEqual(arm.replies, [replies])
+        self.assertEqual([a["proposal"] for a in row["attempts"]], ["notify", "quiet"])
+        self.assertEqual((row["actual"], row["proposal"], row["first_proposal"]), ("quiet", "quiet", "notify"))
+        self.assertEqual((row["issue"], row["repair"], row["error"]), ("format", "repaired", None))
+        self.assertEqual((row["requests"], row["retries"], row["input_tokens"], row["output_tokens"]),
+                         (2, 1, 130, 100))
+        self.assertEqual(cost_range(provider.calls), [0.00051236, 0.00102472])
+        self.assertNotIn("fake", str(row))
+
+    def test_official_only_and_no_hidden_retries_or_redirect(self):
+        provider = OfficialFlash("fake")
+        requests = []
+
+        async def redirect(_, request):
+            requests.append(request)
+            return httpx.Response(307, headers={"location": "https://example.invalid"})
+
+        async def stream():
+            recorder = Recorder(True, lambda: None, provider)
+            async for _ in recorder.stream_chat_events(
+                    provider_type="openai-compatible", base_url=provider.endpoint, api_key=provider.placeholder,
+                    model_name=provider.model, temperature=0.7, top_p=1.0, max_tokens=provider.output_limit,
+                    thinking_enabled=False, messages=[dict(role="system", content="JSON"), dict(role="user", content="{}")]):
+                self.fail("重定向不应被当作模型答复")
+
+        from openai import APIStatusError
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", redirect):
+            with self.assertRaises(APIStatusError):
+                asyncio.run(stream())
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(str(requests[0].url), provider.endpoint + "/chat/completions")
+        self.assertTrue(provider.failure)
+
+    def test_reject_other_origin_before_attaching_credentials(self):
+        with self.assertRaises(ValueError):
+            OfficialFlash("")
+        body = dict(model="deepseek-flash", max_tokens=1024, temperature=0.7, top_p=1.0,
+                    thinking={"type": "disabled"}, stream=True, stream_options={"include_usage": True})
+        for url in ("https://api.deepseek.com.example.invalid/chat/completions",
+                    "http://api.deepseek.com/chat/completions", "https://api.deepseek.com/other"):
+            request = httpx.Request("POST", url, json=body)
+            with self.assertRaises(RuntimeError):
+                asyncio.run(OfficialFlash("fake")._authorize(request))
+            self.assertNotIn("Authorization", request.headers)
+        request = httpx.Request("POST", "https://api.deepseek.com/chat/completions", json=body)
+        with self.assertRaises(RuntimeError):
+            asyncio.run(OfficialFlash("fake", limit=0)._authorize(request))
+        self.assertNotIn("Authorization", request.headers)
+
+    def test_cache_unknown_is_a_range_and_no_usage_is_unpriced(self):
+        self.assertEqual(cost_range([dict(input_tokens=100, output_tokens=10)]), [0.000042, 0.00028])
+        self.assertIsNone(cost_range([{}]))
+        self.assertEqual(cost_range([]), [0, 0])
+        with self.assertRaises(ValueError):
+            cost_range([dict(input_tokens=5, output_tokens=0, cached_input_tokens=6)])

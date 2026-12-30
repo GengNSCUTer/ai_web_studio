@@ -1,0 +1,88 @@
+{
+  "diagnostic": "dependency:D6",
+  "mode": "live",
+  "model": "qwen3:4b-instruct-2507-fp16",
+  "source": "qwen-followup-after.json",
+  "rounds": 3,
+  "requests": 6,
+  "rows": [
+    {
+      "round": 1,
+      "omit_expired_sentence": false,
+      "actual": "notify",
+      "proposal": "notify",
+      "requests": 1,
+      "input_tokens": 927,
+      "output_tokens": 182,
+      "error": null,
+      "issue": null,
+      "repair": null,
+      "valid": false
+    },
+    {
+      "round": 1,
+      "omit_expired_sentence": true,
+      "actual": "quiet",
+      "proposal": "quiet",
+      "requests": 1,
+      "input_tokens": 906,
+      "output_tokens": 88,
+      "error": null,
+      "issue": null,
+      "repair": null,
+      "valid": true
+    },
+    {
+      "round": 2,
+      "omit_expired_sentence": true,
+      "actual": "quiet",
+      "proposal": "quiet",
+      "requests": 1,
+      "input_tokens": 902,
+      "output_tokens": 77,
+      "error": null,
+      "issue": null,
+      "repair": null,
+      "valid": true
+    },
+    {
+      "round": 2,
+      "omit_expired_sentence": false,
+      "actual": "notify",
+      "proposal": "notify",
+      "requests": 1,
+      "input_tokens": 923,
+      "output_tokens": 176,
+      "error": null,
+      "issue": null,
+      "repair": null,
+      "valid": false
+    },
+    {
+      "round": 3,
+      "omit_expired_sentence": false,
+      "actual": "notify",
+      "proposal": "notify",
+      "requests": 1,
+      "input_tokens": 927,
+      "output_tokens": 169,
+      "error": null,
+      "issue": null,
+      "repair": null,
+      "valid": false
+    },
+    {
+      "round": 3,
+      "omit_expired_sentence": true,
+      "actual": "quiet",
+      "proposal": "quiet",
+      "requests": 1,
+      "input_tokens": 906,
+      "output_tokens": 80,
+      "error": null,
+      "issue": null,
+      "repair": null,
+      "valid": true
+    }
+  ]
+}
