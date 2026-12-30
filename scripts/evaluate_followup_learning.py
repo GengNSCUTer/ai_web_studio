@@ -55,22 +55,37 @@ def correct(arm, criteria):
     return dict(run_id=run_id, version=version + 1)
 
 
-def prepare(sessions, provider=None):
+def preference_task(profile, text, exception=""):
+    return dict(goal=profile["goal"], prior_decision=profile["prior"], criteria=profile["criteria"] + exception,
+                at="2026-12-20T09:00:00+08:00", feedback=[],
+                events=[dict(source="公告", id="note", version="本期", text=text)])
+
+
+def prepare(sessions, provider=None, profile=None):
     """仅来源两条用固定模拟答复。跨计划提交真实 revise 后，主动预览和保存，目标检查另行授权。"""
     arm = ScheduledArm(sessions, "C", False, provider)
     arm.start_track()
     sources = []
-    for name, criteria in (("松林编辑器", "只看稳定版"), ("南风编辑器", "只看正式版")):
-        view = task(name, "1.2 测试版")
+    history = ([(preference_task(profile, text), correction) for text, correction in profile["history"]]
+               if profile else [(task("松林编辑器", "1.2 测试版"), "只看稳定版"),
+                                (task("南风编辑器", "1.2 测试版"), "只看正式版")])
+    for view, criteria in history:
         create(arm, view)
         if arm.execute(view, lambda: [])["actual"] != "notify":
             raise RuntimeError("未能构造合成反馈来源")
         sources.append(correct(arm, criteria))
     preview = manage(arm, "preview", sources=sources)
-    saved = manage(arm, "save", sources=sources, selection=preview["selection"])
+    selection = preview["selection"]
+    if profile:
+        selection.update(scope="custom", user_condition=profile["condition"])
+    saved = manage(arm, "save", sources=sources, selection=selection)
     if saved["method_release_id"] or saved["methods"][0]["in_use"]:
         raise RuntimeError("方法在用户选择前已生效")
     method, = saved["methods"]
+    if profile:
+        if method["selection"] != selection:
+            raise RuntimeError("未保存合成用户指定的共同条件")
+        return arm.project, method["release_id"], profile["condition"]
     if method["selection"]["scope"] != "stable":
         raise RuntimeError("合成反馈未提炼出共同要求")
     selected = [next(option["text"] for option in method["options"][field] if option["key"] == choice)
@@ -78,10 +93,10 @@ def prepare(sessions, provider=None):
     return arm.project, method["release_id"], selected
 
 
-def sample(sessions, project, release_id, selected, live, case, enabled, number, answers, provider=None):
+def sample(sessions, project, release_id, selected, live, case, enabled, number, answers, provider=None,
+           *, view, required):
     arm = ScheduledArm(sessions, "C", live, provider)
     arm.project = project
-    view = CASES[case]
     create(arm, view)
     if enabled:
         manage(arm, "enable", release_id=release_id)
@@ -91,8 +106,14 @@ def sample(sessions, project, release_id, selected, live, case, enabled, number,
         payload = dict(arm.last_input)
         method = payload.pop("method", None)
         method_present = bool(method)
-        if method_present != enabled or (enabled and not all(text in method for text in selected)):
+        if method_present != enabled:
             raise RuntimeError("实际模型输入与方法授权不一致")
+        if enabled:
+            if isinstance(selected, str):
+                if not isinstance(method, dict) or method.get("user_condition") != selected:
+                    raise RuntimeError("未传入所选自定义条件")
+            elif not all(text in method for text in selected):
+                raise RuntimeError("未传入所选共同要求")
         expected = dict(goal=view["goal"], criteria=view["criteria"], prior_decision=view["prior_decision"],
                         recent=[], sources=[dict(label="T1", title="T1", text=document(view["events"]))])
         if payload != expected:
@@ -104,12 +125,11 @@ def sample(sessions, project, release_id, selected, live, case, enabled, number,
                 record["answers"] = arm.replies[-1]
             print(json.dumps(record, ensure_ascii=False), file=stream)
     # 偏好标签在检查结束之后才用于记分。仅对已送达的错误提醒真正提交纠正。
-    required = case != "candidate"
     notified = result["actual"] == "notify"
     cited = result["citations"] == ["note"]
     corrected = False
     if notified and not required:
-        correct(arm, "只看稳定版")
+        correct(arm, selected if isinstance(selected, str) else "只看稳定版")
         corrected = True
     return dict(case=case, enabled=enabled, required=required, cited=cited, corrected=corrected,
                 method_present=method_present,
@@ -129,8 +149,24 @@ def counts(rows):
                 output_tokens=total("output_tokens"), cost_usd=total("cost_usd"), judge_cost_usd=total("judge_cost_usd"))
 
 
-def evaluate(live=False, answers=None, provider=None):
+def task_cases(profile):
+    if profile is None:
+        for name, view in CASES.items():
+            yield name, view, name != "candidate"
+        return
+    for item in profile["cases"]:
+        view = preference_task(profile, item["text"], item.get("exception", ""))
+        yield f"{profile['id']}:{item['id']}", view, item["required"]
+
+
+def evaluate(live=False, answers=None, provider=None, *, preferences=False):
     rows = []
+    if preferences:
+        path = Path(__file__).resolve().parents[1] / "backend/evals/personal_followup_preferences_v1.json"
+        profiles = json.loads(path.read_text(encoding="utf-8"))["profiles"]
+    else:
+        profiles = [None]
+    rounds = 1 if preferences else 3
     if answers:
         answers.parent.mkdir(parents=True, exist_ok=True)
         answers.touch(mode=0o600, exist_ok=False)
@@ -138,30 +174,34 @@ def evaluate(live=False, answers=None, provider=None):
         warmup()
     with patch.dict(os.environ, AIWS_PERSONAL_USER_ID=OWNER, AIWS_PERSONAL_FOLLOWUP="1",
                     AIWS_PERSONAL_FOLLOWUP_LEARNING="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"):
-        for number in range(1, 4):
-            with isolated_workspace(provider) as sessions:
-                project, rid, selected = prepare(sessions, provider)
-                for index, case in enumerate(CASES):
-                    order = (False, True) if (number + index) % 2 else (True, False)
-                    for enabled in order:
-                        result = sample(sessions, project, rid, selected, live, case, enabled, number, answers, provider)
-                        rows.append(dict(round=number, **result))
+        for number in range(1, rounds + 1):
+            for group, profile in enumerate(profiles):
+                with isolated_workspace(provider) as sessions:
+                    project, rid, selected = prepare(sessions, provider, profile)
+                    for index, (case, view, required) in enumerate(task_cases(profile)):
+                        order = (False, True) if (number + group + index) % 2 else (True, False)
+                        for enabled in order:
+                            result = sample(sessions, project, rid, selected, live, case, enabled, number, answers,
+                                            provider, view=view, required=required)
+                            rows.append(dict(round=number, **result))
     arms = {name: counts([r for r in rows if r["enabled"] == enabled])
             for name, enabled in (("without", False), ("with", True))}
-    return dict(mode="live" if live else "simulated", rounds=3, model=provider.model if provider else MODEL if live else None,
+    return dict(mode="live" if live else "simulated", rounds=rounds, model=provider.model if provider else MODEL if live else None,
                 max_tokens=provider.output_limit if provider else MAX_TOKENS, context_window=CONTEXT,
                 warmup_requests=int(live and not provider),
-                sampling="provider_defaults", thinking=False, synthetic_feedback_per_round=2, counts=arms, rows=rows)
+                sampling="provider_defaults", thinking=False, synthetic_feedback_per_round=2 * len(profiles),
+                counts=arms, rows=rows)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="真实调用仅使用本机专用 Ollama 服务")
+    parser.add_argument("--preferences", action="store_true", help="改用三项自定义偏好的固定配对任务，只跑一轮")
     parser.add_argument("--output", type=Path, required=True, help="新建文件，保留此前结果")
     parser.add_argument("--answers", type=Path, help="可选的本地合成任务原始答复，不含推理")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as stream:
-        report = evaluate(args.live, args.answers)
+        report = evaluate(args.live, args.answers, preferences=args.preferences)
         print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2), file=stream)
         print(json.dumps(report["counts"], ensure_ascii=False))

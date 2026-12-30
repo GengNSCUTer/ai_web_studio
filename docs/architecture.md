@@ -65,7 +65,7 @@ flowchart LR
 
 ### 持续跟进如何结算
 
-[持续跟进](assistant.md#持续跟进一项决定)沿用计划与 ChatRun。入队时每个运行记录当前条件版本。[检查上下文](../backend/app/services/followup_context.py)包含用户目标、当前提醒条件、本次获准资料和用户指定的上次判断。历史只取当前条件下仍有权查看的最近 3 次检查摘要，每次最多 400 字。旧判断只供比较，不能作为本轮证据。[跟进说明](../backend/app/skill_manifests/followup/SKILL.md)改编自 [Hermes Agent 的监测和引用技能](../third_party/README.md#hermes-agent)，不授予工具权限。
+[持续跟进](assistant.md#持续跟进一项决定)沿用计划与 ChatRun。入队时每个运行记录当前条件版本。[检查上下文](../backend/app/services/followup_context.py)包含用户目标、本次获准资料和用户指定的上次判断。借鉴 [DeepSeek Harness 更新运行时上下文](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/README.md#L164)和 [Hermes 按任务加载偏好](https://github.com/NousResearch/hermes-agent/blob/fc21b1988dfb20325014cc473c25430d595da5c1/agent/prompt_builder.py#L271-L284)的思路，每轮在输入末尾给出完整的最新提醒条件，只有用户明确选用个人方法的计划才会附带该方法。历史只取当前条件下仍有权查看的最近 3 次检查摘要，每次最多 400 字。旧判断只供比较，不能作为本轮证据。[跟进说明](../backend/app/skill_manifests/followup/SKILL.md)改编自 [Hermes Agent 的监测和引用技能](../third_party/README.md#hermes-agent)，不授予工具权限。
 
 公开检索单独使用公开主题，指定来源须取得正文。本地修订未变且无需复查时可跳过模型，仍须提交本次检查。模型与网络请求在事务锁外执行。
 

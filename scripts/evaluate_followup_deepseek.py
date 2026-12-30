@@ -113,8 +113,8 @@ def run(provider, suite, rounds, answers=None, first_round=1):
     if answers:
         answers.parent.mkdir(parents=True, exist_ok=True)
         answers.touch(mode=0o600, exist_ok=False)
-    if suite == "learning":
-        report = evaluate(live=True, provider=provider)
+    if suite in ("learning", "preferences"):
+        report = evaluate(live=True, provider=provider, preferences=suite == "preferences")
     else:
         rows, counts = [], []
         path = DATASET.with_name("personal_followup_transfer_v1.json") if suite == "transfer" else DATASET
@@ -145,13 +145,13 @@ def run(provider, suite, rounds, answers=None, first_round=1):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deepseek", action="store_true", required=True, help="显式确认调用官方付费接口")
-    parser.add_argument("--suite", required=True, choices=("followup", "learning", "transfer"))
+    parser.add_argument("--suite", required=True, choices=("followup", "learning", "transfer", "preferences"))
     parser.add_argument("--rounds", type=int, choices=(1, 2, 3))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--answers", type=Path, help="仅本地留存合成答复，不含推理")
     args = parser.parse_args()
-    args.rounds = args.rounds or (1 if args.suite == "transfer" else 3)
-    if args.suite == "transfer" and args.rounds != 1:
+    args.rounds = args.rounds or (1 if args.suite in ("transfer", "preferences") else 3)
+    if args.suite in ("transfer", "preferences") and args.rounds != 1:
         parser.error("独立留出题本只跑一轮")
     if args.suite == "learning" and args.rounds != 3:
         parser.error("个人方法固定各三轮")

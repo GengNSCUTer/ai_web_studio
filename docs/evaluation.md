@@ -173,7 +173,7 @@ APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup_learning.py --li
 
 离线核对时，单独运行的 C 组和学习结果可直接读各自的 `counts`。对照脚本的 Node 三组汇总需要完整的 A、B、C，不能直接用来合并这些独立批次。
 
-在仓库根运行。先用以下命令取出两版生产代码并统一为历史回放输入。[官方评测入口](../scripts/evaluate_followup_deepseek.py)来自当前仓库。归档仅复制指定代码与合成题本，不带本地配置和凭据。
+在仓库根运行。先用以下命令取出两版生产代码并统一为历史回放输入。[官方评测入口](../scripts/evaluate_followup_deepseek.py)固定使用 `04b34d4` 归档版本。归档仅复制指定代码与合成题本，不带本地配置和凭据。
 
 ```bash
 OUT=$(mktemp -d)
@@ -183,8 +183,7 @@ do
   mkdir -p "$dir"
   git archive "$rev" backend/app backend/evals/personal_followup_v1.json | tar -x -C "$dir"
   git archive 3ac6c60 scripts/evaluate_followup.py scripts/followup_experiment.py scripts/evaluate_followup_learning.py | tar -x -C "$dir"
-  cp scripts/evaluate_followup_deepseek.py "$dir/scripts/"
-  cp backend/evals/personal_followup_transfer_v1.json "$dir/backend/evals/"
+  git archive 04b34d4 scripts/evaluate_followup_deepseek.py backend/evals/personal_followup_transfer_v1.json | tar -x -C "$dir"
 done
 ```
 
@@ -203,6 +202,107 @@ done
 ```bash
 APP_ENV=test backend/.venv/bin/python "$OUT/3ac6c60/scripts/evaluate_followup.py" \
   --mode live --followup-only --rounds 3 --output "$OUT/qwen.json" --answers "$OUT/qwen.jsonl"
+```
+
+### 1.2.0 版的条件与例外
+
+**新版识别出三次明确例外，也漏掉一次符合偏好的正例。** 2026-12-30，DeepSeek 在同一套新题上启用方法后，用户需再次纠正的提醒从 6 次降为 0 次，必要提醒从 6 次降为 5 次。这个结果支持继续让用户自行选择方法，尚不足以支持默认启用。
+
+#### 自定义偏好的新题
+
+在新版测量前固定[三项合成偏好](../backend/evals/personal_followup_preferences_v1.json)，题面和预期在测量中保持不变。陶艺班、地方志扫描件和天文馆预约各用一个独立项目。每个项目先用两次不同检查的模拟通知提交纠正，再模拟用户主动概括共同条件并保存。每项偏好各有明确不符、缺少证明、满足偏好、本次明确破例四个新任务。每个任务用两个新计划交替先后检查，仅一份选用方法。
+
+- [1.1.0](../backend/evals/results/personal_followup_1_2/deepseek-preferences-before.json) 和 [1.2.0](../backend/evals/results/personal_followup_1_2/deepseek-preferences-after.json) 各运行一轮共 24 次。两版按 `04b34d4`、`3a93a91` 锁定。逐对核对目标、旧判断、原文、空历史与本次要求相同。跨版本比较 24 份发出的用户消息，忽略 JSON 字段排列后，连同选用的方法内容全部相同。新版调整系统说明，并把最新条件放到用户消息末尾。
+- 两组都按同一用户偏好核对后续纠正。未启用组看不到偏好，按可见条件发出提醒可能完全合理。**后续纠正数衡量用户还需说明几次偏好**，不把未提供的信息算作模型应当知道的事实。只有已送达且成功提交纠正才计数。正例和例外都要求实际提醒并引对本轮来源。
+- 各组有 12 个任务，其中 6 次需要提醒。前两列记录用户需纠正几次，后两列记录必要提醒命中几次。四组均无不完整检查。
+
+| 版本与方法 | 明确不符时纠正 | 缺少证明时纠正 | 正例命中 | 本次例外命中 |
+|---|---:|---:|---:|---:|
+| 1.1.0 未启用 | 3/3 | 3/3 | 3/3 | 3/3 |
+| 1.1.0 启用 | 0/3 | 1/3 | 3/3 | 0/3 |
+| 1.2.0 未启用 | 3/3 | 3/3 | 3/3 | 3/3 |
+| 1.2.0 启用 | 0/3 | 0/3 | 2/3 | 3/3 |
+
+旧版启用后，三次缺证分别提醒一次、留作待核两次。用户只上周末班，公告说周日公布上课日期，模型承认日期未知仍提醒。新版对六次明确不符或缺证全部静默。新版漏报发生在天文馆正例。用户需一笔订到至少四个名额，公告还有六席、每笔可订一到四人，模型误以为最多四人无法满足条件，直接选了静默。版本更新同时改变了说明和字段顺序，各题只采样一次，不能单独估计各项贡献或据此推断真实用户的平均收益。
+
+#### 原题复测与费用
+
+沿用上文 1.1.0 的历史结果作对照，原题已知。DeepSeek 的[折纸课与声景库](../backend/evals/results/personal_followup_1_2/deepseek-transfer-after.json)从 7/8 变为 8/8，必要提醒两版均命中 3/3。声景库 D4 接受用户改口后，本轮明确区分了试听与正式录音，保持静默。[编辑器个人方法](../backend/evals/results/personal_followup_1_2/deepseek-learning-after.json)三轮中，新版未启用和启用组均命中 6/6，收到候选版提醒后提交的纠正分别为 3、0 次。旧版分别为 0、0 次。启用组两次测量都没有需要纠正的提醒。
+
+同一 `deepseek-flash` 非思考模式、JSON 输出、应用预算、采样和计价口径。新增 74 次官方请求全部取得用量，没有触发二次请求。合计输入 50,991 token，命中缓存 30,336，输出 10,947，按[官方计价](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)估计 0.06505–0.13010 元。实际扣款以账单为准。
+
+| 批次 | 请求 | 输入 / 其中缓存命中 / 输出 token | 估算（元） |
+|---|---:|---:|---:|
+| 新偏好 1.1.0 | 24 | 18,172 / 11,136 / 3,714 | 0.02211–0.04423 |
+| 新偏好 1.2.0 | 24 | 15,616 / 8,320 / 3,188 | 0.02021–0.04043 |
+| 折纸课与声景库 1.2.0 | 8 | 5,401 / 3,584 / 884 | 0.00542–0.01085 |
+| 编辑器个人方法 1.2.0 | 18 | 11,802 / 7,296 / 3,161 | 0.01730–0.03459 |
+
+#### 本机 Qwen 复测
+
+**同条件下，Qwen 跟进回放合格数从 75 降至 70。** 基线使用上文修正过暂缓条件的 1.1.0 批次。逐项核对 84 条当前条件、时点、来源编号、必要引文和预期相同，三轮按题号及轮次对齐后改对 3 次、改错 8 次。输入相同的早期任务也会因采样产生不同历史。
+
+| 本地 C 组 | 合格/84 | 各轮命中/8 | 命中/必要 | 误报（含重复） | 重复 | 请求（含重试） | 输入/输出 token |
+|---|---:|---|---:|---:|---:|---:|---:|
+| [1.1.0 同条件基线](../backend/evals/results/personal_followup_1_1/qwen-followup-latest-action.json) | 75 | 6、7、7 | 20/24 | 4 | 0 | 78 | 71,086/11,201 |
+| [1.2.0 正式复测](../backend/evals/results/personal_followup_1_2/qwen-followup-after.json) | 70 | 6、6、6 | 18/24 | 6 | 2 | 80 | 67,409/14,982 |
+
+1.2.0 对勘误 D7 的结论恢复三次都只留待核。另漏甲 D5、乙 D3、乙 D7 各一次。误报包括甲 D1 的旧缺陷三次、乙 D5 的测试版一次，以及首轮乙 D4 和勘误 D5 的两次转载。两次重试均通过结构或引文校验。首轮乙 D4 的引文修复后仍重复提醒，第三轮乙 D7 的格式修复后正确提醒。校验成功不能保证语义判断正确。
+
+[本机编辑器任务](../backend/evals/results/personal_followup_1_2/qwen-learning-after.json)的 18 次检查全部提醒。与[上一版](../backend/evals/results/personal_followup_1_1/qwen-learning-after.json)相同，启用和未启用均需纠正 3 次、必要提醒命中 6/6。新版输入 11,865、输出 3,485 token，无重试。两批使用单卡 RTX 3090、Vulkan、Ollama 0.31.2、同一 Qwen3 4B 模型、单并发和上文预算，新增 98 次本机推理及 2 次预热，本机费用未知。
+
+**单独诊断，未合入生产。** 在 `3a93a91` 副本里，仅对已有事件的历史记录省略旧判断理由，保留事实、适用范围、旧引文及无事件记录的理由。[重新采样三轮](../backend/evals/results/personal_followup_1_2/qwen-followup-without-event-reason.json)合格 71/84，各轮命中 5、7、4 次，合计命中 16/24。误报从 6 降到 2，重复从 2 降到 0，但漏报从 6 增至 8。首轮勘误 D4 仍提醒，D5 静默。首轮乙 D3 已漏报，D4 没有前次提醒可重复。不能据此认定重复问题已解决。即便在空历史下，也有三次 D1 动作因重新采样而变化。保留 1.2.0 正式分数和原有历史摘要。
+
+诊断另有 79 次本机请求，含 1 次引文纠正，输入 63,196、输出 12,500 token，另预热 1 次。三批共 177 次本机推理及 3 次预热，费用未知。
+
+#### 复现本轮测量
+
+在仓库根目录先用模拟服务免费核对 24 个配对检查。默认不调用外部接口或本机模型。模拟服务固定建议查看第一条资料，只验证链路、两组输入与计数。
+
+```bash
+OUT=$(mktemp -d)
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup_learning.py --preferences --output "$OUT/preferences.json"
+```
+
+以下命令建立两个隔离目录。使用当前仓库的配对评测入口和新题本，不复制私有配置。最后一条测试使用模拟 HTTPS 传输。
+
+```bash
+OUT=$(mktemp -d)
+for rev in 04b34d4 3a93a91
+do
+  dir="$OUT/$rev"
+  mkdir -p "$dir"
+  git archive "$rev" backend/app backend/evals/personal_followup_v1.json backend/evals/personal_followup_transfer_v1.json scripts/evaluate_followup.py scripts/followup_experiment.py | tar -x -C "$dir"
+  cp scripts/evaluate_followup_deepseek.py scripts/evaluate_followup_learning.py "$dir/scripts/"
+  cp backend/evals/personal_followup_preferences_v1.json "$dir/backend/evals/"
+done
+APP_ENV=test PYTHONPATH=backend backend/.venv/bin/python -m unittest backend.tests.test_followup_deepseek
+```
+
+本机复测需先按上文配置隔离的 Ollama 服务。编辑器任务保留默认题本，额外测试新偏好时可在第二条命令增加 `--preferences` 并另选输出文件。
+
+```bash
+APP_ENV=test backend/.venv/bin/python "$OUT/3a93a91/scripts/evaluate_followup.py" \
+  --mode live --followup-only --rounds 3 --output "$OUT/qwen-followup.json"
+APP_ENV=test backend/.venv/bin/python "$OUT/3a93a91/scripts/evaluate_followup_learning.py" \
+  --live --output "$OUT/qwen-learning.json"
+```
+
+只复现上述独立诊断时，先用 `cp -R "$OUT/3a93a91" "$OUT/diagnostic"` 另建副本。在副本的 `backend/app/services/followup_service.py` 中找到 `recent_context`，仅将 `parts.append(check.reason)` 放入 `if not check.events:` 分支。将第一条本机命令的脚本目录改为 `"$OUT/diagnostic/scripts"`，输出改为 `"$OUT/without-reason.json"`，保留全部三轮。
+
+**以下命令会调用收费接口。** 仅在已为当前进程安全配置 `DEEPSEEK_API_KEY` 后按需运行。新偏好每版固定一轮，另外两项仅重测新版。
+
+```bash
+for rev in 04b34d4 3a93a91
+do
+  APP_ENV=test backend/.venv/bin/python "$OUT/$rev/scripts/evaluate_followup_deepseek.py" \
+    --deepseek --suite preferences --output "$OUT/$rev-preferences.json"
+done
+for suite in transfer learning
+do
+  APP_ENV=test backend/.venv/bin/python "$OUT/3a93a91/scripts/evaluate_followup_deepseek.py" \
+    --deepseek --suite "$suite" --output "$OUT/3a93a91-$suite.json"
+done
 ```
 
 ### 浏览器验收持续跟进

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import httpx
 
 from scripts.evaluate_followup_deepseek import OfficialFlash, cost_range, run
-from scripts.followup_experiment import OWNER, Recorder, ScheduledArm, isolated_workspace
+from scripts.followup_experiment import OWNER, Recorder, ScheduledArm, fixture_answer, isolated_workspace
 from scripts.evaluate_followup_learning import CASES
 
 
@@ -41,6 +41,40 @@ class DeepSeekTests(unittest.TestCase):
         self.assertIn("无损正式录音", json.loads(requests[-1])["criteria"])
         self.assertNotIn("expected", "".join(requests))
         self.assertNotIn("required_citations", "".join(requests))
+
+    def test_preferences_pairing_and_scope_use_only_confirmed_conditions(self):
+        requests = []
+
+        async def handle(_, request):
+            messages = json.loads(request.content)["messages"]
+            requests.append(json.loads(messages[1]["content"]))
+            return chunk(fixture_answer(messages))
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle):
+            report = run(OfficialFlash("fake"), "preferences", 1)
+        self.assertEqual((report["rounds"], report["requests"], report["synthetic_feedback_per_round"]),
+                         (1, 24, 6))
+        self.assertEqual(len(requests), len(report["rows"]))
+        for totals in report["counts"].values():
+            self.assertEqual((totals["total"], totals["required"], totals["corrected"], totals["missed"]),
+                             (12, 6, 6, 0))
+        conditions = set()
+        for index in range(0, len(requests), 2):
+            first, second = requests[index:index + 2]
+            left, right = report["rows"][index:index + 2]
+            self.assertNotEqual(left["enabled"], right["enabled"])
+            self.assertEqual(left["case"], right["case"])
+            for payload, row in ((first, left), (second, right)):
+                method = payload.pop("method", None)
+                self.assertEqual(bool(method), row["enabled"])
+                self.assertEqual(row["corrected"], not row["required"])
+                self.assertEqual(set(payload), {"goal", "criteria", "prior_decision", "recent", "sources"})
+                self.assertFalse(payload["recent"])
+                if method:
+                    conditions.add(method["user_condition"])
+                    self.assertNotIn(method["user_condition"], str(payload))
+            self.assertEqual(first, second)
+        self.assertEqual(len(conditions), 3)
 
     def test_actual_worker_separates_attempts_and_counts_both(self):
         provider = OfficialFlash("fake")
