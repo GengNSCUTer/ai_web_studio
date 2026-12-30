@@ -62,7 +62,7 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 
 [上下文服务](../backend/app/services/knowledge_context_service.py)在单库 Chat 中保留扩展候选，父块去重后继续补足数量。检索测试保留 Child 排名。
 同一轮多库检索中，用户、服务商、端点、凭据、模型、维度和实际送入模型的文本均相同时，[检索管线](../backend/app/services/knowledge_retrieval_pipeline.py)只发一次查询向量请求。各库仍独立按归属和活动代次检索。单库超时不会取消其他库正在等待的向量，整轮结束时回收任务，下一轮重新请求。
-多库按局部名次交错取最多 100 个候选。各参与库均开启精排且还有时间时尝试统一精排，失败或关闭时沿用交错顺序。
+多库按局部名次交错取最多 100 个候选。各参与库均开启精排且还有时间时尝试统一精排，失败或关闭时沿用交错顺序。查诊断中的 `knowledge_global_ranking`，`global_rerank` 表示统一精排已采用有效结果，`local_rank_interleave` 表示沿用交错顺序。要核对实际请求次数和重排前后名次，参见[硅基流动三库对照](evaluation.md#硅基流动三库对照)。
 合并后统一分配 KB 编号并关联各库日志。`candidates_json` 保存候选，`selected_json` 保存 RAG 阶段选择。
 
 1. [证据单元](../backend/app/services/evidence_context.py)携带服务端分配的 KB 或 T 标签、正文及出处。资料里的伪标签无法注册来源。

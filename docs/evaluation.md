@@ -607,6 +607,24 @@ APP_ENV=test PYTHONPATH=backend backend/.venv/bin/python -m unittest backend.tes
 - [索引恢复](../backend/tests/test_knowledge_recovery_postgres.py)需隔离 `TEST_POSTGRES_URL` 和 `KNOWLEDGE_REDIS_URL`，覆盖丢 Stream、过期租约和双 Worker 同基线竞争。
 - `b1cc8a4:docs/251_知识库任务恢复与索引压测_2026-11-27.md` 逐份写入 100 文档各 100 块，累计写 505000 块，末五次构建中位 7.85 秒。使用四维测试向量，未计网络成本。
 
+### 硅基流动三库对照
+
+在仓库根目录使用装好后端依赖的 Python 3.11。将带 pgvector 的 PostgreSQL 的 `initdb`、`pg_ctl` 加入 PATH，以普通用户运行 [评测脚本](../backend/scripts/run_rag_siliconflow.py)。默认仅预览，离线预演命令为 `PYTHONPATH=backend python backend/scripts/run_rag_siliconflow.py --mock`。脚本在临时目录新建只监听私有 Unix socket 的数据库并执行迁移，结束后停库清理。模拟响应只验证流程。
+
+真实调用可能计费。确认授权后通过环境安全注入 `SILICONFLOW_API_KEY`，将 `--mock` 换为 `--live`。脚本只向硅基流动发送内置合成语料和问题，不经代理、不重试，最多 27 次请求。标准输出为 JSON，失败时非零退出。不要将密钥写进命令或报告。
+
+[实测记录](../backend/evals/results/rag_siliconflow.json)使用 `bbcfe5c` 的服务代码，嵌入为 `BAAI/bge-m3`（1024 维），重排为 `BAAI/bge-reranker-v2-m3`。三个库各一份 Markdown、六个片段，按标题分块。调用生产索引服务构建快照后在临时库直接设置活动版本，跳过上传、解析、Worker 和发布事务。调用 Chat 上下文服务，关闭双语扩展，余弦下限设为 0，保留全部 18 个候选。十个固定中英文问题各指定唯一目标片段，包含年份、修订版、方向及身份相近的干扰项。每题只计首次三库检索。
+
+| 同一批候选的排序方式 | Top 1 | Recall@3 | MRR |
+| --- | ---: | ---: | ---: |
+| 按原始向量余弦跨库排序 | 7/10 | 10/10 | 0.8333 |
+| 各库向量与词法 RRF 融合后按 A、B、C 交错 | 2/10 | 7/10 | 0.4643 |
+| 统一精排后的实际来源顺序 | 9/10 | 10/10 | 0.9500 |
+
+MRR 取目标名次倒数的均值，缺失记零。交错顺序偏向先列出的库，结果不能单独归因于 RRF。精排后仍把访客借阅规则 C3 排在学生规则 A3 前。本组只检查小样本排序与调用边界，未检验大库候选截断、拒答或最终回答。
+
+三次建库嵌入、十二次问题嵌入和十二次精排均返回 HTTP 200，无通道或精排降级。首题按单库、三库、下一轮三库各执行一次，每轮各一次问题嵌入和精排，候选分别为 6、18、18。三库索引构建共 1524.9 毫秒。计分十题的检索耗时中位数为 729.2 毫秒，问题嵌入与精排 HTTP 耗时中位数分别为 214.9 和约 359.7 毫秒。
+
 ## 工具、记忆与运行时
 
 - 工具用[开发集](../backend/evals/tool_candidate_gold_set.json)和[留出集](../backend/evals/tool_candidate_holdout.json)分别传给[候选评测](../scripts/evaluate_tool_candidates.py)的 `--gold`，另设 `--output`。
