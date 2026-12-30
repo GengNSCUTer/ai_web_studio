@@ -641,7 +641,8 @@ export type ContextGovernanceInfo = {
 export type CitationAudit = {
   version: number;
   status: "passed" | "needs_review" | "not_applicable" | "incomplete";
-  support_checked: boolean;
+  support_checked?: boolean;
+  answer_review_status?: "citation_only" | "passed" | "revised" | "unsupported" | "unavailable" | "budget_exhausted";
   cited_labels: string[];
   available_labels: string[];
   unknown_labels: string[];

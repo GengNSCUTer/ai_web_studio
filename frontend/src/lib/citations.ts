@@ -1,4 +1,22 @@
-import type { ExternalSource } from "@/lib/types";
+import type { CitationAudit, ExternalSource } from "@/lib/types";
+
+export function passedCitationText(audit: CitationAudit, english: boolean) {
+  const review = audit.answer_review_status;
+  if (audit.support_checked === true && (review === "passed" || review === "revised")) {
+    const revised = review === "revised";
+    return english
+      ? `Citation labels valid · The model ${revised ? "revised and reviewed" : "reviewed"} the answer. Check key claims against the sources.`
+      : `引用标签有效 · 模型已${revised ? "修订并复核" : "复核"}回答。重要结论请对照原文。`;
+  }
+  if (review === "citation_only") {
+    return english
+      ? "Only citation labels were checked. Check key claims against the sources."
+      : "仅核验了引用标签。重要结论请对照原文。";
+  }
+  return english
+    ? "Citation labels valid · No confirmed model review on record."
+    : "引用标签有效 · 无可确认的模型复核记录。";
+}
 
 export function citationAnchorId(messageId: string, label: string) {
   return `evidence-${encodeURIComponent(messageId)}-${label.replace(/[\[\]]/g, "")}`;

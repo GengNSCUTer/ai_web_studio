@@ -1,9 +1,10 @@
+import { passedCitationText } from "@/lib/citations";
 import type { CitationAudit } from "@/lib/types";
 
 export function CitationAuditNotice({ audit, english = false }: { audit?: CitationAudit | null; english?: boolean }) {
   if (!audit || audit.status === "not_applicable") return null;
   if (audit.status === "passed") return <p className="mt-3 text-xs text-[var(--ink-muted)]">
-    {english ? "Citation labels checked · Claim support has not been verified" : "引用标签有效 · 未核验证据是否支持结论"}
+    {passedCitationText(audit, english)}
   </p>;
   if (audit.status === "incomplete") return <p className="mt-3 text-xs text-[var(--ink-muted)]">
     {english ? "Answer incomplete · Citation review is incomplete" : "回答未完成 · 引用检查未完成"}
