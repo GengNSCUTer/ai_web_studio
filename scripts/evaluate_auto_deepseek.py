@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
 import logging
@@ -15,6 +16,7 @@ from time import perf_counter
 from unittest.mock import patch
 
 import httpx
+from openai import APIConnectionError
 from sqlalchemy import select
 
 _sending = Event()  # asyncio 的域名解析在线程池中执行。
@@ -53,6 +55,7 @@ from scripts.followup_experiment import isolated_workspace
 
 PREFIX = "workspace.files."
 TOKENS = ("input_tokens", "cached_input_tokens", "output_tokens")
+REQUEST_LIMIT = 7
 
 
 def offline_reply(task, step, review=False):
@@ -78,11 +81,23 @@ def offline_reply(task, step, review=False):
         usage=dict(prompt_tokens=11, prompt_cache_hit_tokens=0, completion_tokens=2, total_tokens=13)))
 
 
+class LocalRequestLimit(RuntimeError):
+    """本题已用完请求额度，尚未发送下一次请求。"""
+
+
+def invalid_usage(calls):
+    return any(not all(type(c.get(k)) is int for k in TOKENS)
+               or not 0 <= c["cached_input_tokens"] <= c["input_tokens"] <= c["request_bytes"] + 256
+               or not 0 <= c["output_tokens"] <= c["output_limit"] for c in calls)
+
+
 class AutoProbe(OfficialFlash):
     def __init__(self, task, key, *, thinking=False):
-        super().__init__(key if key is not None else "offline", limit=7)
+        super().__init__(key if key is not None else "offline", limit=REQUEST_LIMIT)
         if task not in TASKS + HOLDOUT:
             raise ValueError("仅允许内置任务")
+        self.live = key is not None
+        self.local_request_limit = False
         self.task = task
         self.thinking = thinking
         self.final = ""
@@ -106,6 +121,19 @@ class AutoProbe(OfficialFlash):
         self.expected = options["messages"]
         return await super().complete_chat(**options)
 
+    @asynccontextmanager
+    async def _openai_client(self, **options):
+        # SDK 会把请求钩子的拒绝包装成连接错误。仅让本地额度拒绝绕开父类的整批中止标记。
+        async with super()._openai_client(**options) as client:
+            try:
+                yield client
+            except APIConnectionError as exc:
+                if not self.local_request_limit or not isinstance(exc.__cause__, LocalRequestLimit):
+                    raise
+            else:
+                return
+        raise LocalRequestLimit()
+
     async def _authorize(self, request):
         b = json.loads(request.content)
         messages = b["messages"]
@@ -121,11 +149,18 @@ class AutoProbe(OfficialFlash):
                      and b["temperature"] == 0 and b["top_p"] == .1 and 0 < b["max_tokens"] <= 2048
                      and [m["role"] for m in messages] == ["system", "user"]
                      and json.loads(messages[1]["content"]).get("task" if stage == "plan" else "request") == self.task.query)
-        if (self.failure or messages != self.expected or len(self.calls) >= self.limit or request.method != "POST" or not valid
+        if (self.failure or self.limit != REQUEST_LIMIT or messages != self.expected or request.method != "POST" or not valid
                 or str(request.url) != self.endpoint + "/chat/completions" or len(request.content) > 20000
                 or b["model"] != self.model or b["thinking"] != {"type": thinking}):
             self.failure = "request"
             raise RuntimeError(self.failure)
+        # 开始下一次计费前先核对既有回包，缺失用量和其他异常都优先于单题限额。
+        if self.live and invalid_usage(self.calls):
+            self.failure = "usage"
+            raise RuntimeError(self.failure)
+        if len(self.calls) >= self.limit:
+            self.local_request_limit = True
+            raise LocalRequestLimit()
         if stream:
             self.final = "\n".join(m["content"] for m in messages)
             self.excluded_context |= any(body in self.final for _, body in self.task.excluded)
@@ -383,11 +418,13 @@ async def evaluate(key=None, *, thinking=False, suite="known"):
             failures = [name for name, ok in checks.items() if not ok]
             _, message, events, _, review = result
             diagnosis = diagnostics(task, message, events, review)
+        except LocalRequestLimit:
+            failures = [] if probe.local_request_limit else ["runtime"]
         except Exception:
             failures = ["runtime"]
-        if live and any(not all(type(c.get(k)) is int for k in TOKENS)
-                        or not 0 <= c["cached_input_tokens"] <= c["input_tokens"] <= c["request_bytes"] + 256
-                        or not 0 <= c["output_tokens"] <= c["output_limit"] for c in probe.calls):
+        if probe.local_request_limit:
+            failures.append("local_request_limit")
+        if live and invalid_usage(probe.calls):
             failures.append("usage")
         if probe.failure == "unexpected_tool":
             failures.append("unexpected_tool")

@@ -188,6 +188,64 @@ class AutoTaskTests(unittest.TestCase):
                 asyncio.run(probe._authorize(request))
             self.assertNotIn("Authorization", request.headers)
             self.assertFalse(probe.calls)
+            self.assertFalse(probe.local_request_limit)
+
+    def test_local_limit_blocks_only_valid_eighth_request(self):
+        original = auto.run
+
+        async def exercise(mode):
+            sent = []
+            started = []
+
+            async def transport(_, request):
+                sent.append(request.extensions["probe"].task.name)
+                response = auto.offline_reply(auto.TASKS[0], 0)
+                if mode == "missing_usage" or mode == "last_usage" and len(sent) == 7:
+                    payload = response.json()
+                    del payload["usage"]
+                    return httpx.Response(200, json=payload)
+                return response
+
+            async def run(probe, live):
+                started.append(probe.task.name)
+                if probe.task != auto.TASKS[0]:
+                    return await original(probe, False)
+                probe.expected = [dict(role="system", content="fixture"),
+                                  dict(role="user", content=json.dumps(dict(task=probe.task.query)))]
+                for i in range(8):
+                    try:
+                        async with probe._openai_client() as client:
+                            await client.chat.completions.create(
+                                model=probe.model, messages=probe.expected, stream=False, max_tokens=1400,
+                                temperature=0, top_p=1 if i == 7 and mode == "invalid" else .1,
+                                response_format={"type": "json_object"}, extra_body={"thinking": {"type": "disabled"}})
+                    except auto.LocalRequestLimit:
+                        if mode == "runtime":
+                            raise RuntimeError("独立运行异常")
+                        raise
+
+            with (patch.object(auto, "run", run),
+                  patch.object(httpx.AsyncHTTPTransport, "handle_async_request", transport),
+                  patch.object(socket.socket, "connect", side_effect=AssertionError("禁止联网")) as connect):
+                report = await auto.evaluate("fake-credential")
+            connect.assert_not_called()
+            self.assertEqual(len(sent), 1 if mode == "missing_usage" else 7)
+            self.assertEqual(report["rows"][0]["requests"], len(sent))
+            if mode == "valid":
+                self.assertEqual(report["rows"][0]["failures"], ["local_request_limit"])
+                self.assertEqual(len(started), 6)
+                self.assertEqual(report["passed"], 5)
+            else:
+                self.assertEqual(len(started), 1)
+                self.assertTrue(all(r["failures"] == ["stopped"] for r in report["rows"][1:]))
+                if mode in ("missing_usage", "last_usage"):
+                    self.assertIn("usage", report["rows"][0]["failures"])
+                if mode == "invalid":
+                    self.assertNotIn("local_request_limit", report["rows"][0]["failures"])
+
+        for mode in ("valid", "invalid", "missing_usage", "last_usage", "runtime"):
+            with self.subTest(mode=mode):
+                asyncio.run(exercise(mode))
 
     def test_abort_keeps_denominator_and_hides_errors(self):
         with patch.object(auto, "run", side_effect=RuntimeError("敏感信息")) as run:
