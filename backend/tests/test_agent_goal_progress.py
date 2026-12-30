@@ -17,7 +17,10 @@ from app.services.chat_agent_wait import ChatAgentWait
 from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable
 from app.services.chat_context_assembly_service import ChatContextAssemblyService
 from app.services.context_governance_service import ContextGovernanceService
-from app.services.tools.run_policy import resolve_tool_run_policy
+from app.services.tools.agent_planning import _checked_plan
+from app.services.tools.plan_input import AgentDecisionInput
+from app.services.tools.planner import LLMToolPlanner
+from app.services.tools.run_policy import ToolRunBudget, resolve_tool_run_policy
 from app.services.tools.schemas import ToolCallResult
 from app.services.tools.selector import ToolCandidateSelector
 from app.services.tools.executor import ToolExecutor
@@ -44,6 +47,73 @@ class AgentGoalProgressTest(unittest.IsolatedAsyncioTestCase):
 
     def progress(self, rid):
         return [e for e in self.events(rid) if e["type"] == "tool_agent_progress"]
+
+    async def _check_default_read_reuse(self, *, explicit_first):
+        _, _, store = self.fixture()
+        args = [{"file_id": "f"}, {"file_id": "f", "start_line": 1, "start_char": 0, "max_lines": 80}]
+        if explicit_first:
+            args.reverse()
+        model = auto.ScriptedModel(auto.plan_call(READ, args[0], "first"), auto.plan_call(READ, args[1], "again"), FINISH)
+        execute = ToolExecutor._execute
+        issued = []
+
+        async def track(executor, call):
+            issued.append(call.arguments)
+            return await execute(executor, call)
+
+        with patch.object(ToolExecutor, "_execute", track):
+            result = await self.run_agent(store, model, TASK)
+        self.assertEqual(issued, [{"file_id": "f"}])
+        self.assertEqual(store.attempts_used(), 1)
+        self.assertEqual([e.payload["reuse_kind"] for e in result.tool_events if e.type == "tool_result_reused"],
+                         ["read_within_run"])
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
+    async def test_read_implicit_then_explicit_defaults(self):
+        await self._check_default_read_reuse(explicit_first=False)
+
+    async def test_read_explicit_then_implicit_defaults(self):
+        await self._check_default_read_reuse(explicit_first=True)
+
+    async def test_missing_other_target_does_not_hide_inline_continuation(self):
+        _, _, store = self.fixture()
+
+        def continuation(request):
+            ref = request["execution"]["observations"][0]["metadata"]
+            return auto.plan_call(READ, {"file_id": "f", "start_char": 1, "expected_revision_id": ref["revision_id"]}, "more")
+
+        model = auto.ScriptedModel(auto.plan_call(READ, {"file_id": "f"}), continuation, {"action": "clarify"})
+        result = await self.run_agent(store, model, "读取 notes.txt 和 next.txt。")
+        self.assertEqual(store.attempts_used(), 2)
+        self.assertFalse(any(e.type == "tool_completed_target_reuse" for e in result.tool_events))
+
+    def test_missing_target_preserves_dependencies_range_revision_and_stale_reads(self):
+        query = "读取 notes1.md 和 next.txt。"
+        policy = resolve_tool_run_policy("auto")
+        context = SimpleNamespace(skill_context=None, adaptive=False, enabled=True, task_spec=build_task_spec(query=query),
+            rewrite=SimpleNamespace(original_query=query, rewritten_query=query, did_rewrite=False),
+            service=SimpleNamespace(run_policy=policy, db=None))
+        planner = LLMToolPlanner()
+
+        def check(*calls, stale=False):
+            state = tool_rounds.initial_state(context, ToolRunBudget(policy))
+            source = final.read_source(body="已读原文")
+            source.metadata["agent_evidence_stale"] = stale
+            state["sources"] = [source]
+            data = AgentDecisionInput(action="call", calls=list(calls))
+            plan = _checked_plan(planner, data, {READ}, [], state, context)
+            tool_rounds.apply_plan(state, context, {"plan": plan})
+            self.assertEqual([call.arguments for call in plan.calls], [call["arguments"] for call in calls])
+
+        read = dict(id="a", tool_key=READ, arguments={"file_id": "f1"})
+        check(read, stale=True)
+        check(dict(read, arguments=dict(file_id="f1", expected_revision_id="new")))
+        for extra in ({"max_lines": 2}, {"start_line": 2}, {"expected_revision_id": "new"}):
+            check(dict(read, arguments=dict(file_id="f1", start_char=0, **extra)))
+        first = dict(read, arguments={"file_id": "f1", "max_lines": 80})
+        check(first, dict(read, id="b", depends_on=["a"]))
+        binding = dict(source_call_id="a", source_path="/sources/0/metadata/raw/file_id", target_argument="file_id")
+        check(first, dict(read, id="b", arguments={"start_line": 1}, depends_on=["a"], result_bindings=[binding]))
 
     async def test_first_finish_gets_one_missing_read_then_stops(self):
         rid, _, store = self.fixture()

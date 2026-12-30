@@ -500,6 +500,14 @@ def _plan_correction(invalid, candidates):
     return "；".join(failures) or "请按本轮工具 Schema 修正 arguments 和调用依赖，重发完整决策。"
 
 
+def independent_file_read_ids(calls):
+    """排除依赖链两端，保留绑定所需的原始读取范围与回执。"""
+    depended = {key for call in calls for key in call.depends_on}
+    depended.update(binding.source_call_id for call in calls for binding in call.result_bindings)
+    return {call.call_id for call in calls if call.tool_key == "workspace.files.read"
+            and not call.depends_on and not call.result_bindings and call.call_id not in depended}
+
+
 def _checked_plan(planner, data, allowed, candidates, state, context):
     if any(call.tool_key not in allowed for call in data.calls):
         raise ToolSchemaValidationError("本轮未提供该工具的参数定义，请先用 discover 请求目录中的标识。")
@@ -524,6 +532,21 @@ def _checked_plan(planner, data, allowed, candidates, state, context):
         raise ToolSchemaValidationError("部分调用未能通过校验，请重发完整决策。")
     if len(plan.calls) > context.service.run_policy.max_calls_per_plan:
         raise ToolSchemaValidationError("本轮调用数超限，请只安排必要的下一步。")
+    # 在回执和签名前统一内置首读的省略写法。显式版本、分页和依赖调用保持原样。
+    independent = independent_file_read_ids(plan.calls)
+    for call in plan.calls:
+        if call.call_id not in independent:
+            continue
+        args = call.arguments
+        fields = args.keys() - {"file_id"}
+        if "file_id" not in args or not fields or not fields <= {"start_line", "start_char", "max_lines"}:
+            continue
+        definition = planner.catalog.get(call.tool_key)
+        if (definition.provider == "workspace" and definition.adapter_type == "workspace_file"
+                and definition.source_type == "local_workspace" and definition.read_only):
+            props = definition.input_schema["properties"]
+            if all(type(args[k]) is int and args[k] == props[k].get("default") for k in fields):
+                call.arguments = {"file_id": args["file_id"]}
     # Auto 由后续模型决策选择其他路径，禁止执行器据旧默认值自行切换服务。
     plan.fallback_tool_key = None
     plan.agent_action, plan.agent_focus, plan.agent_refs = data.action, data.focus, data.refs

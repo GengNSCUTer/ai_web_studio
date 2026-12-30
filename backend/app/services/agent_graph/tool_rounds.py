@@ -7,7 +7,7 @@ import time
 
 from app.services.evidence_validation import usable_evidence
 from app.services.runtime_lease import utcnow
-from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, decide_agent_step
+from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, decide_agent_step, independent_file_read_ids
 from app.services.tools.agent_requirements import check_requirements, merge_requirements
 from app.services.tools.agent_goals import current_goals, goal_steps, FILE_LOOKUP_TOOLS
 from app.services.tools.file_edit_intent import edit_requested
@@ -149,18 +149,14 @@ def apply_plan(state, context, reply) -> bool:
     state["plan"] = reply["plan"]
     if missing_file_targets(context.task_spec, _usable(state["sources"])):
         # 补证只省去已经完整读取的独立调用；有新依赖或范围/版本变化时仍交给原Workflow。
-        depended = {key for call in state["plan"].calls for key in call.depends_on}
-        depended.update(binding.source_call_id for call in state["plan"].calls for binding in call.result_bindings)
+        independent = independent_file_read_ids(state["plan"].calls)
         kept = []
         skipped = 0
         for call in state["plan"].calls:
-            repeated = (call.tool_key == 'workspace.files.read' and call.call_id not in depended
-                and not call.result_bindings and not call.arguments.get('start_line')
-                and not call.arguments.get('max_lines')
+            repeated = (call.call_id in independent and call.arguments.keys() <= {'file_id', 'expected_revision_id'}
                 and any(s.source_type == 'workspace_file_read' and s.metadata.get('file_id') == call.arguments.get('file_id')
                     and s.metadata.get('tool_key') == 'workspace.files.read'
-                    and s.used_in_prompt and s.display_text.strip() and not s.metadata.get('empty_reason')
-                    and s.metadata.get('quality_status', 'valid') == 'valid'
+                    and _is_usable(s)
                     and not s.metadata.get('evidence_pretruncated') and not s.metadata.get('citation_body_truncated')
                     and (not call.arguments.get('expected_revision_id') or call.arguments['expected_revision_id'] == s.metadata.get('revision_id'))
                     and _read_is_current(context, s)
