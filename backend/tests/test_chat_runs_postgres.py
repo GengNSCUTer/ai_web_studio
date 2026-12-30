@@ -60,6 +60,19 @@ class ChatRunPostgresTest(unit.ChatRunTest):
         with self.engine.begin() as db:
             db.execute(text("TRUNCATE users CASCADE"))
 
+    def test_deadline_sweep_racing_late_finish_records_one_expiry(self):
+        rid = self.create()
+        claim = self.call("claim_next", "worker")
+        with self.sessions.begin() as db:
+            db.get(ChatRun, rid).deadline_at = utcnow() - timedelta(seconds=1)
+        with ThreadPoolExecutor(2) as pool:
+            sweep = pool.submit(self.call, "reconcile")
+            finish = pool.submit(self.call, "finish", claim, status="succeeded", content="迟到")
+            self.assertEqual(sweep.result() + int(finish.result()), 1)
+        snap = self.snapshot(rid)
+        self.assertEqual((snap["status"], snap["error_code"], snap["content"]), ("expired", "run_total_timeout", ""))
+        self.assertEqual(sum(event["type"] == "model_error" for event in self.events(rid)), 1)
+
     async def test_committed_events_wake_each_api_and_disconnect_falls_back_to_replay(self):
         run = self.create()
         claim = self.call("claim_next", "worker")

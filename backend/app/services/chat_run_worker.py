@@ -11,7 +11,6 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from app.core.config import settings
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.message import Message
@@ -23,7 +22,7 @@ from app.services.chat_provider_service import ChatProviderService, bounded_requ
 from app.services.chat_run_guard import current_chat_guard
 from app.services.chat_run_service import ChatLeaseLost, ChatRunOutputBudgetExceeded, ChatRunService
 from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, current_tool_persistence
-from app.services.runtime_lease import aware, utcnow, watch_lease
+from app.services.runtime_lease import utcnow, watch_lease
 from app.services.knowledge_read_runtime import KnowledgeScopeChanged
 
 logger = logging.getLogger(__name__)
@@ -51,7 +50,7 @@ class ChatRunWorker:
     def _guard(self, claim):
         with self.sessions() as db:
             run = ChatRunService(db)._locked_claim(claim)
-            if run is None or (run.deadline_at and aware(run.deadline_at) <= utcnow()):
+            if run is None:
                 raise ChatLeaseLost()
             mode = run.execution_mode
             db.rollback()
@@ -66,6 +65,11 @@ class ChatRunWorker:
         if self.stop.is_set():
             await asyncio.to_thread(self._call, "interrupt", claim, error_code="worker_stopped_before_start")
             return True
+        # 首次领取确定截止时间，工具唤醒和故障接管沿用原期限，不能等待下一次心跳才停止。
+        remaining = (claim.deadline_at - utcnow()).total_seconds() if claim.deadline_at else 0
+        if remaining <= 0:
+            await asyncio.to_thread(self._call, "finish", claim, status="expired", error_code="run_total_timeout")
+            return True
         partial = {"content": None, "reasoning": None}
         task = asyncio.create_task(self._execute(claim, partial))
         self.active.add(task)
@@ -73,7 +77,7 @@ class ChatRunWorker:
         heartbeat = asyncio.create_task(watch_lease(heartbeat_stop, interval=self.HEARTBEAT_SECONDS,
             renew=lambda: self._call("heartbeat", claim), lost=task.cancel))
         try:
-            await asyncio.wait_for(task, timeout=settings.chat_run_total_seconds)
+            await asyncio.wait_for(task, timeout=remaining)
         except ChatAgentWait as wait:
             if not await asyncio.to_thread(self._call, "park_for_tools", claim, wait):
                 await asyncio.to_thread(self._call, "interrupt", claim, error_code="tool_wait_interrupted")

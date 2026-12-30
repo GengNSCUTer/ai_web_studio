@@ -3,7 +3,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -57,6 +57,7 @@ class ChatClaim:
     run_id: str
     owner: str
     version: int
+    deadline_at: datetime | None = None
 
 
 class ChatLeaseLost(asyncio.CancelledError):
@@ -337,6 +338,10 @@ class ChatRunService:
             self._terminal(run, "interrupted", "generation_superseded", write_message=False)
             self.db.commit()
             return None
+        # 过期后禁止开新阶段、提交片段或继续执行工具。收口路径仍须在锁内裁决取消与超时。
+        if not allow_cancel and run.deadline_at and aware(run.deadline_at) <= utcnow():
+            self.db.rollback()
+            return None
         return run
 
     def _reject_old_runtime(self, run):
@@ -348,9 +353,10 @@ class ChatRunService:
 
     def claim_next(self, owner, execution_mode="interactive"):
         now = utcnow()
-        queue = select(ChatRun).where(ChatRun.status == "queued", ChatRun.execution_mode == execution_mode,
-                    ChatRun.queued_expires_at > now).order_by(ChatRun.created_at, ChatRun.id).with_for_update(
-                    skip_locked=True).limit(1)
+        queue = select(ChatRun).where(
+            ChatRun.status == "queued", ChatRun.execution_mode == execution_mode, ChatRun.queued_expires_at > now,
+            or_(ChatRun.deadline_at.is_(None), ChatRun.deadline_at > now),
+        ).order_by(ChatRun.created_at, ChatRun.id).with_for_update(skip_locked=True).limit(1)
         run = self.db.scalar(queue)
         if not run:
             self.db.commit()
@@ -371,7 +377,9 @@ class ChatRunService:
             if not slot_available(self.db, now):
                 self.db.commit()
                 return None
-        if running >= settings.chat_run_global_concurrency or aware(run.queued_expires_at) <= now:
+        now = utcnow()
+        if (running >= settings.chat_run_global_concurrency or aware(run.queued_expires_at) <= now
+                or run.deadline_at and aware(run.deadline_at) <= now):
             self.db.commit()
             return None
         waiting = wait_metadata(run)
@@ -390,7 +398,7 @@ class ChatRunService:
             from app.services.chat_tool_runtime import VERSION
             run.tool_runtime_version = VERSION
         self._event(run, {"type": "run_status", "status": "running", "run_id": run.id})
-        claim = ChatClaim(run.id, owner, run.lease_version)
+        claim = ChatClaim(run.id, owner, run.lease_version, aware(run.deadline_at))
         self.db.commit()
         return claim
 
@@ -547,10 +555,11 @@ class ChatRunService:
         # 锁先观察到取消，完成也必须收口为cancelled；完成先提交则取消只读返回。
         if run.status == "cancel_requested":
             status, error_code = "cancelled", "user_cancelled"
-            # 取消提交后拒绝接受新正文；仅保留取消前已落库的片段。
-            content = reasoning = sources = audit = None
         elif run.deadline_at and aware(run.deadline_at) <= utcnow():
             status, error_code = "expired", "run_total_timeout"
+        if status in {"cancelled", "expired"}:
+            # 只保留已落库的片段。仍按实际终态记录模型用量。
+            content = reasoning = sources = audit = None
         if error_code == "output_budget_exhausted":
             # append 超限时回滚整批，不能再从 Worker 的内存把该批写到历史快照。
             content = reasoning = audit = None
@@ -703,19 +712,23 @@ class ChatRunService:
         runs = list(self.db.scalars(select(ChatRun).where(or_(
             (ChatRun.status == "queued") & (ChatRun.queued_expires_at <= now),
             ChatRun.status.in_(("running", "cancel_requested")) & (ChatRun.lease_expires_at <= now),
+            ChatRun.status.in_(("queued", "running", "cancel_requested")) & (ChatRun.deadline_at <= now),
         )).with_for_update(skip_locked=True).limit(100)))
         for run in runs:
-            if run.status == "queued":
-                self._terminal(run, "expired", "queue_timeout")
-            elif run.status == "cancel_requested":
+            if run.status == "cancel_requested":
                 self._terminal(run, "cancelled", "user_cancelled")
+            elif run.deadline_at and aware(run.deadline_at) <= now:
+                self._terminal(run, "expired", "run_total_timeout")
+            elif run.status == "queued":
+                self._terminal(run, "expired", "queue_timeout")
             elif self._reject_old_runtime(run):
                 continue
             elif self._can_recover(run):
                 self._requeue(run, "worker_lease_expired")
             else:
                 self._terminal(run, "interrupted", "worker_lease_expired")
-        waiting = self.db.scalars(select(ChatRun).where(ChatRun.status == "waiting_tool", ChatRun.queued_expires_at <= now)
+        waiting = self.db.scalars(select(ChatRun).where(ChatRun.status == "waiting_tool",
+            or_(ChatRun.queued_expires_at <= now, ChatRun.deadline_at <= now))
             .order_by(ChatRun.queued_expires_at).with_for_update(skip_locked=True).limit(100)).all()
         resumed = sum(self.resume_waiting(run, now=now, waiting=wait_metadata(run)) for run in waiting)
         self.db.commit()

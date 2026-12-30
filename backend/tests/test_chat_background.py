@@ -1,5 +1,6 @@
 """模式、后台资源竞争和 SSE 的真实事务验证。"""
 
+import asyncio
 import json
 import unittest
 from datetime import timedelta
@@ -134,6 +135,21 @@ class BackgroundChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await worker._background_once())
         self.assertEqual(worker.chat.run_once.await_count, worker.background.run_once.await_count)
         worker.chat.run_once.assert_called_with('background')
+
+    async def test_concurrent_shared_slots_rotate_before_first_await(self):
+        async def busy():
+            await asyncio.sleep(0)
+            return True
+
+        worker = AgentWorker(session_factory=self.sessions)
+        worker.chat.run_once = AsyncMock(side_effect=busy)
+        worker._branch_once = AsyncMock(side_effect=busy)
+        self.assertTrue(all(await asyncio.gather(*(worker._interactive_or_branch() for _ in range(6)))))
+        self.assertEqual((worker.chat.run_once.await_count, worker._branch_once.await_count), (3, 3))
+        worker._branch_once = AsyncMock(return_value=False)
+        self.assertTrue(await worker._interactive_or_branch())
+        self.assertTrue(await worker._interactive_or_branch())
+        self.assertEqual(worker.chat.run_once.await_count, 5)
 
     async def test_resume_snapshot_sequence_progress_usage_and_terminal_status(self):
         rid = self.create()

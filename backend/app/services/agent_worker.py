@@ -23,6 +23,7 @@ class AgentWorker:
         self.background_poll_seconds = min(30.0, max(0.1, background_poll_seconds))
         self.stopping = asyncio.Event()
         self.dynamic_first = False
+        self.branch_first = False
 
     def request_stop(self):
         self.stopping.set()
@@ -68,8 +69,17 @@ class AgentWorker:
         return False
 
     async def _interactive_or_branch(self):
-        if await self.chat.run_once() or self.stopping.is_set():
-            return True
+        # 共享槽并发轮询，必须在第一个 await 之前轮换优先级。一个槽仍专用于交互。
+        first = self.branch_first
+        self.branch_first = not first
+        for branch in (first, not first):
+            if self.stopping.is_set():
+                break
+            if await (self._branch_once() if branch else self.chat.run_once()):
+                return True
+        return False
+
+    async def _branch_once(self):
         from app.services.branch_service import enabled, run_once
         from app.services.personal_tasks import owner_id
         if not enabled(owner_id()):

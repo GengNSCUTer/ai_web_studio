@@ -25,6 +25,7 @@ from app.models.user import User
 from app.models.message import Message
 from app.models.observability import ChatRuntimeMetric
 from app.schemas.message import ChatStreamRequest, ChatRegenerateRequest
+from app.services.chat_agent_wait import ChatAgentWait
 from app.services.chat_execution_models import ChatExecutionContext
 from app.services.chat_provider_service import ChatStreamEvent
 from app.services.chat_run_service import ChatRunService, ChatClaim, ChatRunOutputBudgetExceeded
@@ -312,6 +313,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         snap = self.snapshot(run)
         self.assertEqual((snap["status"], snap["content"], snap["model_attempts"]), ("running", "已落库", 1))
         self.assertGreater(second.version, claim.version)
+        self.assertEqual(second.deadline_at, claim.deadline_at)
 
     def test_cross_user_read_and_cancel_are_denied(self):
         run = self.create()
@@ -338,10 +340,93 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.snapshot(first)["status"], "queued")
         self.assertEqual(self.call("reconcile"), 1)
         self.assertEqual(self.snapshot(first)["status"], "expired")
+        self.assertEqual(self.snapshot(first)["error_code"], "queue_timeout")
         second = self.create("second")
         claim = self.call("claim_next", "B")
         self.assertFalse(self.call("heartbeat", ChatClaim(second, "B", claim.version - 1)))
         self.assertFalse(self.call("finish", ChatClaim(second, "A", claim.version), status="succeeded"))
+
+    def test_total_deadline_precedes_queue_and_lease_expiry_but_not_cancel(self):
+        for state in ("queued", "queued_expired", "live", "lease_lost", "waiting", "cancel"):
+            with self.subTest(state=state):
+                rid = self.create(state)
+                claim = self.call("claim_next", "worker")
+                if state.startswith("queued"):
+                    self.assertTrue(self.call("interrupt", claim))
+                elif state == "waiting":
+                    with patch("app.services.chat_run_service.wait_states", return_value=[]):
+                        self.assertTrue(self.call("park_for_tools", claim, ChatAgentWait(1, [], [])))
+                elif state == "cancel":
+                    self.call("cancel", rid, "u")
+                with self.sessions.begin() as db:
+                    row = db.get(ChatRun, rid)
+                    row.deadline_at = utcnow() - timedelta(seconds=1)
+                    if state == "queued_expired":
+                        row.queued_expires_at = row.deadline_at
+                    if state == "lease_lost":
+                        row.lease_expires_at = row.deadline_at
+                self.assertIsNone(self.call("claim_next", "takeover"))
+                self.assertEqual(self.call("reconcile"), 1)
+                self.assertEqual(self.call("reconcile"), 0)
+                self.assertFalse(self.call("finish", claim, status="succeeded", content="迟到"))
+                snap = self.snapshot(rid)
+                expected = ("cancelled", "user_cancelled") if state == "cancel" else ("expired", "run_total_timeout")
+                self.assertEqual((snap["status"], snap["error_code"]), expected)
+                self.assertEqual(snap["model_attempts"], 0)
+
+    def test_expired_claim_preserves_checkpoint_and_usage_without_publishing(self):
+        rid = self.create()
+        claim = self.call("claim_next", "worker")
+        self.assertTrue(self.call("start_generation", claim))
+        self.assertTrue(self.call("append", claim, [{"type": "answer_delta", "text": "已提交"}]))
+        with self.sessions.begin() as db:
+            db.get(ChatRun, rid).deadline_at = utcnow() - timedelta(seconds=1)
+        self.assertFalse(self.call("append", claim, [{"type": "answer_delta", "text": "迟到"}]))
+        self.assertFalse(self.call("start_generation", claim))
+        metric = {"provider_type": "test", "model_name": "offline", "stats": {"provider_output_tokens": 9}}
+        self.assertTrue(self.call("finish", claim, status="succeeded", content="迟到", reasoning="迟到",
+            sources=[{"title": "迟到"}], audit={"status": "passed"}, metric=metric))
+        snap = self.snapshot(rid)
+        self.assertEqual((snap["status"], snap["error_code"], snap["model_attempts"]), ("expired", "run_total_timeout", 1))
+        self.assertEqual((snap["content"], snap["reasoning_content"]), ("已提交", ""))
+        self.assertEqual((snap["external_sources"], snap["citation_audit"]), ([], None))
+        self.assertEqual(snap["progress"]["usage"], {"output_tokens": 9, "estimated": False})
+        self.assertFalse({"done", "citation_audit"} & {event["type"] for event in self.events(rid)})
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(ChatRuntimeMetric)).status, "failed")
+            self.assertIsNone(db.get(ChatRunMemoryTrigger, rid))
+            self.assertEqual(db.get(Message, snap["assistant_message_id"]).content, "已提交")
+
+    async def test_resume_has_only_time_left_before_original_deadline(self):
+        rid = self.create()
+        claim = self.call("claim_next", "first")
+        wait = ChatAgentWait(1, [{"kind": "approval", "id": "finished"}], [])
+        self.assertTrue(self.call("park_for_tools", claim, wait))
+        self.assertEqual(self.snapshot(rid)["status"], "queued")
+        worker = ChatRunWorker(session_factory=self.sessions)
+        worker.HEARTBEAT_SECONDS = 30
+
+        async def blocked(resumed, partial):
+            self.assertEqual(resumed.deadline_at, claim.deadline_at)
+            await asyncio.Event().wait()
+
+        # 模拟排队消耗了大部分总时长。即使心跳还未发生也要结束执行。
+        clock = claim.deadline_at - timedelta(milliseconds=100)
+        with patch("app.services.chat_run_worker.utcnow", return_value=clock), patch.object(
+                worker, "_execute", side_effect=blocked) as execute:
+            self.assertTrue(await asyncio.wait_for(worker.run_once(), 3))
+            execute.assert_awaited_once()
+        self.assertEqual(self.snapshot(rid)["error_code"], "run_total_timeout")
+
+    async def test_deadline_passed_between_claim_and_dispatch_skips_execution(self):
+        rid = self.create()
+        worker = ChatRunWorker(session_factory=self.sessions)
+        with patch("app.services.chat_run_worker.utcnow", return_value=utcnow()+timedelta(days=3)), patch.object(
+                worker, "_execute") as execute:
+            self.assertTrue(await worker.run_once())
+            execute.assert_not_called()
+        snap = self.snapshot(rid)
+        self.assertEqual((snap["status"], snap["model_attempts"]), ("expired", 0))
 
     def test_global_limit_and_output_budget_preserve_atomicity(self):
         from dataclasses import replace

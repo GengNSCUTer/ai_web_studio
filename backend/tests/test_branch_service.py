@@ -20,6 +20,7 @@ from app.models.plugin import SandboxJob
 from app.models.user import User
 from app.schemas.message import ChatStreamRequest
 from app.services import branch_service as branch
+from app.services.agent_worker import AgentWorker
 from app.services.chat_run_service import ChatRunService
 from app.services.chat_tool_operations import save_operation, WriteFence
 from app.services.chat_tool_runtime import current_tool_persistence
@@ -83,7 +84,40 @@ class BranchFixture(unit.Fixture):
         self.call('reconcile')
 
 
-class BranchTests(BranchFixture):
+class SharedSlotTests:
+    def test_shared_slot_resumes_parent_even_with_interactive_work_on_every_poll(self):
+        self.assertTrue(self.park(n=2))
+        worker = AgentWorker(session_factory=self.sessions)
+        selected = []
+
+        async def chat():
+            claim = self.call('claim_next', 'interactive')
+            selected.append('chat')
+            return self.call('finish', claim, status='succeeded', content='完成')
+
+        async def analyze(sessions, rid, payload, provider):
+            selected.append(payload['label'])
+            return answer(SimpleNamespace(payload=payload))
+
+        async def compete():
+            worker.chat.run_once = chat
+            for _ in range(4):
+                with self.sessions() as db:
+                    if not db.scalar(select(ChatRun).filter_by(user_id='other', status='queued')):
+                        ChatRunService(db).create(user=db.get(User, 'other'), payload=ChatStreamRequest(content='交互'))
+                self.assertTrue(await worker._interactive_or_branch())
+
+        with patch('app.services.branch_analysis.analyze', side_effect=analyze), patch(
+                'app.services.branch_analysis.visible', return_value=True):
+            asyncio.run(compete())
+        self.assertEqual(selected, ['chat', '[T1]', 'chat', '[T2]'])
+        self.assertFalse(worker.chat.active)
+        with self.sessions() as db:
+            run = db.get(ChatRun, self.key)
+            self.assertEqual((run.status, run.branch_requests, run.deadline_at), ('queued', 2, self.deadline))
+
+
+class BranchTests(SharedSlotTests, BranchFixture):
     database = unit.ScheduleTests.database
 
     def test_gate_and_default_request_compatibility(self):
@@ -189,13 +223,12 @@ class BranchTests(BranchFixture):
 
 
 @unittest.skipUnless(os.getenv('TEST_POSTGRES_URL'), '需要隔离 PostgreSQL')
-class PostgresBranchTests(BranchFixture):
+class PostgresBranchTests(SharedSlotTests, BranchFixture):
     database = unit.PostgresScheduleTests.database
 
     def test_migrate_and_worker_slots(self):
         from alembic import command
         from app.core.migrations import migration_config, require_current_schema, upgrade_database
-        from app.services.agent_worker import AgentWorker
         engine = self.sessions.kw['bind']
 
         def downgrade():
