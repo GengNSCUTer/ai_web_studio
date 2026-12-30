@@ -45,7 +45,7 @@ from app.services.citation_audit_service import is_smalltalk_query
 from app.services.mcp_resource_service import McpResourceService
 from app.services.tools.formatter import ExternalContextAssembler
 from app.services.tools.task_spec import build_task_spec
-from app.services.tools.agent_requirements import check_requirements
+from app.services.tools.agent_requirements import apply_requirement_report, check_requirements
 from app.services.tools.agent_goals import goal_progress, goal_steps
 from app.services.tools.completion_verifier import verify_final_completion, sources_from_final_map, FINAL_COMPLETION_GUIDANCE
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
@@ -630,12 +630,9 @@ class ChatContextAssemblyService:
                 payload[field] = prior[field]
         if agent_requirements:
             report = check_requirements(agent_requirements, final_sources, complete=True)
-            payload["agent_requirements"] = report
-            if any(item["status"] != "verified" for item in report):
-                if payload["status"] in {"complete", "not_assessed"}:
-                    payload["status"] = "partial" if final_sources else "blocked"
-            elif not spec and external.diagnostics.get("external_agent_terminal_reason") == "completed":
-                payload["status"] = "complete"
+            apply_requirement_report(payload, report, has_spec=bool(spec),
+                                     terminal_reason=external.diagnostics.get("external_agent_terminal_reason"),
+                                     has_sources=bool(final_sources))
         assembly.evidence_sufficiency = assess_evidence_sufficiency(query=spec.goal if spec else assembly.query,
             sources=final_sources, skill_key=assembly.skill_context.skill_key if assembly.skill_context else None,
             completion_contract=assembly.skill_context.completion_contract if assembly.skill_context else None)

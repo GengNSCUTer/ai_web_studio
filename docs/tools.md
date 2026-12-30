@@ -58,9 +58,9 @@
 
 [文件工具](../backend/app/services/tools/providers/workspace_files.py)按用户、项目和文件 ID 定位，隐藏敏感文件并脱敏。先列举或搜索，再读目标片段，避免凭同名文件猜测对象。
 
-在 Auto 中，用「比较 a.md 和 “Read Me.md”」指定两份必读正文。带空格或中文的文件名请用引号括起来，重名时改用 `file_id`。若只需第一份，可写「读取 a.md，不要读取工作区文件 file_id=b」。[原文解析](../backend/app/services/tools/file_intent.py)区分必读项、排除项、引文或输出名和候选项。[文件范围](../backend/app/services/tools/file_scope.py)按当前用户和项目核对 ID 与文件名，限制列表、搜索和读取。绑定上游返回的 ID 后仍要复查。明确禁用全部文件时，指定文件不能恢复读取权限。
+在 Auto 中，用「比较 a.md 和 “Read Me.md”」指定两份必读正文。中文和中英文混合文件名可以直接写，例如「读取 销售plan.md，跳过 plan.md」。带空格、含特殊字符或容易与指令混淆的名字请用成对引号或书名号括起来，例如「读取“阅读笔记.md”」或「读取《季度 plan.md》」。重名时用 `file_id` 指定要读的文件，按文件名排除会排除所有同名文件。若只需第一份，可写「读取 a.md，不要读取工作区文件 file_id=b」。[原文解析](../backend/app/services/tools/file_intent.py)区分必读项、排除项、引文或输出名和候选项。[文件范围](../backend/app/services/tools/file_scope.py)按当前用户和项目核对 ID 与文件名，限制列表、搜索和读取。绑定上游返回的 ID 后仍要复查。明确禁用全部文件时，指定文件不能恢复读取权限。
 
-只提到文件名时，[规划器](../backend/app/services/tools/agent_planning.py)根据原任务和可用工具判断是否需要正文。例如「提炼 notes.txt 的核心取舍」可在当轮声明原文片段和准确文件名，讨论命名含义则可直接回答。声明只能在原文允许的范围内选择，不能移除必读项。无法确定对象时请补充文件 ID 或说明用途。[验收](../backend/tests/test_auto_file_intent.py)使用最终保留的正文，漏读、节选或被裁掉的证据仍算缺项。
+只提到文件名时，[规划器](../backend/app/services/tools/agent_planning.py)根据原任务和可用工具判断是否需要正文。讨论命名含义可直接回答。「notes.txt 的核心取舍？」需要文件正文，模型须在首次定位或读取时同时声明原文片段和准确文件名。可以先随列表或搜索调用声明，再用返回的 ID 读取。漏报或原文锚点无效时，平台在执行前使用本轮唯一一次计划纠正机会，仍未补齐则请求澄清。声明只能在原文允许的范围内选择，不能移除必读项。无法确定对象时请补充文件 ID 或说明用途。[验收](../backend/tests/test_auto_file_intent.py)使用最终保留的正文，漏读、节选或被裁掉的证据仍算缺项。
 
 `workspace.files.propose_edit` 只生成预览。待替换文本须唯一匹配，找不到或匹配多处时，重新读取并补充上下文。
 在[审批接口](../backend/app/api/routes/agent_runtime.py)确认前核对目标版本。若原件已变，重新生成差异。拒绝、过期和版本冲突都不能当作已写入。

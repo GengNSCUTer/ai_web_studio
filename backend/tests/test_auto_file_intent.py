@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.models.agent_runtime import FileRevision
 from app.models.project_file import ProjectFile
 from app.services.agent_graph import tool_rounds
+from app.services.chat_tool_runtime import ChatToolStateUnavailable
 from app.services.chat_context_assembly_service import ChatContextAssemblyService
 from app.services.context_governance_service import ContextGovernanceService
 from app.services.tools.agent_requirements import check_requirements, merge_requirements
@@ -145,7 +146,9 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
             assembly.governed_context = service.govern_messages(final.prompt(sources).messages)
             ChatContextAssemblyService._recheck_final_completion(owner, assembly, None,
                 result.details["agent_declared_requirements"])
-            self.assertEqual(result.details["tool_task_completion"]["status"], status)
+            completion = result.details["tool_task_completion"]
+            self.assertEqual(completion["status"], status)
+            self.assertEqual(completion["reason"], "completed" if sources else "task_evidence_incomplete")
 
     async def test_chinese_non_keyword_goal_survives_worker_recovery(self):
         rid, _, store = self.fixture()
@@ -212,10 +215,85 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_ambiguous_name_and_no_declaration_do_not_allow_guessing(self):
         _, _, store = self.fixture()
-        model = auto.ScriptedModel(auto.plan_call(READ, {"file_id": "f"}))
+        first = auto.plan_call(READ, {"file_id": "f"})
+        model = auto.ScriptedModel(first, first)
         result = await self.run_agent(store, model, "notes.txt 是哪个？")
+        self.assertEqual(len(model.requests), 2)
+        self.assertIn("requirements", model.requests[1]["correction"])
         self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_clarify")
         self.assertEqual(store.attempts_used(), 0)
+
+    async def test_lookup_repaired_before_dispatch_then_read_with_saved_declaration(self):
+        _, _, store = self.fixture()
+        first = auto.plan_call("workspace.files.list")
+
+        def repair(payload):
+            self.assertEqual(store.attempts_used(), 0)
+            self.assertIn("requirements", payload["correction"])
+            return {**first, "requirements": [resource("notes.txt")]}
+        model = auto.ScriptedModel(first, repair, auto.plan_call(READ, {"file_id": "f"}, "read"), FINISH)
+        result = await self.run_agent(store, model, "Key tradeoffs in notes.txt?")
+        self.assertEqual((store.attempts_used(), len(model.calls)), (2, 4))
+        self.assertEqual(result.details["tool_task_completion"]["reason"], "completed")
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+        system = model.calls[0]["messages"][0]["content"]
+        self.assertIn('"requirements":[{"kind":"resource"', system)
+        self.assertNotIn("声明子目标是可选的", system)
+
+    async def test_repaired_declaration_does_not_authorize_another_file(self):
+        _, _, store = self.fixture()
+        self.add_second()
+        read = auto.plan_call(READ, {"file_id": "b"})
+        model = auto.ScriptedModel(read, {**read, "requirements": [resource("notes.txt")]})
+        result = await self.run_agent(store, model, "Key tradeoffs in notes.txt?")
+        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "action_scope_denied")
+        self.assertEqual(result.details["tool_task_completion"]["status"], "blocked")
+        self.assert_no_private_read()
+
+    async def test_invalid_anchor_repair_cannot_be_replayed_after_takeover(self):
+        rid, _, store = self.fixture()
+        first = auto.plan_call(READ, {"file_id": "f"})
+        first["requirements"] = [resource("notes.txt", "other.txt")]
+
+        def interrupt(payload):
+            self.assertIn("anchor", payload["correction"])
+            raise asyncio.CancelledError
+        query = "notes.txt 的核心取舍？"
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_agent(store, auto.ScriptedModel(first, interrupt), query)
+        resumed = self.expire_and_claim(rid)
+        model = auto.ScriptedModel(FINISH)
+        with self.assertRaises(ChatToolStateUnavailable):
+            await self.run_agent(resumed, model, query)
+        self.assertEqual((len(model.calls), resumed.attempts_used()), (0, 0))
+
+    async def test_planning_budget_after_verified_read_does_not_imply_finish(self):
+        _, _, store = self.fixture()
+        first = auto.plan_call(READ, {"file_id": "f"})
+        first["requirements"] = [resource("notes.txt")]
+        model = auto.ScriptedModel(first)
+        reserve = store.reserve_planning_tokens
+
+        def only_first(*args, **kwargs):
+            return reserve(*args, **kwargs) if kwargs["round_index"] == 1 else None
+
+        with patch.object(store, "reserve_planning_tokens", only_first):
+            result = await self.run_agent(store, model, "notes.txt 的核心取舍？")
+        completion = result.details["tool_task_completion"]
+        self.assertEqual((len(model.calls), store.attempts_used()), (1, 1))
+        self.assertEqual(completion["agent_requirements"][0]["status"], "verified")
+        self.assertEqual((completion["status"], completion["reason"]), ("partial", "agent_planning_tokens_exhausted"))
+
+    async def test_verified_resource_with_clarification_is_still_partial(self):
+        _, _, store = self.fixture()
+        first = auto.plan_call(READ, {"file_id": "f"})
+        first["requirements"] = [resource("notes.txt")]
+        model = auto.ScriptedModel(first, {"action": "clarify"})
+        result = await self.run_agent(store, model, "notes.txt 的核心取舍？")
+        completion = result.details["tool_task_completion"]
+        self.assertEqual(completion["agent_requirements"][0]["status"], "verified")
+        self.assertEqual((completion["status"], completion["reason"]), ("partial", "agent_clarify"))
 
     async def test_duplicate_name_requires_clarification(self):
         _, _, store = self.fixture()

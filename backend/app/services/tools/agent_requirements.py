@@ -89,3 +89,21 @@ def check_requirements(requirements, sources, *, complete=False):
                           for item in groups.values()) >= requirement["minimum"]
         report.append({"kind": kind, "anchor": requirement["anchor"], "status": "verified" if matched else "unverified"})
     return report
+
+
+def apply_requirement_report(payload, report, *, has_spec, terminal_reason, has_sources):
+    """工具组装与最终治理按各自实际保留的证据复核，异常终止不能因曾读到正文而成功。"""
+    payload["agent_requirements"] = report
+    if not report:
+        return
+    verified = all(row["status"] == "verified" for row in report)
+    incomplete = "partial" if has_sources else "blocked"
+    if has_spec:
+        if not verified and payload["status"] == "complete":
+            payload["status"] = incomplete
+        return
+    if verified and terminal_reason == "completed":
+        payload.update(status="complete", reason="completed")
+    else:
+        payload.update(status=incomplete, reason=terminal_reason if terminal_reason and terminal_reason != "completed"
+                       else "task_evidence_incomplete")

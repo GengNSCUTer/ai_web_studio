@@ -13,6 +13,7 @@ from app.models.chat_run import ChatRun, ChatRunEvent
 from app.services.chat_tool_runtime import ChatToolStateUnavailable
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, decide_agent_step
+from app.services.tools.file_scope import FileScope, ToolRestriction
 from app.services.tools.planner import LLMToolPlanner, PlannerRuntime
 from app.services.tools.run_policy import resolve_tool_run_policy
 from backend.tests import test_auto_agent as auto
@@ -31,8 +32,8 @@ def repairs(events):
 
 
 class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
-    async def request(self, *replies, native_mode=False, tool=READ, persistence=None):
-        task = "根据工作区文件核对内容"
+    async def request(self, *replies, native_mode=False, tool=READ, persistence=None,
+                      task="根据工作区文件核对内容", file_scope=None):
         planner = LLMToolPlanner()
         definition = planner.catalog.get(tool)
         planner.candidate_selector = SimpleNamespace(_eligible=lambda *_: [definition],
@@ -41,7 +42,7 @@ class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
         service = SimpleNamespace(db=None, registry=planner.catalog, run_policy=resolve_tool_run_policy("auto"),
                                   executor=executor)
         context = SimpleNamespace(query=task, enabled=True, skill_context=None, recent_messages=[],
-                                  service=service, persistence=persistence)
+                                  service=service, persistence=persistence, file_scope=file_scope)
         state = dict(agent_state=dict(clock_date="2026-12-16", planning_tokens=0, compactions=0), routed_query=task,
                      sources=[], observations=[], round_index=1)
         url = "https://api.openai.com/v1" if native_mode else "https://api.deepseek.com/v1"
@@ -111,6 +112,17 @@ class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
         for choice in (dict(finish_reason="stop", message={"tool_calls": [native()]}),
                        dict(finish_reason="tool_calls", message={"content": CALL, "tool_calls": [native()]})):
             self.assertFalse((await self.request(choice, native_mode=True)).calls)
+
+    async def test_native_candidate_lookup_requires_control_for_same_step_declaration(self):
+        scope = FileScope(ToolRestriction(frozenset({"f"})), frozenset(), candidates=(("notes.txt", "f"),))
+        plan = json.loads(CALL)
+        plan["requirements"] = [dict(kind="resource", anchor="notes.txt", target="notes.txt")]
+        result = await self.request([native()], [native("agent_control", arguments=json.dumps(plan))],
+                                    native_mode=True, task="Key decisions in notes.txt?", file_scope=scope)
+        self.assertEqual((len(self.calls), len(result.calls), result.router), (2, 1, "agent_native"))
+        self.assertEqual(result.agent_requirements[0]["target"], "notes.txt")
+        self.assertEqual([e["status"] for e in repairs(result.trace_events)], ["scheduled", "repaired"])
+        self.assertIn("requirements", json.loads(self.calls[1]["messages"][1]["content"])["correction"])
 
     async def test_repair_and_native_fallback_use_the_same_second_slot(self):
         for first, reason in ((400, "native_unsupported"), (dict(finish_reason="length", message={"content": CALL}),
