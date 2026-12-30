@@ -138,6 +138,7 @@ class OllamaService:
         temperature: float | None = None,
         top_p: float | None = None,
         max_tokens: int | None = None,
+        require_complete: bool = False,
     ) -> str:
         options: dict[str, float | int] = {**self._context_options(model_name)}
         if temperature is not None:
@@ -176,6 +177,13 @@ class OllamaService:
                 raise RuntimeError("Ollama 响应超时，请稍后重试") from exc
 
         data = response.json()
+        if require_complete and not isinstance(data, dict):
+            return ""
         if data.get("done_reason") == "length":
             raise ProviderOutputLimit()
-        return (data.get("message", {}).get("content") or "").strip()
+        message = data.get("message", {})
+        if require_complete and (data.get("done") is False or data.get("done_reason") not in (None, "stop")
+                                 or not isinstance(message, dict) or not isinstance(message.get("content"), str)
+                                 or message.get("tool_calls") or message.get("refusal")):
+            return ""
+        return (message.get("content") or "").strip()

@@ -335,6 +335,7 @@ class ChatProviderService:
         max_tokens: int | None = None,
         prompt_cache_breakpoint: int | None = None,
         response_format: dict[str, Any] | None = None,
+        require_complete: bool = False,
     ) -> str:
         # 非流式补全用于摘要、规划和独立评审，不直接服务前端流式输出。
         if response_format is not None and provider_type not in OPENAI_COMPATIBLE_PROVIDER_TYPES:
@@ -351,6 +352,7 @@ class ChatProviderService:
                 temperature=temperature,
                 top_p=top_p,
                 max_tokens=max_tokens,
+                **({"require_complete": True} if require_complete else {}),
             )
 
         if provider_type == "anthropic":
@@ -374,6 +376,12 @@ class ChatProviderService:
             )
             if response.get("stop_reason") in ANTHROPIC_LENGTH_STOPS:
                 raise ProviderOutputLimit()
+            if require_complete:
+                blocks = response.get("content")
+                if (response.get("stop_reason") not in (None, "end_turn") or not isinstance(blocks, list)
+                        or any(not isinstance(block, dict) or block.get("type") != "text"
+                               or not isinstance(block.get("text"), str) for block in blocks)):
+                    return ""
             return "".join(
                 str(block.get("text") or "")
                 for block in response.get("content", [])
@@ -408,11 +416,21 @@ class ChatProviderService:
             except httpx.TimeoutException as exc:
                 raise RuntimeError("模型服务响应超时，请稍后重试") from exc
 
-        if not response.choices:
+        choices = getattr(response, "choices", None)
+        if not choices or (require_complete and (not isinstance(choices, list) or len(choices) != 1)):
             return ""
-        if getattr(response.choices[0], "finish_reason", None) == "length":
+        choice = choices[0]
+        finish = getattr(choice, "finish_reason", None)
+        if finish == "length":
             raise ProviderOutputLimit()
-        return (response.choices[0].message.content or "").strip()
+        # 部分兼容端没有结束标记，但明确拒答、工具调用和多候选都不能当成结构化决定。
+        message = getattr(choice, "message", None)
+        content = getattr(message, "content", None)
+        if require_complete and (finish not in (None, "stop") or (response_format and not finish)
+                                 or not isinstance(content, str)
+                                 or any(getattr(message, key, None) for key in ("refusal", "tool_calls", "function_call"))):
+            return ""
+        return (content or "").strip()
 
     @staticmethod
     def _build_openai_extra_body(

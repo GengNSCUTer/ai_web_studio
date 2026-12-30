@@ -35,7 +35,7 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 
 ## 召回、过滤和排序
 
-[问题改写](../backend/app/services/knowledge_query_rewriter.py)尝试消解追问。多实体歧义、配置缺失或调用失败时可保留原问题。
+[问题改写](../backend/app/services/knowledge_query_rewriter.py)尝试消解追问，指代不明或配置缺失时保留原问题。改写和[双语扩展](../backend/app/services/knowledge_query_expansion.py)共用[结构化补全](../backend/app/services/structured_output.py)，单次调用分别限时 8 秒和 4 秒。超时、重复键、未知字段或类型错误都会保留该步骤的输入问题。
 复现时同时保存原问、检索问和 `knowledge_query_rewrite`，避免拿孤立短句与有历史的 Chat 直接比较。
 
 | 环节 | 应核对的约束 |

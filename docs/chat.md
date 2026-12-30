@@ -119,6 +119,8 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 
 普通快速聊天只选知识库时，若本轮没有工具、附件、技能、已注入的长期记忆等其他证据，且所选库都提供了完整可核对的片段，[审核器](../backend/app/services/agent_answer_review.py)先核对引用。标签全部来自最终提示才可免去额外的模型审核。严格模式、旧索引缺文档版本、父子块扩展、证据裁剪或标签有误时仍需模型审核。修订后的回答会再次审核。
 
+[结构化补全](../backend/app/services/structured_output.py)只请求一次，支持 JSON 对象模式的兼容端会收到相应参数。服务端用 [jiter](https://pypi.org/project/jiter/0.17.0/) 检查完整对象和重复键，再由 Pydantic 严格核对类型和字段。模型拒答、响应截断或审核结论与修订冲突时，草稿不会公开。局部修改须在同一份原稿上唯一定位，且不能重叠。修订后复核另计一次请求。
+
 回答下方会提示仅核验了引用标签、模型已复核或模型已修订并复核，缺少复核信息的旧回答会注明无可确认的模型复核记录。
 
 查看 Run 快照或 SSE 的 `citation_audit`。其中 `status=passed` 表示引用标签可用。`answer_review_status=citation_only`、`support_checked=false` 表示没有另请模型检查结论是否得到原文支持。重要结论请打开引用对照原文。已由模型审核的回答标为 `passed` 或 `revised`。
