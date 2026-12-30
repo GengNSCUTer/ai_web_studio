@@ -1,14 +1,15 @@
 """验证上下文阶段、取消和请求隔离。"""
 
 import asyncio
+import json
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 from app.services.chat_context_assembly_service import ChatContextAssemblyService, published_chat_sources
 from app.services.chat_assembly_runtime import ChatAssemblyRuntime
-from app.services.tools.schemas import ExternalSource
+from app.services.tools.schemas import ExternalContextResult, ExternalSource
 
 
 class StageService(ChatContextAssemblyService):
@@ -68,6 +69,45 @@ class ChatContextStagesTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sources[1]["used_in_prompt"])
         self.assertEqual(published_chat_sources({"[T9]": artifact.to_public_dict()}, [artifact]),
                          [artifact.to_public_dict()])
+
+    async def test_auto_reports_only_selected_knowledge_candidate_status_to_planner(self):
+        service = ChatContextAssemblyService(db=None, user_id="u", conversation_repo=None, message_service=None,
+                                             tool_trace_repo=Mock())
+        hit = ExternalSource("knowledge", "knowledge_base", "私有文件名", "候选正文", metadata={"query": "内部检索词"})
+        for mode, single, multiple, sources, expected in (
+            ("auto", "private-base", [], [hit], "取得候选片段，尚未核验"),
+            ("auto", None, ["private-base"], [], "未取得候选片段"),
+            ("auto", None, [], [hit], None),
+            ("auto", " ", [" "], [], None),
+            ("quick_chat", "private-base", [], [hit], None),
+        ):
+            with self.subTest(mode=mode, single=single, multiple=multiple):
+                runtime = SimpleNamespace(provider_type="test", base_url="", provider_api_key=None, resolved_model="test",
+                    budget=SimpleNamespace(model_context_window=8192, max_total_tokens=7168, reserved_output_tokens=1024,
+                                           max_total_chars=32000, model_output_token_limit=1024))
+                state = ChatAssemblyRuntime(SimpleNamespace(id="c"), [], SimpleNamespace(id="u"),
+                    SimpleNamespace(id="a"), runtime, False, None, False, knowledge_base_id=single,
+                    knowledge_base_ids=multiple, tool_run_mode=mode, query="搜索工作区文件，结合知识库回答",
+                    knowledge_context_result=SimpleNamespace(sources=sources, context_text="私有原文"),
+                    system_prompt="不得外发")
+                build = AsyncMock(return_value=ExternalContextResult(None, [], [], {}, {}))
+                with patch("app.services.chat_context_assembly_service.ExternalContextService",
+                           return_value=SimpleNamespace(build_context=build)):
+                    await service.execute_tools(state)
+                options = build.await_args.kwargs
+                planner = options["planner_runtime"]
+                protected = json.loads(planner.constraints)
+                self.assertEqual(protected.pop("system_prompt"), "不得外发")
+                if not expected:
+                    self.assertEqual(protected, {})
+                    continue
+                self.assertFalse(options["allow_external"])
+                self.assertEqual(set(protected), {"knowledge_retrieval"})
+                self.assertIn(expected, protected["knowledge_retrieval"])
+                self.assertIn("不能补查知识库", protected["knowledge_retrieval"])
+                self.assertIn("最终保留", protected["knowledge_retrieval"])
+                for private in ("私有文件名", "候选正文", "内部检索词", "private-base", "私有原文"):
+                    self.assertNotIn(private, planner.constraints)
 
     async def test_actual_context_stages_run_once_on_same_thread(self):
         service = StageService()

@@ -15,6 +15,7 @@ from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.message_repo import ContextHistory, MessageRepository
 from app.repositories.tool_trace_repo import ToolTraceRepository
 from app.repositories.knowledge_repo import KnowledgeRetrievalLogRepository
+from app.services.agent_answer_review import auto_answer_guidance, review_previous_turn
 from app.services.attachment_context_service import PARTIAL_ATTACHMENT_GUIDANCE, AttachmentContextService
 from app.services.chat_execution_models import (
     ChatExecutionContext,
@@ -385,7 +386,13 @@ class ChatContextAssemblyService:
             self.db.commit()
             assembly.resource_service = McpResourceService(user_id=self.user_id, project_id=resource_project_id)
             assembly.resource_sources, assembly.resource_notices = await assembly.resource_service.build_sources(assembly.resource_selections)
+        # 规划只接收本轮是否取得知识库候选，不回放检索词、文档或来源标识。
+        knowledge_candidates = None
+        if (assembly.tool_run_mode == "auto" and assembly.knowledge_context_result is not None
+                and any(item and item.strip() for item in [assembly.knowledge_base_id, *(assembly.knowledge_base_ids or [])])):
+            knowledge_candidates = bool(assembly.knowledge_context_result.sources)
         assembly.external_context_result = await self._build_external_context(
+            knowledge_candidates=knowledge_candidates,
             conversation=assembly.conversation,
             assistant_message=assembly.assistant_message,
             user_message=assembly.user_message,
@@ -489,6 +496,12 @@ class ChatContextAssemblyService:
             evidence_guidance = FINAL_COMPLETION_GUIDANCE
         elif completion.get("status") in {"partial", "clarify", "blocked"}:
             evidence_guidance += "\n工具证据检查未全部满足：仅回答已核实部分，说明缺口，不得声称任务全部完成。等待审批不等于文件已写入。"
+        if (assembly.tool_run_mode == "auto" and any(
+                s.source_type == "workspace_file_read" and usable_evidence(s)
+                for s in assembly.external_context_result.sources)):
+            guidance = auto_answer_guidance(assembly.query)
+            if guidance:
+                evidence_guidance += "\n" + guidance
         # 只传服务端归一化的结果，不让回执随大段工具正文一起被裁剪。
         for event in reversed(getattr(assembly.external_context_result, "tool_events", ())):
             if event.type != "tool_agent_wait_resolved":
@@ -676,6 +689,8 @@ class ChatContextAssemblyService:
         verified_file_edit_answer = build_file_edit_response(query=assembly.query, mode=assembly.tool_run_mode,
             sources=assembly.external_context_result.sources, final_source_map=final_source_map,
             events=assembly.external_context_result.tool_events)
+        auto_file_answer = assembly.tool_run_mode == "auto" and any(
+            s.get("source_type") == "workspace_file_read" for s in final_source_map.values())
         context_details = {
             "citation_smalltalk": is_smalltalk_query(assembly.query),
             "memory_retrieval": assembly.memory_diagnostics,
@@ -683,6 +698,9 @@ class ChatContextAssemblyService:
             "attachment_unavailable_files": assembly.attachment_context_result.details.get("attachment_unavailable_files", []),
             "external_sources": combined_public_sources,
             "final_source_map": final_source_map,
+            "auto_file_answer": auto_file_answer,
+            "review_previous_turn": auto_file_answer and review_previous_turn(
+                assembly.query, assembly.history_rows, assembly.governed_context.messages),
             "review_attachment_context": assembly.governed_context.retained_reference_texts.get("attachment_context"),
             "known_source_labels": list(dict.fromkeys([source.citation_label for source in original_sources
                 if source.citation_label] + assembly.knowledge_context_result.details.get("knowledge_known_source_labels", []))),
@@ -863,6 +881,7 @@ class ChatContextAssemblyService:
         summary: str | None = None,
         system_prompt: str | None = None,
         planner_stats: dict | None = None,
+        knowledge_candidates: bool | None = None,
     ) -> object:
         # 工具层的输入不只是当前 query，还包含 recent_messages 和 planner_runtime。
         # 这让 LLM planner 可以根据上下文判断是否需要多工具调用，而不是纯正则匹配。
@@ -903,6 +922,12 @@ class ChatContextAssemblyService:
         protected = {key: value for key, value in (
             ("system_prompt", system_prompt), ("summary", summary), ("constraints", render_summary(None, facts))
         ) if value}
+        if knowledge_candidates is not None:
+            status = "取得候选片段，尚未核验" if knowledge_candidates else "未取得候选片段"
+            protected["knowledge_retrieval"] = (
+                f"本轮已单独检索所选知识库，{status}。workspace.files.search 只能查工作区文件，不能补查知识库。"
+                "完成工作区文件等工具目标后即可 finish。回答阶段按最终保留的知识库片段核对，证据不足时说明。"
+            )
         external_context_kwargs = {
             "query": query,
             "enabled": enabled,

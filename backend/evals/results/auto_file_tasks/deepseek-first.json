@@ -1,0 +1,523 @@
+{
+  "mode": "deepseek",
+  "model": "deepseek-flash",
+  "total": 6,
+  "passed": 0,
+  "rows": [
+    {
+      "task": "stock",
+      "group": "compare",
+      "passed": false,
+      "failures": [
+        "answer"
+      ],
+      "trajectory": [
+        {
+          "op": "read",
+          "plan": 1,
+          "status": "ok",
+          "target": 0
+        },
+        {
+          "op": "read",
+          "plan": 1,
+          "status": "ok",
+          "target": 1
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 9630,
+          "output_limit": 1400,
+          "input_tokens": 2124,
+          "output_tokens": 57,
+          "cached_input_tokens": 128
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10960,
+          "output_limit": 1400,
+          "input_tokens": 2456,
+          "output_tokens": 6,
+          "cached_input_tokens": 1792
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3067,
+          "output_limit": 1024,
+          "input_tokens": 634,
+          "cached_input_tokens": 128,
+          "output_tokens": 11
+        },
+        {
+          "stage": "review",
+          "request_bytes": 1996,
+          "output_limit": 2048,
+          "input_tokens": 479,
+          "output_tokens": 5,
+          "cached_input_tokens": 0
+        }
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 5693,
+        "cached_input_tokens": 2048,
+        "output_tokens": 79
+      },
+      "estimated_cny": [
+        0.00400196,
+        0.00800392
+      ]
+    },
+    {
+      "task": "rental",
+      "group": "compare",
+      "passed": false,
+      "failures": [
+        "review",
+        "citations",
+        "answer"
+      ],
+      "trajectory": [
+        {
+          "op": "read",
+          "plan": 1,
+          "status": "ok",
+          "target": 0
+        },
+        {
+          "op": "read",
+          "plan": 1,
+          "status": "ok",
+          "target": 1
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 9963,
+          "output_limit": 1400,
+          "input_tokens": 2195,
+          "output_tokens": 57,
+          "cached_input_tokens": 384
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11291,
+          "output_limit": 1400,
+          "input_tokens": 2529,
+          "output_tokens": 6,
+          "cached_input_tokens": 1792
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3161,
+          "output_limit": 1024,
+          "input_tokens": 645,
+          "cached_input_tokens": 128,
+          "output_tokens": 50
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2070,
+          "output_limit": 2048,
+          "input_tokens": 502,
+          "output_tokens": 118,
+          "cached_input_tokens": 0
+        }
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 5871,
+        "cached_input_tokens": 2304,
+        "output_tokens": 231
+      },
+      "estimated_cny": [
+        0.00453708,
+        0.00907416
+      ]
+    },
+    {
+      "task": "packing",
+      "group": "rag",
+      "passed": false,
+      "failures": [
+        "completion"
+      ],
+      "trajectory": [
+        {
+          "op": "read",
+          "plan": 1,
+          "status": "ok",
+          "target": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok"
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok"
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok"
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok"
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 8814,
+          "output_limit": 1400,
+          "input_tokens": 1943,
+          "output_tokens": 64,
+          "cached_input_tokens": 384
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10128,
+          "output_limit": 1400,
+          "input_tokens": 2263,
+          "output_tokens": 39,
+          "cached_input_tokens": 1664
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10255,
+          "output_limit": 1400,
+          "input_tokens": 2292,
+          "output_tokens": 39,
+          "cached_input_tokens": 1664
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10255,
+          "output_limit": 1400,
+          "input_tokens": 2292,
+          "output_tokens": 39,
+          "cached_input_tokens": 1664
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3713,
+          "output_limit": 1024,
+          "input_tokens": 779,
+          "cached_input_tokens": 128,
+          "output_tokens": 9
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2229,
+          "output_limit": 2048,
+          "input_tokens": 529,
+          "output_tokens": 5,
+          "cached_input_tokens": 0
+        }
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 10098,
+        "cached_input_tokens": 5504,
+        "output_tokens": 195
+      },
+      "estimated_cny": [
+        0.00548408,
+        0.01096816
+      ]
+    },
+    {
+      "task": "funding",
+      "group": "rag",
+      "passed": false,
+      "failures": [
+        "completion"
+      ],
+      "trajectory": [
+        {
+          "op": "read",
+          "plan": 1,
+          "status": "ok",
+          "target": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok"
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok"
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok"
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok"
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 9502,
+          "output_limit": 1400,
+          "input_tokens": 2091,
+          "output_tokens": 65,
+          "cached_input_tokens": 384
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10816,
+          "output_limit": 1400,
+          "input_tokens": 2415,
+          "output_tokens": 39,
+          "cached_input_tokens": 1792
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10943,
+          "output_limit": 1400,
+          "input_tokens": 2444,
+          "output_tokens": 39,
+          "cached_input_tokens": 1792
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10943,
+          "output_limit": 1400,
+          "input_tokens": 2444,
+          "output_tokens": 39,
+          "cached_input_tokens": 1792
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3711,
+          "output_limit": 1024,
+          "input_tokens": 773,
+          "cached_input_tokens": 128,
+          "output_tokens": 8
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2227,
+          "output_limit": 2048,
+          "input_tokens": 522,
+          "output_tokens": 5,
+          "cached_input_tokens": 0
+        }
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 10689,
+        "cached_input_tokens": 5888,
+        "output_tokens": 195
+      },
+      "estimated_cny": [
+        0.00569876,
+        0.01139752
+      ]
+    },
+    {
+      "task": "ledger",
+      "group": "recovery",
+      "passed": false,
+      "failures": [
+        "answer"
+      ],
+      "trajectory": [
+        {
+          "op": "list",
+          "plan": 1,
+          "status": "injected"
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok"
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "target": 0
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 9504,
+          "output_limit": 1400,
+          "input_tokens": 2092,
+          "output_tokens": 35,
+          "cached_input_tokens": 384
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10295,
+          "output_limit": 1400,
+          "input_tokens": 2270,
+          "output_tokens": 41,
+          "cached_input_tokens": 1792
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10770,
+          "output_limit": 1400,
+          "input_tokens": 2388,
+          "output_tokens": 35,
+          "cached_input_tokens": 1792
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11512,
+          "output_limit": 1400,
+          "input_tokens": 2564,
+          "output_tokens": 6,
+          "cached_input_tokens": 1792
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3147,
+          "output_limit": 1024,
+          "input_tokens": 640,
+          "cached_input_tokens": 128,
+          "output_tokens": 16
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2085,
+          "output_limit": 2048,
+          "input_tokens": 482,
+          "output_tokens": 5,
+          "cached_input_tokens": 0
+        }
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 10436,
+        "cached_input_tokens": 5888,
+        "output_tokens": 138
+      },
+      "estimated_cny": [
+        0.00521776,
+        0.01043552
+      ]
+    },
+    {
+      "task": "depot",
+      "group": "recovery",
+      "passed": false,
+      "failures": [
+        "answer"
+      ],
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected"
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok"
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "target": 0
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 9240,
+          "output_limit": 1400,
+          "input_tokens": 2036,
+          "output_tokens": 41,
+          "cached_input_tokens": 384
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10037,
+          "output_limit": 1400,
+          "input_tokens": 2214,
+          "output_tokens": 35,
+          "cached_input_tokens": 1664
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10376,
+          "output_limit": 1400,
+          "input_tokens": 2289,
+          "output_tokens": 39,
+          "cached_input_tokens": 1664
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11096,
+          "output_limit": 1400,
+          "input_tokens": 2464,
+          "output_tokens": 6,
+          "cached_input_tokens": 1664
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3095,
+          "output_limit": 1024,
+          "input_tokens": 632,
+          "cached_input_tokens": 128,
+          "output_tokens": 15
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2032,
+          "output_limit": 2048,
+          "input_tokens": 473,
+          "output_tokens": 5,
+          "cached_input_tokens": 0
+        }
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 10108,
+        "cached_input_tokens": 5504,
+        "output_tokens": 141
+      },
+      "estimated_cny": [
+        0.00527808,
+        0.01055616
+      ]
+    }
+  ],
+  "requests": 32,
+  "simulated_requests": 0,
+  "tokens": {
+    "input_tokens": 52895,
+    "cached_input_tokens": 27136,
+    "output_tokens": 979
+  },
+  "estimated_cny": [
+    0.03021772,
+    0.06043544
+  ]
+}
