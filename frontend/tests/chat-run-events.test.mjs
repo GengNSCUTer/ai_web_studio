@@ -56,8 +56,10 @@ test("取消/失败与消息状态明确映射", () => {
   assert.equal(runMessageStatus("succeeded"), "done");
 });
 
-test("刷新后保留空答、繁忙、拒答和流式异常的具体提示", () => {
+test("刷新后保留知识库、工具和模型异常的具体提示", () => {
   for (const [code, reason] of [
+    ["knowledge_scope_changed", "知识库权限或片段已变化"],
+    ["tool_state_unavailable", "工具执行状态无法安全恢复"],
     ["provider_empty_response", "未返回有效正文"],
     ["provider_busy", "暂时繁忙"],
     ["provider_refused", "拒绝回答"],

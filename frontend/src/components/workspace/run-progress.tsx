@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { request, statuses, time } from "@/lib/assistant";
 import {
   canPreviewHandoff,
+  chatRunFailureMessage,
   runMessageStatus,
   subscribeChatRun,
   updateProgress,
@@ -50,6 +51,10 @@ export function RunProgressPanel({
   const progress = run.progress;
   const usage = progress?.usage;
   const { warnings, lines } = contextReport(run.context_info, run.error_code);
+  if (run.error_code === "knowledge_scope_changed" || run.error_code === "tool_state_unavailable") {
+    const message = chatRunFailureMessage(run.error_code);
+    if (message) warnings.push(message);
+  }
   async function act(mode: "cancel" | "background") {
     if (
       busy ||
@@ -83,6 +88,7 @@ export function RunProgressPanel({
         <Link
           href={taskLink("schedules", project || "none", {
             schedule: run.schedule_id,
+            run: run.id,
           })}
         >
           来源计划 ·{" "}
@@ -204,7 +210,7 @@ export function RunProgressPanel({
         </p>
       ))}
       {!inline && project && canPreviewHandoff(run) && (
-        <RunHandoff key={run.id} run={run.id} project={project} />
+        <RunHandoff key={JSON.stringify([project, run.id])} run={run.id} project={project} />
       )}
       {!inline && <RunTimeline key={run.id} run={run.id} latest={run.last_event_id} />}
       {!inline && run.parallel_analysis && (

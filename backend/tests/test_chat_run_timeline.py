@@ -128,6 +128,12 @@ class TimelineTests(unit.Fixture):
             db.get(Conversation, "source").project_id = db.get(ChatRun, self.key).project_id = None
         self.assertEqual(self.page()["items"][0]["type"], "queued")
 
+    def test_scope_and_tool_failures_keep_only_public_codes(self):
+        codes = ["knowledge_scope_changed", "tool_state_unavailable", "private-path"]
+        self.append(*(dict(type="run_status", status="failed", error_code=code) for code in codes))
+        failures = [item for item in self.page()["items"] if item["type"] == "failed"]
+        self.assertEqual([item.get("error_code") for item in failures], [*codes[:2], None])
+
     def test_only_whitelisted_counts_and_states_survive(self):
         private = "私有问题/secret-path"
         events = [

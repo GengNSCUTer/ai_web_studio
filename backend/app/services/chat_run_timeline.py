@@ -20,7 +20,8 @@ _REPAIRS = ("invalid_arguments", "invalid_json", "invalid_plan", "output_limit",
 _ERRORS = ("provider_empty_response", "provider_refused", "provider_busy", "provider_stream_incomplete",
            "provider_stream_invalid", "output_token_limit", "worker_lease_expired", "run_total_timeout",
            "queue_timeout", "output_budget_exhausted", "context_budget_exceeded", "memory_scope_changed",
-           "schedule_scope_changed", "tool_runtime_changed", "branch_budget_exhausted", "answer_review_budget_exhausted")
+           "knowledge_scope_changed", "tool_state_unavailable", "schedule_scope_changed",
+           "tool_runtime_changed", "branch_budget_exhausted", "answer_review_budget_exhausted")
 _TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens")
 _GOALS = ("resource", "preview", "approval", "artifact", "date_coverage", "page_coverage",
           "group_count", "group_evidence", "tool")

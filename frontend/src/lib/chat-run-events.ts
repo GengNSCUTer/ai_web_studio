@@ -57,6 +57,10 @@ export function chatRunFailureMessage(code?: string | null): string | null {
     return "本次并行审阅已达到模型请求、工具调用或时间上限。";
   if (code === "tool_runtime_changed")
     return "工具运行版本已变更，旧执行已中断，请核对原有成果后重新发起。";
+  if (code === "knowledge_scope_changed")
+    return "知识库权限或片段已变化，请重新核对资料后重试。";
+  if (code === "tool_state_unavailable")
+    return "工具执行状态无法安全恢复，请核对已有成果后重新发起任务。";
   if (code === "memory_scope_changed")
     return "记忆范围已变化，请核对授权后重试。";
   if (code === "schedule_scope_changed")
