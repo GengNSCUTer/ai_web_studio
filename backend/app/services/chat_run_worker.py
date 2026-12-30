@@ -19,7 +19,7 @@ from app.models.user import User
 from app.services.chat_agent_wait import ChatAgentWait
 from app.services.chat_execution_models import ExistingTurnExecutionInput
 from app.services.chat_execution_service import ChatExecutionService
-from app.services.chat_provider_service import ChatProviderService
+from app.services.chat_provider_service import ChatProviderService, bounded_requests
 from app.services.chat_run_guard import current_chat_guard
 from app.services.chat_run_service import ChatLeaseLost, ChatRunOutputBudgetExceeded, ChatRunService
 from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, current_tool_persistence
@@ -106,22 +106,55 @@ class ChatRunWorker:
 
     async def _followup(self, claim, context):
         from app.services.chat_stream_service import collect_followup, _public_stream_error
-        from app.services.followup_decision import decide
+        from app.services.context_governance_service import ContextBudgetExceeded
+        from app.services.followup_decision import evaluate_candidate, repair_instruction
 
-        result = context.followup
+        result, stats = context.followup, context.context_stats
+        stats['followup_requests'] = 0
         uses_model = 'outcome' not in result
         if not await asyncio.to_thread(self._call, 'start_generation', claim, uses_model=uses_model):
             raise ChatLeaseLost()
         status, error_code = 'succeeded', None
         if uses_model:
             await context.verify_tool_evidence()
-            if 'outcome' not in result:
+        if 'outcome' not in result:
+            provider = self.provider_factory()
+            for attempt in range(2):
                 try:
-                    raw = await collect_followup(context, self.provider_factory())
+                    raw = await collect_followup(context, provider)
                 except Exception as exc:
                     status, error_code = 'failed', _public_stream_error(exc)[0]
-                else:
-                    result.update(decide(raw, result['sources']))
+                    if attempt:
+                        stats['followup_repair'] = 'failed'
+                    break
+                decision, issue = evaluate_candidate(raw, result['sources'])
+                if attempt:
+                    stats['followup_repair'] = ('unresolved' if issue or decision['outcome'] == 'incomplete'
+                                                else 'repaired')
+                if not issue or attempt:
+                    result.update(decision)
+                    break
+
+                # 修复只给固定提示，不复述模型原答，不重新获取资料或扩大工具权限。
+                stats['followup_issue'] = issue
+                system, user = context.history_messages
+                messages = [{**system, 'content': system['content'] + '\n' + repair_instruction(issue)}, user]
+                try:
+                    _, tokens = context.fit_followup(messages)
+                except ContextBudgetExceeded:
+                    stats['followup_repair'] = 'skipped_budget'
+                    result.update(decision)
+                    break
+                await context.verify_tool_evidence()
+                if 'outcome' in result:
+                    stats['followup_repair'] = 'skipped_stale'
+                    break
+                if not await asyncio.to_thread(self._call, 'start_generation', claim, followup_repair=True):
+                    stats['followup_repair'] = 'skipped_limit'
+                    result.update(decision)
+                    break
+                context.history_messages = messages
+                stats['prompt_total_tokens'] += tokens
         await asyncio.to_thread(self._call, 'finish', claim, status=status, error_code=error_code,
             followup=result, metric={'provider_type': context.provider_type,
                 'model_name': context.resolved_model, 'stats': context.context_stats})
@@ -149,7 +182,6 @@ class ChatRunWorker:
                             or is_followup and (request.get("parallel_analysis") or run.agent_wait_json)):
                         raise HTTPException(409, "计划资料或范围已变化")
                 if request.get("parallel_analysis") is True:
-                    from app.services.chat_provider_service import bounded_requests
                     retry_token = bounded_requests.set(True)
                     persistence.parallel = True
                     from app.services.branch_analysis import guard_generation, verify_parent
@@ -178,6 +210,7 @@ class ChatRunWorker:
                 context.context_stats.update(chat_run_id=claim.run_id, chat_run_lease_version=claim.version,
                                              chat_run_output_token_limit=context.max_tokens)
                 if getattr(context, 'followup', None) is not None:
+                    retry_token = bounded_requests.set(True)
                     await self._followup(claim, context)
                     return
                 if persistence.parallel:

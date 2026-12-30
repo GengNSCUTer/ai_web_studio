@@ -50,6 +50,7 @@ class ChatExecutionContext:
     review_required: bool = False
     schedule_evidence: dict | None = None
     followup: dict | None = None
+    fit_followup: Callable[[list[dict[str, Any]]], tuple[int, int]] | None = None
     verify_memory: Callable[[], Awaitable[None]] | None = None
     verify_tool_evidence: Callable[[], Awaitable[None]] | None = None
 

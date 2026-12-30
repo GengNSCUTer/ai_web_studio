@@ -1,6 +1,5 @@
 """在既有运行事务里复核计划、证据、事件和交付状态。"""
 
-from difflib import SequenceMatcher
 import re
 import unicodedata
 
@@ -11,7 +10,7 @@ from app.core.config import settings
 from app.models.chat_run import ChatRun
 from app.models.personal import FollowupCheck, FollowupState
 from app.services import schedule_service
-from app.services.followup_decision import validated
+from app.services.followup_decision import validated, version_key
 from app.services.personal_tasks import now, utc
 from app.services.personal_threads import safe_summary
 from app.services.research_scope import RESEARCH_KEYS, forbids_network
@@ -88,6 +87,11 @@ def recent_context(db, task, state) -> list[str]:
             for event in check.events:
                 parts.append(event["subject"] + (" 版本 " + event["version"] if event.get("version") else ""))
         parts.extend(event["fact"] for event in check.events)
+        # 引文只供识别转载，并与本轮证据区分。先留出空间给对象、事实和适用条件。
+        for event in check.events:
+            parts.append("适用：" + event["condition"])
+            if event["evidence"]:
+                parts.append("旧引文：" + event["evidence"][0]["quote"][:100])
         parts.append(check.reason)
         for part in parts:
             if len(summary) + len(part) + 1 <= 400:
@@ -98,98 +102,39 @@ def recent_context(db, task, state) -> list[str]:
 
 
 def _normalize(value: str) -> str:
-    return re.sub(r"[\s，,。；;：:！!、]+", "", unicodedata.normalize("NFKC", value).casefold())
-
-
-def _version_pattern(version: str) -> str:
-    # 保留完整版本边界，避免将正式版与更长版本、预发布版混同。
-    body = r"\s+".join(map(re.escape, version.split()))
-    return r"(?<![a-z0-9_.])v?" + body + r"(?![a-z0-9_]|[.+-][a-z0-9])"
-
-
-def _release(event: dict, version: str) -> tuple[str, set[str]]:
-    """只有引文中对象与版本相邻才建立关联。保留发布原句供比较转载。"""
-    subject = unicodedata.normalize("NFKC", event["subject"]).casefold().strip()
-    if not re.search(r"\d", version):
-        return _normalize(subject), set()
-    pattern = _version_pattern(version)
-    subject = re.sub(pattern + r"\s*(?:稳定版|正式版|测试版)?$", "", subject).strip()
-    if not subject:
-        return _normalize(event["subject"]), set()
-    # “产品名 型号”常在引文中只写型号。跨轮比较仍须完整对象名一致。
-    anchor = re.compile(r"(?<![\w-])" + re.escape(subject.split()[-1]) + r"\s*" + pattern)
-    claims = set()
-    for ref in event["evidence"]:
-        quote = unicodedata.normalize("NFKC", ref["quote"]).casefold()
-        for match in anchor.finditer(quote):
-            claims.add(_normalize(re.split(r"[。！？\n]", quote[match.end():], maxsplit=1)[0]))
-    return _normalize(subject), claims
+    # 忽略排版空白和句末标点，保留单词与独立数字之间的分隔。
+    text = " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    return re.sub(r"(?<![a-z0-9]) | (?![a-z0-9])", "", text).rstrip("。.;,!?")
 
 
 def _identity(event: dict) -> tuple:
-    # 版本内的空白只合并，不删除。否则两个独立数字也会拼成另一个版本。
-    version = " ".join(_normalize(part) for part in event.get("version", "").split())
-    version = re.sub(r"^v(?=\d)", "", version)
-    subject, claims = _release(event, version)
-    return (subject, version, _normalize(event["fact"]), _normalize(event["condition"]),
-            {_normalize(ref["quote"]) for ref in event["evidence"]}, claims)
+    subject = _normalize(event["subject"])
+    version = version_key(event.get("version", ""))
+    if version:
+        # 同一发布版本有时也被附在对象名称末尾，不删除名称中的型号或不同数字。
+        prefix = "v?" if re.match(r"\d+\.\d", version) else ""
+        subject = re.sub(r"(?<![a-z0-9_.])" + prefix + re.escape(_normalize(version)) + "$", "", subject).strip() or subject
+    return (subject, version, _normalize(event["fact"]), _normalize(event["condition"]))
 
 
-def _compare(current, previous, *, once=False) -> str:
-    subject, version, fact, condition, quotes, claims = current
-    old_subject, old_version, old_fact, old_condition, old_quotes, old_claims = previous
-    if version and old_version and version != old_version:
-        return "new"
-    if subject == old_subject and claims and old_claims:
-        if once:
-            return "repeat"
-        # 同一句可涉及多项变化，候选改写了事实或范围时先备稿。
-        if (claims & old_claims) - {""} and (fact, condition) != (old_fact, old_condition):
-            return "uncertain"
-    same_quote = bool(quotes & old_quotes)
-    if subject == old_subject and condition == old_condition:
-        if fact == old_fact:
-            return "repeat"
-        # 相同引文可包含多项变化。事实不能确定为同一项时先留给用户核对。
-        if same_quote or SequenceMatcher(None, fact, old_fact).ratio() >= 0.7:
-            return "uncertain"
-    if same_quote or (fact == old_fact and condition == old_condition):
-        return "uncertain"
-    return "new"
-
-
-def _merge(events: list[dict], notified, sources: list[dict], *, criteria="") -> tuple[list[dict], bool]:
-    """同轮转载合并出处，跨轮已提醒事件不发布。URL 和模型自拟的标题都不是事件标识。"""
-    previous = [_identity(event) for check in notified for event in check.events]
-    # 只接受完整、明确的限制，否定句或附带例外时沿用逐事实判断。
-    once = bool(re.search(r"(?:^|[。，；,;\n])(?:请)?(?:每个?|同一)版本(?:[只仅]提醒一次|不重复提醒)(?=$|[。；;\n])",
-                          re.sub(r"[^\S\n]+", "", criteria)))
-    documents = {item["label"]: unicodedata.normalize("NFKC", item["text"]).casefold() for item in sources}
-    kept, uncertain = [], False
+def _merge(events: list[dict], notified) -> list[dict]:
+    """只合并已核验且对象、版本、事实、范围一致的事件，同一段引文可能包含多项变化。"""
+    previous = {_identity(event) for check in notified for event in check.events}
+    kept = {}
     for event in events:
         key = _identity(event)
-        comparisons = {_compare(key, other, once=once) for other in previous}
-        if "repeat" in comparisons:
+        if key in previous:
             continue
-        match = next((item for item in kept if _compare(key, _identity(item)) == "repeat"), None)
-        if match:
-            for ref in event["evidence"]:
-                if ref not in match["evidence"]:
-                    match["evidence"].append(ref)
-            continue
-        # 版本必须在引用的正文里可查，不能靠更换模型生成的版本绕过判重。
-        version = key[1]
-        if version:
-            pattern = re.compile(_version_pattern(version))
-            if not any(pattern.search(documents[ref["label"]]) for ref in event["evidence"]):
-                uncertain = True
-        if "uncertain" in comparisons or any(_compare(key, _identity(item)) == "uncertain" for item in kept):
-            uncertain = True
-        kept.append(event)
-    return kept, uncertain
+        if key not in kept:
+            kept[key] = {**event, "evidence": []}
+        refs = kept[key]["evidence"]
+        for ref in event["evidence"]:
+            if ref not in refs and len(refs) < 8:
+                refs.append(ref)
+    return list(kept.values())
 
 
-def _result(db, task, state, decision, sources):
+def _result(db, task, state, decision):
     if decision["outcome"] == "quiet":
         return decision
     notified = _successful(task).where(FollowupCheck.outcome == "notify")
@@ -197,13 +142,11 @@ def _result(db, task, state, decision, sources):
     # 暂缓到期只放行被暂缓的那次建议，仍须有本轮重新取得的证据。
     eligible = (check for check in history if check.handled or not any(
         item["action"] == "snooze" for item in check.feedback))
-    events, uncertain = _merge(decision["events"], eligible, sources, criteria=state.criteria)
+    events = _merge(decision["events"], eligible)
     if not events:
         return dict(outcome="quiet", events=[], reason="相同事实已经提醒或处理。")
     if state.snooze_until and utc(state.snooze_until) > now():
         return dict(outcome="quiet", events=[], reason="仍在暂缓期内，到期后重新核对。")
-    if uncertain:
-        return dict(outcome="prepare", events=events, reason="版本或变化是否独立尚待核对。")
     if len(events) != len(decision["events"]):
         return dict(outcome=decision["outcome"], events=events, reason="已合并重复信息，以下为本轮变化。")
     return {**decision, "events": events}
@@ -265,7 +208,9 @@ def settle(db, run, result: dict) -> str:
                                   events=result.get("events")), sources)
     except (ValueError, HTTPException):
         return _save(db, check, "incomplete")
-    final = _result(db, task, state, decision, sources)
+    if decision["outcome"] == "incomplete":
+        return _save(db, check, "incomplete")
+    final = _result(db, task, state, decision)
     state.last_success_run_id = run.id
     state.pending_question = final["events"][0]["next_step"] if final["outcome"] == "prepare" else ""
     if state.snooze_until and utc(state.snooze_until) <= now():

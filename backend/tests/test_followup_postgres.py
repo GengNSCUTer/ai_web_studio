@@ -22,7 +22,7 @@ from app.models.observability import ChatRuntimeMetric
 from app.models.personal import FollowupCheck, FollowupState
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceToolSetting
-from app.services.chat_provider_service import ChatStreamEvent
+from app.services.chat_provider_service import ChatStreamEvent, bounded_requests
 from app.services.chat_run_service import ChatRunService
 from app.services.chat_run_worker import ChatRunWorker
 from app.services.runtime_lease import utcnow
@@ -49,16 +49,23 @@ class FollowupWorkerTests(schedules.Fixture):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()['run_id']
 
-    def worker(self, *, answer=None, observe=None, finish='stop'):
+    def worker(self, *, answer=None, observe=None, finish='stop', responses=None, usage=None):
+        scripted = iter(responses) if responses is not None else None
+        counts = iter(usage) if usage is not None else None
         async def generate(**options):
+            self.assertTrue(options["json_mode"])
+            self.assertTrue(bounded_requests.get())
             self.prompts.append(options['messages'])
             yield ChatStreamEvent('reasoning_delta', '私密推理')
-            raw = json.dumps(answer or notify(), ensure_ascii=False)
+            value = next(scripted) if scripted else answer or notify()
+            raw = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
             yield ChatStreamEvent('answer_delta', raw[:8])
             if observe:
                 await observe()
             yield ChatStreamEvent('answer_delta', raw[8:])
-            yield ChatStreamEvent('provider_usage', data=dict(input_tokens=77, output_tokens=32, other='私密字段'))
+            totals = next(counts) if counts else dict(input_tokens=77, output_tokens=32, other='私密字段')
+            if totals:
+                yield ChatStreamEvent('provider_usage', data=totals)
             if finish:
                 yield ChatStreamEvent('provider_finish', data=dict(finish_reason=finish))
 
@@ -91,6 +98,80 @@ class FollowupWorkerTests(schedules.Fixture):
             if outcome != 'notify':
                 self.assertFalse(check.events)
             return chat, check
+
+    def stats(self, chat):
+        with self.sessions() as db:
+            metric = db.scalar(select(ChatRuntimeMetric).filter_by(assistant_message_id=chat.assistant_message_id))
+            return json.loads(metric.stats_json)
+
+    def test_only_invalid_candidate_gets_one_private_repair_and_combined_usage(self):
+        rid = self.enqueue()
+        self.execute(responses=['{"reason":"内部候选"', notify()])
+        chat, _ = self.verify(rid, 'notify')
+        stats = self.stats(chat)
+        self.assertEqual((chat.model_attempts, stats['followup_requests']), (2, 2))
+        self.assertEqual((stats['followup_issue'], stats['followup_repair']), ('format', 'repaired'))
+        self.assertEqual(json.loads(chat.public_progress_json)['usage'],
+                         dict(input_tokens=154, output_tokens=64, estimated=False))
+        first, repaired = self.prompts
+        self.assertEqual(repaired[1:], first[1:])
+        self.assertTrue(repaired[0]['content'].startswith(first[0]['content'] + '\n'))
+        self.assertNotIn('内部候选', str(repaired))
+        with self.sessions() as db:
+            events = list(db.scalars(select(ChatRunEvent.event_json).filter_by(run_id=rid)))
+        self.assertNotIn('generation_restarted', str(events))
+
+    def test_bad_reference_cannot_loop_or_turn_missing_usage_into_zero(self):
+        rid = self.enqueue()
+        unknown = notify()
+        unknown['events'][0]['evidence'][0]['label'] = 'T9'
+        self.execute(responses=[notify('私密字段'), unknown], usage=[dict(input_tokens=32, output_tokens=9), None])
+        chat, _ = self.verify(rid, 'incomplete')
+        stats = self.stats(chat)
+        self.assertEqual((len(self.prompts), chat.model_attempts, stats['followup_requests']), (2, 2, 2))
+        self.assertNotIn('私密字段', str(self.prompts[1]))
+        self.assertEqual((stats['followup_issue'], stats['followup_repair']), ('evidence', 'unresolved'))
+        self.assertNotIn('provider_input_tokens', stats)
+        self.assertNotIn('provider_output_tokens', stats)
+        self.assertTrue(json.loads(chat.public_progress_json)['usage']['estimated'])
+
+    def test_operation_or_secret_cannot_prompt_repair(self):
+        for key, candidate in [('operation', dict(notify(), actions=['write'])),
+                               ('secret', dict(notify(), reason='authorization: example'))]:
+            rid = self.enqueue(key)
+            self.execute(answer=candidate)
+            chat, _ = self.verify(rid, 'incomplete')
+            self.assertEqual(chat.model_attempts, 1)
+            self.assertNotIn('followup_repair', self.stats(chat))
+
+    def test_repair_budget_and_disabled_switch_are_checked_again(self):
+        from app.services.context_governance_service import ContextBudgetExceeded, ContextGovernanceService
+        rid = self.enqueue()
+        with patch.object(ContextGovernanceService, 'require_fit', side_effect=[(24, 12), ContextBudgetExceeded]):
+            self.execute(answer='{')
+        chat, _ = self.verify(rid, 'incomplete')
+        self.assertEqual((chat.model_attempts, self.stats(chat)['followup_repair']), (1, 'skipped_budget'))
+
+        async def disable():
+            os.environ['AIWS_PERSONAL_FOLLOWUP'] = '0'
+
+        second = self.enqueue('disabled')
+        self.execute(answer='{', observe=disable)
+        chat, _ = self.verify(second, 'superseded')
+        self.assertEqual((chat.model_attempts, self.stats(chat)['followup_repair']), (1, 'skipped_stale'))
+        self.assertEqual(len(self.prompts), 2)
+
+    def test_recovery_shares_the_repair_limit(self):
+        rid = self.enqueue()
+        with self.sessions() as db:
+            service = ChatRunService(db)
+            claim = service.claim_next('first', 'background')
+            self.assertTrue(service.start_generation(claim))
+            self.assertTrue(service.interrupt(claim))
+        self.execute(answer='{')
+        chat, _ = self.verify(rid, 'incomplete')
+        self.assertEqual((chat.model_attempts, len(self.prompts)), (2, 1))
+        self.assertEqual(self.stats(chat)['followup_repair'], 'skipped_limit')
 
     def test_duplicate_trigger_and_events_private_until_settlement(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -172,8 +253,9 @@ class FollowupWorkerTests(schedules.Fixture):
             with self.sessions() as db:
                 ChatRunService(db).cancel(rid, 'owner')
 
-        self.execute(observe=cancel)
+        self.execute(answer='{', observe=cancel)
         self.verify(rid, None, status='cancelled')
+        self.assertEqual(len(self.prompts), 1)
         rid = self.enqueue('stop')
 
         async def stop():

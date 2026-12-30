@@ -69,6 +69,7 @@ class OllamaService:
         messages: list[dict[str, str]],
         thinking_enabled: bool = False,
         max_tokens: int | None = None,
+        json_mode: bool = False,
     ) -> AsyncGenerator[OllamaChatEvent, None]:
         payload = {
             "model": model_name,
@@ -77,6 +78,8 @@ class OllamaService:
             "think": thinking_enabled,
             "keep_alive": settings.ollama_keep_alive,
         }
+        if json_mode:
+            payload["format"] = "json"
         options = self._context_options(model_name)
         if max_tokens is not None:
             options["num_predict"] = max(1, int(max_tokens))
@@ -115,8 +118,9 @@ class OllamaService:
                         if data.get("done"):
                             if "eval_count" in data or "prompt_eval_count" in data:
                                 yield OllamaChatEvent(type="provider_usage", data={"provider": "ollama",
-                                    "input_tokens": data.get("prompt_eval_count", 0),
-                                    "output_tokens": data.get("eval_count", 0)})
+                                    **{key: data[field] for key, field in (
+                                        ("input_tokens", "prompt_eval_count"), ("output_tokens", "eval_count")
+                                    ) if field in data}})
                             reason = data.get("done_reason")
                             if reason in {"length", "stop"}:
                                 yield OllamaChatEvent(type="provider_finish", data={"finish_reason": reason})

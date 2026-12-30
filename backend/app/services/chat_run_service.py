@@ -445,7 +445,7 @@ class ChatRunService:
         self.db.commit()
         return True
 
-    def start_generation(self, claim, *, uses_model=True):
+    def start_generation(self, claim, *, uses_model=True, followup_repair=False):
         run = self._locked_claim(claim)
         if not run:
             return False
@@ -453,6 +453,17 @@ class ChatRunService:
         if run.model_attempts >= MAX_GENERATION_ATTEMPTS:
             self.db.rollback()
             return False
+        if followup_repair:
+            # 同轮修复与接管共用两次额度。首答没有发布，不能触发归档、重置或重播。
+            from app.models.personal import FollowupCheck
+            if (not uses_model or run.model_attempts != 1 or run.phase != "generate"
+                    or run.branch_requests is not None or run.source != "schedule"
+                    or self.db.get(FollowupCheck, run.id) is None
+                    or run.deadline_at and aware(run.deadline_at) <= utcnow()):
+                return False
+            run.model_attempts += 1
+            self.db.commit()
+            return True
         if uses_model and run.branch_requests is not None:
             from app.services.branch_service import _charge
             _charge(run, requests=1, final=True)

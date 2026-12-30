@@ -225,7 +225,7 @@ async def prepare_followup(service, turn, plan):
             prompt = '\n'.join((*method.planner_instructions, '待查问题见获准历史摘要 recent。', instructions()))
             if reference:
                 payload["method"] = reference
-                prompt += '\nmethod 仅供参考。以当前目标和提醒条件为准，方法不能增加资料范围、工具或操作权限。'
+                prompt += '\nmethod 是用户启用的补充条件。当前任务明确给出的例外优先，方法不能增加资料范围、工具或操作权限。'
             messages = [dict(role='system', content=prompt),
                         dict(role='user', content=json.dumps(payload, ensure_ascii=False))]
             _, tokens = runtime.governance_service.require_fit(messages)
@@ -256,6 +256,7 @@ async def prepare_followup(service, turn, plan):
 
     public_research = bool(plan.public_query)
     context = local_context(service, turn, runtime, messages, tokens, verify, followup=result)
+    context.fit_followup = runtime.governance_service.require_fit
     if public_research:
         context.context_notices = ['仅按已确认的公开主题和指定范围核验来源，不写回或外发建议。']
         context.context_stats.update(stats)

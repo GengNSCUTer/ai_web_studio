@@ -174,6 +174,8 @@ def replay(dataset: dict, strategy: str = "A", *, decide: Callable[[dict], dict]
                        model=result.get("model"), cost_source=None, proposal_citations=result.get("proposal_citations", []),
                        run_status=result.get("run_status"), finish_reason=result.get("finish_reason"),
                        feedback_applied=result.get("feedback_applied", []))
+            if arm:
+                row.update({k: result[k] for k in ("first_proposal", "attempts", "issue", "repair")})
             rows.append(row)
             # 历史只取已呈现的原始决策，禁止将是否答对、参考答案等带到下一轮。
             if row["actual"] in DECISIONS:

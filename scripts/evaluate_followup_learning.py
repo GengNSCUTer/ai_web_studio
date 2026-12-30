@@ -55,9 +55,9 @@ def correct(arm, criteria):
     return dict(run_id=run_id, version=version + 1)
 
 
-def prepare(sessions):
+def prepare(sessions, provider=None):
     """仅来源两条用固定模拟答复。跨计划提交真实 revise 后，主动预览和保存，目标检查另行授权。"""
-    arm = ScheduledArm(sessions, "C", False)
+    arm = ScheduledArm(sessions, "C", False, provider)
     arm.start_track()
     sources = []
     for name, criteria in (("松林编辑器", "只看稳定版"), ("南风编辑器", "只看正式版")):
@@ -78,8 +78,8 @@ def prepare(sessions):
     return arm.project, method["release_id"], selected
 
 
-def sample(sessions, project, release_id, selected, live, case, enabled, number, answers):
-    arm = ScheduledArm(sessions, "C", live)
+def sample(sessions, project, release_id, selected, live, case, enabled, number, answers, provider=None):
+    arm = ScheduledArm(sessions, "C", live, provider)
     arm.project = project
     view = CASES[case]
     create(arm, view)
@@ -100,6 +100,8 @@ def sample(sessions, project, release_id, selected, live, case, enabled, number,
     if answers:
         with answers.open("a", encoding="utf-8") as stream:
             record = dict(round=number, case=case, enabled=enabled, answer=arm.answers[-1])
+            if len(arm.replies[-1]) > 1:
+                record["answers"] = arm.replies[-1]
             print(json.dumps(record, ensure_ascii=False), file=stream)
     # 偏好标签在检查结束之后才用于记分。仅对已送达的错误提醒真正提交纠正。
     required = case != "candidate"
@@ -113,6 +115,7 @@ def sample(sessions, project, release_id, selected, live, case, enabled, number,
                 method_present=method_present,
                 missed=required and not (notified and cited), cost_usd=None, judge_cost_usd=None,
                 **{key: result[key] for key in ("actual", "proposal", "error", "run_status",
+                                               "first_proposal", "attempts", "issue", "repair",
                                                "requests", "retries", "input_tokens", "output_tokens", "latency_ms")})
 
 
@@ -126,27 +129,28 @@ def counts(rows):
                 output_tokens=total("output_tokens"), cost_usd=total("cost_usd"), judge_cost_usd=total("judge_cost_usd"))
 
 
-def evaluate(live=False, answers=None):
+def evaluate(live=False, answers=None, provider=None):
     rows = []
     if answers:
         answers.parent.mkdir(parents=True, exist_ok=True)
         answers.touch(mode=0o600, exist_ok=False)
-    if live:
+    if live and not provider:
         warmup()
     with patch.dict(os.environ, AIWS_PERSONAL_USER_ID=OWNER, AIWS_PERSONAL_FOLLOWUP="1",
                     AIWS_PERSONAL_FOLLOWUP_LEARNING="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"):
         for number in range(1, 4):
-            with isolated_workspace() as sessions:
-                project, rid, selected = prepare(sessions)
+            with isolated_workspace(provider) as sessions:
+                project, rid, selected = prepare(sessions, provider)
                 for index, case in enumerate(CASES):
                     order = (False, True) if (number + index) % 2 else (True, False)
                     for enabled in order:
-                        result = sample(sessions, project, rid, selected, live, case, enabled, number, answers)
+                        result = sample(sessions, project, rid, selected, live, case, enabled, number, answers, provider)
                         rows.append(dict(round=number, **result))
     arms = {name: counts([r for r in rows if r["enabled"] == enabled])
             for name, enabled in (("without", False), ("with", True))}
-    return dict(mode="live" if live else "simulated", rounds=3, model=MODEL if live else None,
-                max_tokens=MAX_TOKENS, context_window=CONTEXT, warmup_requests=int(live),
+    return dict(mode="live" if live else "simulated", rounds=3, model=provider.model if provider else MODEL if live else None,
+                max_tokens=provider.output_limit if provider else MAX_TOKENS, context_window=CONTEXT,
+                warmup_requests=int(live and not provider),
                 sampling="provider_defaults", thinking=False, synthetic_feedback_per_round=2, counts=arms, rows=rows)
 
 

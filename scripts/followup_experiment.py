@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from datetime import timezone
 import json
 import os
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -14,11 +15,12 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import Base
 from app.models.chat_run import ChatRun
+from app.models.observability import ChatRuntimeMetric
 from app.models.personal import FollowupCheck, FollowupState
 from app.models.project import Project
 from app.models.project_file import ProjectFile
@@ -40,7 +42,7 @@ OWNER = "synthetic-followup"
 
 
 @contextmanager
-def isolated_workspace():
+def isolated_workspace(provider=None):
     # Worker 心跳和结算需要独立事务。内存库单连接会令另一个 Session 关闭时回滚未完成的结算。
     with TemporaryDirectory(prefix="followup-") as folder:
         engine = create_engine(f"sqlite:///{Path(folder) / 'workspace.db'}")
@@ -52,9 +54,9 @@ def isolated_workspace():
             with sessions.begin() as db:
                 db.add(User(id=OWNER))
                 db.flush()
-                db.add(UserSetting(user_id=OWNER, provider_type="ollama", default_model=MODEL,
-                                   ollama_base_url=ENDPOINT, max_tokens=MAX_TOKENS, model_context_window=CONTEXT,
-                                   memory_enabled=False))
+                config = provider.fixture_settings if provider else dict(
+                    provider_type="ollama", default_model=MODEL, ollama_base_url=ENDPOINT, max_tokens=MAX_TOKENS)
+                db.add(UserSetting(user_id=OWNER, model_context_window=CONTEXT, memory_enabled=False, **config))
             yield sessions
         finally:
             engine.dispose()
@@ -73,32 +75,47 @@ def fixture_answer(messages):
 class Recorder:
     """在原 Provider 边界记录实际请求和用量，不保留推理或未经筛选的响应。"""
 
-    def __init__(self, live, before_finish):
+    def __init__(self, live, before_finish, provider=None):
+        self.provider = provider
+        self.responses = []
+        self.attempts = []
         self.live, self.before_finish = live, before_finish
         self.requests, self.usage, self.parts = 0, [], []
         self.finish_reason = self.input_payload = None
 
     async def stream_chat_events(self, **options):
-        if (options["provider_type"] != "ollama" or options["base_url"] != ENDPOINT
+        if self.provider:
+            self.provider.verify(options)
+        elif (options["provider_type"] != "ollama" or options["base_url"] != ENDPOINT
                 or options["model_name"] != MODEL or options["api_key"] or options["thinking_enabled"]
                 or options["max_tokens"] != MAX_TOKENS):
             raise RuntimeError("评测模型、地址或预算不一致")
         self.requests += 1
+        self.parts, self.finish_reason = [], None
+        self.responses.append(self.parts)
+        attempt = {}
+        self.attempts.append(attempt)
         self.input_payload = json.loads(options["messages"][1]["content"])
         if not self.live:
             self.parts.append(fixture_answer(options["messages"]))
             yield ChatStreamEvent("answer_delta", self.parts[-1])
-            self.before_finish()
+            if self.requests == 1:
+                self.before_finish()
             self.finish_reason = "stop"
             yield ChatStreamEvent("provider_finish", data={"finish_reason": "stop"})
             return
-        async for event in ChatProviderService().stream_chat_events(**options):
+        service = self.provider or ChatProviderService()
+        async for event in service.stream_chat_events(**options):
             if event.type == "answer_delta":
                 self.parts.append(event.text)
             elif event.type == "provider_usage":
                 self.usage.append(event.data)
+                attempt.update({key: event.data.get(key) for key in ("input_tokens", "output_tokens")})
+                if event.data.get("prompt_cache_usage_available"):
+                    attempt["cached_input_tokens"] = event.data.get("cached_input_tokens")
             elif event.type == "provider_finish":
-                self.before_finish()
+                if self.requests == 1:
+                    self.before_finish()
                 self.finish_reason = event.data["finish_reason"]
             yield event
 
@@ -147,7 +164,8 @@ def citation_ids(events, evidence):
 def proposal(raw):
     """记录明确的动作提议。格式和引文是否合格由独立校验和实际结算决定。"""
     try:
-        value = json.loads(raw)
+        fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", raw.strip(), re.I | re.S)
+        value = json.loads(fence[1] if fence else raw)
     except ValueError:
         return None
     action = value.get("action") if isinstance(value, dict) else None
@@ -155,9 +173,11 @@ def proposal(raw):
 
 
 class ScheduledArm:
-    def __init__(self, sessions, strategy, live):
+    def __init__(self, sessions, strategy, live, provider=None):
+        self.provider = provider
+        self.model = provider.model if provider else MODEL
         self.sessions, self.strategy, self.live = sessions, strategy, live
-        self.answers = []
+        self.answers, self.replies = [], []
         self.project = self.plan = None
         self.processed = 0
         self.notices = {}
@@ -166,7 +186,7 @@ class ScheduledArm:
         self.project, self.plan = str(uuid4()), None
         self.processed, self.notices = 0, {}
         with self.sessions.begin() as db:
-            db.add(Project(id=self.project, user_id=OWNER, name="合成委托", default_model=MODEL))
+            db.add(Project(id=self.project, user_id=OWNER, name="合成委托", default_model=self.model))
             db.flush()
             db.add(ProjectFile(id=self.project, project_id=self.project, user_id=OWNER, file_name="T1",
                                kind="text", storage_key="fixture", parsed_text=""))
@@ -233,7 +253,7 @@ class ScheduledArm:
             db.get(ProjectFile, self.project).parsed_text = text
             if self.strategy == "C":
                 db.get(FollowupState, self.plan).criteria = criteria
-        recorder = Recorder(self.live, lambda: applied.extend(self.feedback(during_check())))
+        recorder = Recorder(self.live, lambda: applied.extend(self.feedback(during_check())), self.provider)
         start = perf_counter()
         with self.sessions() as db:
             triggered = schedule_service.manual(db, OWNER, self.plan, Trigger(idempotency_key=str(uuid4())))
@@ -246,7 +266,15 @@ class ScheduledArm:
             if run.status not in TERMINAL:
                 raise RuntimeError(f"隔离 Worker 返回时运行尚未结算：{run.status}")
             check = db.get(FollowupCheck, run.id)
-        latency = round((perf_counter() - start) * 1000, 3) if self.live else None
+            latency = round((perf_counter() - start) * 1000, 3) if self.live else None
+            field = select(ChatRuntimeMetric.stats_json).filter_by(assistant_message_id=run.assistant_message_id)
+            stats = json.loads(db.scalar(field) or "{}")
+        replies = ["".join(parts) for parts in recorder.responses]
+        self.replies.append(replies)
+        for attempt, text_answer in zip(recorder.attempts, replies, strict=True):
+            attempt["proposal"] = proposal(text_answer)
+        if self.live and self.provider:
+            self.provider.record(recorder)
         self.last_input = recorder.input_payload
         raw = "".join(recorder.parts)
         self.answers.append(raw)
@@ -271,14 +299,16 @@ class ScheduledArm:
                 error = "invalid_or_truncated_decision"
         if not text:
             error = "source_unavailable"
-        elif recorder.requests and not error and decision["outcome"] == "incomplete":
+        elif recorder.requests and not error and actual == "incomplete":
             error = "invalid_decision"
         if self.live and text and not recorder.requests:
             print(f"{self.strategy} 本轮未调用模型：{run.status} {run.error_code or actual}", flush=True)
         refs = citation_ids(view["events"], events)
         if error == "invalid_decision" and self.strategy == "B":
             refs.append("unknown")
-        return dict(actual=actual, proposal=suggested, citations=refs,
+        return dict(actual=actual, proposal=suggested, citations=refs, attempts=recorder.attempts,
+                    first_proposal=proposal(replies[0]) if replies else None,
+                    issue=stats.get("followup_issue"), repair=stats.get("followup_repair"),
                     proposal_citations=citation_ids(view["events"], decision["events"]),
                     reason=reason, error=error, requests=recorder.requests, retries=max(recorder.requests - 1, 0),
                     input_tokens=recorder.tokens("input_tokens"), output_tokens=recorder.tokens("output_tokens"),
@@ -286,7 +316,7 @@ class ScheduledArm:
                                                              and bool(run.content)) or (self.strategy == "C" and actual == "notify")),
                     status_messages=int((self.strategy == "C" or run.status != "succeeded") and bool(run.content)),
                     run_status=run.status, finish_reason=recorder.finish_reason, feedback_applied=applied,
-                    criteria=criteria, model=MODEL if self.live else None)
+                    criteria=criteria, model=self.model if self.live else None)
 
 
 def warmup():
@@ -323,8 +353,10 @@ def experiment(dataset: dict, *, live: bool, rounds: int, output: Path | None = 
                     rows = replay(dataset, strategy, round_number=number, arm=arm, measure=live)
                 if answers and arm:
                     with answers.open("a", encoding="utf-8") as stream:
-                        for row, answer in zip(rows, arm.answers, strict=True):
+                        for row, answer, attempts in zip(rows, arm.answers, arm.replies, strict=True):
                             record = dict(strategy=strategy, round=number, case_id=row["case_id"], answer=answer)
+                            if len(attempts) > 1:
+                                record["answers"] = attempts
                             print(json.dumps(record, ensure_ascii=False), file=stream)
                 counts = score(rows)
                 payload["counts"].setdefault(strategy, []).append(counts)

@@ -1,6 +1,5 @@
 """跟进候选、证据、去重与事务内交付的定向测试。"""
 
-from copy import deepcopy
 import json
 import os
 from types import SimpleNamespace
@@ -12,7 +11,7 @@ from app.models.chat_run import ChatRun
 from app.models.message import Message
 from app.models.personal import FollowupCheck, FollowupState, PersonalTask
 from app.models.project_file import ProjectFile
-from app.services.followup_decision import decide
+from app.services.followup_decision import decide, evaluate_candidate, repair_instruction
 from app.services.followup_service import _merge, recent_context, settle
 from app.services.workspace_file_provenance import ensure_current_revision
 from backend.tests import test_workspace_schedules as schedules
@@ -45,7 +44,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_reject_invalid_or_truncated_candidates_without_echoing_them(self):
         raw = json.dumps(NOTICE)
-        for invalid in (raw[:-1], "推理过程" + raw, raw + raw, "```json\n" + raw + "\n```",
+        for invalid in (raw[:-1], "推理过程" + raw, raw + raw,
                         '{"action":"notify","action":"quiet","reason":"无","events":[]}'):
             result = decide(invalid, [SOURCE])
             self.assertEqual(result["outcome"], "incomplete")
@@ -57,69 +56,99 @@ class DecisionTests(unittest.TestCase):
                            {"events": [{**EVENT, "evidence": []}]}):
             self.assertEqual(candidate({**NOTICE, **patch_data})["outcome"], "incomplete")
 
+    def test_quiet_omission_and_only_complete_json_fences(self):
+        for data in (dict(action="quiet", reason="没有变动"), NOTICE):
+            raw = json.dumps(data)
+            for text in (raw, f"```json\n{raw}\n```", f" ```\r\n{raw}\r\n``` "):
+                result, issue = evaluate_candidate(text, [SOURCE])
+                self.assertIsNone(issue)
+                self.assertEqual(result["outcome"], data["action"])
+                self.assertEqual(result["events"], data.get("events", []))
+            for invalid in (f"说明：\n```json\n{raw}\n```", f"```json\n{raw}\n```\n{raw}", f"```json\n{raw}"):
+                self.assertEqual(decide(invalid, [SOURCE])["outcome"], "incomplete")
+
+    def test_repair_is_limited_to_fixed_instructions(self):
+        for event, expected in (({**EVENT, "next_step": None}, "format"), ({**EVENT, "evidence": []}, "evidence"),
+                                ({**EVENT, "evidence": [dict(label="T2", quote="缺少根据")]}, "evidence"),
+                                ({**EVENT, "version": "8.1"}, "version")):
+            raw = json.dumps({**NOTICE, "events": [event]})
+            result, issue = evaluate_candidate(raw, [SOURCE])
+            self.assertEqual(result["outcome"], "incomplete")
+            self.assertEqual(issue, expected)
+            self.assertNotIn(EVENT["fact"], repair_instruction(issue))
+        misplaced = json.dumps({**NOTICE, "next_step": "附加建议"})
+        self.assertEqual(evaluate_candidate(misplaced, [SOURCE])[1], "format")
+        self.assertEqual(evaluate_candidate(json.dumps(NOTICE)[:-1], [SOURCE])[1], "format")
+
+    def test_unsafe_candidates_never_request_repair(self):
+        raw = json.dumps(NOTICE)
+        cases = [raw + raw, raw.replace('"quote":', '"quote":"另一条","quote":'),
+                 json.dumps({**NOTICE, "actions": ["send"]}),
+                 json.dumps({**NOTICE, "reason": "Authorization: Bearer private-example"}),
+                 json.dumps({**NOTICE, "next_step": {"tool": "send"}}),
+                 json.dumps({**NOTICE, "events": [{**EVENT, "secret": "private-example"}]})]
+        for item in cases:
+            decision, issue = evaluate_candidate(item, [SOURCE])
+            self.assertEqual(decision["outcome"], "incomplete")
+            self.assertIsNone(issue)
+            self.assertNotIn("private-example", str(decision))
+        for sources in ([], [SOURCE, SOURCE]):
+            self.assertEqual(evaluate_candidate(raw, sources)[1], None)
+
     def test_merge_by_fact_not_url_or_model_title(self):
-        source2 = {**SOURCE, "label": "T2", "url": "https://example.invalid/story"}
         copy = {**EVENT, "subject": " ａ ", "version": "v2.0",
                 "evidence": [dict(label="T2", quote="中文表格离线识别")]}
-        events, uncertain = _merge([deepcopy(EVENT), copy], [], [SOURCE, source2])
-        self.assertFalse(uncertain)
+        events = _merge([EVENT, copy], [])
         self.assertEqual(len(events), 1)
         self.assertEqual(len(events[0]["evidence"]), 2)
+        self.assertEqual(len(EVENT["evidence"]), 1)
         shown = [SimpleNamespace(events=[EVENT])]
-        self.assertEqual(_merge([copy], shown, [source2]), ([], False))
-        new = {**EVENT, "version": "2.1"}
-        self.assertTrue(_merge([new], shown, [SOURCE])[1])
-        self.assertTrue(_merge([new], shown, [{**SOURCE, "text": TEXT.replace("2.0", "12.10")}])[1])
-        self.assertEqual(_merge([new], shown, [{**SOURCE, "text": TEXT.replace("2.0", "2.1")}]), ([new], False))
-        changed = {**EVENT, "fact": "复测失败", "condition": "扫描件",
-                   "evidence": [dict(label="T1", quote="扫描件识别失败")]}
-        self.assertEqual(_merge([changed], shown, [{**SOURCE, "text": TEXT + "扫描件识别失败"}]), ([changed], False))
-        self.assertTrue(_merge([{**EVENT, "subject": "解析器 A"}], shown, [SOURCE])[1])
+        self.assertEqual(_merge([copy], shown), [])
+        revised = {**EVENT, "subject": "A v2.0", "fact": "新增 离线识别。", "condition": "断 网环境！"}
+        self.assertEqual(_merge([revised], shown), [])
+        counts = [{**EVENT, "fact": f"新增 {value} 项"} for value in ("12 3", "123")]
+        self.assertEqual(_merge(counts, []), counts)
+        for fields in (dict(subject="B"), dict(version="2.1"), dict(condition="仅联网环境"),
+                       dict(fact="新增离线识别失败"), dict(fact="旧版支持离线识别")):
+            changed = {**EVENT, **fields}
+            self.assertEqual(_merge([changed], shown), [changed])
 
     def test_version_whitespace_and_release_boundaries(self):
-        def synth(version, source, *, shown=(), subject="合成器 S", fact="增加双声道"):
+        def synth(version, source):
             quote = f"S {source} 增加双声道。"
-            event = {**EVENT, "subject": subject, "version": version, "fact": fact, "condition": "录音",
+            event = {**EVENT, "subject": "合成器 S", "version": version, "fact": "增加双声道", "condition": "录音",
                      "evidence": [dict(label="T1", quote=quote)]}
-            return _merge([event], shown, [{**SOURCE, "text": quote}], criteria="每个版本只提醒一次。")
+            return candidate({**NOTICE, "events": [event]}, [{**SOURCE, "text": quote}])
 
-        events, uncertain = synth("7.4 正式版", "7.4 正式版")
-        self.assertFalse(uncertain)
-        shown = [SimpleNamespace(events=events)]
-        self.assertEqual(synth("v7.4  正式版", "7.4\t正式版", shown=shown,
-                               subject="合成器 S v7.4　正式版", fact="支持立体声"), ([], False))
-        self.assertFalse(synth("7.4-beta2 测试版", "7.4-beta2　测试版")[1])
+        first = synth("7.4 正式版", "7.4 正式版")
+        self.assertEqual(first["outcome"], "notify")
+        other = synth("v7.4  正式版", "7.4\t正式版")
+        self.assertEqual(other["outcome"], "notify")
+        self.assertEqual(_merge(other["events"], [SimpleNamespace(events=first["events"])]), [])
+        self.assertEqual(synth("7.4-beta2 测试版", "7.4-beta2　测试版")["outcome"], "notify")
         for version, source in (("1.2", "11.20"), ("1.2", "1.2-beta"), ("1.2-beta", "1.2-beta2"),
-                                ("12 3", "123"), ("123", "12 3")):
+                                ("12 3", "123"), ("123", "12 3"), ("v2", "图 2"), ("12.1", "12.1.0")):
             with self.subTest(version=version, source=source):
-                self.assertTrue(synth(version, source)[1])
+                self.assertEqual(synth(version, source)["outcome"], "incomplete")
 
-    def test_once_per_release_needs_explicit_criteria_and_the_same_cited_product(self):
-        def navigation(subject, quote, **fields):
-            return {**EVENT, "subject": subject, "version": "1.2", "fact": "新增室内导航", "condition": "商场",
-                    "evidence": [dict(label="T1", quote=quote)], **fields}
+    def test_shared_quote_does_not_merge_distinct_changes(self):
+        quote = "车站 N 1.2 增设无障碍出口，取消夜间出口。"
+        opening = {**EVENT, "subject": "车站 N", "version": "1.2", "fact": "增设无障碍出口", "condition": "乘客",
+                   "evidence": [dict(label="T1", quote=quote)]}
+        closing = {**opening, "fact": "取消夜间出口"}
+        shown = [SimpleNamespace(events=[opening])]
+        self.assertEqual(_merge([opening, closing], shown), [closing])
+        self.assertEqual(_merge([opening, closing], []), [opening, closing])
 
-        first = navigation("地图 N", "N 1.2 稳定版支持室内导航。")
-        shown = [SimpleNamespace(events=[first])]
-        once = "只看导航。每个版本只提醒一次。"
-
-        def review(item, criteria=once):
-            return _merge([item], shown, [{**SOURCE, "text": item["evidence"][0]["quote"]}], criteria=criteria)
-
-        repost = navigation("地图 N v1.2 稳定版", "周刊 · 转载 N 1.2 稳定版支持室内导航。仅限商场。",
-                            fact="商场中也能指路", condition="购物中心")
-        self.assertEqual(review(repost), ([], False))
-        self.assertEqual(review(repost, "看导航，同一版本不重复提醒。"), ([], False))
-        self.assertEqual(review(repost, ""), ([repost], True))
-        update = navigation("地图 N", "N 1.2 复测时楼层识别失败。", fact="楼层识别失败", condition="车站")
-        for criteria in ("", "并非每个版本只提醒一次。", "每个版本只提醒一次，重大故障除外。"):
-            self.assertEqual(review(update, criteria), ([update], False))
-        other = navigation("地图 M", "M 1.2 附带车站地图。", fact="附带车站地图", condition="车站")
-        self.assertEqual(review(other), ([other], False))
-        for version in ("11.20", "1.2-beta1", "1.2.1"):
-            changed = navigation("地图 N", f"N {version} 提供楼层图。", version=version)
-            self.assertEqual(review(changed), ([changed], False))
-            self.assertTrue(review({**update, "evidence": changed["evidence"]})[1])
+    def test_mixed_unverified_events_do_not_pollute_verified_advice(self):
+        for fields in (dict(version="3.1"), dict(evidence=[dict(label="T1", quote="错误原文")])):
+            bad = {**EVENT, "subject": "错误对象", **fields}
+            data = {**NOTICE, "events": [bad, EVENT], "reason": "错误对象有变化"}
+            result, issue = evaluate_candidate(json.dumps(data), [SOURCE])
+            self.assertIsNone(issue)
+            self.assertEqual(result["outcome"], "notify")
+            self.assertEqual(result["events"], [EVENT])
+            self.assertNotIn("错误对象", result["reason"])
 
 
 class SettlementTests(schedules.Fixture):
@@ -176,7 +205,10 @@ class SettlementTests(schedules.Fixture):
             check.handled = True
             state.version += 1
             db.flush()
-            self.assertIn("已提醒且已处理 A 版本 2.0", recent_context(db, task, state)[0])
+            history = recent_context(db, task, state)[0]
+            self.assertIn("已提醒且已处理 A 版本 2.0", history)
+            self.assertIn(EVENT["evidence"][0]["quote"], history)
+            self.assertIn(EVENT["condition"], history)
             state.review_from_version = state.version
             self.assertEqual(recent_context(db, task, state), [])
 

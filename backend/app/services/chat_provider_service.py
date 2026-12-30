@@ -13,11 +13,11 @@ import anyio
 from openai import APIStatusError, AsyncOpenAI
 
 from app.core.config import settings
-from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
+from app.services.provider_capabilities import ProviderOutputLimit, is_deepseek_endpoint, resolve_provider_capabilities
 from app.services.provider_client_pool import ProviderClientPool, get_provider_client_pool
 
 
-# 并行分析的每次模型请求均须占用父任务预算，不允许 SDK 在账外重试。
+# 并行分析和跟进判断都限制请求次数，不允许 SDK 在账外重试。
 bounded_requests = ContextVar("bounded_requests", default=False)
 OPENAI_COMPATIBLE_PROVIDER_TYPES = frozenset({"openai-compatible", "vllm"})
 ANTHROPIC_LENGTH_STOPS = frozenset({"max_tokens", "model_context_window_exceeded"})
@@ -168,6 +168,7 @@ class ChatProviderService:
         thinking_budget: int | None = None,
         prompt_cache_key: str | None = None,
         prompt_cache_breakpoint: int | None = None,
+        json_mode: bool = False,
     ) -> AsyncGenerator[ChatStreamEvent, None]:
         # 新主路径：保留 reasoning_delta，供前端展示“深度思考”折叠面板。
         if provider_type == "ollama":
@@ -181,6 +182,7 @@ class ChatProviderService:
                 messages=messages,
                 thinking_enabled=thinking_enabled,
                 max_tokens=max_tokens,
+                **({"json_mode": True} if json_mode else {}),
             )) as events:
                 async for event in events:
                     yield ChatStreamEvent(type=event.type, text=event.text, data=getattr(event, "data", None))
@@ -230,6 +232,8 @@ class ChatProviderService:
                 "stream": True,
                 "extra_body": extra_body,
             }
+            if json_mode and capabilities.json_mode:
+                create_kwargs["response_format"] = {"type": "json_object"}
             if capabilities.request_stream_usage:
                 create_kwargs["stream_options"] = {"include_usage": True}
             cache_key_sent = False
@@ -273,9 +277,11 @@ class ChatProviderService:
                             type="provider_usage",
                             data={
                                 "provider": capabilities.family,
-                                "input_tokens": int(self._optional_int_attr(usage, "prompt_tokens") or 0),
-                                "output_tokens": int(self._optional_int_attr(usage, "completion_tokens") or 0),
-                                "cached_input_tokens": int(cached_tokens or 0),
+                                **{key: value for key, value in (
+                                    ("input_tokens", self._optional_int_attr(usage, "prompt_tokens")),
+                                    ("output_tokens", self._optional_int_attr(usage, "completion_tokens")),
+                                    ("cached_input_tokens", cached_tokens),
+                                ) if value is not None},
                                 "prompt_cache_mode": capabilities.prompt_cache_mode,
                                 "prompt_cache_request_key_sent": cache_key_sent,
                                 "prompt_cache_usage_available": cached_tokens is not None,
@@ -418,6 +424,8 @@ class ChatProviderService:
     ) -> dict[str, Any]:
         # “深度思考”不是 OpenAI 标准字段，不同供应商字段不同。
         # 当前只给已知兼容 enable_thinking/thinking_budget 的模型或服务附加 extra_body。
+        if is_deepseek_endpoint(base_url):
+            return {"thinking": {"type": "enabled" if thinking_enabled else "disabled"}}
         normalized = f"{base_url} {model_name}".lower()
         supports_qwen_thinking = any(
             marker in normalized
@@ -612,8 +620,7 @@ class ChatProviderService:
             thinking_budget=kwargs["thinking_budget"],
             prompt_cache_breakpoint=kwargs["prompt_cache_breakpoint"],
         )
-        usage = {"provider": "anthropic", "input_tokens": 0, "output_tokens": 0,
-                 "cache_creation_input_tokens": 0, "cached_input_tokens": 0}
+        usage = {"provider": "anthropic"}
         finish_reason = None
         try:
             async with self._http_client(
@@ -645,15 +652,10 @@ class ChatProviderService:
                                 finish_reason = ("length" if stop_reason in ANTHROPIC_LENGTH_STOPS else
                                                  "stop" if stop_reason in {"end_turn", "stop_sequence"} else stop_reason)
                         event_usage = (event.get("message") or {}).get("usage") or event.get("usage") or {}
-                        if event_usage:
-                            usage["input_tokens"] = int(event_usage.get("input_tokens", usage["input_tokens"]) or 0)
-                            usage["output_tokens"] = int(event_usage.get("output_tokens", usage["output_tokens"]) or 0)
-                            usage["cache_creation_input_tokens"] = int(
-                                event_usage.get("cache_creation_input_tokens", usage["cache_creation_input_tokens"]) or 0
-                            )
-                            usage["cached_input_tokens"] = int(
-                                event_usage.get("cache_read_input_tokens", usage["cached_input_tokens"]) or 0
-                            )
+                        for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+                            value = event_usage.get(key)
+                            if type(value) is int and value >= 0:
+                                usage["cached_input_tokens" if key == "cache_read_input_tokens" else key] = value
                         if event_type == "content_block_delta":
                             delta = event.get("delta") or {}
                             text = str(delta.get("text") or delta.get("thinking") or "")

@@ -348,7 +348,7 @@ async def _persist_stream_result_nonblocking(
     return await persist_stream_result(snapshot)
 
 
-def _provider_events(context, provider_service):
+def _provider_events(context, provider_service, *, json_mode=False):
     return provider_service.stream_chat_events(
         provider_type=context.provider_type,
         base_url=context.base_url,
@@ -362,6 +362,7 @@ def _provider_events(context, provider_service):
         thinking_budget=context.thinking_budget,
         prompt_cache_key=context.prompt_cache_key,
         prompt_cache_breakpoint=context.prompt_cache_breakpoint,
+        **({"json_mode": True} if json_mode else {}),
     )
 
 
@@ -377,13 +378,24 @@ def _timed_events(provider_events):
 async def collect_followup(context, provider_service) -> str:
     """只在内存中收集候选。推理、原始响应和 Provider 自定义字段都不进入消息或事件。"""
     parts, size, finished = [], 0, False
-    async with aclosing(_timed_events(_provider_events(context, provider_service))) as stream:
+    stats = context.context_stats
+    attempts = stats.setdefault('followup_usage', [])
+    attempts.append({})
+    stats['followup_requests'] = len(attempts)
+    counters = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_creation_input_tokens')
+    # 每次请求的用量可能缺失，也可能重复上报累计值。仅当每次都提供此字段时发布总数。
+    for key in counters:
+        stats.pop('provider_' + key, None)
+    events = _provider_events(context, provider_service, json_mode=True)
+    async with aclosing(_timed_events(events)) as stream:
         async for event in stream:
             if event.type == 'provider_usage' and event.data:
-                for key in ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_creation_input_tokens'):
+                for key in counters:
                     value = event.data.get(key)
                     if type(value) is int and value >= 0:
-                        context.context_stats['provider_' + key] = value
+                        attempts[-1][key] = value
+                        if all(key in item for item in attempts):
+                            stats['provider_' + key] = sum(item[key] for item in attempts)
             elif event.type == 'provider_finish':
                 reason = (event.data or {}).get('finish_reason')
                 if reason == 'length':

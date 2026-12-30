@@ -67,6 +67,8 @@ flowchart LR
 
 公开检索单独使用公开主题，指定来源须取得正文。本地修订未变且无需复查时可跳过模型，仍须提交本次检查。模型与网络请求在事务锁外执行。
 
+[Worker](../backend/app/services/chat_run_worker.py)在内存中合并候选片段，只接受正常结束的回答。支持时请求 JSON 输出，仍逐项检查字段、版本和引文。首答有可纠正的问题时，重新核对输入预算、租约、条件版本和资料授权，以原请求加固定错误提示再判断一次。修复不会重做检索，也不附带首答、异常原文或新工具。首次判断、修复和故障接管合计最多两次最终生成。模型截断、连接失败或取消不会触发格式修复。[用量记录](chat.md#跟进判断的请求与用量)单独标明每次判断。
+
 [运行服务](../backend/app/services/chat_run_service.py)核对租约、停止状态和预算后，调用[跟进结算](../backend/app/services/followup_service.py)。在同一事务中依次锁定计划与跟进状态，复查版本、资料权限、来源与[原文引用](../backend/app/services/followup_decision.py)，合并重复事实。反馈也按计划、状态的顺序加锁并递增版本。过期结果记为 `superseded`，读取或判断不完整记为 `incomplete`，两者均不推进最近完整检查。运行失败或取消沿用 ChatRun 终态。
 
 `quiet` 只记录状态，`prepare` 留作私有草稿，只有 `notify` 能进入[待看列表](../backend/app/services/followup_inbox.py)。专属会话只保留简短状态。查看历史时重新检查来源权限，失去权限后隐藏引文和建议。

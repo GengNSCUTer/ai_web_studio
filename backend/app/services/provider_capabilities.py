@@ -49,6 +49,7 @@ class ProviderCapabilities:
     request_cache_key_in_extra_body: bool = False
     request_stream_usage: bool = False
     try_native_tools: bool = False
+    json_mode: bool = False
     cache_usage_support: Literal["none", "provider", "server_config"] = "none"
 
 
@@ -63,7 +64,7 @@ def resolve_provider_capabilities(*, provider_type: str, base_url: str) -> Provi
             cache_usage_support="provider",
         )
     if normalized_type == "ollama":
-        return ProviderCapabilities(family="ollama", prompt_cache_mode="none")
+        return ProviderCapabilities(family="ollama", prompt_cache_mode="none", json_mode=True)
     if normalized_type == "vllm":
         return ProviderCapabilities(
             family="vllm",
@@ -71,10 +72,19 @@ def resolve_provider_capabilities(*, provider_type: str, base_url: str) -> Provi
             request_cache_key_field="cache_salt",
             request_cache_key_in_extra_body=True,
             request_stream_usage=True,
+            json_mode=True,
             try_native_tools=True,
             # vLLM only returns cached token details when its server is started
             # with the corresponding prompt-token-details option.
             cache_usage_support="server_config",
+        )
+    if host == "api.deepseek.com" and is_deepseek_endpoint(base_url):
+        return ProviderCapabilities(
+            family="deepseek",
+            prompt_cache_mode="provider_automatic",
+            request_stream_usage=True,
+            json_mode=True,
+            cache_usage_support="provider",
         )
     if host == "api.openai.com":
         return ProviderCapabilities(
@@ -82,6 +92,7 @@ def resolve_provider_capabilities(*, provider_type: str, base_url: str) -> Provi
             prompt_cache_mode="provider_automatic",
             request_cache_key_field="prompt_cache_key",
             request_stream_usage=True,
+            json_mode=True,
             try_native_tools=True,
             cache_usage_support="provider",
         )
@@ -105,3 +116,12 @@ def _normalized_host(base_url: str) -> str:
         return (httpx.URL(base_url).host or "").lower()
     except Exception:
         return ""
+
+
+def is_deepseek_endpoint(base_url: str) -> bool:
+    """仅官方 HTTPS 端点使用专属参数，不能根据模型名推断转发服务的能力。"""
+    try:
+        url = httpx.URL(base_url)
+        return url.scheme == "https" and url.host == "api.deepseek.com" and url.port in (None, 443)
+    except (httpx.InvalidURL, TypeError):
+        return False

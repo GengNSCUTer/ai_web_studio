@@ -115,6 +115,12 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 
 设计参考了 [Anthropic 的上下文工程实践](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)中按需选择资料和压缩旧历史的做法，以及 [LangChain 摘要中间件](https://github.com/langchain-ai/langchain/blob/master/libs/langchain_v1/langchain/agents/middleware/summarization.py)将触发条件与保留目标分开的实现。本项目的分配算法和默认余量见[分配测试](../backend/tests/test_context_allocation.py)及[窗口边界测试](../backend/tests/test_context_budget_boundaries.py)。
 
+## 跟进判断的请求与用量
+
+[持续跟进](architecture.md#持续跟进如何结算)使用单独的结构化判断。支持的端点使用 JSON 输出，例如 [DeepSeek 的 JSON 模式](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)。未知兼容端与 Anthropic 仍由提示约定输出格式。首答需修复时可能多一次计费请求。
+
+排查时查看 `ChatRuntimeMetric.stats_json`。有修复需求时，`followup_issue` 为首轮问题类型，`followup_repair` 记录修复或跳过原因。`followup_requests` 和 `followup_usage` 只统计当前 Worker 执行的判断请求，不含公开检索的规划调用。每一请求都报告了相应字段才汇总为 `provider_input_tokens` 或 `provider_output_tokens`。进度中 `estimated=true` 的数字仅供估算。中断或接管前的用量可能缺失，不能按零费用计算。实际费用以供应商账单为准。
+
 ## 验证与排查
 
 - 回答遗漏早期约束时，核对 `history_coverage`、`summary_repair_status`、`summary_remaining_backlog`，再查看摘要来源和原文。

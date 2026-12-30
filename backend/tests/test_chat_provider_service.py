@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+import json
+
+import httpx
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -298,6 +302,66 @@ class ChatProviderServiceTest(unittest.TestCase):
         self.assertNotIn("prompt_cache_key", kwargs)
         self.assertNotIn("stream_options", kwargs)
         self.assertNotIn("cache_salt", kwargs["extra_body"])
+
+    def test_json_stream_is_scoped_to_supported_endpoints(self):
+        async def stream():
+            yield SimpleNamespace(choices=[], usage=SimpleNamespace(
+                prompt_tokens=8, completion_tokens=2, prompt_cache_hit_tokens=6))
+
+        async def request(url, json_mode, thinking=False):
+            create = AsyncMock(return_value=FakeSDKStream(stream()))
+            client = Mock(chat=SimpleNamespace(completions=SimpleNamespace(create=create)), close=AsyncMock())
+            with patch("app.services.chat_provider_service.AsyncOpenAI", return_value=client):
+                events = [item async for item in ChatProviderService().stream_chat_events(
+                    provider_type="openai-compatible", base_url=url, api_key=None, model_name="deepseek-flash",
+                    messages=[{"role": "user", "content": "JSON"}], temperature=0.1, top_p=0.9,
+                    max_tokens=256, thinking_enabled=thinking, json_mode=json_mode,
+                    prompt_cache_key="private-cache-key")]
+            return create.await_args.kwargs, events[0].data
+
+        options, usage = asyncio.run(request("https://api.deepseek.com/v1", True))
+        self.assertEqual(options["response_format"], {"type": "json_object"})
+        self.assertEqual(options["extra_body"], {"thinking": {"type": "disabled"}})
+        self.assertEqual(options["stream_options"], {"include_usage": True})
+        self.assertNotIn("prompt_cache_key", options)
+        self.assertEqual((usage["provider"], usage["cached_input_tokens"]), ("deepseek", 6))
+        self.assertTrue(usage["prompt_cache_usage_available"])
+        plain, _ = asyncio.run(request("https://api.deepseek.com", False, thinking=True))
+        self.assertNotIn("response_format", plain)
+        self.assertEqual(plain["extra_body"], {"thinking": {"type": "enabled"}})
+        for endpoint in ("https://api.deepseek.com.invalid", "https://gateway.test/v1", "http://api.deepseek.com"):
+            unknown, _ = asyncio.run(request(endpoint, True))
+            self.assertNotIn("response_format", unknown)
+            self.assertNotIn("stream_options", unknown)
+            self.assertEqual(unknown["extra_body"], {})
+
+    def test_ollama_format_is_optional_and_anthropic_does_not_receive_it(self):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, text='{"done":true,"done_reason":"stop","prompt_eval_count":12}\n')
+
+        @asynccontextmanager
+        async def fake_client(*args, **kwargs):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                yield client
+
+        async def consume(provider, mode):
+            return [e async for e in ChatProviderService().stream_chat_events(
+                provider_type=provider, base_url="https://example.test", api_key="mock", model_name="example",
+                messages=[{"role": "user", "content": "JSON"}], temperature=0.2, top_p=0.9,
+                max_tokens=128, json_mode=mode)]
+
+        with patch("app.services.ollama_service.OllamaService._http_client", fake_client), \
+                patch.object(ChatProviderService, "_http_client", fake_client):
+            events = asyncio.run(consume("ollama", True))
+            asyncio.run(consume("ollama", False))
+            asyncio.run(consume("anthropic", True))
+        self.assertEqual(events[0].data, {"provider": "ollama", "input_tokens": 12})
+        self.assertEqual(requests[0]["format"], "json")
+        for payload in requests[1:]:
+            self.assertTrue({"format", "response_format", "stream_options"}.isdisjoint(payload))
 
     def test_anthropic_cache_control_marks_last_stable_message_only(self) -> None:
         payload = ChatProviderService()._build_anthropic_payload(
