@@ -212,13 +212,13 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
                               bad_render, good_render, '{"action":"finish', {"action": "finish"})
         result = await self.run_agent(persistence, model, task)
         self.assertEqual(len(model.calls), 6)
-        correction = model.calls[1]["messages"][0]["content"]
+        correction = model.requests[1]["correction"]
         self.assertIn("calls.0.result_bindings:list_type", correction)
         self.assertIn("requirements.0.<extra>:extra_forbidden", correction)
         self.assertNotIn("private-value", correction)
-        self.assertIn("缺少必填参数：text", model.calls[3]["messages"][0]["content"])
+        self.assertIn("缺少必填参数：text", model.requests[3]["correction"])
         self.assertGreater(model.calls[3]["max_tokens"], 1400)
-        self.assertIn("不是完整 JSON", model.calls[5]["messages"][0]["content"])
+        self.assertIn("不是完整 JSON", model.requests[5]["correction"])
         self.assertEqual(persistence.attempts_used(), 2)
         self.assertTrue(any(s.source_type == "agent_artifact_file" for s in result.sources))
 

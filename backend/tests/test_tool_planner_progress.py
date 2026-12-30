@@ -93,7 +93,7 @@ class PlannerProgressTest(unittest.TestCase):
         messages, size, compacted = build(noisy, limit)
         self.assertTrue(compacted)
         self.assertEqual(size, limit)
-        self.assertIn("修正字段", messages[0]["content"])
+        self.assertIn("修正字段", json.loads(messages[1]["content"])["correction"])
         data = json.loads(messages[1]["content"])
         self.assertEqual(data["requirements"], state["agent_state"]["requirement_report"])
         self.assertEqual(data["execution"], core)
@@ -185,9 +185,9 @@ class PlannerProgressTest(unittest.TestCase):
         cold = first["catalog"][0]["tool_key"]
         provider.complete_chat.side_effect = [json.dumps({"action":"call", "calls":[{"id":"x", "tool_key":cold,
             "arguments":{}}]}), json.dumps({"action":"discover", "focus":cold})]
-        plan, _, _ = run()
+        plan, retried, _ = run()
         self.assertEqual((plan.calls, plan.agent_action, plan.agent_focus), ([], "discover", cold))
-        self.assertIn("本轮未提供", provider.complete_chat.await_args.kwargs["messages"][0]["content"])
+        self.assertIn("本轮未提供", retried["correction"])
         provider.complete_chat.side_effect = None
         agent["focus"] = plan.agent_focus
         _, expanded, _ = run()

@@ -85,8 +85,9 @@ class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(self.calls), plan.calls, plan.agent_action), (2, [], "clarify"))
         self.assertEqual([e["status"] for e in repairs(plan.trace_events)], ["scheduled", "repaired"])
         hint = '缺少必要用户信息时只返回 {"action":"clarify"}，具体追问留到回答阶段。'
-        self.assertNotIn(hint, self.calls[0]["messages"][0]["content"])
-        self.assertIn(hint, self.calls[1]["messages"][0]["content"])
+        self.assertNotIn("correction", json.loads(self.calls[0]["messages"][1]["content"]))
+        self.assertEqual(self.calls[0]["messages"][0], self.calls[1]["messages"][0])
+        self.assertIn(hint, json.loads(self.calls[1]["messages"][1]["content"])["correction"])
         self.assertNotIn("secret", str(self.calls[1]))
 
     async def test_explicit_refusal_is_terminal_for_both_protocols(self):

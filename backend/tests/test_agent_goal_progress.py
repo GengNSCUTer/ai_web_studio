@@ -159,7 +159,7 @@ class AgentGoalProgressTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r.get("replan_reason") for r in self.progress(rid) if r["stage"] == "observed"],
                          ["tool_failed", None])
         retry = model.calls[1]["messages"]
-        self.assertIn("tool_failed", retry[0]["content"])
+        self.assertIn("tool_failed", model.requests[1]["replan_hint"])
         self.assertNotIn("目录暂时不可用", str(retry))
         feedback = model.requests[1]["execution"]["recent_feedback"]
         self.assertTrue(any(item.get("source_type") == "tool_quality_feedback"
@@ -321,7 +321,7 @@ class AgentGoalProgressTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["round"] for r in self.progress(rid) if r["stage"] == "decided"], [1, 2, 3])
         self.assertEqual(len(resumed.requests), 2)
         self.assertEqual(second.attempts_used(), 1)
-        self.assertIn("missing_evidence", resumed.calls[0]["messages"][0]["content"])
+        self.assertIn("missing_evidence", resumed.requests[0]["replan_hint"])
         self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
         with self.sessions.begin() as db:
             db.delete(db.get(ProjectFile, "f"))
