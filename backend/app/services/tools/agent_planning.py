@@ -162,6 +162,12 @@ def _largest_fit(high, fits):
     return low
 
 
+def _without_excerpt(item):
+    if item.get("excerpt"):
+        return {**item, "excerpt": None, "excerpt_status": "compacted"}
+    return item
+
+
 def _fit_observations(observation, execution, sections, refs, count, tokenizer, input_limit, *, ordinary):
     # 保留原始顺序和 ref 编号。先放各类最新反馈，再放 inspect 和已排序证据。
     latest = {}
@@ -205,7 +211,7 @@ def _fit_observations(observation, execution, sections, refs, count, tokenizer, 
     def variants(item):
         yield item
         if item.get("excerpt"):
-            yield {**item, "excerpt": None, "excerpt_status": "compacted"}
+            yield _without_excerpt(item)
 
     def assemble(items):
         trial = {**execution, **{key: [] for key in sections}}
@@ -215,10 +221,17 @@ def _fit_observations(observation, execution, sections, refs, count, tokenizer, 
 
     # 最新反馈和 inspect 引用数量受协议限制，临界处按完整消息计费。
     pinned = []
+    inspected = [(key, i, _without_excerpt(observation[key][i])) for key, i in evidence if requested((key, i))]
+    reserved = []
     for key, i in priority:
+        # 多个 inspect 证据按优先顺序连续处理。能保留所有指定事实时，先为后面的事实留位。
+        if len(inspected) > 1 and (key, i) == inspected[0][:2] and count(assemble(pinned + inspected)) <= input_limit:
+            reserved = inspected
+        if reserved:
+            reserved = reserved[1:]
         for variant in variants(observation[key][i]):
             trial = pinned + [(key, i, variant)]
-            if count(assemble(trial)) <= input_limit:
+            if count(assemble(trial + reserved)) <= input_limit:
                 pinned = trial
                 break
         else:
@@ -246,6 +259,38 @@ def _fit_observations(observation, execution, sections, refs, count, tokenizer, 
     return execution
 
 
+def _make_room_for_turn(execution, refs, fits, *, ordinary):
+    """只调整已选的可选项。保留全部反馈、inspect 和首要证据，不以历史换掉它们。"""
+    items = execution.get("observations", [])
+    evidence = [i for i, item in enumerate(items) if item.get("source_type") not in _FEEDBACK]
+    if ordinary:
+        evidence.reverse()
+    optional = [i for i in evidence[1:] if items[i].get("ref") not in refs]
+    excerpts = [i for i in optional if items[i].get("excerpt")]
+    index = execution.get("index", [])
+    catalog = [i for i, item in enumerate(index) if item.get("ref") not in refs][::-1]
+    total = len(optional) + len(excerpts) + len(catalog)
+    if not total:
+        return None
+
+    def pack(keep):
+        # 按优先级保留结构化事实、摘录、可选索引；按原顺序渲染，引用编号不变。
+        dropped = set(optional[keep:])
+        compact = set(excerpts[max(0, keep - len(optional)):])
+        trial = dict(execution)
+        if optional:
+            trial["observations"] = [_without_excerpt(item) if i in compact else item
+                                     for i, item in enumerate(items) if i not in dropped]
+        if catalog:
+            omitted = set(catalog[max(0, keep - len(optional) - len(excerpts)):])
+            trial["index"] = [item for i, item in enumerate(index) if i not in omitted]
+        return trial
+
+    if not fits(pack(0)):
+        return None
+    return pack(_largest_fit(total - 1, lambda n: fits(pack(n))))
+
+
 def fit_planner_context(render, observation, rows, tokenizer, input_limit, *, refs=(), output_target=0,
                         runtime=None, schema_chars=0):
     """两种协议均按实际消息计费。auto 调用方已扣除输出和原生工具。"""
@@ -265,28 +310,31 @@ def fit_planner_context(render, observation, rows, tokenizer, input_limit, *, re
     if required > input_limit:
         raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
 
-    if count(observation) <= input_limit:
+    observation_size = count(observation)
+    if observation_size <= input_limit:
         execution = observation
     else:
         execution = _fit_observations(observation, execution, sections, refs, count, tokenizer, input_limit,
                                       ordinary=bool(output_target))
+        observation_size = count(execution)
 
     # 历史软限随必需提示和剩余空间的几何平均值增长，避免大窗口每轮重放全部对话。
-    available = input_limit - count(execution)
+    available = input_limit - observation_size
     if available < 0:
         raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
     allowance = min(available, isqrt(required * available))
     newest = []
     boundaries = [0]
     for row in reversed(rows):
-        if not available or (len(boundaries) > 1 and allowance <= 0):
+        if len(boundaries) > 1 and allowance <= 0:
             break
         line = _history_line(row)
         if not line:
             # 不跳过轮内空消息，否则裁剪范围和连续后缀将不再对应。
             break
         newest.append(line)
-        allowance -= tokenizer.estimate_text_tokens(line)
+        if allowance > 0:
+            allowance -= tokenizer.estimate_text_tokens(line)
         # 最近一轮可以超出软限，较早的轮次只能整轮加入。上游已移除本轮问题。
         if line.startswith("user: ") and (len(boundaries) == 1 or allowance >= 0):
             boundaries.append(len(newest))
@@ -295,6 +343,13 @@ def fit_planner_context(render, observation, rows, tokenizer, input_limit, *, re
         return newest[:boundaries[n]][::-1]
 
     turns = _largest_fit(len(boundaries) - 1, lambda n: count(execution, history(n)) <= input_limit)
+    rebalanced = False
+    if not turns and len(boundaries) > 1 and newest[0].startswith("assistant: "):
+        recent = history(1)
+        trial = _make_room_for_turn(execution, refs, lambda data: count(data, recent) <= input_limit,
+                                    ordinary=bool(output_target))
+        if trial is not None:
+            execution, turns, rebalanced = trial, 1, True
     messages = render(execution, history(turns))
     size = count(execution, history(turns))
     if size > input_limit:
@@ -304,7 +359,11 @@ def fit_planner_context(render, observation, rows, tokenizer, input_limit, *, re
         dropped = len(rows) - kept
         sequences = runtime.history_sequences
         known = len(sequences) == len(rows)
+        items = execution.get("observations", [])
         runtime.diagnostics.update(planner_history_kept=kept, planner_history_dropped=dropped,
+            planner_history_rebalanced=int(rebalanced), planner_observations_kept=len(items),
+            planner_excerpts_compacted=sum(item.get("excerpt_status") == "compacted" for item in items),
+            planner_index_dropped=len(observation.get("index", [])) - len(execution.get("index", [])),
             planner_dropped_from_sequence=(sequences[0] if known else -1) if dropped else 0,
             planner_dropped_through_sequence=(sequences[dropped - 1] if known else -1) if dropped else 0)
     return messages, size, execution != observation or boundaries[turns] < len(rows)

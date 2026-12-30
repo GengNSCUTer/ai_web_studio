@@ -117,7 +117,9 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 3. 有压力时先回收低优先级参考资料。多个本轮优先来源共用[剩余预算](../backend/app/services/context_allocation.py)，先满足需求小的来源，再把余量分给仍能提供内容的来源。字符数和 Token 数同时生效。极小窗口可能放不下所有来源。
 4. 附件按相关性重新选段，记忆按完整条目保留，知识库和工具按证据单元保留或标注节选。最终复算实际发送的消息，引用卡片和附件预览按保留结果生成。若候选存在而保留为零，缩小资料范围或拆分问题后重试。
 
-[工具规划](../backend/app/services/tools/agent_planning.py)与最终回答共用本轮模型窗口和计量方式，按各自的实际请求预留输出。规划时还要计入工具定义。受保护的原文限制、当前目标、待决动作和最新回执优先占用预算，剩余空间再分配给可选证据和连续完整的历史轮次。规划器看到的历史摘要只提供参考，不会授予工具权限。自动模式仍受累计规划额度约束。
+[工具规划](../backend/app/services/tools/agent_planning.py)与最终回答共用本轮模型窗口和计量方式，按各自的实际请求预留输出。规划时还要计入工具定义。受保护的原文限制、当前目标、待决动作和最新回执优先。自动模式检查多个指定引用时，空间允许就先保留各项结构化事实，再分配摘录。历史摘要不会授予工具权限，自动模式仍受累计规划额度约束。
+
+如果最近一轮问答放不下，普通和自动规划会尝试缩减可选索引、较低优先级的摘录，再减少次要条目。已选的反馈、指定证据和首要证据保持不变。仍放不下时保留原观察，不拆开问答，也不改动历史记录。这一处理借鉴了 [DeepSeek Harness 的工具结果裁剪](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/compaction/compaction-tool-result-pruner/src/index.ts)和 [Deep Agents 的近期上下文保留策略](https://github.com/langchain-ai/deepagents/blob/a0d4e8c9654b84e019c25752a01e9cdfe023260c/libs/deepagents/deepagents/middleware/summarization.py#L1238)。具体边界见[规划压缩测试](../backend/tests/test_planner_compaction.py)。
 
 检查长任务时，对照[历史覆盖检查](../backend/app/services/chat_summary_coverage.py)和实际发送的输入。记录摘要覆盖到哪里、最近保留了哪些轮次及哪些资料被裁剪。早期上下文有缺口时先走摘要恢复。保留的必要内容本身已超窗时，缩小目标或输入范围再试。
 

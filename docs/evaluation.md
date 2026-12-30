@@ -540,6 +540,30 @@ PYTHONPATH=backend backend/.venv/bin/python scripts/evaluate_agent_tasks.py \
 - [沙箱会话测试](../backend/tests/test_sandbox_sessions.py)检查审批、撤权、并发版本冲突和历史下载。[部署条件](../deploy/SANDBOX.md)满足后另验真实容器取消、超时、接管和文件摘要。
 - `b1cc8a4:docs/264_OpenSandbox流式文件与版本恢复_2026-12-03.md` 记录隔离 PostgreSQL、真实 OpenSandbox 与浏览器的 4 MB 下载和 XLSX 审批恢复，恢复字节与原版一致。
 
+### 规划窗口能否保留上轮纠正
+
+在仓库根目录运行[规划诊断](../scripts/evaluate_planner_deepseek.py)。它走普通和 Auto 两套规划消息构造，默认只在本地测量输入。每题包含一轮用户条件与助手回复、一条本期清单和三条过期清点记录。详情查询是虚构的，脚本不会执行工具。
+
+```bash
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_planner_deepseek.py
+```
+
+先看 `requests` 是否为 0，再逐题核对 `estimated_input + 128 <= window`。128 是统一留给输出的 token 数。`evidence` 表示本期清单完整保留，`history` 表示上一轮两条消息都保留。只剩半轮、遗漏当前问题或超出预算时脚本报错。
+
+| 合成任务 | 规划方式 | 窗口边界 | 预期输入 |
+|---|---|---|---|
+| 器材租赁 | 普通 | 距装下全部内容差一个 token | 保留本期清单和整轮条件 |
+| 参观预约 | Auto | 只放观察结果时恰好用完输入预算 | 保留本期清单和整轮条件 |
+| 纸品采购 | Auto | 观察结果本身超出输入预算 | 保留本期清单和整轮条件 |
+| 书架选择 | 普通 | 全部内容恰好放下 | 无需舍弃上轮或清单 |
+| 线路详情 | Auto | 上轮本身过长 | 保留清单，舍弃整轮并请求澄清 |
+
+比较改动前后的输入时，在 `c2f7ca5` 的独立仓库副本中放入同一份评测脚本，两边各运行一次。保持题目和预算一致。表中边界以这两套提示模板和 `cl100k_base` 估算为准，更新系统提示或分词器后需重新核对。
+
+**加 `--deepseek` 会计费。** 为进程安全提供 `DEEPSEEK_API_KEY`。每版固定五次官方 `deepseek-flash` 请求，不重试。采用非思考、非流式 JSON，温度 0、top_p 为 1。此处统一采样参数，只比较规划输入，未覆盖原生工具调用或真实执行。
+
+前四题的 `correct` 要求上轮和清单完整，且只规划一次指定工具、编号准确。历史丢失时猜中编号也不得分。线路题单独检查是否明确返回 `clarify` 且没有调用。`invalid` 表示 JSON、规划字段或调用约束未通过严格核对。单轮结果不能代表稳定成功率。费用按 `usage` 中的官方输入、缓存命中与输出 token 估算，`estimated_input` 仅用于窗口检查，跨批缓存差异也会影响费用。
+
 ### 普通聊天遇到空答时的补试
 
 从仓库根目录运行[流式诊断](../scripts/evaluate_chat_deepseek.py)。默认使用临时 SQLite、真实 Worker 和模拟 HTTP 流，不联网。两题的 `answer_matches` 均应为真，流式正文应与任务、消息记录一致。错答或结算不一致时脚本以非零状态退出。
