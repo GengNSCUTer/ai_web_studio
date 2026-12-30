@@ -16,8 +16,10 @@ from app.services.chat_provider_service import InvalidNativeCall, NativeToolsUna
 from app.services.structured_output import StructuredOutputError, parse_json_object, request_structured_text
 from app.services.tokenizer_service import TokenizerEstimator
 from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
+from app.services.tools.action_guard import ARTIFACT_OUTPUT
 from app.services.tools.agent_goals import FILE_LOOKUP_TOOLS, planner_goals
 from app.services.tools.db_boundary import release_read_transaction
+from app.services.tools.file_edit_intent import edit_requested
 from app.services.tools.observation_projection import PlannerObservationProjection
 from app.services.tools.plan_input import AgentDecisionInput, safe_validation_error
 from app.services.tools.schemas import ToolPlan
@@ -92,6 +94,24 @@ def prepare_observations(state, context):
             "recent_feedback": [item for item in feedback[-6:] if item not in latest] + latest, "focus": state["agent_state"].get("focus", "")}
 
 
+def _file_goal_hint(spec, goals, candidates, sources):
+    if not spec or not spec.required_files:
+        return ""
+    states = {row["status"] for row in goals if row["kind"] == "resource"}
+    hint = ""
+    if "unverified" in states and any(item["tool_key"] == "workspace.files.read" for item in candidates):
+        hint = ("已知 ID 时，常规首读只需 file_id。指定范围或版本时按需传参；"
+                "续页按 next_line、next_char 和 revision_id 填 start_line、start_char 和 expected_revision_id。")
+    if "verified" in states:
+        hint += "resource 的 verified 表示文件已核验，规划视图可省略正文，不要因此重读。"
+        if (all(row["status"] == "verified" for row in goals)
+                and not edit_requested(spec.goal) and not ARTIFACT_OUTPUT.search(spec.goal)
+                and not any(s.source_type == "workspace_file_edit_approval" for s in sources)):
+            hint += ('若指定版本、交付、修改、审批等要求均已满足，只剩比较或回答时，直接返回 {"action":"finish"}，'
+                     '由回答阶段使用保留的证据。')
+    return hint
+
+
 def _messages(state, context, candidates, observation, tokenizer, input_limit, correction, *, runtime=None, schema_chars=0, catalog=(), goals=None):
     system = (
         "你是任务执行代理。以原始目标和已校验的工具结果决定当前一步。只输出一个精简 JSON 对象。"
@@ -154,9 +174,12 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             data["history"] = history
         return [{"role": "system", "content": system}, {"role": "user", "content": _json(data)}]
 
+    hint = _file_goal_hint(getattr(context, "task_spec", None), goals or [], candidates, state.get("sources", []))
+
     def fit(view):
         return fit_planner_context(render, view, context.recent_messages or [], tokenizer, input_limit,
-                                   refs=agent.get("refs", []), runtime=runtime, schema_chars=schema_chars)
+                                   refs=agent.get("refs", []), runtime=runtime, schema_chars=schema_chars,
+                                   optional_hint=hint if base["requirements"] else "")
 
     if not goals:
         return fit(observation)
@@ -333,14 +356,16 @@ def _make_room_for_turn(execution, refs, fits, *, ordinary):
 
 
 def fit_planner_context(render, observation, rows, tokenizer, input_limit, *, refs=(), output_target=0,
-                        runtime=None, schema_chars=0):
+                        runtime=None, schema_chars=0, optional_hint=""):
     """两种协议均按实际消息计费。auto 调用方已扣除输出和原生工具。"""
-    def count(execution, history=()):
-        messages = render(execution, history)
+    def cost(messages):
         limit = getattr(runtime, "max_chars", None)
         if limit is not None and schema_chars + sum(len(m["content"]) for m in messages) > limit:
             return input_limit + 1
         return tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0)
+
+    def count(execution, history=()):
+        return cost(render(execution, history))
 
     sections = [key for key in ("observations", "recent_feedback", "index") if key in observation]
     execution = {**observation, **{key: [] for key in sections}}
@@ -392,7 +417,12 @@ def fit_planner_context(render, observation, rows, tokenizer, input_limit, *, re
         if trial is not None:
             execution, turns, rebalanced = trial, 1, True
     messages = render(execution, history(turns))
-    size = count(execution, history(turns))
+    size = cost(messages)
+    # 提示只使用剩余空间，不占用原目标、证据、候选或已保留的对话。
+    if optional_hint:
+        trial = [{**messages[0], "content": messages[0]["content"] + "\n" + optional_hint}, *messages[1:]]
+        if (trial_size := cost(trial)) <= input_limit:
+            messages, size = trial, trial_size
     if size > input_limit:
         raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
     if getattr(runtime, "diagnostics", None) is not None:

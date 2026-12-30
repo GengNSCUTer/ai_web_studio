@@ -54,6 +54,59 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("a.md", str(initial["requirements"]))
         self.assertIn("b.md", str(initial["requirements"]))
 
+    async def test_verified_files_without_planner_excerpts_can_go_to_answer(self):
+        full = [read("a.md"), read("b.md")]
+        data = await self.request(sources=full)
+        self.assertTrue(all(not o["excerpt"] for o in data["execution"]["observations"]))
+        prompt = self.messages[0]["content"]
+        self.assertIn("规划视图可省略正文", prompt)
+        self.assertIn('只剩比较或回答时，直接返回 {"action":"finish"}', prompt)
+        self.assertIn("指定版本", prompt)
+        self.assertNotIn("常规首读", prompt)
+
+    async def test_incomplete_page_keeps_cursor_and_revision_choices(self):
+        page = read("a.md", evidence_pretruncated=True, next_line=81, next_char=0, revision_id="r1")
+        data = await self.request(query="读取 a.md 全文", sources=[page])
+        self.assertEqual(data["requirements"][0]["status"], "unverified")
+        facts = data["execution"]["observations"][0]["metadata"]
+        self.assertEqual((facts["next_line"], facts["next_char"], facts["revision_id"]), ("81", "0", "r1"))
+        prompt = self.messages[0]["content"]
+        self.assertIn("常规首读", prompt)
+        self.assertIn("指定范围", prompt)
+        self.assertIn("expected_revision_id", prompt)
+        self.assertNotIn("只剩比较或回答", prompt)
+
+    async def test_no_finish_hint_for_pending_artifact_edit_or_approval(self):
+        source = read("a.md")
+        pending = ExternalSource("workspace_file_edit_approval", "workspace", "申请", "待确认",
+                                 metadata={"tool_key": "workspace.files.apply_edit"})
+        artifact = RequirementInput(kind="artifact", anchor="资料", target="成果.docx").model_dump()
+        for query, sources, requirements in (
+                ("读取 a.md，生成可下载 Word 文件", [source], []),
+                ("读取 a.md，修改其中的标题", [source], []),
+                ("读取 a.md，比较资料", [source, pending], []),
+                ("读取 a.md，比较资料", [source], [artifact])):
+            with self.subTest(query=query):
+                await self.request(query=query, sources=sources, agent={"requirements": requirements})
+                self.assertNotIn("只剩比较或回答", self.messages[0]["content"])
+        await self.request(query="读取工作区文件内容", sources=[source])
+        self.assertNotIn("规划视图可省略正文", self.messages[0]["content"])
+
+    async def test_optional_hint_cannot_displace_prior_context(self):
+        sources = [read("a.md"), read("b.md")]
+        initial = await self.request(sources=sources)
+        self.assertIn("规划视图可省略正文", self.messages[0]["content"])
+        limit = sum(len(m["content"]) for m in self.messages) - 1
+        self.assertEqual(await self.request(sources=sources, max_chars=limit), initial)
+        self.assertNotIn("规划视图可省略正文", self.messages[0]["content"])
+        self.assertLessEqual(sum(len(m["content"]) for m in self.messages), limit)
+        cost = TokenizerEstimator(model_name="test").estimate_messages_tokens(self.messages, image_equiv_tokens=0)
+        self.assertEqual(self.diagnostics["planner_input_tokens"], cost)
+        by_tokens = await self.request(sources=sources, max_input_tokens=cost + 128, max_output_tokens=128)
+        self.assertEqual(by_tokens, initial)
+        self.assertNotIn("规划视图可省略正文", self.messages[0]["content"])
+        self.assertEqual(self.diagnostics["planner_input_tokens"], cost)
+
     async def test_replaces_stale_feedback_and_model_report(self):
         old = {"source_type": "task_completion_feedback", "display_text": "过时指令",
                "metadata": {"missing_targets": ["file_name:b.md"]}}
@@ -100,7 +153,7 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
         full = await self.request(query=query)
         self.assertEqual(full["goal_counts"], {"total": 36, "unverified": 36})
         self.assertEqual(len(full["requirements"]), 12)
-        limit = sum(len(m["content"]) for m in self.messages) - 1
+        limit = len(self.messages[0]["content"].rsplit("\n", 1)[0]) + len(self.messages[1]["content"]) - 1
         narrowed = await self.request(query=query, max_chars=limit)
         self.assertEqual(narrowed["task"], query)
         self.assertEqual(narrowed["goal_counts"], full["goal_counts"])
