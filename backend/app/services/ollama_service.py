@@ -1,4 +1,3 @@
-import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -8,6 +7,7 @@ import httpx
 from app.core.config import settings
 from app.services.provider_capabilities import ProviderOutputLimit, resolve_model_token_limits
 from app.services.provider_client_pool import ProviderClientPool, get_provider_client_pool
+from app.services.provider_stream import ProviderStreamError, parse_frame, text_delta
 
 
 @dataclass(frozen=True)
@@ -101,30 +101,34 @@ class OllamaService:
                             raise RuntimeError(f"模型不存在：{model_name}") from exc
                         raise RuntimeError("Ollama 推理失败，请检查模型服务状态") from exc
 
+                    reason = None
                     async for line in response.aiter_lines():
-                        if not line:
+                        if not line.strip():
                             continue
-                        try:
-                            data = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
+                        data = parse_frame(line)
                         message = data.get("message", {})
-                        thinking = message.get("thinking", "")
+                        done = data.get("done", False)
+                        if (reason or not isinstance(message, dict) or type(done) is not bool
+                                or (not done and data.get("done_reason") is not None)):
+                            raise ProviderStreamError("provider_stream_invalid")
+                        if done:
+                            # 旧版 Ollama 仅报告 done=true。
+                            reason = data.get("done_reason", "stop")
+                            if reason not in ("length", "stop"):
+                                raise ProviderStreamError("provider_stream_invalid")
+                        thinking, chunk = text_delta(message)
                         if thinking:
                             yield OllamaChatEvent(type="reasoning_delta", text=thinking)
-                        chunk = message.get("content", "")
                         if chunk:
                             yield OllamaChatEvent(type="answer_delta", text=chunk)
-                        if data.get("done"):
-                            if "eval_count" in data or "prompt_eval_count" in data:
-                                yield OllamaChatEvent(type="provider_usage", data={"provider": "ollama",
-                                    **{key: data[field] for key, field in (
-                                        ("input_tokens", "prompt_eval_count"), ("output_tokens", "eval_count")
-                                    ) if field in data}})
-                            reason = data.get("done_reason")
-                            if reason in {"length", "stop"}:
-                                yield OllamaChatEvent(type="provider_finish", data={"finish_reason": reason})
-                            break
+                    if not reason:
+                        raise ProviderStreamError("provider_stream_incomplete")
+                    counts = {key: data[field] for key, field in (
+                        ("input_tokens", "prompt_eval_count"), ("output_tokens", "eval_count")
+                    ) if type(data.get(field)) is int and data[field] >= 0}
+                    if counts:
+                        yield OllamaChatEvent(type="provider_usage", data={"provider": "ollama", **counts})
+                    yield OllamaChatEvent(type="provider_finish", data={"finish_reason": reason})
             except httpx.ConnectError as exc:
                 raise RuntimeError("无法连接到 Ollama 服务，请检查地址和服务状态") from exc
             except httpx.TimeoutException as exc:

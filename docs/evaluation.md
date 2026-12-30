@@ -540,6 +540,25 @@ PYTHONPATH=backend backend/.venv/bin/python scripts/evaluate_agent_tasks.py \
 - [沙箱会话测试](../backend/tests/test_sandbox_sessions.py)检查审批、撤权、并发版本冲突和历史下载。[部署条件](../deploy/SANDBOX.md)满足后另验真实容器取消、超时、接管和文件摘要。
 - `b1cc8a4:docs/264_OpenSandbox流式文件与版本恢复_2026-12-03.md` 记录隔离 PostgreSQL、真实 OpenSandbox 与浏览器的 4 MB 下载和 XLSX 审批恢复，恢复字节与原版一致。
 
+### 普通聊天遇到空答时的补试
+
+从仓库根目录运行[流式诊断](../scripts/evaluate_chat_deepseek.py)。默认使用临时 SQLite、真实 Worker 和模拟 HTTP 流，不联网。两题的 `answer_matches` 均应为真，流式正文应与任务、消息记录一致。错答或结算不一致时脚本以非零状态退出。
+
+```bash
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_chat_deepseek.py
+```
+
+**加 `--deepseek` 会计费。** 通过进程环境安全提供 `DEEPSEEK_API_KEY`。脚本只向官方接口发送固定合成请求，禁用重定向和 SDK 重试。算术题直接生成答案。库存题在外部上下文入口模拟一次清点，首次生成在 HTTP 层注入没有正文的 `stop` 和模拟用量，补试时才向模型请求答案。
+
+| 预期行为 | 生成尝试 `model_attempts` | 模拟工具 `tool_calls` | 实际 API 请求（离线 / 付费） | `provider_retry` 次数 | `done` 次数 |
+|---|---:|---:|---:|---:|---:|
+| 算术题 | 1 | 0 | 0 / 1 | 0 | 1 |
+| 库存题 | 2 | 1 | 0 / 1 | 1 | 1 |
+
+脚本核对每题只有一个 `provider_finish` 和一个 `done`。库存题的 `provider_retry` 原因应为 `empty_response`，输出中的 `retries` 记录补试次数。Worker 用量包含两次尝试，模拟注入不计入实际请求或费用。
+
+离线时 `requests` 应为 0，每题的 `usage` 和总计 `estimated_cny` 均为 null。付费时 `requests` 应为 2，核对每题 `usage` 中的输入、缓存命中及输出 token，再按[官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)核对 `estimated_cny` 的人民币估算区间。此诊断无法估算真实空答率或证明外部写操作的幂等性。
+
 ## 并行分析是否值得开启
 
 准备允许创建临时数据库的隔离 PostgreSQL，设置 `TEST_POSTGRES_URL`。在仓库根目录运行[同题对照](../backend/tests/test_branch_analysis.py)，确认实际执行且没有跳过。

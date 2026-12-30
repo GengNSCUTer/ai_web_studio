@@ -6,9 +6,13 @@
 
 对话、后台目标和日历计划都通过 ChatRun 创建新一轮工作。Agent Worker 负责领取和恢复。已有的固定步骤任务继续由同一 Worker 内的后台运行时处理。任务中心按来源关联查询，保留文件审批、旧任务回执和历史消息各自的主键。这样可以沿原记录核查既有权限与副作用。
 
-设计参考 [DeepSeek Harness 的 dsh-v0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.4)，本项目的执行主干采用 [LangGraph](../backend/app/services/agent_graph/agent_graph.py)。部署时无需安装 DSH。模型供应商在[适配服务](../backend/app/services/chat_provider_service.py)中接入。
+设计参考 [DeepSeek Harness 的 dsh-v0.4.1-alpha.1](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.1-alpha.1)，本项目的执行主干采用 [LangGraph](../backend/app/services/agent_graph/agent_graph.py)。部署时无需安装 DSH。模型供应商在[适配服务](../backend/app/services/chat_provider_service.py)中接入。
 
-本次参考 DSH 固定版本的[主循环](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/README.md)、[工具调用](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/README.md)和[实验性自动审核](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/experimental/auto-review/README.md)。DSH 在执行前审核一组工具调用，整组均安全时默认可跳过审核。本项目借鉴按风险分配额外审核的做法，用于[只读知识库回答](chat.md#知识库回答如何核验)。工具的执行权限和审批照旧。未复制 DSH 源码或引入其运行时。
+审核流程参考同一版本的[主循环](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/README.md)、[工具调用](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/README.md)和[实验性自动审核](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/experimental/auto-review/README.md)。DSH 在执行前审核一组工具调用，整组均安全时默认可跳过审核。本项目借鉴按风险分配额外审核的做法，用于[只读知识库回答](chat.md#知识库回答如何核验)。工具的执行权限和审批照旧。未复制 DSH 源码或引入其运行时。
+
+流式回答借鉴 DSH 的[结束事件约定](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/subsystems/llm-streaming.md#L311-L317)、[DeepSeek 事件转换](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-deepseek/src/translate.ts)与[空答处理](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/.agents/notes/archived/bug-fix/2026-07-24-empty-model-response-is-retryable.md)。本项目复用现有 Python SDK 和 HTTP 客户端。[适配器](../backend/app/services/provider_stream.py)一次生成只发一次请求，关闭 SDK 隐式重试。OpenAI 兼容端以 SDK 可见的唯一结束原因为准，SDK 自行消费传输结束标记。适配器保留同帧正文，等流结束后先报一次可用的用量，再报告正常结束或达到输出上限。缺少结束原因、结束后续写、意外工具调用或明确拒答均不能当作空答。
+
+普通会话最终生成时，只有未产生正文或思考的正常空答，以及首帧前收到的 HTTP 429、500、503，才可能由 [Worker](../backend/app/services/chat_run_worker.py)在复核后补试一次。服务商禁止重试、指定等待超过 10 秒或等待值无法解析时放弃补试。支持秒和毫秒数值，不接受 HTTP 日期。未指定等待时，繁忙请求在半秒上下浮动 10%。
 
 | 参考机制 | 云端实现和约束 |
 | --- | --- |

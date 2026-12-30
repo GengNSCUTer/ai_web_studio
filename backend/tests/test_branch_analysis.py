@@ -91,6 +91,7 @@ class BranchPostgres(unit.Fixture):
             self.assertTrue(all(text in messages[-1]['content'] for text in self.texts.values()))
             answer = '甲组新增十六个样本 [T1]；乙组新增八个样本 [T2]。甲组为乙组两倍。'
             yield ChatStreamEvent('answer_delta', self.record('parent', messages, answer))
+            yield ChatStreamEvent('provider_finish', data={'finish_reason': 'stop'})
 
         self.enterContext(patch.object(ChatProviderService, 'complete_chat', side_effect=complete))
         self.enterContext(patch.object(ChatProviderService, 'stream_chat_events', side_effect=generate))

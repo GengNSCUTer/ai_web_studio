@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from types import SimpleNamespace
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+import httpx
+from openai import APIStatusError
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -21,14 +23,18 @@ from app.models.chat_run import ChatRun, ChatRunEvent, ChatRunMemoryTrigger
 from app.models.user_memory import MemoryExtractionJob
 from app.models.user import User
 from app.models.message import Message
+from app.models.observability import ChatRuntimeMetric
 from app.schemas.message import ChatStreamRequest, ChatRegenerateRequest
 from app.services.chat_execution_models import ChatExecutionContext
 from app.services.chat_provider_service import ChatStreamEvent
 from app.services.chat_run_service import ChatRunService, ChatClaim, ChatRunOutputBudgetExceeded
 from app.services.chat_run_worker import ChatRunWorker
 from app.services.chat_tool_runtime import ChatToolStateUnavailable
+from app.services.provider_stream import ProviderStreamError
 from app.services.runtime_lease import utcnow
 from app.api.routes.chat_runs import subscribe_events
+
+STOP = ChatStreamEvent("provider_finish", data={"finish_reason": "stop"})
 
 
 class ChatRunTest(unittest.IsolatedAsyncioTestCase):
@@ -131,6 +137,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
             async def stream_chat_events(self, **kwargs):
                 captured["answer"] = kwargs["messages"]
                 yield ChatStreamEvent("answer_delta", "合成回答")
+                yield STOP
 
         with patch.object(ExternalContextService, "build_context", inspect_context):
             await ChatRunWorker(session_factory=self.sessions, provider_factory=Provider).run_once()
@@ -464,14 +471,221 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"type": "run_snapshot"', events[0])
         self.assertEqual(self.snapshot(run)["model_attempts"], 0)
 
-    def fake_prepare(self, *, review_required=False, verify_memory=None):
+    def fake_prepare(self, *, review_required=False, **guards):
         async def prepare(service, data):
             return ChatExecutionContext(service.conversation_repo, service.message_service,
                 data.conversation, data.user_message, data.assistant_message, [], "test", "openai-compatible",
                 "http://not-used.invalid", None, .2, 1, 100, [], {}, {}, None, False, None, [], [],
-                generation_id=data.assistant_message.generation_id, review_required=review_required, verify_memory=verify_memory)
+                generation_id=data.assistant_message.generation_id, review_required=review_required, **guards)
         return patch("app.services.chat_execution_service.ChatExecutionService.prepare_existing_turn_execution", prepare)
 
+    def events(self, run_id):
+        with self.sessions() as db:
+            return [json.loads(item) for item in db.scalars(select(ChatRunEvent.event_json)
+                    .where(ChatRunEvent.run_id == run_id).order_by(ChatRunEvent.sequence))]
+
+    def stats(self, run_id):
+        with self.sessions() as db:
+            row = db.scalar(select(ChatRuntimeMetric).filter_by(assistant_message_id=db.get(ChatRun, run_id).assistant_message_id))
+            return json.loads(row.stats_json)
+
+    async def scripted(self, key, *attempts, **guards):
+        run_id = self.create(key)
+        calls = []
+
+        async def stream(**kwargs):
+            calls.append(kwargs)
+            for event in attempts[len(calls) - 1]:
+                if isinstance(event, BaseException):
+                    raise event
+                yield event
+
+        provider = SimpleNamespace(stream_chat_events=stream, complete_chat=AsyncMock())
+        with self.fake_prepare(**guards):
+            await ChatRunWorker(session_factory=self.sessions, provider_factory=lambda: provider).run_once()
+        self.assertEqual(len(calls), len(attempts))
+        self.assertTrue(all(call == calls[0] for call in calls))
+        provider.complete_chat.assert_not_awaited()
+        return self.snapshot(run_id), self.events(run_id)
+
+    async def test_empty_stop_reuses_generation_and_only_combines_known_usage(self):
+        memory, evidence = AsyncMock(), AsyncMock()
+        usage = ChatStreamEvent("provider_usage", data=dict(input_tokens=8, output_tokens=0, cached_input_tokens=2))
+        snap, events = await self.scripted("empty", [usage, usage, STOP], [
+            ChatStreamEvent("answer_delta", "已核对"),
+            ChatStreamEvent("provider_usage", data=dict(input_tokens=9, output_tokens=4)), STOP],
+            verify_memory=memory, verify_tool_evidence=evidence)
+        self.assertEqual((snap["status"], snap["model_attempts"], snap["content"]), ("succeeded", 2, "已核对"))
+        self.assertEqual((memory.await_count, evidence.await_count), (2, 3))
+        types = [e["type"] for e in events]
+        for kind in ("context_info", "run_phase", "provider_retry", "provider_finish", "done", "answer_delta"):
+            self.assertEqual(types.count(kind), 1, kind)
+        self.assertEqual(types.count("provider_usage"), 2)
+        self.assertNotIn("run_snapshot", types)
+        self.assertEqual(next(e for e in events if e["type"] == "provider_retry")["reason"], "empty_response")
+        stats = self.stats(snap["id"])
+        self.assertEqual(stats["provider_empty_retries"], 1)
+        self.assertEqual((stats["provider_input_tokens"], stats["provider_output_tokens"]), (17, 4))
+        self.assertNotIn("provider_cached_input_tokens", stats)
+        self.assertEqual(stats["provider_usage_by_attempt"][0]["cached_input_tokens"], 2)
+
+    async def test_empty_or_hidden_answer_never_enters_review_or_done(self):
+        for i, attempts in enumerate((([STOP], [STOP]),
+                                      ([ChatStreamEvent("reasoning_delta", "隐藏过程"), STOP],),
+                                      ([ChatStreamEvent("answer_delta", " \n"), STOP],))):
+            snap, events = await self.scripted(f"missing-{i}", *attempts, review_required=True)
+            self.assertEqual((snap["status"], snap["error_code"], snap["content"], snap["reasoning_content"]),
+                             ("failed", "provider_empty_response", "", ""))
+            self.assertNotIn("隐藏过程", str(events))
+            self.assertNotIn("review", [e.get("phase") for e in events])
+            self.assertNotIn("done", [e["type"] for e in events])
+            with self.sessions() as db:
+                self.assertEqual(db.get(Message, snap["assistant_message_id"]).status, "failed")
+                self.assertIsNone(db.get(ChatRunMemoryTrigger, snap["id"]))
+
+    async def test_missing_malformed_or_late_stream_data_never_retry(self):
+        partial = ChatStreamEvent("answer_delta", "部分")
+        invalid = "provider_stream_invalid"
+        incomplete = "provider_stream_incomplete"
+        for i, (attempt, code) in enumerate((
+            ([], incomplete), ([partial], incomplete), ([partial, ProviderStreamError(incomplete)], incomplete),
+            ([STOP, STOP], invalid), ([STOP, partial], invalid), ([STOP, ChatStreamEvent("provider_usage")], invalid),
+            ([ChatStreamEvent("provider_finish", data={"finish_reason": "content_filter"})], "provider_refused"),
+            ([ChatStreamEvent("tool_call"), STOP], invalid), ([ChatStreamEvent("provider_finish")], invalid),
+            ([ChatStreamEvent("provider_finish", data={"finish_reason": "length"})], "output_token_limit"),
+            ([ChatStreamEvent("answer_delta", "  "), STOP], "provider_empty_response"),
+            ([ChatStreamEvent("reasoning_delta", "已有思考"), STOP], "provider_empty_response"),
+        )):
+            with self.subTest(i=i):
+                snap, events = await self.scripted(f"invalid-{i}", attempt)
+                self.assertEqual((snap["status"], snap["error_code"]), ("failed", code))
+                expected = attempt[0].text if attempt and getattr(attempt[0], "type", None) == "answer_delta" else ""
+                self.assertEqual(snap["content"], expected)
+                self.assertNotIn("done", [e["type"] for e in events])
+                self.assertEqual(next(e["error_code"] for e in events if e["type"] == "model_error"), code)
+
+    @staticmethod
+    def busy(delay="0"):
+        request = httpx.Request("POST", "https://example.invalid")
+        response = httpx.Response(503, request=request, headers={"retry-after": delay})
+        return APIStatusError("private-response", response=response, body=None)
+
+    async def test_status_error_and_empty_response_share_one_extra_attempt(self):
+        for i, (attempts, code) in enumerate((
+            (([self.busy()], [STOP]), "provider_empty_response"),
+            (([STOP], [self.busy()]), "provider_busy"),
+            (([self.busy()], [self.busy()]), "provider_busy"),
+            (([ChatStreamEvent("provider_usage", data={"output_tokens": 0}), self.busy()],), "provider_busy"),
+            (([ChatStreamEvent("answer_delta", "已收到"), self.busy()],), "provider_busy"),
+            (([self.busy("120")],), "provider_busy"),
+            (([ProviderStreamError("provider_refused")],), "provider_refused"),
+            (([ConnectionError("断开")],), "provider_error"),
+        )):
+            snap, events = await self.scripted(f"busy-{i}", *attempts)
+            self.assertEqual((snap["status"], snap["error_code"], snap["model_attempts"]), ("failed", code, len(attempts)))
+            self.assertNotIn("private-response", str(events))
+
+    async def test_503_through_sdk_does_not_multiply_attempts(self):
+        run_id = self.create()
+        calls = []
+
+        async def respond(_, request):
+            calls.append(request.content)
+            if len(calls) == 1:
+                return httpx.Response(503, headers={"retry-after": "0"}, json={"error": "private-response"})
+            frame = {"choices": [{"index": 0, "delta": {"content": "已完成"}, "finish_reason": "stop"}],
+                     "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}}
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode())
+
+        with self.fake_prepare(), patch.object(httpx.AsyncHTTPTransport, "handle_async_request", respond):
+            await ChatRunWorker(session_factory=self.sessions).run_once()
+        snap = self.snapshot(run_id)
+        self.assertEqual((snap["model_attempts"], snap["status"], snap["content"]), (2, "succeeded", "已完成"))
+        self.assertEqual(calls, [calls[0], calls[0]])
+        stats = self.stats(run_id)
+        self.assertEqual(stats["provider_busy_retries"], 1)
+        self.assertNotIn("provider_input_tokens", stats)
+        self.assertEqual(stats["provider_usage_by_attempt"], [{}, {"input_tokens": 12, "output_tokens": 3}])
+        self.assertEqual([e["reason"] for e in self.events(run_id) if e["type"] == "provider_retry"], ["provider_busy"])
+
+    async def test_cancel_while_waiting_after_reservation_cannot_send_again(self):
+        run_id = self.create()
+        calls = []
+
+        async def stream(**kwargs):
+            calls.append(kwargs)
+            raise self.busy("1")
+            yield
+
+        worker = ChatRunWorker(session_factory=self.sessions, provider_factory=lambda: SimpleNamespace(stream_chat_events=stream))
+        with self.fake_prepare():
+            task = asyncio.create_task(worker.run_once())
+            for _ in range(100):
+                if (await asyncio.to_thread(self.snapshot, run_id))["model_attempts"] == 2:
+                    break
+                await asyncio.sleep(.01)
+            self.assertEqual(self.snapshot(run_id)["model_attempts"], 2)
+            await asyncio.to_thread(self.call, "cancel", run_id, "u")
+            await asyncio.wait_for(task, 4)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.snapshot(run_id)["status"], "cancelled")
+
+    async def test_revocation_blocks_retry_after_empty_stop(self):
+        from app.services.knowledge_read_runtime import KnowledgeScopeChanged
+        for key, guards, code in (
+            ("memory", dict(verify_memory=AsyncMock(side_effect=[None, HTTPException(409, "长期记忆已变化")])),
+             "memory_scope_changed"),
+            ("tool", dict(verify_tool_evidence=AsyncMock(side_effect=[None, None, ChatToolStateUnavailable()])),
+             "tool_state_unavailable"),
+            ("knowledge", dict(review_required=True, knowledge_review=SimpleNamespace(
+                verify=AsyncMock(side_effect=[True, KnowledgeScopeChanged()]))), "knowledge_scope_changed"),
+        ):
+            snap, _ = await self.scripted(key, [STOP], **guards)
+            self.assertEqual((snap["model_attempts"], snap["status"], snap["error_code"]), (2, "failed", code))
+
+    async def test_busy_wait_consumes_the_generation_deadline(self):
+        with patch("app.services.chat_stream_service.settings", chat_first_token_timeout_seconds=3,
+                   chat_stream_idle_timeout_seconds=3, chat_stream_total_timeout_seconds=.5):
+            snap, _ = await self.scripted("shared-timeout", [self.busy("2")])
+        self.assertEqual((snap["model_attempts"], snap["error_code"]), (2, "stream_total_timeout"))
+
+    def test_retry_reservation_requires_live_first_interactive_generation(self):
+        run_id = self.create()
+        claim = self.call("claim_next", "worker")
+        self.assertTrue(self.call("start_generation", claim))
+        for field, value in (("execution_mode", "background"), ("branch_requests", 0),
+                             ("deadline_at", utcnow() - timedelta(seconds=1)), ("lease_version", 2)):
+            with self.subTest(field=field):
+                with self.sessions.begin() as db:
+                    row = db.get(ChatRun, run_id)
+                    previous = getattr(row, field)
+                    setattr(row, field, value)
+                # 接管场景下使用新租约，避免仅被旧写入者校验挡下。
+                owner = ChatClaim(run_id, claim.owner, 2) if field == "lease_version" else claim
+                self.assertFalse(self.call("reserve_provider_retry", owner, "empty_response", 0))
+                with self.sessions.begin() as db:
+                    row = db.get(ChatRun, run_id)
+                    self.assertEqual(row.model_attempts, 1)
+                    setattr(row, field, previous)
+        self.assertFalse(any(event["type"] == "provider_retry" for event in self.events(run_id)))
+        with self.sessions.begin() as db:
+            row = db.get(ChatRun, run_id)
+            row.lease_version = 2
+            row.agent_wait_json = json.dumps({"resumes": 1})
+        self.assertTrue(self.call("reserve_provider_retry", ChatClaim(run_id, claim.owner, 2), "empty_response", 0))
+
+    def test_lease_loss_after_retry_reservation_cannot_requeue(self):
+        run_id = self.create()
+        claim = self.call("claim_next", "worker")
+        self.assertTrue(self.call("start_generation", claim))
+        self.assertTrue(self.call("reserve_provider_retry", claim, "provider_busy", 0))
+        self.assertFalse(self.call("reserve_provider_retry", claim, "empty_response", 0))
+        with self.sessions.begin() as db:
+            db.get(ChatRun, run_id).lease_expires_at = utcnow() - timedelta(seconds=1)
+        self.call("reconcile")
+        self.assertEqual(self.snapshot(run_id)["status"], "interrupted")
+        self.assertIsNone(self.call("claim_next", "new-owner"))
     async def test_memory_guard_stops_assembled_prompt_before_provider(self):
         run = self.create()
         calls = []
@@ -501,6 +715,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
                 start.set()
                 await release.wait()
                 yield ChatStreamEvent("answer_delta", "最终完整内容")
+                yield STOP
         worker = ChatRunWorker(session_factory=self.sessions, provider_factory=Provider)
         with self.fake_prepare():
             task = asyncio.create_task(worker.run_once())
@@ -545,6 +760,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
                 if during:
                     during(rid, chunk.id)
                 yield ChatStreamEvent("answer_delta", draft[-2:])
+                yield STOP
 
             async def complete_chat(self, **kwargs):
                 payload = json.loads(kwargs["messages"][1]["content"])
@@ -641,6 +857,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         class Provider:
             async def stream_chat_events(self, **kwargs):
                 yield ChatStreamEvent("answer_delta", "未审核草稿")
+                yield STOP
 
             async def complete_chat(self, **kwargs):
                 answer = json.loads(kwargs["messages"][-1]["content"])["answer"]

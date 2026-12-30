@@ -81,6 +81,8 @@ class ProviderClientPoolTest(unittest.IsolatedAsyncioTestCase):
                     if payload.get("stream"):
                         event = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ok"}}
                         data = f"data: {json.dumps(event)}\n\n".encode()
+                        data += (b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+                                 b'data: {"type":"message_stop"}\n\n')
                     else:
                         data = b'{"content":[{"type":"text","text":"ok"}]}'
                 elif payload.get("stream"):
@@ -92,6 +94,7 @@ class ProviderClientPoolTest(unittest.IsolatedAsyncioTestCase):
                         writer.write(f"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len(data) + 100}\r\n\r\n".encode() + data)
                         await writer.drain()
                         return
+                    data += b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
                     if payload.get("model") == "slow":
                         writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
                         writer.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
@@ -214,8 +217,8 @@ class ProviderClientPoolTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await anext(second)).text, "partial")
         await first.aclose()
         self.release_slow_stream.set()
-        self.assertEqual([event async for event in second], [])
-        self.assertEqual([event.text async for event in self.stream(service)], ["partial"])
+        self.assertEqual([event.type async for event in second], ["provider_finish"])
+        self.assertEqual([event.text async for event in self.stream(service) if event.type == "answer_delta"], ["partial"])
         self.assertEqual(pool.size, 1)
         self.assertTrue(all(entry.active == 0 for entry in pool._entries.values()))
 
@@ -242,7 +245,7 @@ class ProviderClientPoolTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.assertTrue(all(entry.active == 0 for entry in pool._entries.values()))
-        self.assertEqual([event.text async for event in self.stream(service)], ["partial"])
+        self.assertEqual([event.text async for event in self.stream(service) if event.type == "answer_delta"], ["partial"])
 
     async def test_existing_sdk_retry_policy_is_preserved_for_429_and_503_only(self):
         pool = self.pool()
@@ -282,7 +285,8 @@ class ProviderClientPoolTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await ollama.list_models(), ["fixture-model"])
         self.assertEqual(await ollama.complete_chat(model_name="fixture-model", messages=[]), "ok")
         self.assertEqual(self.requests[2][3], self.requests[3][3])
-        self.assertEqual([event.text async for event in ollama.stream_chat_events(model_name="fixture-model", messages=[])], ["ok"])
+        self.assertEqual([event.text async for event in ollama.stream_chat_events(model_name="fixture-model", messages=[])
+                          if event.type == "answer_delta"], ["ok"])
 
     async def test_pool_cannot_be_reused_from_another_event_loop(self):
         pool = self.pool()

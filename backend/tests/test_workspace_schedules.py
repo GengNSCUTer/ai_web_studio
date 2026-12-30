@@ -345,6 +345,7 @@ class PostgresScheduleTests(Fixture):
             async def stream_chat_events(self, **options):
                 observed.append(options['messages'])
                 yield ChatStreamEvent('answer_delta', '计划答复')
+                yield ChatStreamEvent('provider_finish', data={'finish_reason': 'stop'})
 
         def run():
             worker = ChatRunWorker(session_factory=self.sessions, provider_factory=OfflineProvider)

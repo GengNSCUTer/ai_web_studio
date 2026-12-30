@@ -27,6 +27,10 @@ class FakeSDKStream:
         await self.generator.aclose()
 
 
+def stop_frame():
+    return SimpleNamespace(choices=[SimpleNamespace(index=0, delta={}, finish_reason="stop")])
+
+
 class ChatProviderServiceTest(unittest.TestCase):
     def test_list_models_closes_openai_client(self) -> None:
         client = Mock()
@@ -114,7 +118,7 @@ class ChatProviderServiceTest(unittest.TestCase):
             yield SimpleNamespace(
                 choices=[
                     SimpleNamespace(
-                        delta=SimpleNamespace(content="partial", reasoning_content=None)
+                        index=0, delta=SimpleNamespace(content="partial", reasoning_content=None)
                     )
                 ]
             )
@@ -150,6 +154,7 @@ class ChatProviderServiceTest(unittest.TestCase):
 
     def test_official_openai_enables_prompt_cache_key_and_stream_usage(self) -> None:
         async def fake_stream():
+            yield stop_frame()
             yield SimpleNamespace(
                 choices=[],
                 usage=SimpleNamespace(
@@ -185,10 +190,11 @@ class ChatProviderServiceTest(unittest.TestCase):
         kwargs = create.await_args.kwargs
         self.assertEqual(kwargs["prompt_cache_key"], "conversation-cache-key")
         self.assertEqual(kwargs["stream_options"], {"include_usage": True})
-        self.assertEqual(events[-1].data["cached_input_tokens"], 1024)
+        self.assertEqual(events[-2].data["cached_input_tokens"], 1024)
 
     def test_vllm_uses_cache_salt_and_stream_usage_without_openai_cache_key(self) -> None:
         async def fake_stream():
+            yield stop_frame()
             yield SimpleNamespace(
                 choices=[],
                 usage=SimpleNamespace(
@@ -225,12 +231,13 @@ class ChatProviderServiceTest(unittest.TestCase):
         self.assertEqual(kwargs["stream_options"], {"include_usage": True})
         self.assertEqual(len(kwargs["extra_body"]["cache_salt"]), 43)
         self.assertNotEqual(kwargs["extra_body"]["cache_salt"], "conversation-cache-key")
-        self.assertEqual(events[-1].data["provider"], "vllm")
-        self.assertEqual(events[-1].data["cached_input_tokens"], 640)
-        self.assertTrue(events[-1].data["prompt_cache_request_key_sent"])
+        self.assertEqual(events[-2].data["provider"], "vllm")
+        self.assertEqual(events[-2].data["cached_input_tokens"], 640)
+        self.assertTrue(events[-2].data["prompt_cache_request_key_sent"])
 
     def test_siliconflow_reads_cache_hit_usage_without_sending_unsupported_key(self) -> None:
         async def fake_stream():
+            yield stop_frame()
             yield SimpleNamespace(
                 choices=[],
                 usage=SimpleNamespace(
@@ -267,14 +274,13 @@ class ChatProviderServiceTest(unittest.TestCase):
         self.assertNotIn("prompt_cache_key", kwargs)
         self.assertNotIn("stream_options", kwargs)
         self.assertNotIn("cache_salt", kwargs["extra_body"])
-        self.assertEqual(events[-1].data["provider"], "siliconflow")
-        self.assertEqual(events[-1].data["cached_input_tokens"], 320)
-        self.assertTrue(events[-1].data["prompt_cache_usage_available"])
+        self.assertEqual(events[-2].data["provider"], "siliconflow")
+        self.assertEqual(events[-2].data["cached_input_tokens"], 320)
+        self.assertTrue(events[-2].data["prompt_cache_usage_available"])
 
     def test_generic_openai_compatible_does_not_receive_provider_cache_fields(self) -> None:
         async def fake_stream():
-            if False:
-                yield None
+            yield stop_frame()
 
         create = AsyncMock(return_value=FakeSDKStream(fake_stream()))
         client = Mock(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
@@ -305,6 +311,7 @@ class ChatProviderServiceTest(unittest.TestCase):
 
     def test_json_stream_is_scoped_to_supported_endpoints(self):
         async def stream():
+            yield stop_frame()
             yield SimpleNamespace(choices=[], usage=SimpleNamespace(
                 prompt_tokens=8, completion_tokens=2, prompt_cache_hit_tokens=6))
 
@@ -340,6 +347,9 @@ class ChatProviderServiceTest(unittest.TestCase):
 
         def respond(request):
             requests.append(json.loads(request.content))
+            if request.url.path.endswith("/messages"):
+                return httpx.Response(200, text='data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+                                      'data: {"type":"message_stop"}\n\n')
             return httpx.Response(200, text='{"done":true,"done_reason":"stop","prompt_eval_count":12}\n')
 
         @asynccontextmanager

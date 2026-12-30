@@ -108,6 +108,7 @@ class WeeklyTests(unit.Fixture):
             self.messages.append(options['messages'])
             self.observe()
             yield ChatStreamEvent('answer_delta', answer)
+            yield ChatStreamEvent('provider_finish', data={'finish_reason': 'stop'})
 
         provider = unit.SimpleNamespace(stream_chat_events=generate)
         worker = ChatRunWorker(session_factory=self.sessions, provider_factory=lambda: provider)

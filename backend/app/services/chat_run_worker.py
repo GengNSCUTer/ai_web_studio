@@ -53,7 +53,9 @@ class ChatRunWorker:
             run = ChatRunService(db)._locked_claim(claim)
             if run is None or (run.deadline_at and aware(run.deadline_at) <= utcnow()):
                 raise ChatLeaseLost()
+            mode = run.execution_mode
             db.rollback()
+            return mode
 
     async def run_once(self, execution_mode="interactive"):
         if self.stop.is_set():
@@ -177,6 +179,7 @@ class ChatRunWorker:
                 if not run:
                     return
                 request = json.loads(run.request_json)["payload"]
+                allow_retry = run.source == "chat" and run.execution_mode == "interactive" and not run.model_attempts
                 if run.schedule_id:
                     from app.models.personal import FollowupCheck, PersonalTask
                     plan = db.get(PersonalTask, run.schedule_id)
@@ -257,7 +260,18 @@ class ChatRunWorker:
                         metric={"provider_type": context.provider_type,
                             "model_name": context.resolved_model, "stats": context.context_stats})
 
-                events = generate_chat_events(context, self.provider_factory(), persist_callback=persist)
+                async def retry_provider(reason, delay, verify):
+                    # 等待前先落库。进程此时退出也不能让接管者再获得一次生成额度。
+                    if not await asyncio.to_thread(self._call, "reserve_provider_retry", claim, reason, delay):
+                        return False
+                    context.context_stats["provider_busy_retries" if reason == "provider_busy" else "provider_empty_retries"] = 1
+                    if delay:
+                        await asyncio.sleep(delay)
+                    await verify()
+                    return await asyncio.to_thread(self._guard, claim) == "interactive"
+
+                events = generate_chat_events(context, self.provider_factory(), persist_callback=persist,
+                    retry_provider=retry_provider if allow_retry and not persistence.parallel else None)
                 # 这里只消费生成图的事件迭代器，不创建HTTP响应或等待订阅者。
                 async with aclosing(events) as chunks:
                     next_chunk = None

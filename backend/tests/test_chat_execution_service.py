@@ -317,6 +317,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
                 yield SimpleNamespace(type="reasoning_delta", text="先比较排名。")
                 yield SimpleNamespace(type="answer_delta", text="RRF 是一种")
                 yield SimpleNamespace(type="answer_delta", text="排名融合算法。")
+                yield SimpleNamespace(type="provider_finish", data={"finish_reason": "stop"})
 
         async def run_test() -> None:
             context = self._create_stream_context()
@@ -338,6 +339,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
         class Provider:
             async def stream_chat_events(self, **kwargs):
                 yield SimpleNamespace(type="answer_delta", text="内部草稿[KB1]")
+                yield SimpleNamespace(type="provider_finish", data={"finish_reason": "stop"})
 
         async def run():
             context = self._create_stream_context()
@@ -387,6 +389,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
         class Provider:
             async def stream_chat_events(self, **kwargs):
                 yield SimpleNamespace(type="answer_delta", text="已查看中文资料。")
+                yield SimpleNamespace(type="provider_finish", data={"finish_reason": "stop"})
 
         async def run_test() -> None:
             context = self._create_stream_context()
@@ -435,6 +438,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
             async def stream_chat_events(self, **kwargs: object):
                 self.received_messages = list(kwargs["messages"])
                 yield SimpleNamespace(type="answer_delta", text="资料不足，无法核实。")
+                yield SimpleNamespace(type="provider_finish", data={"finish_reason": "stop"})
 
             async def complete_chat(self, **kwargs):
                 review_prompt = kwargs["messages"]
@@ -488,6 +492,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
             async def stream_chat_events(self, **kwargs):
                 for part in ("结论[KB", "1]，另一个[KB", "99]"):
                     yield SimpleNamespace(type="answer_delta", text=part)
+                yield SimpleNamespace(type="provider_finish", data={"finish_reason": "stop"})
         async def run_test():
             context = self._create_stream_context()
             context.external_sources = [{"citation_label": "[KB1]", "used_in_prompt": True,

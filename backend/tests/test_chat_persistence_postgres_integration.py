@@ -237,6 +237,7 @@ class ChatPersistencePostgresIntegrationTest(unittest.TestCase):
         class Provider:
             async def stream_chat_events(self, **_: object):
                 yield SimpleNamespace(type="answer_delta", text="真实 PostgreSQL 流式回答")
+                yield SimpleNamespace(type="provider_finish", data={"finish_reason": "stop"})
 
         with Session(self.engine) as db:
             conversation = db.get(Conversation, self.conversation_id)

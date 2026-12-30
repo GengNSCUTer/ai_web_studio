@@ -27,7 +27,9 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
             if request.url.path == "/api/chat":
                 return httpx.Response(200, json={"message": {"content": "OK"}, "done": True})
             if request.url.path == "/v1/messages":
-                chunk = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "OK"}}
+                return httpx.Response(200, text='data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}\n\n'
+                                      'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'
+                                      'data: {"type":"message_stop"}\n\n')
             else:
                 chunk = {"id": "test", "object": "chat.completion.chunk", "model": "offline", "created": 1,
                          "choices": [{"index": 0, "delta": {"content": "OK"}, "finish_reason": "stop"}]}

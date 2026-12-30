@@ -18,7 +18,8 @@ from app.services.chat_execution_service import (
     ChatExecutionContext,
 )
 from app.services.chat_provider_service import ChatProviderService, ChatStreamEvent
-from app.services.chat_run_service import ChatLeaseLost
+from app.services.chat_run_service import ChatLeaseLost, MAX_GENERATION_ATTEMPTS, PROVIDER_ERRORS
+from app.services.provider_stream import ProviderStreamError, is_provider_busy, retry_delay
 from app.services.knowledge_read_runtime import KnowledgeScopeChanged
 from app.services.chat_tool_runtime import ChatToolStateUnavailable
 from app.services.chat_persistence_service import ChatPersistenceSnapshot, persist_stream_result
@@ -40,8 +41,18 @@ class ChatOutputLimitError(RuntimeError):
     """Provider明确报告输出额度耗尽，部分回答不能当作完整完成。"""
 
 
+class ChatEmptyResponseError(RuntimeError):
+    """没有可用于复核或发布的正文。"""
+
+
 def _public_stream_error(exc: Exception) -> tuple[str, str]:
     from app.services.branch_service import BranchBudgetExceeded
+    if isinstance(exc, ChatEmptyResponseError):
+        return "provider_empty_response", PROVIDER_ERRORS["provider_empty_response"]
+    if is_provider_busy(exc):
+        return "provider_busy", PROVIDER_ERRORS["provider_busy"]
+    if isinstance(exc, ProviderStreamError) and str(exc) in PROVIDER_ERRORS:
+        return str(exc), PROVIDER_ERRORS[str(exc)]
     if isinstance(exc, BranchBudgetExceeded):
         return exc.code, "该任务的共享请求预算已用尽。"
     if isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "长期记忆已变化":
@@ -378,27 +389,38 @@ def _timed_events(provider_events):
     )
 
 
+_COUNTERS = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_creation_input_tokens')
+
+
+def _begin_usage(stats, name):
+    attempts = stats.setdefault(name, [])
+    attempts.append({})
+    for key in _COUNTERS:
+        stats.pop('provider_' + key, None)
+    return attempts
+
+
+def _record_usage(stats, attempts, data):
+    # 一次请求可能重复上报累计值。只有每次都提供此字段时才能给出合计。
+    for key in _COUNTERS:
+        value = data.get(key)
+        if type(value) is int and value >= 0:
+            attempts[-1][key] = value
+            if all(key in item for item in attempts):
+                stats['provider_' + key] = sum(item[key] for item in attempts)
+
+
 async def collect_followup(context, provider_service) -> str:
     """只在内存中收集候选。推理、原始响应和 Provider 自定义字段都不进入消息或事件。"""
     parts, size, finished = [], 0, False
     stats = context.context_stats
-    attempts = stats.setdefault('followup_usage', [])
-    attempts.append({})
+    attempts = _begin_usage(stats, 'followup_usage')
     stats['followup_requests'] = len(attempts)
-    counters = ('input_tokens', 'output_tokens', 'cached_input_tokens', 'cache_creation_input_tokens')
-    # 每次请求的用量可能缺失，也可能重复上报累计值。仅当每次都提供此字段时发布总数。
-    for key in counters:
-        stats.pop('provider_' + key, None)
     events = _provider_events(context, provider_service, json_mode=True)
     async with aclosing(_timed_events(events)) as stream:
         async for event in stream:
             if event.type == 'provider_usage' and event.data:
-                for key in counters:
-                    value = event.data.get(key)
-                    if type(value) is int and value >= 0:
-                        attempts[-1][key] = value
-                        if all(key in item for item in attempts):
-                            stats['provider_' + key] = sum(item[key] for item in attempts)
+                _record_usage(stats, attempts, event.data)
             elif event.type == 'provider_finish':
                 reason = (event.data or {}).get('finish_reason')
                 if reason == 'length':
@@ -418,11 +440,72 @@ async def collect_followup(context, provider_service) -> str:
     return ''.join(parts)
 
 
+async def _answer_events(context, provider_service, retry_provider, verify):
+    """只重发最终模型请求。消费到迭代结束才信任 stop，避免重复结束或迟到数据触发补试。"""
+    stats = context.context_stats
+    for attempt in range(MAX_GENERATION_ATTEMPTS):
+        attempts = _begin_usage(stats, "provider_usage_by_attempt")
+        finish = usage = None
+        emitted = received = False
+        failure = None
+        delay = 0
+        stream = _provider_events(context, provider_service)
+        try:
+            async for event in stream:
+                received = True
+                if finish is not None:
+                    raise ProviderStreamError("provider_stream_invalid")
+                if event.type == "provider_finish":
+                    data = getattr(event, "data", None)
+                    reason = data.get("finish_reason") if isinstance(data, dict) else None
+                    if reason in ("content_filter", "refusal"):
+                        raise ProviderStreamError("provider_refused")
+                    if reason not in ("stop", "length"):
+                        raise ProviderStreamError("provider_stream_invalid")
+                    finish = event
+                elif event.type in ("answer_delta", "reasoning_delta"):
+                    # 空白、隐藏的思考与待审草稿同样算作已输出，不能重发。
+                    emitted = True
+                    yield event
+                elif event.type == "provider_usage":
+                    if event.data:
+                        _record_usage(stats, attempts, event.data)
+                        usage = event.data
+                else:
+                    raise ProviderStreamError("provider_stream_invalid")
+        except Exception as exc:
+            if received or attempt or not retry_provider:
+                raise
+            delay = retry_delay(exc)
+            if delay is None:
+                raise
+            failure = exc
+        finally:
+            close = getattr(stream, "aclose", None)
+            if close:
+                await close()
+        if usage:
+            yield ChatStreamEvent("provider_usage", data={**usage, **attempts[-1]})
+        empty = not emitted and finish and finish.data["finish_reason"] == "stop"
+        if not attempt and retry_provider and (failure or empty):
+            reason = "provider_busy" if failure else "empty_response"
+            if await retry_provider(reason, delay, verify):
+                continue
+            if failure:
+                raise failure
+            raise ChatEmptyResponseError()
+        if not finish:
+            raise ProviderStreamError("provider_stream_incomplete")
+        yield finish
+        return
+
+
 def generate_chat_events(
     context: ChatExecutionContext,
     provider_service: ChatProviderService,
     *,
     persist_callback=None,
+    retry_provider=None,
 ) -> AsyncIterator[dict]:
     """统一生成、超时、审计和收口，只返回业务事件，不创建HTTP响应。
 
@@ -491,17 +574,20 @@ def generate_chat_events(
             async def verified_edit_events():
                 yield ChatStreamEvent(type='answer_delta', text=context.verified_file_edit_answer)
 
-            if getattr(context, 'verified_file_edit_answer', None) is not None:
-                # 状态来源是本轮实际记录；不调用最终模型，沿用正常流式持久化和generation校验。
-                provider_events = verified_edit_events()
-            else:
+            async def verify():
                 if verify_tool_evidence:
                     await verify_tool_evidence()
                 if verify_memory:
                     await verify_memory()
                 if knowledge:
                     await knowledge.verify()
-                provider_events = _provider_events(context, provider_service)
+
+            if getattr(context, 'verified_file_edit_answer', None) is not None:
+                # 状态来源是本轮实际记录；不调用最终模型，沿用正常流式持久化和generation校验。
+                provider_events = verified_edit_events()
+            else:
+                await verify()
+                provider_events = _answer_events(context, provider_service, retry_provider, verify)
             provider_events = _timed_events(provider_events)
             draft_parts = []
             output_chars = 0
@@ -540,12 +626,6 @@ def generate_chat_events(
                         # 区分“理论前缀可复用”和“Provider 实际命中 cached tokens”。
                         context.context_stats.update(
                             {
-                                "provider_input_tokens": int(event.data.get("input_tokens", 0) or 0),
-                                "provider_output_tokens": int(event.data.get("output_tokens", 0) or 0),
-                                "provider_cached_input_tokens": int(event.data.get("cached_input_tokens", 0) or 0),
-                                "provider_cache_creation_input_tokens": int(
-                                    event.data.get("cache_creation_input_tokens", 0) or 0
-                                ),
                                 "prompt_cache_mode": event.data.get("prompt_cache_mode", "none"),
                                 "prompt_cache_request_key_sent": int(
                                     bool(event.data.get("prompt_cache_request_key_sent", False))
@@ -562,6 +642,8 @@ def generate_chat_events(
 
             if length_stopped:
                 raise ChatOutputLimitError()
+            if not any(text.strip() for text in (draft_parts if review_required else content_parts)):
+                raise ChatEmptyResponseError()
             if review_required:
                 yield _stream_event("run_phase", phase="review")
                 if verify_tool_evidence:
@@ -575,7 +657,7 @@ def generate_chat_events(
                 context.context_stats["answer_review_status"] = status_value
                 if status_value == "budget_exhausted":
                     raise ChatOutputLimitError("review")
-                if approved:
+                if approved and approved.strip():
                     if len(approved) > settings.chat_run_max_chars:
                         raise ChatOutputLimitError("storage")
                     content_parts.append(approved)

@@ -36,6 +36,16 @@ export type ChatRunSnapshot = {
 };
 
 export function chatRunFailureMessage(code?: string | null): string | null {
+  if (code === "provider_empty_response")
+    return "模型未返回有效正文，请重新生成。";
+  if (code === "provider_busy")
+    return "模型服务暂时繁忙，请稍后重试。";
+  if (code === "provider_refused")
+    return "模型拒绝回答本次请求，请调整问题后重试。";
+  if (code === "provider_stream_invalid")
+    return "模型返回了无法识别的响应，本轮未正常完成。";
+  if (code === "provider_stream_incomplete")
+    return "模型响应中断，未收到完整的结束信号。";
   if (code === "context_summary_rebuilding")
     return "较早对话正在后台恢复摘要，本轮尚未生成回答。请稍后重新生成。";
   if (code === "context_summary_rebuild_failed")

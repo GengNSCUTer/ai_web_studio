@@ -10,11 +10,12 @@ from typing import Any
 
 import httpx
 import anyio
-from openai import APIStatusError, AsyncOpenAI
+from openai import APIError, APIStatusError, AsyncOpenAI
 
 from app.core.config import settings
 from app.services.provider_capabilities import ProviderOutputLimit, is_deepseek_endpoint, resolve_provider_capabilities
 from app.services.provider_client_pool import ProviderClientPool, get_provider_client_pool
+from app.services.provider_stream import ProviderStreamError, field, openai_delta, parse_frame, text_field
 
 
 # 并行分析和跟进判断都限制请求次数，不允许 SDK 在账外重试。
@@ -62,15 +63,16 @@ class ChatProviderService:
         self._client_pool = client_pool
 
     @asynccontextmanager
-    async def _openai_client(self, *, provider_type: str, base_url: str, api_key: str | None):
+    async def _openai_client(self, *, provider_type: str, base_url: str, api_key: str | None, no_retries=False):
+        no_retries = no_retries or bounded_requests.get()
         # 在调用时查当前 Web 事件循环的池；独立 Worker 的 asyncio.run 仍用短生命周期客户端。
         pool = self._client_pool or get_provider_client_pool()
         if pool is not None:
             async with pool.acquire_openai(provider_type=provider_type, base_url=base_url, api_key=api_key) as client:
-                yield client.with_options(max_retries=0) if bounded_requests.get() else client
+                yield client.with_options(max_retries=0) if no_retries else client
         else:
             client = AsyncOpenAI(api_key=api_key or "sk-placeholder", base_url=base_url,
-                                 **({"max_retries": 0} if bounded_requests.get() else {}))
+                                 **({"max_retries": 0} if no_retries else {}))
             try:
                 yield client
             finally:
@@ -212,6 +214,7 @@ class ChatProviderService:
             provider_type=provider_type,
             base_url=base_url,
             api_key=api_key,
+            no_retries=True,  # 一次最终生成只发一个请求。每次 anext 可能在不同任务内执行。
         ) as client:
             capabilities = resolve_provider_capabilities(
                 provider_type=provider_type,
@@ -253,44 +256,43 @@ class ChatProviderService:
             except httpx.TimeoutException as exc:
                 raise RuntimeError("模型服务响应超时，请稍后重试") from exc
 
-            finish_reason = None
+            finish_reason = usage = None
             try:
                 async for chunk in stream:
-                    reason = getattr(chunk.choices[0], "finish_reason", None) if chunk.choices else None
-                    if isinstance(reason, str):
-                        finish_reason = reason if reason in {"stop", "length", "content_filter", "tool_calls", "function_call"} else "other"
-                    delta = chunk.choices[0].delta if chunk.choices else None
-                    # 兼容硅基流动/Qwen/DeepSeek-R1 等 OpenAI-compatible 扩展字段。
-                    reasoning = self._extract_delta_attr(delta, "reasoning_content")
-                    if reasoning:
-                        yield ChatStreamEvent(type="reasoning_delta", text=reasoning)
-                    content = delta.content if delta else None
-                    if content:
-                        yield ChatStreamEvent(type="answer_delta", text=content)
-                    usage = getattr(chunk, "usage", None)
-                    if usage is not None:
-                        details = getattr(usage, "prompt_tokens_details", None)
-                        cached_tokens = self._optional_int_attr(details, "cached_tokens")
-                        if cached_tokens is None:
-                            cached_tokens = self._optional_int_attr(usage, "prompt_cache_hit_tokens")
-                        yield ChatStreamEvent(
-                            type="provider_usage",
-                            data={
-                                "provider": capabilities.family,
-                                **{key: value for key, value in (
-                                    ("input_tokens", self._optional_int_attr(usage, "prompt_tokens")),
-                                    ("output_tokens", self._optional_int_attr(usage, "completion_tokens")),
-                                    ("cached_input_tokens", cached_tokens),
-                                ) if value is not None},
-                                "prompt_cache_mode": capabilities.prompt_cache_mode,
-                                "prompt_cache_request_key_sent": cache_key_sent,
-                                "prompt_cache_usage_available": cached_tokens is not None,
-                                "prompt_cache_usage_support": capabilities.cache_usage_support,
-                            },
-                        )
-                if finish_reason is not None:
-                    # 区分完整结束与达到输出上限；不把任何Provider原始异常或正文当结束原因。
-                    yield ChatStreamEvent(type="provider_finish", data={"finish_reason": finish_reason})
+                    delta = openai_delta(chunk, finish_reason is not None)
+                    if field(chunk, "usage") is not None:
+                        usage = field(chunk, "usage")
+                    if delta is not None:
+                        reasoning, content, finish_reason = delta
+                        if reasoning:
+                            yield ChatStreamEvent(type="reasoning_delta", text=reasoning)
+                        if content:
+                            yield ChatStreamEvent(type="answer_delta", text=content)
+                if finish_reason is None:
+                    raise ProviderStreamError("provider_stream_incomplete")
+                if usage is not None:
+                    details = field(usage, "prompt_tokens_details")
+                    cached_tokens = self._optional_int_attr(details, "cached_tokens")
+                    if cached_tokens is None:
+                        cached_tokens = self._optional_int_attr(usage, "prompt_cache_hit_tokens")
+                    yield ChatStreamEvent(
+                        type="provider_usage",
+                        data={
+                            "provider": capabilities.family,
+                            **{key: value for key, value in (
+                                ("input_tokens", self._optional_int_attr(usage, "prompt_tokens")),
+                                ("output_tokens", self._optional_int_attr(usage, "completion_tokens")),
+                                ("cached_input_tokens", cached_tokens),
+                            ) if value is not None},
+                            "prompt_cache_mode": capabilities.prompt_cache_mode,
+                            "prompt_cache_request_key_sent": cache_key_sent,
+                            "prompt_cache_usage_available": cached_tokens is not None,
+                            "prompt_cache_usage_support": capabilities.cache_usage_support,
+                        },
+                    )
+                yield ChatStreamEvent(type="provider_finish", data={"finish_reason": finish_reason})
+            except (APIError, json.JSONDecodeError, UnicodeDecodeError):
+                raise ProviderStreamError("provider_stream_invalid") from None
             except httpx.TimeoutException as exc:
                 raise RuntimeError("模型服务响应超时，请稍后重试") from exc
             finally:
@@ -458,20 +460,6 @@ class ChatProviderService:
         return extra_body
 
     @staticmethod
-    def _extract_delta_attr(delta: Any, name: str) -> str | None:
-        # OpenAI SDK 返回对象；部分兼容服务可能返回 dict-like delta。
-        if delta is None:
-            return None
-        value = getattr(delta, name, None)
-        if value:
-            return str(value)
-        if isinstance(delta, dict):
-            value = delta.get(name) or delta.get("thinking")
-            if value:
-                return str(value)
-        return None
-
-    @staticmethod
     def _optional_int_attr(value: Any, name: str) -> int | None:
         if value is None:
             return None
@@ -483,7 +471,7 @@ class ChatProviderService:
             return None
         try:
             return int(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
 
     @staticmethod
@@ -640,6 +628,7 @@ class ChatProviderService:
         )
         usage = {"provider": "anthropic"}
         finish_reason = None
+        stopped = signed = emitted = False
         try:
             async with self._http_client(
                 base_url=kwargs["base_url"],
@@ -659,32 +648,56 @@ class ChatProviderService:
                         raw = line[5:].strip()
                         if not raw or raw == "[DONE]":
                             continue
-                        try:
-                            event = json.loads(raw)
-                        except ValueError:
+                        event = parse_frame(raw)
+                        kind = event.get("type")
+                        if kind == "ping":
                             continue
-                        event_type = event.get("type")
-                        if event_type == "message_delta":
-                            stop_reason = (event.get("delta") or {}).get("stop_reason")
-                            if stop_reason:
-                                finish_reason = ("length" if stop_reason in ANTHROPIC_LENGTH_STOPS else
-                                                 "stop" if stop_reason in {"end_turn", "stop_sequence"} else stop_reason)
-                        event_usage = (event.get("message") or {}).get("usage") or event.get("usage") or {}
-                        for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
-                            value = event_usage.get(key)
-                            if type(value) is int and value >= 0:
-                                usage["cached_input_tokens" if key == "cache_read_input_tokens" else key] = value
-                        if event_type == "content_block_delta":
-                            delta = event.get("delta") or {}
-                            text = str(delta.get("text") or delta.get("thinking") or "")
+                        if stopped or (finish_reason and kind not in ("message_stop", "message_delta")):
+                            raise ProviderStreamError("provider_stream_invalid")
+                        if kind == "message_stop":
+                            stopped = True
+                            continue
+                        if kind in ("message_start", "message_delta"):
+                            message, delta = event.get("message", {}), event.get("delta", {})
+                            if not isinstance(message, dict) or not isinstance(delta, dict) or message.get("content"):
+                                raise ProviderStreamError("provider_stream_invalid")
+                            reason = delta.get("stop_reason")
+                            if reason == "refusal":
+                                raise ProviderStreamError("provider_refused")
+                            if reason is not None:
+                                if finish_reason or reason not in ("end_turn", "stop_sequence", *ANTHROPIC_LENGTH_STOPS):
+                                    raise ProviderStreamError("provider_stream_invalid")
+                                finish_reason = "length" if reason in ANTHROPIC_LENGTH_STOPS else "stop"
+                            counts = message.get("usage", event.get("usage", {}))
+                            if not isinstance(counts, dict):
+                                raise ProviderStreamError("provider_stream_invalid")
+                            for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+                                value = counts.get(key)
+                                if type(value) is int and value >= 0:
+                                    usage["cached_input_tokens" if key == "cache_read_input_tokens" else key] = value
+                        elif kind in ("content_block_start", "content_block_delta"):
+                            block = event.get("content_block" if kind == "content_block_start" else "delta")
+                            block_type = field(block, "type")
+                            if block_type == "signature_delta":
+                                signed = True
+                                continue
+                            if block_type not in ("text", "text_delta", "thinking", "thinking_delta"):
+                                raise ProviderStreamError("provider_stream_invalid")
+                            thinking = block_type in ("thinking", "thinking_delta")
+                            text = text_field(block, "thinking" if thinking else "text")
                             if text:
-                                yield ChatStreamEvent(
-                                    type="reasoning_delta" if delta.get("type") == "thinking_delta" else "answer_delta",
-                                    text=text,
-                                )
+                                emitted = True
+                                yield ChatStreamEvent(type="reasoning_delta" if thinking else "answer_delta", text=text)
+                        elif kind != "content_block_stop":
+                            raise ProviderStreamError("provider_stream_invalid")
+            # 截断已明确，保留 length 供上层提示，不把缺少正常结束帧的正文当作成功。
+            if not finish_reason or (finish_reason == "stop" and not stopped):
+                raise ProviderStreamError("provider_stream_incomplete")
+            if signed and not emitted:
+                # 禁止把只有思考签名的响应当作可补试的空答，也不向调用方传输签名。
+                raise ProviderStreamError("provider_stream_invalid")
             yield ChatStreamEvent(type="provider_usage", data=usage)
-            if finish_reason:
-                yield ChatStreamEvent(type="provider_finish", data={"finish_reason": finish_reason})
+            yield ChatStreamEvent(type="provider_finish", data={"finish_reason": finish_reason})
         except httpx.TimeoutException as exc:
             raise RuntimeError("模型服务响应超时，请稍后重试") from exc
         except httpx.HTTPError as exc:

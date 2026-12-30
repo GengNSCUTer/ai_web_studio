@@ -28,6 +28,13 @@ TERMINAL = ("succeeded", "cancelled", "failed", "expired", "interrupted")
 LEASE_SECONDS = 45
 MAX_WORKER_ATTEMPTS = 3
 MAX_GENERATION_ATTEMPTS = 2
+PROVIDER_ERRORS = {
+    "provider_empty_response": "模型未返回有效正文，请重新生成。",
+    "provider_busy": "模型服务暂时繁忙，请稍后重试。",
+    "provider_refused": "模型拒绝回答本次请求，请调整问题后重试。",
+    "provider_stream_invalid": "模型返回了无法识别的响应，本轮未正常完成。",
+    "provider_stream_incomplete": "模型响应中断，未收到完整的结束信号。",
+}
 
 SUMMARY_BLOCK_CODES = frozenset({"context_summary_rebuilding", "context_summary_rebuild_failed"})
 
@@ -481,6 +488,27 @@ class ChatRunService:
         self.db.commit()
         return True
 
+    def reserve_provider_retry(self, claim, reason, delay_seconds):
+        """首个交互生成完全无输出时，使用接管的剩余额度，保持同一轮历史和工具结果。"""
+        run = self._locked_claim(claim)
+        if not run:
+            return False
+        if (reason not in ("empty_response", "provider_busy") or not 0 <= delay_seconds <= 10
+                or run.source != "chat" or run.schedule_id or run.execution_mode != "interactive"
+                or run.lease_mode != "interactive" or run.phase != "generate"
+                or run.model_attempts != 1 or run.model_attempts >= MAX_GENERATION_ATTEMPTS
+                or run.branch_requests is not None or _run_options(run).get("parallel_analysis")
+                or run.content or run.reasoning_content or run.cancel_requested_at
+                or run.lease_version - wait_metadata(run).get("resumes", 0) != 1
+                or not run.deadline_at or aware(run.deadline_at) <= utcnow()):
+            self.db.rollback()
+            return False
+        run.model_attempts += 1
+        self._event(run, {"type": "provider_retry", "reason": reason, "attempt": run.model_attempts,
+                          "delay_seconds": delay_seconds})
+        self.db.commit()
+        return True
+
     def append(self, claim, events):
         run = self._locked_claim(claim)
         if not run:
@@ -533,6 +561,9 @@ class ChatRunService:
             if status == "succeeded":
                 from app.services.followup_service import settle
                 content = settle(self.db, run, followup)
+        if (status == "succeeded" and run.model_attempts and followup is None
+                and not (run.content if content is None else content).strip()):
+            status, error_code = "failed", "provider_empty_response"
         source_event = None
         if knowledge_review:
             if status == "succeeded":
@@ -645,7 +676,7 @@ class ChatRunService:
                 "context_summary_rebuilding": "较早对话正在后台恢复摘要，本轮尚未生成回答。请稍后重新生成。",
                 "context_summary_rebuild_failed": "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。",
             }
-            public_errors = {**summary_errors,
+            public_errors = {**summary_errors, **PROVIDER_ERRORS,
                 "branch_budget_exhausted": "本次并行分析已达到请求、工具或时间上限。",
                 "memory_scope_changed": "长期记忆已变化，请重试本轮回答。",
                 "knowledge_scope_changed": "知识库权限或片段已变化，请重新核对资料后重试。",

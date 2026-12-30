@@ -134,6 +134,16 @@ class ChatRunPostgresTest(unit.ChatRunTest):
             claims = list(pool.map(lambda i: self.call("claim_next", f"w{i}"), range(6)))
         self.assertEqual([claim.run_id for claim in claims if claim], [run])
 
+    def test_only_one_empty_retry_can_reserve_the_remaining_generation(self):
+        run_id = self.create()
+        claim = self.call("claim_next", "worker")
+        self.assertTrue(self.call("start_generation", claim))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: self.call("reserve_provider_retry", claim, "empty_response", 0), range(4)))
+        self.assertEqual(results.count(True), 1)
+        self.assertEqual(self.snapshot(run_id)["model_attempts"], 2)
+        self.assertEqual(sum(e["type"] == "provider_retry" for e in self.events(run_id)), 1)
+
     def test_cancel_and_completion_concurrent_are_consistent(self):
         run = self.create()
         claim = self.call("claim_next", "worker")
@@ -177,6 +187,7 @@ class ChatRunPostgresTest(unit.ChatRunTest):
                     yield ChatStreamEvent("answer_delta", "后台完成")
                 else:
                     yield ChatStreamEvent("answer_delta", "交互先完成")
+                yield unit.STOP
 
         worker = ChatRunWorker(session_factory=self.sessions, provider_factory=Provider)
         background = self.create("background", execution_mode="background", background_confirmed=True)
