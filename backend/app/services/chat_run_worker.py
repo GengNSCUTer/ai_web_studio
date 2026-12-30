@@ -296,7 +296,8 @@ class ChatRunWorker:
                             event = chunk
                             if event["type"] == "answer_delta" and "first_answer_delta_ms" not in context.context_stats:
                                 context.context_stats["first_answer_delta_ms"] = round((time.monotonic() - started) * 1000, 2)
-                            if event["type"] == "answer_delta" and getattr(context, "review_required", False) and not context.verified_file_edit_answer:
+                            if event["type"] == "answer_delta" and (getattr(context, "knowledge_review", None)
+                                    or (getattr(context, "review_required", False) and not context.verified_file_edit_answer)):
                                 # 正式正文已由 finish 在终态事务内写入 SSE。
                                 continue
                             if event["type"] in {"done", "model_error", "citation_audit"}:

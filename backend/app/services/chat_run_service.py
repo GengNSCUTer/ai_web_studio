@@ -577,15 +577,12 @@ class ChatRunService:
         source_event = None
         if knowledge_review:
             if status == "succeeded":
-                from app.services.knowledge_read_runtime import KnowledgeScopeChanged
-                optional = knowledge_review.check(self.db, lock=True)
-                if not optional and audit.get("answer_review_status") == "citation_only":
-                    raise KnowledgeScopeChanged()
+                knowledge_review.check_publication(self.db, audit.get("answer_review_status"))
                 source_event = {"type": "tool_sources", "sources": sources}
             else:
                 content = reasoning = sources = audit = None
         answer_event = ({"type": "answer_delta", "text": content}
-                        if (run.phase == "review" or followup is not None) and status == "succeeded" and content else None)
+                        if (knowledge_review or run.phase == "review" or followup is not None) and status == "succeeded" and content else None)
         final_chars = len(run.content if content is None else content) + len(
             run.reasoning_content if reasoning is None else reasoning)
         answer_bytes = len(json.dumps(answer_event, ensure_ascii=False).encode("utf-8")) if answer_event else 0

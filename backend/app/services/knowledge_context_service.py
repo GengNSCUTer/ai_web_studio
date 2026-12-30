@@ -16,7 +16,6 @@ from app.core.config import settings
 from app.repositories.knowledge_repo import (
     KnowledgeBaseRepository,
     KnowledgeChunkRepository,
-    KnowledgeDocumentRepository,
     KnowledgeRetrievalLogRepository,
 )
 from app.repositories.setting_repo import UserSettingRepository
@@ -25,7 +24,7 @@ from app.services.knowledge_query_rewriter import (
     KnowledgeQueryRewriteResult,
     KnowledgeQueryRewriteService,
 )
-from app.services.knowledge_retrieval_pipeline import KnowledgeRetrievalPipeline
+from app.services.knowledge_retrieval_pipeline import KnowledgeRetrievalPipeline, QueryEmbeddings
 from app.services.knowledge_error import (
     classify_knowledge_error,
     public_knowledge_error_message,
@@ -33,7 +32,7 @@ from app.services.knowledge_error import (
 from app.services.setting_service import SettingService
 from app.services.tools.schemas import ExternalSource
 from app.services.knowledge_parent_context import unique_parent_results, bounded_evidence, parent_excerpt
-from app.services.knowledge_read_runtime import FrozenReadSettings, run_knowledge_db
+from app.services.knowledge_read_runtime import FrozenReadSettings, KnowledgeBinding, run_knowledge_db
 from app.services.knowledge_relevance import query_anchors
 from app.services.evidence_context import EvidenceSection, build_evidence_section, complete_excerpt
 
@@ -53,6 +52,7 @@ class KnowledgeContextResult:
     evidence_section: EvidenceSection | None = None
     candidates: tuple[RetrievalResult, ...] = ()
     base: object | None = None
+    bindings: dict[str, KnowledgeBinding] = field(default_factory=dict, repr=False)
 
 
 class KnowledgeContextService:
@@ -68,11 +68,7 @@ class KnowledgeContextService:
     ) -> None:
         self.db = db
         self.user_id = user_id
-        self.base_repo = KnowledgeBaseRepository(db)
-        self.document_repo = KnowledgeDocumentRepository(db)
         self.chunk_repo = KnowledgeChunkRepository(db)
-        self.retrieval_log_repo = KnowledgeRetrievalLogRepository(db)
-        self.setting_service = SettingService(UserSettingRepository(db))
         self.index_service = index_service
         self.query_rewriter = query_rewriter or KnowledgeQueryRewriteService()
         bind = db.get_bind()
@@ -118,11 +114,12 @@ class KnowledgeContextService:
         started_at = time.monotonic()
         # 测试替身仍可通过原来的单库结果接口供给上下文。
         collect_only = self.index_service is None
+        embeddings = QueryEmbeddings()
         tasks = [asyncio.create_task(self._build_single_context(
             knowledge_base_id=base_id,
             original_query=rewrite.original_query,
             retrieval_query=rewrite.rewritten_query,
-            rewrite=rewrite, collect_only=collect_only,
+            rewrite=rewrite, collect_only=collect_only, embeddings=embeddings,
         )) for base_id in resolved_ids]
         try:
             partials = await asyncio.gather(*tasks)
@@ -133,17 +130,18 @@ class KnowledgeContextService:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        finally:
+            await embeddings.close()
         latency_ms = int((time.monotonic() - started_at) * 1000)
         notices = [notice for partial in partials for notice in partial.notices]
         if collect_only:
             ranked_sources, rank_mode = await self._rank_multi(partials, rewrite.rewritten_query,
                 timeout=max(0., settings.knowledge_context_timeout_seconds - (time.monotonic() - started_at)))
-            budgets = [part.base.max_context_chars for part in partials if part.base is not None]
-            max_context_chars = min(sum(budgets), 30000) if budgets else 12000
         else:
             ranked_sources = [source for partial in partials for source in partial.sources]
             rank_mode = "injected_candidates"
-            max_context_chars = self._multi_context_char_budget(resolved_ids)
+        budgets = [part.base.max_context_chars for part in partials if part.base is not None]
+        max_context_chars = min(sum(budgets), 30000) if budgets else 12000
         injected_sources = self._relabel_sources(ranked_sources)
         evidence_section = self._evidence_section(injected_sources, query=rewrite.original_query).fit(
             lambda value: len(value.render()) <= max_context_chars)
@@ -179,6 +177,7 @@ class KnowledgeContextService:
             },
             retrieval_log_id=retrieval_log_ids[0] if retrieval_log_ids else None,
             retrieval_log_ids=retrieval_log_ids,
+            bindings={key: value for part in partials for key, value in part.bindings.items()},
             evidence_section=evidence_section,
         )
 
@@ -222,6 +221,9 @@ class KnowledgeContextService:
         return content[best:best + limit]
 
     async def _rank_multi(self, partials, query, *, timeout):
+        from app.services.branch_service import BranchBudgetExceeded
+        from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
         pool = self._multi_pool(partials)
         rank_mode = "local_rank_interleave"
         if len(pool) > 1 and timeout > 0 and all(part.base.rerank_enabled for part, _ in pool):
@@ -245,6 +247,8 @@ class KnowledgeContextService:
                                          for i, score in sorted(ranked.items(), key=lambda item: -item[1])]
                         pool = [*reranked_pool, *(entry for i, entry in enumerate(pool) if i not in ranked)]
                         rank_mode = "global_rerank"
+            except (BranchBudgetExceeded, ChatToolStateUnavailable):
+                raise
             except Exception as exc:
                 logger.info("knowledge global ranking fallback error_code=%s", classify_knowledge_error(exc))
         owners = {part.base.id: part for part, _ in pool}
@@ -268,8 +272,20 @@ class KnowledgeContextService:
         retrieval_query: str,
         rewrite: KnowledgeQueryRewriteResult,
         collect_only: bool = False,
+        embeddings: QueryEmbeddings | None = None,
     ) -> KnowledgeContextResult:
-        knowledge_base = await self._db_call(lambda db: KnowledgeBaseRepository(db).get_by_user(knowledge_base_id, self.user_id))
+        def preflight(db):
+            base = KnowledgeBaseRepository(db).get_by_user(knowledge_base_id, self.user_id)
+            count = KnowledgeChunkRepository(db).count_by_knowledge_base(
+                base.id, self.user_id, index_generation=base.active_index_generation or "legacy"
+            ) if base and original_query else 0
+            return base, count
+
+        try:
+            knowledge_base, total_chunks = await self._db_call(preflight)
+        except TimeoutError:
+            return self._empty(enabled=True, error=1, knowledge_base_id=knowledge_base_id,
+                notices=["所选知识库的归属或索引数量查询超时，已跳过该库，本轮资料可能不完整。"])
         if not knowledge_base:
             return self._empty(
                 enabled=True,
@@ -285,8 +301,6 @@ class KnowledgeContextService:
                 notices=["当前问题为空，已跳过知识库检索。"],
             )
 
-        total_chunks = await self._db_call(lambda db: KnowledgeChunkRepository(db).count_by_knowledge_base(
-            knowledge_base.id, self.user_id, index_generation=knowledge_base.active_index_generation or "legacy"))
         if total_chunks <= 0:
             return self._empty(
                 enabled=True,
@@ -302,7 +316,8 @@ class KnowledgeContextService:
             index_service = self.index_service
             if index_service is None:
                 frozen = await self._db_call(lambda db: FrozenReadSettings(SettingService(UserSettingRepository(db)), self.user_id))
-                index_service = KnowledgeRetrievalPipeline(chunk_repo=self.chunk_repo, setting_service=frozen)
+                index_service = KnowledgeRetrievalPipeline(chunk_repo=self.chunk_repo, setting_service=frozen,
+                                                            query_embeddings=embeddings)
             options = {}
             if isinstance(index_service, KnowledgeRetrievalPipeline):
                 options = {"skip_rerank": collect_only,
@@ -319,6 +334,7 @@ class KnowledgeContextService:
                 ),
                 timeout=settings.knowledge_context_timeout_seconds,
             )
+            bindings = await self._bindings(results, knowledge_base.id)
         except (BranchBudgetExceeded, ChatToolStateUnavailable):
             raise
         except asyncio.TimeoutError:
@@ -397,7 +413,7 @@ class KnowledgeContextService:
         retrieval_log = await self._db_call(create_log)
         if collect_only:
             return KnowledgeContextResult(None, diagnostics=base_diagnostics, retrieval_log_id=retrieval_log.id,
-                candidates=tuple(results), base=knowledge_base)
+                candidates=tuple(results), base=knowledge_base, bindings=bindings)
         sources = self._build_sources(
             knowledge_base_id=knowledge_base.id,
             knowledge_base_name=knowledge_base.name,
@@ -433,8 +449,35 @@ class KnowledgeContextService:
             },
             retrieval_log_id=retrieval_log.id,
             retrieval_log_ids=[retrieval_log.id],
+            bindings=bindings, base=knowledge_base,
             evidence_section=evidence_section,
         )
+
+    async def _bindings(self, results, base_id):
+        """仅在本轮保留完整原文。旧索引缺少版本时按归属补读，不给旧来源补发免审资格。"""
+        from sqlalchemy import select
+        from app.models.knowledge import KnowledgeDocument
+
+        missing = {r.chunk.document_id for r in results if r.metadata.get("document_version") is None
+                   and r.chunk.retrieved_document_version is None}
+        versions = {}
+        if missing:
+            query = select(KnowledgeDocument.id, KnowledgeDocument.document_version).where(
+                KnowledgeDocument.id.in_(missing), KnowledgeDocument.knowledge_base_id == base_id,
+                KnowledgeDocument.user_id == self.user_id)
+            versions = await self._db_call(lambda db: dict(db.execute(query).all()))
+        bindings = {}
+        for result in results:
+            chunk = result.chunk
+            version = result.metadata.get("document_version")
+            if version is None:
+                version = chunk.retrieved_document_version or versions.get(chunk.document_id)
+            anchor = result.parent_anchor
+            if anchor is not None:
+                bindings.setdefault(anchor.id, KnowledgeBinding.capture(anchor, version))
+            bindings[chunk.id] = KnowledgeBinding.capture(chunk, version,
+                parent_id=anchor.id if anchor else None, parent_content=result.metadata.get("parent_content"))
+        return bindings
 
     @staticmethod
     def _empty(
@@ -608,16 +651,6 @@ class KnowledgeContextService:
             lines.append(f"{header}\n{content}")
             used_chars += len(header) + len(content)
         return "\n".join(lines).strip() if len(lines) > 2 else None
-
-    def _multi_context_char_budget(self, knowledge_base_ids: list[str]) -> int:
-        budgets: list[int] = []
-        for base_id in knowledge_base_ids:
-            knowledge_base = self.base_repo.get_by_user(base_id, self.user_id)
-            if knowledge_base:
-                budgets.append(max(1000, int(knowledge_base.max_context_chars or 12000)))
-        if not budgets:
-            return 12000
-        return min(sum(budgets), 30000)
 
     @staticmethod
     def _merge_multi_diagnostics(

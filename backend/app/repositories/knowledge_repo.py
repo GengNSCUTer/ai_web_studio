@@ -3,7 +3,7 @@ from typing import Any
 
 from sqlalchemy import Integer, case, cast, delete, func, select, update, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, with_expression
 
 from app.models.knowledge import (
     KnowledgeBase,
@@ -195,6 +195,15 @@ class KnowledgeChunkRepository:
         stmt = select(KnowledgeChunk).where(*conditions).order_by(KnowledgeChunk.vector_id.asc())
         return list(self.db.scalars(stmt).all())
 
+    @staticmethod
+    def _retrieved_version():
+        # 在同一条召回语句的快照中读取旧片段对应的版本，保持原向量排序和 TopK。
+        version = select(KnowledgeDocument.document_version).where(
+            KnowledgeDocument.id == KnowledgeChunk.document_id,
+            KnowledgeDocument.user_id == KnowledgeChunk.user_id,
+            KnowledgeDocument.knowledge_base_id == KnowledgeChunk.knowledge_base_id).scalar_subquery()
+        return with_expression(KnowledgeChunk.retrieved_document_version, version)
+
     def list_by_vector_ids_and_knowledge_base(
         self,
         *,
@@ -214,7 +223,7 @@ class KnowledgeChunkRepository:
         ]
         if index_generation is not None:
             conditions.append(KnowledgeChunk.index_generation == index_generation)
-        stmt = select(KnowledgeChunk).where(*conditions).order_by(KnowledgeChunk.vector_id.asc())
+        stmt = select(KnowledgeChunk).options(self._retrieved_version()).where(*conditions).order_by(KnowledgeChunk.vector_id.asc())
         return list(self.db.scalars(stmt).all())
 
     @staticmethod
@@ -267,7 +276,7 @@ class KnowledgeChunkRepository:
         distance = KnowledgeChunk.embedding.cosine_distance(query_vector)
         similarity = (1.0 - distance).label("similarity")
         statement = (
-            select(KnowledgeChunk, similarity)
+            select(KnowledgeChunk, similarity).options(self._retrieved_version())
             .where(
                 KnowledgeChunk.knowledge_base_id == knowledge_base_id,
                 KnowledgeChunk.user_id == user_id,

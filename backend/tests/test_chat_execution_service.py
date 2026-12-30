@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -348,8 +348,11 @@ class ChatExecutionServiceTest(unittest.TestCase):
                       "metadata": {"citation_scope": "final_prompt", "citation_body_chars": 4}}
             context.external_sources = [source]
             context.context_details["external_sources"] = [source]
-            context.knowledge_review = SimpleNamespace(verify=AsyncMock(side_effect=[True, True, KnowledgeScopeChanged()]))
+            context.knowledge_review = SimpleNamespace(verify=AsyncMock(return_value=True),
+                check_publication=Mock(side_effect=KnowledgeScopeChanged()))
             events = [event async for event in generate_chat_events(context, Provider())]
+            self.assertEqual(context.knowledge_review.verify.await_count, 2)
+            context.knowledge_review.check_publication.assert_called_once_with(self.db, "citation_only")
             self.db.refresh(context.assistant_message)
             self.assertEqual(context.assistant_message.status, "failed")
             self.assertFalse(context.assistant_message.content or context.assistant_message.external_sources)

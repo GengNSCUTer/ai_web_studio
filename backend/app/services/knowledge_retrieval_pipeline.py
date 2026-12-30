@@ -61,6 +61,36 @@ class KnowledgeRetrievalFilter:
         }
 
 
+class QueryEmbeddings:
+    """一个 build_context 独占。不同库共用同一请求，单库超时不取消其他等待者。"""
+
+    def __init__(self):
+        self.tasks = {}
+
+    async def get(self, service, user_id, base, query):
+        from app.services.provider_client_pool import provider_cache_key
+
+        frozen = service.setting_service
+        url = frozen.config.knowledge_embedding_base_url
+        if base.embedding_provider == "ollama":
+            url = (url or settings.ollama_base_url).rstrip("/")
+        endpoint = provider_cache_key("embedding", base.embedding_provider, url, frozen.knowledge_keys["embedding"])
+        key = (user_id, endpoint, base.embedding_model, base.embedding_dimensions, query)
+        if key not in self.tasks:
+            self.tasks[key] = asyncio.create_task(service.embed_texts(
+                user_id=user_id, knowledge_base=base, texts=[query]))
+        return list((await asyncio.shield(self.tasks[key]))[0])
+
+    async def close(self):
+        tasks = tuple(self.tasks.values())
+        self.tasks.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
 class KnowledgeRetrievalPipeline:
     """Owns query-time retrieval orchestration.
 
@@ -82,7 +112,9 @@ class KnowledgeRetrievalPipeline:
         vector_search: KnowledgeVectorSearch | None = None,
         lexical_store: KnowledgeLexicalStore | None = None,
         enhancement: str | None = None,
+        query_embeddings: QueryEmbeddings | None = None,
     ) -> None:
+        self.query_embeddings = query_embeddings
         self.chunk_repo = chunk_repo
         self.setting_service = setting_service
         self.embedding_service = embedding_service or KnowledgeEmbeddingService(setting_service)
@@ -140,14 +172,14 @@ class KnowledgeRetrievalPipeline:
         if not pending:
             return results
         anchors = await self._read(lambda repo: repo.parent_anchors(user_id=user_id, keys=list(pending)))
-        parents = {(c.knowledge_base_id, c.document_id, c.index_generation, c.chunk_index):
-                   json.loads(c.metadata_json or "{}").get("parent_content") for c in anchors}
+        parents = {(c.knowledge_base_id, c.document_id, c.index_generation, c.chunk_index): c for c in anchors}
         hydrated = []
         for result in results:
             c = result.chunk
             key = (c.knowledge_base_id, c.document_id, c.index_generation, result.metadata.get("parent_chunk_index"))
-            content = parents.get(key)
-            hydrated.append(replace(result, metadata={**result.metadata, "parent_content": content})
+            anchor = parents.get(key) if not result.metadata.get("parent_content") else None
+            content = json.loads(anchor.metadata_json or "{}").get("parent_content") if anchor else None
+            hydrated.append(replace(result, parent_anchor=anchor, metadata={**result.metadata, "parent_content": content})
                             if isinstance(content, str) and content.strip() else result)
         return hydrated
 
@@ -191,9 +223,14 @@ class KnowledgeRetrievalPipeline:
                 evidence_limit=evidence_limit,
             )
         if retrieval_mode == "hybrid":
+            from app.services.branch_service import BranchBudgetExceeded
+            from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
             async def channel(operation):
                 try:
                     return await operation, None
+                except (BranchBudgetExceeded, ChatToolStateUnavailable):
+                    raise
                 except Exception as exc:
                     # 两路独立降级；取消属于控制信号，不转换为“检索失败”。
                     return [], classify_knowledge_error(exc)
@@ -264,13 +301,11 @@ class KnowledgeRetrievalPipeline:
         filters: KnowledgeRetrievalFilter,
         index_generation: str | None = None,
     ) -> list[RetrievalResult]:
-        query_vector = (
-            await self.embedding_service.embed_texts(
-                user_id=user_id,
-                knowledge_base=knowledge_base,
-                texts=[query],
-            )
-        )[0]
+        if self.query_embeddings is not None:
+            query_vector = await self.query_embeddings.get(self.embedding_service, user_id, knowledge_base, query)
+        else:
+            query_vector = (await self.embedding_service.embed_texts(
+                user_id=user_id, knowledge_base=knowledge_base, texts=[query]))[0]
         self._validate_vectors(vectors=[query_vector], expected_count=1, dimensions=knowledge_base.embedding_dimensions)
         index_generation = index_generation or self._active_generation(knowledge_base)
         arguments = dict(user_id=user_id, knowledge_base=knowledge_base, index_generation=index_generation,
@@ -321,6 +356,9 @@ class KnowledgeRetrievalPipeline:
             rerank_top_n = min(len(results), expanded_limit)
         elif result_limit is not None:
             rerank_top_n = min(rerank_top_n, result_limit)
+        from app.services.branch_service import BranchBudgetExceeded
+        from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
         try:
             reranked = await self.rerank_service.rerank(
                 user_id=user_id,
@@ -331,6 +369,8 @@ class KnowledgeRetrievalPipeline:
                            for result in results],
                 top_n=rerank_top_n,
             )
+        except (BranchBudgetExceeded, ChatToolStateUnavailable):
+            raise
         except Exception as exc:
             return self._mark_rerank_fallback(fallback_results, classify_knowledge_error(exc))
         if not reranked:

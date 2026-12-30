@@ -55,11 +55,13 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 变更前比较留出集的正例召回、负例误入和多证据全覆盖，参见[评测指南](evaluation.md)。
 [读线程](../backend/app/services/knowledge_read_runtime.py)每进程两个，各自使用短 Session，PostgreSQL 单条语句限时 3 秒。
 [配置](../backend/app/core/config.py)中 Chat 检索默认限时 25 秒。超时先区分连接等待、SQL、词法冷读、模型请求和跨库精排。
+多库检索时，某库的归属或活动片段计数查询超时只跳过该库。界面提示资料可能不完整，诊断里 `knowledge_retrieval_error=1`，其他库仍可返回证据。预算、授权、租约失效或取消会终止本轮检索。
 [词法缓存](../backend/app/services/knowledge_lexical_cache.py)按文件身份区分版本及原子替换，同文件冷读去重，LRU 上限 8 项、估算 64 MiB。
 
 ## 从检索结果到引用
 
 [上下文服务](../backend/app/services/knowledge_context_service.py)在单库 Chat 中保留扩展候选，父块去重后继续补足数量。检索测试保留 Child 排名。
+同一轮多库检索中，用户、服务商、端点、凭据、模型、维度和实际送入模型的文本均相同时，[检索管线](../backend/app/services/knowledge_retrieval_pipeline.py)只发一次查询向量请求。各库仍独立按归属和活动代次检索。单库超时不会取消其他库正在等待的向量，整轮结束时回收任务，下一轮重新请求。
 多库按局部名次交错取最多 100 个候选。各参与库均开启精排且还有时间时尝试统一精排，失败或关闭时沿用交错顺序。
 合并后统一分配 KB 编号并关联各库日志。`candidates_json` 保存候选，`selected_json` 保存 RAG 阶段选择。
 
@@ -68,9 +70,10 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 3. 同一批保留单元生成 Prompt 和 `context_details.final_source_map`。对照消息 `external_sources`、日志 `sources_json` 与卡片正文。
 4. `matched_child_ids` 记录命中。判断哪些内容实际进入模型时看 `retained_child_ids`、`retained_ranges`、`citation_body_truncated` 及最终正文。
 5. [审计器](../backend/app/services/citation_audit_service.py)在终态解析整份回答的 `[KB1]`、`[T1]` 等标签，忽略转义和代码示例，去重后核对本轮映射。
-6. 正文、来源和审计按消息生成版本条件保存。断流后从历史核对 `citation_audit`，旧消息空值表示没有审计记录。
+6. 只要最终提示含知识证据，生成前、每次模型审核前及[正式提交事务](../backend/app/services/chat_run_service.py)内都会[复核](../backend/app/services/knowledge_read_runtime.py)用户归属、文档版本、活动代次和原始片段。节选按裁剪前的片段核对，父块还检查实际使用的锚点及保留的 Child。旧索引缺少文档版本时，召回查询同时读取所属文档的版本。
+7. 来源、正文与审计随终态一起发布。若出现 `knowledge_scope_changed`，先检查文档是否重建、片段是否删除或归属是否变化，再重新提问。核验失败或运行取消时，草稿和该批来源不会进入聊天快照或 SSE。断流后从历史核对 `citation_audit`，旧消息空值表示没有审计记录。
 
-`passed` 只确认标签范围，`support_checked=false`。`needs_review` 可以与回答 `done` 同时出现，保留原文复查。
+引用审计的 `passed` 只确认标签范围。纯知识库快捷聊天在完整、版本明确、无检索缺口且未开启严格回答等条件均满足时可只查标签，此时 `answer_review_status=citation_only` 且 `support_checked=false`。裁剪、旧格式缺版本、父子块、混合来源和 Auto 仍需模型审核。`needs_review` 可以与回答 `done` 同时出现，保留原文复查。
 `unknown_citation` 表示编号未注册，`source_not_in_final_prompt` 表示已注册但被排除。缺标签查 `missing_citation`，全被裁掉查 `no_injected_evidence`。
 无需引用时可为 `not_applicable`，取消或失败为 `incomplete`。核对结论是否被原文支持，另用[逐断言评审](../backend/app/services/knowledge_claim_review.py)。
 

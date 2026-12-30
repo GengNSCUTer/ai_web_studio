@@ -852,9 +852,10 @@ class ChatContextAssemblyService:
             context_details=context_details,
             verified_file_edit_answer=verified_file_edit_answer,
             review_required=review_required,
-            knowledge_review=(KnowledgeReview(self.db.get_bind(), self.user_id, combined_public_sources)
-                              if review_required and _knowledge_only(assembly, context_details)
-                              and _complete_knowledge(assembly, context_details) else None),
+            knowledge_review=(KnowledgeReview(self.db.get_bind(), self.user_id, context_details["knowledge_sources"],
+                assembly.knowledge_context_result.bindings,
+                citation_only=_knowledge_only(assembly, context_details) and _complete_knowledge(assembly, context_details))
+                if context_details["knowledge_sources"] else None),
             verify_memory=memory_guard(self.db, user_id=self.user_id, conversation_id=assembly.conversation.id,
                 project_id=assembly.project_id, injected=assembly.memory_diagnostics.get("injected", [])),
             verify_tool_evidence=getattr(assembly.external_context_result, "verify_tool_evidence", None),

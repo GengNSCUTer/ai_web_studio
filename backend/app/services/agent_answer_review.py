@@ -127,7 +127,9 @@ async def review_agent_answer(context, provider, *, query, draft):
             known_labels=context.context_details.get("known_source_labels", ()),
             smalltalk=context.context_details.get("citation_smalltalk", False))
         knowledge = getattr(context, "knowledge_review", None)
-        if knowledge and await knowledge.verify() and not attempt and citation["status"] == "passed":
+        # 首稿和修订稿均复核知识归属。只有完整首稿可以仅检查引用标签。
+        citation_only = await knowledge.verify() if knowledge else False
+        if citation_only and not attempt and citation["status"] == "passed":
             return candidate, "citation_only"
         issues = {}
         if citation["status"] == "needs_review":

@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, func
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 from pgvector.sqlalchemy import Vector
 
 from app.core.database import Base
@@ -110,6 +110,8 @@ class KnowledgeChunk(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     knowledge_base_id: Mapped[str] = mapped_column(ForeignKey("knowledge_bases.id"), index=True)
     document_id: Mapped[str] = mapped_column(ForeignKey("knowledge_documents.id"), index=True)
+    # 仅检索语句填入，不改变索引表结构，也不替代索引中记录的原始版本。
+    retrieved_document_version: Mapped[int | None] = query_expression()
     index_generation: Mapped[str] = mapped_column(String(64), default="legacy", index=True)
     chunk_index: Mapped[int] = mapped_column(Integer)
     vector_id: Mapped[int] = mapped_column(Integer, index=True)

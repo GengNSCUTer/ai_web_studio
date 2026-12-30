@@ -246,6 +246,9 @@ def _persist_stream_result(
     external_sources = (
         json.dumps(context.external_sources, ensure_ascii=False) if context.external_sources else None
     )
+    knowledge = getattr(context, "knowledge_review", None)
+    if knowledge and status_value == "done":
+        knowledge.check_publication(context.message_service.repo.db, audit.get("answer_review_status"))
     persisted = context.message_service.save_generation_result(
         message=context.assistant_message,
         generation_id=getattr(context, "generation_id", None),
@@ -358,6 +361,7 @@ async def _persist_stream_result_nonblocking(
         ),
         context_stats=context.context_stats,
         citation_audit=json.dumps(audit, ensure_ascii=False),
+        knowledge_review=getattr(context, "knowledge_review", None),
     )
     return await persist_stream_result(snapshot)
 
@@ -525,7 +529,7 @@ def generate_chat_events(
     verify_memory = getattr(context, "verify_memory", None)
     verify_tool_evidence = getattr(context, "verify_tool_evidence", None)
     review_required = getattr(context, "review_required", False) and not getattr(context, "verified_file_edit_answer", None)
-    knowledge = getattr(context, "knowledge_review", None) if review_required else None
+    knowledge = getattr(context, "knowledge_review", None)
     query = str(getattr(context.user_message, "content", "") or "") if review_required else ""
     if getattr(context, 'verified_file_edit_answer', None) is not None:
         context.context_stats['answer_origin'] = 'verified_file_edit_status'
@@ -550,7 +554,7 @@ def generate_chat_events(
         try:
             if verify_tool_evidence:
                 await verify_tool_evidence()
-            # 纯知识库来源与回答一同发布，避免失效或取消后仍能重放片段。
+            # 含知识库的来源与回答一同发布，避免失效或取消后仍能重放片段。
             details = context.context_details if not knowledge else {**context.context_details, "external_sources": []}
             # 诊断通过业务事件发送，最终由订阅边界编码为SSE。
             yield _stream_event("context_info", conversation_id=conversation_id, info={
@@ -618,6 +622,8 @@ def generate_chat_events(
                             draft_parts.append(event.text)
                             continue
                         content_parts.append(event.text)
+                        if knowledge:
+                            continue
                         # answer_delta 才是最终回答正文。
                         yield _stream_event("answer_delta", text=event.text)
                         continue
@@ -669,9 +675,6 @@ def generate_chat_events(
                         message += "可以补充可核实的材料，或缩小问题范围后重试。"
                     content_parts.append(message)
                 # 审核后的正文仅随正式结果写入，避免取消时保存未核实的草稿。
-            if knowledge and persist_callback is None:
-                if not await knowledge.verify() and context.context_stats.get("answer_review_status") == "citation_only":
-                    raise KnowledgeScopeChanged()
             persisted = await save("done")
             if not persisted:
                 yield _stream_event(
@@ -683,7 +686,7 @@ def generate_chat_events(
                 return
             if knowledge and persist_callback is None:
                 yield _stream_event("tool_sources", sources=context.external_sources)
-            if review_required:
+            if review_required or knowledge:
                 yield _stream_event("answer_delta", text="".join(content_parts))
             yield _stream_event("citation_audit", audit=context.context_details["citation_audit"])
             yield _stream_event("done", assistant_message_id=assistant_message_id)

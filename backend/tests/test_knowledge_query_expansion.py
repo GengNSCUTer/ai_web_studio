@@ -242,3 +242,135 @@ class MultiLibraryTests(BranchFixture):
             self.assertEqual(queries, [QUERY] * 2 + ["预算\nbudget"] * 4 + [QUERY] * 2)
             self.assertEqual(db.get(ChatRun, self.key).branch_requests, 1)
         self.assertFalse(Expansion._pending)
+
+    def test_vector_round_sharing_legacy_version_and_library_timeouts(self):
+        """真实 pgvector 召回、日志及锁定复核，仅模拟向量模型。"""
+        from app.services.knowledge_index_service import KnowledgeEmbeddingService
+        from app.services.knowledge_read_runtime import KnowledgeReview, KnowledgeScopeChanged
+        from app.services.knowledge_vector_search import CURRENT_EMBEDDING_VERSION
+
+        ids = ["a", "b", "c"]
+        with self.sessions.begin() as db:
+            db.add(UserSetting(user_id=self.uid, knowledge_embedding_base_url="https://mock.invalid/v1"))
+            for key in ids:
+                model = dict(embedding_provider="siliconflow", embedding_model="mock", embedding_dimensions=3)
+                base = KnowledgeBase(id=key, user_id=self.uid, name=key, rerank_enabled=False, **model)
+                doc = KnowledgeDocument(id=key, knowledge_base=base, user_id=self.uid, file_name=key,
+                                        storage_key=key, index_status="indexed", document_version=4)
+                db.add(KnowledgeChunk(id=key, document=doc, user_id=self.uid, knowledge_base_id=key,
+                    chunk_index=0, vector_id=1, content="测试材料", content_hash="test", char_count=4,
+                    token_estimate=4, embedding=[1., 0., 0.], embedding_version=CURRENT_EMBEDDING_VERSION, **model))
+
+        def retrieve(keys):
+            with self.sessions() as db:
+                return asyncio.run(KnowledgeContextService(db=db, user_id=self.uid).build_context(
+                    knowledge_base_id=None, knowledge_base_ids=keys, query="question"))
+
+        with patch.object(KnowledgeEmbeddingService, "embed_texts", return_value=[[1., 0., 0.]]) as embed:
+            for n in (1, 3, 3):
+                result = retrieve(ids[:n])
+                self.assertEqual(len(result.sources), n, result.notices)
+                embed.assert_awaited_once()
+                embed.reset_mock()
+                self.assertTrue(all(binding.version == 4 for binding in result.bindings.values()))
+                self.assertTrue(all("document_version" not in source.metadata for source in result.sources))
+            with self.sessions.begin() as db:
+                review = KnowledgeReview(db.get_bind(), self.uid, [s.to_public_dict() for s in result.sources],
+                                         result.bindings, citation_only=False)
+                self.assertFalse(review.check(db, lock=True))
+                db.get(KnowledgeDocument, "c").document_version += 1
+            with self.sessions() as db, self.assertRaises(KnowledgeScopeChanged):
+                review.check(db, lock=True)
+
+            for repo, method in ((KnowledgeBaseRepository, "get_by_user"),
+                                 (KnowledgeChunkRepository, "count_by_knowledge_base")):
+                original = getattr(repo, method)
+
+                def slow(instance, base_id, *args, **kwargs):
+                    if base_id == "b":
+                        raise TimeoutError("private-timeout")
+                    return original(instance, base_id, *args, **kwargs)
+
+                with patch.object(repo, method, slow):
+                    result = retrieve(ids)
+                    self.assertEqual({s.metadata["knowledge_base_id"] for s in result.sources}, {"a", "c"})
+                    self.assertEqual(result.diagnostics["knowledge_retrieval_error"], 1)
+                    self.assertIn("超时", str(result.notices))
+                    self.assertNotIn("private-timeout", str(result.notices))
+                    self.assertFalse(retrieve(["b"]).sources)
+                for failure in (BranchBudgetExceeded, ChatToolStateUnavailable, ChatLeaseLost):
+                    with patch.object(repo, method, side_effect=failure), self.assertRaises(
+                            asyncio.CancelledError if failure is ChatLeaseLost else failure):
+                        retrieve(ids)
+
+
+class QueryEmbeddingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from app.services.knowledge_retrieval_pipeline import QueryEmbeddings
+        self.shared = QueryEmbeddings()
+        self.addAsyncCleanup(self.shared.close)
+        self.service = SimpleNamespace(embed_texts=AsyncMock(return_value=[[1.]]), setting_service=SimpleNamespace(
+            knowledge_keys={"embedding": "secret-key"}, config=SimpleNamespace(
+                knowledge_embedding_base_url="https://mock.invalid/v1")))
+        self.base = SimpleNamespace(embedding_provider="siliconflow", embedding_dimensions=1, embedding_model="mock")
+
+    async def ask(self, user="owner", query="question"):
+        return await self.shared.get(self.service, user, self.base, query)
+
+    async def test_sharing_dimensions_and_actual_expanded_text(self):
+        values = await asyncio.gather(*(self.ask() for _ in range(3)))
+        values[0].clear()
+        self.assertEqual(values[1], [1.])
+        self.service.embed_texts.assert_awaited_once()
+        await self.ask(query="question\n扩展")
+        await self.ask(user="other")
+        self.base.embedding_model = "other"
+        await self.ask()
+        self.base.embedding_dimensions = 2
+        await self.ask()
+        self.base.embedding_provider = "openai-compatible"
+        await self.ask()
+        self.service.setting_service.knowledge_keys["embedding"] = "new-secret-key"
+        await self.ask()
+        self.service.setting_service.config.knowledge_embedding_base_url += "/new"
+        await self.ask()
+        self.assertEqual(self.service.embed_texts.await_count, 8)
+        self.assertNotIn("secret-key", repr(list(self.shared.tasks)))
+
+    async def test_waiter_cancellation_failure_and_round_cleanup(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def slow(**kwargs):
+            started.set()
+            try:
+                await release.wait()
+                return [[1.]]
+            finally:
+                finished.set()
+
+        self.service.embed_texts.side_effect = slow
+        first = asyncio.create_task(self.ask())
+        second = asyncio.create_task(self.ask())
+        await started.wait()
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        release.set()
+        self.assertEqual(await second, [1.])
+        self.service.embed_texts.assert_awaited_once()
+        self.service.embed_texts.side_effect = TimeoutError()
+        errors = await asyncio.gather(*(self.ask(query="failed") for _ in range(3)), return_exceptions=True)
+        self.assertTrue(all(isinstance(err, TimeoutError) for err in errors))
+        self.assertEqual(self.service.embed_texts.await_count, 2)
+        self.service.embed_texts.side_effect = slow
+        for event in (started, release, finished):
+            event.clear()
+        pending = asyncio.create_task(self.ask(query="pending"))
+        await started.wait()
+        await self.shared.close()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending
+        self.assertTrue(finished.is_set())
+        self.assertFalse(self.shared.tasks)

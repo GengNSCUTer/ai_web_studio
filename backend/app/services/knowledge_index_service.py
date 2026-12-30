@@ -70,6 +70,7 @@ class RetrievalResult:
     metadata: dict
     rerank_score: float | None = None
     rank_source: str = "vector"
+    parent_anchor: KnowledgeChunk | None = None
 
 
 @dataclass(frozen=True)

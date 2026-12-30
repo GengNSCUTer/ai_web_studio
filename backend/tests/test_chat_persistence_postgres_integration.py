@@ -104,6 +104,31 @@ class ChatPersistencePostgresIntegrationTest(unittest.TestCase):
         ):
             return asyncio.run(persist_stream_result(snapshot))
 
+    def test_stale_knowledge_prevents_diagnostic_message_write(self):
+        from app.models.knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeChunk
+        from app.services.knowledge_read_runtime import KnowledgeBinding, KnowledgeReview, KnowledgeScopeChanged
+
+        with Session(self.engine) as db:
+            base = KnowledgeBase(user_id=self.user_id, name="测试库")
+            doc = KnowledgeDocument(knowledge_base=base, user_id=self.user_id, file_name="测试",
+                                    storage_key="test", index_status="indexed")
+            db.add(doc)
+            db.flush()
+            chunk = KnowledgeChunk(user_id=self.user_id, knowledge_base_id=base.id, document_id=doc.id,
+                chunk_index=0, vector_id=0, content="测试证据", content_hash="test", char_count=4, token_estimate=4)
+            db.add(chunk)
+            db.flush()
+            source = dict(display_text=chunk.content, metadata=dict(chunk_id=chunk.id, document_id=doc.id,
+                          knowledge_base_id=base.id))
+            review = KnowledgeReview(self.engine, self.user_id, [source],
+                {chunk.id: KnowledgeBinding.capture(chunk, doc.document_version)}, citation_only=False)
+            doc.document_version += 1
+            db.commit()
+        with self.assertRaises(KnowledgeScopeChanged):
+            self._persist(replace(self._snapshot(), knowledge_review=review))
+        with Session(self.engine) as db:
+            self.assertFalse(db.get(Message, self.message_id).content)
+
     def test_final_tool_completion_updates_same_generation_once_and_preserves_calls(self):
         from app.models.tool_trace import ToolRouteRun, ToolCallRun
         from app.repositories.tool_trace_repo import ToolTraceRepository

@@ -815,7 +815,8 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.snapshot(run)["content"].endswith("最终完整内容"))
         self.assertIn("最终完整内容", "".join(events))
 
-    async def knowledge_run(self, draft, *, strict=False, partial=False, legacy=False, during=None):
+    async def knowledge_run(self, draft, *, strict=False, partial=False, legacy=False, during=None,
+                            clipped=False, parent=False, auto=False, mixed=False, during_review=None):
         """只替换检索排名与模型响应，实际组装、预算裁剪、授权核验和终态提交。"""
         from app.models.knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeChunk
         from app.services.knowledge_index_service import RetrievalResult
@@ -826,15 +827,31 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
             base = KnowledgeBase(user_id="u", name="测试资料", strict_knowledge_answer=strict)
             db.add(base)
             db.flush()
+            if clipped:
+                base.max_context_chars = 320
             doc = KnowledgeDocument(user_id="u", knowledge_base_id=base.id, file_name="测试.md",
                                     storage_key="test", index_status="indexed")
             db.add(doc)
             db.flush()
             chunk = KnowledgeChunk(user_id="u", knowledge_base_id=base.id, document_id=doc.id, chunk_index=0,
                                    vector_id=0, content="测试用私有片段", content_hash="test", char_count=7, token_estimate=7)
+            meta = {} if legacy else {"document_version": 1, "evidence_pretruncated": partial}
+            if clipped:
+                chunk.content = "测试用私有片段。" * 90
+            if parent:
+                meta.update(chunk_mode="parent_child", parent_index=0, parent_chunk_index=0,
+                            parent_content="父块上下文包含测试用私有片段。第二条子证据。")
+                chunk.metadata_json = json.dumps(meta)
+                child_meta = {key: value for key, value in meta.items() if key != "parent_content"}
+                child = KnowledgeChunk(user_id="u", knowledge_base_id=base.id, document_id=doc.id, chunk_index=1,
+                    vector_id=1, content="第二条子证据。", content_hash="test2", char_count=7, token_estimate=7,
+                    metadata_json=json.dumps(child_meta))
+                db.add(child)
             db.add(chunk)
-        result = RetrievalResult(chunk, 0.9, {} if legacy else {"document_version": 1, "evidence_pretruncated": partial})
-        rid = self.create(base.id, knowledge_base_id=base.id)
+        results = [RetrievalResult(chunk, 0.9, meta)]
+        if parent:
+            results.insert(0, RetrievalResult(child, 0.95, child_meta))
+        rid = self.create(base.id, knowledge_base_id=base.id, tool_run_mode="auto" if auto else "quick_chat")
         calls = []
 
         class Provider:
@@ -850,11 +867,24 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
             async def complete_chat(self, **kwargs):
                 payload = json.loads(kwargs["messages"][1]["content"])
                 calls.append(payload.get("citation_issues", "review"))
+                if during_review:
+                    during_review(rid, chunk.id)
                 if "citation_issues" in payload:
                     return '{"supported":false,"revision":"已纠正[KB1]"}'
                 return '{"supported":true}'
 
-        with patch.object(KnowledgeRetrievalPipeline, "retrieve_async", return_value=[result]):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(KnowledgeRetrievalPipeline, "_retrieve_async", return_value=results))
+            if mixed:
+                from app.services.chat_context_assembly_service import ChatContextAssemblyService
+                from app.services.evidence_context import build_evidence_section
+                from app.services.tools.schemas import ExternalContextResult, ExternalSource
+                tool = ExternalSource(source_type="web_search", provider="offline", title="补充资料",
+                                      display_text="外部测试片段", citation_label="[T1]")
+                section = build_evidence_section("external_context", [tool], intro="补充资料")
+                stack.enter_context(patch.object(ChatContextAssemblyService, "_build_external_context",
+                    return_value=ExternalContextResult(section.render(), [tool], [], {}, {}, evidence_section=section)))
             await ChatRunWorker(session_factory=self.sessions, provider_factory=Provider).run_once()
         snap = self.snapshot(rid)
         with self.sessions() as db:
@@ -905,11 +935,78 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(snap["external_sources"] or snap["content"] or snap["citation_audit"])
         self.assertNotIn("测试用私有片段", str(events))
 
+    async def test_legacy_mixed_knowledge_invalidated_before_generation_or_publication(self):
+        from app.models.knowledge import KnowledgeDocument
+        from app.services.knowledge_read_runtime import KnowledgeReview
+
+        for stage in ("verify", "check_publication"):
+            original = getattr(KnowledgeReview, stage)
+            def invalidate(review, *args):
+                with self.sessions.begin() as db:
+                    doc_id = review.sources[0]["metadata"]["document_id"]
+                    db.get(KnowledgeDocument, doc_id).document_version += 1
+                return original(review, *args)
+
+            with patch.object(KnowledgeReview, stage, invalidate):
+                snap, events, calls = await self.knowledge_run("私有回答[KB1]", legacy=True, mixed=True)
+            self.assertEqual(calls, [] if stage == "verify" else ["draft", "review"])
+            self.assertEqual(snap["error_code"], "knowledge_scope_changed")
+            self.assertFalse(snap["external_sources"] or snap["content"] or snap["citation_audit"])
+            for text in ("测试用私有片段", "私有回答", "外部测试片段"):
+                self.assertNotIn(text, str([snap, events]))
+
     async def test_partial_and_strict_knowledge_require_model_review(self):
         for options in ({"strict": True}, {"partial": True}, {"legacy": True}):
             snap, _, calls = await self.knowledge_run("回答[KB1]", **options)
             self.assertEqual(calls, ["draft", "review"])
             self.assertTrue(snap["citation_audit"]["support_checked"])
+
+    async def test_knowledge_scope_for_partial_legacy_parent_auto_and_revision(self):
+        from app.models.knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeChunk
+
+        for options in ({"partial": True}, {"legacy": True}, {"parent": True}, {"clipped": True}, {"auto": True},
+                        {"mixed": True}):
+            with self.subTest(options=options):
+                snap, _, calls = await self.knowledge_run("正常回答[KB1]", **options)
+                self.assertEqual(calls, ["draft", "review"])
+                self.assertEqual(snap["status"], "succeeded")
+                if options.get("mixed"):
+                    self.assertEqual({s["citation_label"] for s in snap["external_sources"]}, {"[T1]", "[KB1]"})
+                if options.get("parent"):
+                    self.assertEqual(len(snap["external_sources"][0]["metadata"]["retained_child_ids"]), 2)
+                if options.get("clipped"):
+                    self.assertTrue(snap["external_sources"][0]["metadata"]["citation_body_truncated"])
+                for action in ("version", "delete", "generation", "cancel"):
+                    def invalidate(rid, chunk_id):
+                        if action == "cancel":
+                            self.call("cancel", rid, "u")
+                            return
+                        with self.sessions.begin() as db:
+                            chunk = db.get(KnowledgeChunk, chunk_id)
+                            if action == "version":
+                                db.get(KnowledgeDocument, chunk.document_id).document_version += 1
+                            elif action == "generation":
+                                db.get(KnowledgeBase, chunk.knowledge_base_id).active_index_generation = "other"
+                            else:
+                                db.delete(chunk)
+
+                    snap, events, calls = await self.knowledge_run("私有回答[KB1]", **options, during=invalidate)
+                    self.assertEqual(calls, ["draft"])
+                    self.assertEqual(snap["status"], "cancelled" if action == "cancel" else "failed")
+                    if action != "cancel":
+                        self.assertEqual(snap["error_code"], "knowledge_scope_changed")
+                    self.assertFalse(snap["content"] or snap["external_sources"] or snap["citation_audit"])
+                    for text in ("测试用私有片段", "私有回答", "父块上下文"):
+                        self.assertNotIn(text, str([snap, events]))
+
+        def change_parent(rid, chunk_id):
+            with self.sessions.begin() as db:
+                db.get(KnowledgeChunk, chunk_id).metadata_json = "{}"
+
+        snap, events, calls = await self.knowledge_run("错误[KB99]", parent=True, during_review=change_parent)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(snap["error_code"], "knowledge_scope_changed")
+        self.assertNotIn("已纠正", str([snap, events]))
 
     async def test_knowledge_revoked_changed_or_cancelled_cannot_publish_answer_or_sources(self):
         from app.models.knowledge import KnowledgeChunk

@@ -22,6 +22,7 @@ from app.core.database import database_pool_budget
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.observability import ChatRuntimeMetric
+from app.services.knowledge_read_runtime import KnowledgeReview
 from app.services.memory_candidate_runtime import MemoryExtractionJobService
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ class ChatPersistenceSnapshot:
     external_sources: str | None
     context_stats: dict[str, Any]
     citation_audit: str | None = None
+    knowledge_review: KnowledgeReview | None = None
 
 
 _async_engine = None
@@ -70,6 +72,9 @@ def _get_async_session_factory() -> async_sessionmaker[AsyncSession]:
 
 async def _persist_async(session: AsyncSession, snapshot: ChatPersistenceSnapshot) -> bool:
     """异步收口消息，并按原有边界处理尽力而为副作用。"""
+    if snapshot.knowledge_review and snapshot.status == "done":
+        await session.run_sync(snapshot.knowledge_review.check_publication,
+                               snapshot.context_stats.get("answer_review_status"))
     message_update = (
         update(Message)
         .where(
