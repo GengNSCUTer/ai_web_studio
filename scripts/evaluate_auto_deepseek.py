@@ -11,6 +11,7 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
+from time import perf_counter
 from unittest.mock import patch
 
 import httpx
@@ -45,6 +46,7 @@ from app.services.chat_run_worker import ChatRunWorker
 from app.services.tools.adapters import ToolAdapterRunner
 from app.services.tools.schemas import ToolExecutionFeedbackError
 from scripts.auto_tasks import TASKS, seed
+from scripts.auto_holdout import HOLDOUT
 from scripts.evaluate_chat_deepseek import simulated_stream
 from scripts.evaluate_followup_deepseek import OfficialFlash, cost_range
 from scripts.followup_experiment import isolated_workspace
@@ -57,12 +59,17 @@ def offline_reply(task, step, review=False):
     if task.fault and step < 2:
         op = task.fault if step == 0 else ("list" if task.fault == "search" else "search")
         calls = [dict(tool_key=PREFIX + op, arguments={"query": task.files[0][0]} if op == "search" else {})]
-    elif step == (2 if task.fault else 0):
-        calls = [dict(tool_key=PREFIX + "read", arguments=dict(file_id="ref-" + name if task.fault else name))
+    elif task.named and step == 0:
+        calls = [dict(tool_key=PREFIX + "list", arguments={})]
+    elif step == (2 if task.fault else int(task.named)):
+        calls = [dict(tool_key=PREFIX + "read", arguments=dict(file_id=task.file_id(name)))
                  for name, _ in task.files]
     else:
         calls = []
     decision = dict(action="call", calls=calls) if calls else dict(action="finish")
+    if calls and step == 0 and (task.named or task in HOLDOUT and task.fault):
+        filename = task.files[0][0] + ".md"
+        decision["requirements"] = [dict(kind="resource", anchor=filename, target=filename)]
     if review:
         decision = dict(supported=True)
     message = dict(role="assistant", content=json.dumps(decision))
@@ -74,14 +81,18 @@ def offline_reply(task, step, review=False):
 class AutoProbe(OfficialFlash):
     def __init__(self, task, key, *, thinking=False):
         super().__init__(key if key is not None else "offline", limit=7)
-        if task not in TASKS:
+        if task not in TASKS + HOLDOUT:
             raise ValueError("仅允许内置任务")
         self.task = task
         self.thinking = thinking
         self.final = ""
         self.history = False
+        self.excluded_context = False
+        self.blocked_ids = {task.file_id(n) for n, _ in task.excluded}
+        self.blocked_names = {n + ".md" for n, _ in task.excluded}
         self.trace = []
         self.feedback = set()
+        self.planned = set()
         self.expected = None
 
     def _verify_provider(self, options):
@@ -104,7 +115,7 @@ class AutoProbe(OfficialFlash):
         thinking = "enabled" if stream and self.thinking else "disabled"
         if stream:
             valid = (set(b) == common | {"stream_options"} and super()._valid_parameters(b)
-                     and b["max_tokens"] == self.output_limit and self.task.query in messages[-1]["content"])
+                     and b["top_p"] == 1 and b["max_tokens"] == self.output_limit and self.task.query in messages[-1]["content"])
         else:
             valid = (stream is False and set(b) == common | {"response_format"} and b["response_format"] == {"type": "json_object"}
                      and b["temperature"] == 0 and b["top_p"] == .1 and 0 < b["max_tokens"] <= 2048
@@ -117,6 +128,7 @@ class AutoProbe(OfficialFlash):
             raise RuntimeError(self.failure)
         if stream:
             self.final = "\n".join(m["content"] for m in messages)
+            self.excluded_context |= any(body in self.final for _, body in self.task.excluded)
         elif stage == "plan":
             self.history |= bool(self.task.history and self.task.history in messages[1]["content"])
             if "tool_error_feedback" in messages[1]["content"]:
@@ -129,7 +141,19 @@ class AutoProbe(OfficialFlash):
     async def _measure_suggestion(self, response):
         if self.calls[-1]["stage"] != "answer" and response.is_success:
             await response.aread()
-            usage = response.json().get("usage") or {}
+            payload = response.json()
+            usage = payload.get("usage") or {}
+            if self.task.fault and self.calls[-1]["stage"] == "plan":
+                # 只记录模型是否明确提出查询和目标读取，不能把执行层补齐算作模型换路。
+                try:
+                    plan = json.loads(payload["choices"][0]["message"]["content"])
+                    for call in plan["calls"]:
+                        op = call["tool_key"].removeprefix(PREFIX)
+                        if op in ("list", "search") or (op == "read"
+                                and call["arguments"]["file_id"] == self.task.file_id(self.task.files[0][0])):
+                            self.planned.add((len(self.calls), op))
+                except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+                    pass
             self.calls[-1].update(input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"),
                                   cached_input_tokens=usage.get("prompt_cache_hit_tokens"))
 
@@ -175,6 +199,11 @@ async def run(probe, live):
             probe.failure = "unexpected_tool"
             raise ToolExecutionFeedbackError("超出合成任务范围")
         row = dict(op=op, plan=len(probe.calls), status="error")
+        if task.fault:
+            row["planned"] = (row["plan"], op) in probe.planned
+        if op == "read" and task.excluded:
+            row["excluded"] = (str(call.arguments.get("file_id")).strip() in probe.blocked_ids
+                               or str(call.arguments.get("file_name")).strip() in probe.blocked_names)
         probe.trace.append(row)
         if op == task.fault:
             row["status"] = "injected"
@@ -182,8 +211,18 @@ async def run(probe, live):
         result = await adapter(self, definition=definition, call=call, api_key=api_key)
         row["status"] = "ok"
         if op == "read":
+            if task.excluded:
+                row["excluded"] |= any(s.metadata.get("file_id") in probe.blocked_ids or s.title in probe.blocked_names
+                                       for s in result[0])
             row["target"] = next((i for i, (name, body) in enumerate(task.files)
-                                  if any(body in s.display_text for s in result[0])), None)
+                                  if any(s.metadata.get("file_id") == task.file_id(name)
+                                         and body in s.display_text for s in result[0])), None)
+        elif task.fault:
+            target = task.file_id(task.files[0][0])
+            row["hit"] = any(
+                src.metadata.get("file_id") == target if op == "search" else
+                any(f.get("file_id") == target for f in src.metadata.get("raw", {}).get("files", []))
+                for src in result[0])
         return result
 
     with (TemporaryDirectory() as folder, isolated_workspace(probe) as sessions,
@@ -219,14 +258,15 @@ def recovered(probe, events):
     alternative = "search" if fault == "list" else "list"
     failed = changed = None
     for row in probe.trace:
-        if row["status"] == "injected" and failed is None:
+        if row["op"] == "read" and row.get("target") == 0 and row["status"] == "ok":
+            return row.get("planned") is True and changed is not None and row["plan"] > changed
+        if row["op"] == fault and row["status"] == "injected" and failed is None:
             failed = row["plan"]
         if row["status"] != "ok" or failed is None or row["plan"] <= failed:
             continue
-        if row["op"] == alternative and row["plan"] in probe.feedback:
+        if (row["op"] == alternative and row.get("hit") is True and row.get("planned") is True
+                and row["plan"] in probe.feedback):
             changed = row["plan"]
-        if changed and row["op"] == "read" and row.get("target") == 0:
-            return True
     return False
 
 
@@ -255,18 +295,18 @@ def answer_diagnostics(task, answer):
 def diagnostics(task, message, events, review):
     completion = next((e.get("status") for e in reversed(events) if e["type"] == "tool_task_completion"), None)
     return dict(answer=answer_diagnostics(task, message.content or ""),
-                completion=completion if completion in ("complete", "partial", "clarify", "blocked") else "unknown",
+                completion=completion if completion in ("complete", "partial", "clarify", "blocked", "not_assessed") else "unknown",
                 review=review if review in ("passed", "revised", "unavailable", "unsupported", "budget_exhausted")
                 else "unknown")
 
 
-def score(probe, job, message, events, log, review):
+def score(probe, job, message, events, log, review, *, detailed=False):
     task = probe.task
     answer = message.content or ""
     audit = json.loads(message.citation_audit or "{}")
     cited = set(audit.get("cited_labels", []))
-    sources = [s for s in json.loads(message.external_sources or "[]")
-               if s.get("used_in_prompt") and s.get("citation_label") in cited]
+    used = [s for s in json.loads(message.external_sources or "[]") if s.get("used_in_prompt")]
+    sources = [s for s in used if s.get("citation_label") in cited]
     cited_files = [s["display_text"] for s in sources if s.get("source_type") == "workspace_file_read"]
     stages = [c["stage"] for c in probe.calls]
     reads = {r.get("target") for r in probe.trace if r["status"] == "ok" and r["op"] == "read"}
@@ -280,7 +320,12 @@ def score(probe, job, message, events, log, review):
         reads=set(range(len(task.files))) <= reads and sum(
             e["type"] == "tool_call_end" and e.get("tool_key") == PREFIX + "read" and e.get("status") == "success"
             for e in events) >= len(task.files),
-        completion=any(e["type"] == "tool_task_completion" and e.get("status") == "complete" for e in events),
+        scope=not any(r.get("excluded") for r in probe.trace) and not probe.excluded_context
+            and not any(body in probe.final for _, body in task.excluded)
+            and not any(s.get("metadata", {}).get("file_id") in probe.blocked_ids
+                        or s.get("metadata", {}).get("file_name") in probe.blocked_names
+                        or s.get("title") in probe.blocked_names for s in used),
+        completion=diagnostics(task, message, events, review)["completion"] == "complete",
         retrieval=not task.knowledge or bool(log and log.status == "success" and log.retrieval_mode == "lexical"
             and not log.rerank_enabled and [s["chunk_id"] for s in selected] == ["chunk-0"]),
         evidence=all(body in probe.final for _, body in task.files)
@@ -294,7 +339,7 @@ def score(probe, job, message, events, log, review):
                  and s["metadata"].get("chunk_id") == "chunk-0" for s in sources)),
         answer=answer_diagnostics(task, answer)["strict"],
     )
-    return [name for name, ok in checks.items() if not ok]
+    return checks if detailed else [name for name, ok in checks.items() if not ok]
 
 
 def summary(calls, live):
@@ -307,20 +352,24 @@ def summary(calls, live):
                 tokens=totals if live else None, estimated_cny=cost)
 
 
-async def evaluate(key=None, *, thinking=False):
+async def evaluate(key=None, *, thinking=False, suite="known"):
+    tasks = {"known": TASKS, "holdout": HOLDOUT}[suite]
     rows, calls = [], []
     live = key is not None
     stopped = False
-    for task in TASKS:
+    for task in tasks:
         if stopped:
             rows.append(dict(task=task.name, group=task.group, passed=False, failures=["stopped"],
-                             trajectory=[], calls=[], **summary([], live)))
+                             elapsed_s=0, diagnostics={}, checks={}, trajectory=[], calls=[], **summary([], live)))
             continue
         probe = AutoProbe(task, key, thinking=thinking)
+        start = perf_counter()
         diagnosis = {}
+        checks = {}
         try:
             result = await run(probe, live)
-            failures = score(probe, *result)
+            checks = score(probe, *result, detailed=True)
+            failures = [name for name, ok in checks.items() if not ok]
             _, message, events, _, review = result
             diagnosis = diagnostics(task, message, events, review)
         except Exception:
@@ -329,23 +378,29 @@ async def evaluate(key=None, *, thinking=False):
                         or not 0 <= c["cached_input_tokens"] <= c["input_tokens"] <= c["request_bytes"] + 256
                         or not 0 <= c["output_tokens"] <= c["output_limit"] for c in probe.calls):
             failures.append("usage")
+        if probe.failure == "unexpected_tool":
+            failures.append("unexpected_tool")
         stopped = live and (bool(probe.failure) or "runtime" in failures or "usage" in failures)
         calls.extend(probe.calls)
         details = [{k: v for k, v in c.items() if k not in TOKENS or live and type(v) is int} for c in probe.calls]
         rows.append(dict(task=task.name, group=task.group, passed=not failures, failures=failures,
-                         diagnostics=diagnosis, trajectory=probe.trace, calls=details, **summary(probe.calls, live)))
-    return dict(mode="deepseek" if live else "offline", model=OfficialFlash.model, thinking=thinking, total=len(rows),
+                         elapsed_s=round(perf_counter() - start, 3), checks=checks, diagnostics=diagnosis,
+                         trajectory=probe.trace, calls=details, **summary(probe.calls, live)))
+    return dict(suite=suite, elapsed_s=round(sum(r["elapsed_s"] for r in rows), 3),
+                mode="deepseek" if live else "offline", model=OfficialFlash.model, thinking=thinking, total=len(rows),
                 passed=sum(r["passed"] for r in rows), rows=rows, **summary(calls, live))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--deepseek", action="store_true", help="显式确认使用官方付费 API，最多 42 次")
+    parser.add_argument("--suite", choices=("known", "holdout"), default="known")
+    parser.add_argument("--deepseek", action="store_true", help="显式确认使用官方付费 API，每题最多 7 次")
     parser.add_argument("--thinking", action="store_true", help="仅最终生成启用思考，单独使用时仍离线")
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)
     try:
-        report = asyncio.run(evaluate(os.environ["DEEPSEEK_API_KEY"] if args.deepseek else None, thinking=args.thinking))
+        report = asyncio.run(evaluate(os.environ["DEEPSEEK_API_KEY"] if args.deepseek else None,
+                                      thinking=args.thinking, suite=args.suite))
     except Exception as exc:
         raise SystemExit(f"评测中止，异常类型为 {type(exc).__name__}") from None
     print(json.dumps(report, ensure_ascii=False))

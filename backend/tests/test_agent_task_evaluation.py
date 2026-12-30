@@ -155,6 +155,19 @@ class AgentTaskEvaluationTest(unittest.TestCase):
         self.assertFalse(row['checks']['download_valid'])
         self.assertFalse(row['checks']['fact_1'])
 
+    def test_results_require_matching_version_and_pass_evidence(self):
+        case = dict(id="a", runner="chat", category="no_tool")
+        dataset = dict(name="pilot", version=1, cases=[case])
+        row = dict(case, status="passed", checks={"fact_1": True})
+        envelope = dict(dataset="pilot", dataset_version=1, cases=[row])
+        self.assertEqual(validate_results(dataset, envelope), [])
+        self.assertEqual(validate_results(dataset, [row]), [])
+        for bad in (dict(envelope, dataset_version=2), dict(envelope, dataset="other"),
+                    dict(envelope, dataset_version=True), [dict(case, status="passed")],
+                    [dict(row, checks={})], [dict(row, checks={"a": True, "b": False})],
+                    [dict(row, checks={"a": 1})], [dict(row, checks=["true"])]):
+            self.assertTrue(validate_results(dataset, bad), bad)
+
     def test_result_ids_and_categories_cannot_silently_change_denominator(self):
         dataset = {'cases': [{'id': 'a', 'runner': 'chat', 'category': 'no_tool'}]}
         row = {'id': 'a', 'runner': 'chat', 'category': 'no_tool', 'status': 'failed'}

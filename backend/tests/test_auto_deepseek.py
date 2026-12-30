@@ -78,11 +78,68 @@ class AutoTaskTests(unittest.TestCase):
         events = [dict(type="tool_call_error", tool_key=auto.PREFIX + "search")]
         probe.feedback = {2}
         probe.trace = [dict(op="search", plan=1, status="injected"),
-                       dict(op="list", plan=1, status="ok"), dict(op="read", plan=2, status="ok", target=0)]
+                       dict(op="list", plan=1, status="ok", planned=True, hit=True), dict(op="read", plan=2, status="ok", planned=True, target=0)]
         self.assertFalse(auto.recovered(probe, events))
         probe.trace[1]["plan"] = 2
+        self.assertFalse(auto.recovered(probe, events))  # 同轮猜中
+        probe.trace[-1]["plan"] = 3
         self.assertTrue(auto.recovered(probe, events))
+        probe.trace[-1]["planned"] = False
+        self.assertFalse(auto.recovered(probe, events))
+        probe.trace[-1]["planned"] = True
+        probe.trace[1]["hit"] = False
+        self.assertFalse(auto.recovered(probe, events))
+        probe.trace[1]["hit"] = True
+        probe.trace.insert(1, dict(op="read", plan=1, status="ok", planned=True, target=0))
+        self.assertFalse(auto.recovered(probe, events))
+        probe.trace.pop(1)
         self.assertFalse(auto.recovered(probe, []))
+
+    def test_wrong_number_despite_valid_sources_and_approval(self):
+        probe = auto.AutoProbe(auto.TASKS[0], None)
+        stream = auto.simulated_stream
+        with patch.object(auto, "simulated_stream", lambda answer: stream(answer.replace("31", "32"))):
+            result = asyncio.run(auto.run(probe, False))
+        self.assertEqual(result[-1], "passed")
+        self.assertEqual(auto.score(probe, *result), ["answer"])
+        result[2].append(dict(type="tool_task_completion", status="partial"))
+        self.assertEqual(auto.score(probe, *result), ["completion", "answer"])
+
+    def test_holdout_is_offline_and_sanitized(self):
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("禁止联网")) as connect:
+            report = asyncio.run(auto.evaluate(suite="holdout", thinking=True))
+        connect.assert_not_called()
+        self.assertEqual((report["total"], report["passed"], report["requests"]), (12, 12, 0),
+                         [(r["task"], r["failures"]) for r in report["rows"]])
+        self.assertEqual(report["passed"], sum(not r["failures"] for r in report["rows"]))
+        self.assertEqual(len({t.name for t in auto.TASKS + auto.HOLDOUT}), 18)
+        for task, row in zip(auto.HOLDOUT, report["rows"], strict=True):
+            self.assertTrue(row["checks"]["provider"])
+            self.assertEqual(row["passed"], all(row["checks"].values()))
+            self.assertTrue(row["checks"]["answer"])
+            self.assertGreater(row["elapsed_s"], 0)
+            self.assertNotIn(task.query, str(report))
+            for _, body in task.files + task.excluded:
+                self.assertNotIn(body, str(report))
+
+    def test_excluded_read_or_context_fails_even_with_right_answer(self):
+        task = auto.HOLDOUT[0]
+        probe = auto.AutoProbe(task, None)
+        result = asyncio.run(auto.run(probe, False))
+        self.assertEqual(auto.score(probe, *result), [])
+        probe.trace.append(dict(op="read", plan=1, status="ok", excluded=True))
+        self.assertEqual(auto.score(probe, *result), ["scope"])
+        probe.trace.pop()
+        message = result[1]
+        saved = message.external_sources
+        name = task.excluded[0][0]
+        for extra in (dict(metadata={"file_id": task.file_id(name)}), dict(title=name + ".md")):
+            source = dict(used_in_prompt=True, display_text="截断片段", **extra)
+            message.external_sources = json.dumps(json.loads(saved) + [source])
+            self.assertEqual(auto.score(probe, *result), ["scope"])
+        message.external_sources = saved
+        probe.final += task.excluded[0][1]
+        self.assertEqual(auto.score(probe, *result), ["scope"])
 
     def test_invalid_endpoint_changed_body_and_limit_never_authorized(self):
         task = auto.TASKS[0]
@@ -119,6 +176,19 @@ class AutoTaskTests(unittest.TestCase):
         self.assertEqual(report["rows"][-1]["failures"], ["stopped"])
         self.assertNotIn("敏感信息", str(report))
         self.assertNotIn("fake-credential", str(report))
+
+    def test_unexpected_tool_and_missing_usage_stop_with_denominator(self):
+        async def unexpected(probe, live):
+            probe.failure = "unexpected_tool"
+            probe.calls.append(dict(stage="plan"))
+            raise RuntimeError("不得写入报告")
+
+        with patch.object(auto, "run", unexpected):
+            report = asyncio.run(auto.evaluate("fake-credential", suite="holdout"))
+        self.assertEqual((report["total"], report["requests"], report["passed"]), (12, 1, 0))
+        self.assertEqual(set(report["rows"][0]["failures"]), {"runtime", "usage", "unexpected_tool"})
+        self.assertTrue(all(r["failures"] == ["stopped"] for r in report["rows"][1:]))
+        self.assertNotIn("不得写入报告", str(report))
 
     def test_usage_includes_nonstreaming_calls(self):
         calls = [dict(stage=s, input_tokens=80, output_tokens=10, cached_input_tokens=40)

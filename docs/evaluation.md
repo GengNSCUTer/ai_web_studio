@@ -466,7 +466,7 @@ backend/.venv/bin/python scripts/followup_browser_e2e.py
 ## Agent 业务闭环
 
 [评分入口](../scripts/evaluate_agent_tasks.py)默认读取[试题集](../backend/evals/agent_task_pilot_v1.json)。完整批次显式指定[原始 200 题](../backend/evals/agent_tasks_200_v1.json)。
-先将 `OUT` 设为新的报告目录。以下只校验题本，`validated_only` 不计成绩。复核既有结果可另传 `--results` 和新输出路径。
+先将 `OUT` 设为新的报告目录。以下只校验题本，`validated_only` 不计成绩。复核既有结果可另传 `--results` 和新输出路径。报告若声明 `dataset`、`dataset_version`，必须与所选题本一致。兼容历史逐题数组，题号、类别、执行链须对齐，`passed` 必须有非空 `checks` 且各值均为布尔真。缺题、错版或证据矛盾时返回 `invalid`，退出码 2。导入只核对报告内部一致性，无法证明无版本历史数组的出处。
 
 ```bash
 PYTHONPATH=backend backend/.venv/bin/python scripts/evaluate_agent_tasks.py \
@@ -481,24 +481,53 @@ PYTHONPATH=backend backend/.venv/bin/python scripts/evaluate_agent_tasks.py \
 
 ### Auto 文件比较、知识库和工具恢复
 
-从仓库根目录运行[六题评测](../scripts/evaluate_auto_deepseek.py)。需要 Python 3.11、后端依赖及已缓存的 `cl100k_base`。默认断网，只模拟模型 HTTP 响应。六题全通过说明编排、评分和受控故障路径可运行，不能据此判断真实模型能力。
+从仓库根目录运行[Auto 评测](../scripts/evaluate_auto_deepseek.py)。需要 Python 3.11、后端依赖及已缓存的 `cl100k_base`。默认断网，只模拟模型 HTTP 响应。模拟规划按已知夹具发出工具调用、声明资源，模拟回答使用标准短答。通过只说明这条链路可运行，不能据此判断真实模型能力。
 
 ```bash
 APP_ENV=test backend/.venv/bin/python scripts/evaluate_auto_deepseek.py
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_auto_deepseek.py --suite holdout --thinking
 APP_ENV=test PYTHONPATH=backend backend/.venv/bin/python -m unittest backend.tests.test_auto_deepseek backend.tests.test_auto_answer_review
 ```
 
-[合成题本](../scripts/auto_tasks.py)固定三组各两题。每题创建独立 SQLite、临时 BM25 索引和工作区，走 `ChatRunService` → `ChatRunWorker` → Auto 规划 → 真实文件工具 → 证据治理、回答、审核和落库。只允许文件列表、搜索和读取，工具候选采用生产规则选择，关闭在线语义召回。
+默认使用[已知六题](../scripts/auto_tasks.py)，三组各两题。`--suite holdout` 使用[独立合成十二题](../scripts/auto_holdout.py)，每组各三题。多文件题另建真实干扰文件，读取排除项、将其正文或来源片段送入最终上下文均失败。自然问法题用含空格的文件名，未指定读取动词。其余两组分别考查文件结合知识库干扰片段、故障换路结合上轮条件。标准短答仅用于模拟响应和评分。
+
+每题创建独立 SQLite、临时 BM25 索引和工作区，走 `ChatRunService` → `ChatRunWorker` → Auto 规划 → 真实文件工具 → 证据治理、回答、审核和落库。只允许文件列表、搜索和读取，工具候选采用生产规则选择，关闭在线语义召回。
 
 - 比较题按两份文件计算差额或按上一轮条件筛选，核实历史条件出现在规划与回答输入。
 - 混合检索题在临时库预置正确片段和干扰片段，使用生产词法检索与来源记录，要求只选中目标片段并结合文件作答。不测解析上传、向量召回、在线重排或 PostgreSQL。
-- 恢复题在适配器处让指定的列表或搜索持续报错。检查真实错误事件、模型收到失败反馈后在新一轮换用另一种查询，以及随后读取到目标正文。同轮并行、执行层自动重试均不算恢复。
+- 恢复题在适配器处让指定的列表或搜索持续报错。检查真实错误事件和失败反馈。模型必须在后续轮次提出替代查询，工具返回的列表记录或搜索结果须包含目标 ID。再下一轮或更晚由模型提出读取该 ID 并取得正文。空结果、先读后查、同轮猜中、执行层自动补齐均不算恢复。历史三轮按各自当时口径展示，未记录命中与模型计划的旧轨迹不回填或重评分。
 
-显式设置进程环境变量 `DEEPSEEK_API_KEY` 并加 `--deepseek` 会产生费用。仅向官方 `https://api.deepseek.com/chat/completions` 发送内置合成任务及其运行产生的上下文，模型为 `deepseek-flash`，默认关闭思考，窗口 8,192。规划与审核用 JSON，温度 0、top_p 0.1，单次最多 2,048 输出 token。流式生成温度 0.7、top_p 1，最多 1,024 输出 token。每题最多 7 次、整批最多 42 次请求，每次请求体最多 20,000 字节。关闭 SDK 自动重试，应用内的重规划、空答或繁忙补试、修订复核均计入上限。异常中止后未运行题保留在分母中。
+显式设置进程环境变量 `DEEPSEEK_API_KEY` 并加 `--deepseek` 会产生费用。仅向官方 `https://api.deepseek.com/chat/completions` 发送内置合成任务及其运行产生的上下文，模型为 `deepseek-flash`，默认关闭思考，窗口 8,192。规划与审核用 JSON，温度 0、top_p 0.1，单次最多 2,048 输出 token。流式生成温度 0.7、top_p 1，最多 1,024 输出 token。每题最多 7 次、已知题最多 42 次、留出题最多 84 次请求，每次请求体最多 20,000 字节。关闭 SDK 自动重试，应用内的重规划、空答或繁忙补试、修订复核均计入上限。异常中止后未运行题保留在分母中。
 
 单独加 `--thinking` 仍然离线。与 `--deepseek` 同用时仅最终流式生成请求开启思考，规划和审核保持关闭。输出上限不变，思考增量在评测入口丢弃，费用按供应商返回的总输出计。
 
-报告只输出脱敏轨迹、失败项及分阶段用量，费用沿用[官方对照口径](#官方接口与复现)。`trajectory.plan` 表示调用工具时已发生的模型请求数，`target` 从 0 开始对应题本文件。严格通过要求工具和检索证据齐全、任务完成、逐份有效引文、审核通过、事件与落库一致，且移除引用标签并归一空白后的答案精确匹配。只要有一项失败，脚本就以非零状态退出。额外的 `format_match` 只检查字段形状，`value_match` 只认有限的短答装饰和题面字段名，`wrapper_only` 标记仅有引文外括号的差异，均不改变严格成绩。
+报告保留每题分项、脱敏轨迹、失败项及分阶段用量，`elapsed_s` 计入建库至评分的耗时，未启动的题计 0 秒且不通过，费用沿用[官方对照口径](#官方接口与复现)。`trajectory.plan` 表示调用工具时已发生的模型请求数，`target` 从 0 开始对应题本文件。严格通过要求工具和检索证据齐全、最后一次工具完成事件为 `complete`、逐份有效引文、审核通过、事件与落库一致，且移除引用标签并归一空白后的答案精确匹配。只要有一项失败，脚本就以非零状态退出。额外的 `format_match` 只检查字段形状，`value_match` 只认有限的短答装饰和题面字段名，`wrapper_only` 标记仅有引文外括号的差异，均不改变严格成绩。
+
+#### 2026-12-30 独立留出与已知题对照
+
+首次官方调用前写定题本、判分与产品逻辑。基线用 `git archive 38ea8a5` 隔离，覆盖同一版 `scripts/auto_tasks.py`、`scripts/auto_holdout.py`、`scripts/evaluate_auto_deepseek.py`。新版产品对应 `3639389`。按表中顺序各跑一次，使用同一官方模型、采样参数和请求上限。未按结果调题、改分或补跑。两版留出题均只在生成时开启思考。已知题另测开关，不能并入独立留出成绩。
+
+| 批次 | 严格通过 | 已启动 | 正文读取 | 工具完成 | 正文进上下文 | 引用合规 | 审核通过或修订 | 短答匹配 | 请求 | 有效秒数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [留出基线](../backend/evals/results/auto_file_tasks/deepseek-holdout-base.json) | 5/12 | 11 | 11 | 6 | 11 | 10 | 10 | 9 | 56 | 54.593 |
+| [留出新版](../backend/evals/results/auto_file_tasks/deepseek-holdout-current.json) | 6/12 | 12 | 9 | 6 | 9 | 9 | 9 | 8 | 47 | 47.122 |
+| [已知新版，关闭思考](../backend/evals/results/auto_file_tasks/deepseek-known-off.json) | 3/6 | 6 | 6 | 6 | 6 | 5 | 5 | 3 | 30 | 26.271 |
+| [已知新版，开启思考](../backend/evals/results/auto_file_tasks/deepseek-known-on.json) | 5/6 | 6 | 6 | 6 | 6 | 5 | 5 | 5 | 29 | 32.671 |
+
+各分项列是独立通过数。基线第 11 题 `refund` 在换路并读取后继续规划，6 次规划加 1 次生成用完上限，审核不可用。最后一题 `shift` 未启动，二者均计失败。新版留出没有触及请求上限而中止的题。双方都启动的 11 题中，基线严格通过 5 题、新版 6 题。共同通过 4 题，共同失败 4 题，仅新版通过 2 题，仅基线通过 1 题。相同 11 题的短答匹配由 9 题降至 8 题。
+
+| 留出类别 | 基线 | 新版 | 可从轨迹核实的差异 |
+| --- | ---: | ---: | --- |
+| 多文件限定与排除 | 1/3 | 3/3 | 两版均未读取排除文件，短答均正确。新增通过的两题在基线仅因工具状态为 `partial` 失分。 |
+| 自然问法与带空格文件名 | 0/3 | 0/3 | 新版一题无工具轨迹，两题取得正文，其中一题经修订仍未匹配短答。 |
+| 文件与知识库 | 3/3 | 3/3 | 两版均选中正确片段，读取并引用了文件。 |
+| 换路与跨轮条件 | 1/3 | 0/3 | 基线两题换路成功，一题未启动。新版一题换路成功且短答匹配，缺少完成判定，另两题无工具轨迹。 |
+
+新版留出六个失败的最后工具状态都是 `not_assessed`。其中三题只有规划和生成请求，适配器没有调用记录。另三题已取得正文，其中两题仅缺完成判定。[执行逻辑](../backend/app/services/agent_graph/tool_rounds.py)会校验资源声明并根据可核验目标给出完成状态。脱敏轨迹无法区分模型未声明、声明被拒或主动终止，不能把无调用归为工具执行错误。
+
+已知题中，关闭思考时库存与装箱两题引文合规、审核通过，独立短答均不匹配。开启思考后两题通过。货单题两次均成功换路，最终审核均为 `unsupported`。单次、小样本且未固定采样，不能断言整体能力改善或把差异归因于某个改动。
+
+四批共 162 次请求，合计输入 253,073 token，缓存命中 165,747，输出 7,239。依上述口径估算 0.11960–0.23919 元，实际扣费以账单为准。未保存请求内容、模型原文、密钥或思考文本。逐题 `checks`、失败项、阶段用量和调用顺序见各批报告。
 
 #### 2026-12-30 三次同题实测
 

@@ -58,6 +58,11 @@ def validate_dataset(dataset: dict) -> list[str]:
 
 def validate_results(dataset, rows):
     """结果必须精确对齐题本；缺题和重复题不能改变评测分母。"""
+    if isinstance(rows, dict):
+        for field, key in (("dataset", "name"), ("dataset_version", "version")):
+            if field in rows and (type(rows[field]) is not type(dataset.get(key)) or rows[field] != dataset.get(key)):
+                return [f"结果 {field} 与题本不一致"]
+        rows = rows.get("cases")
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         return ['结果必须是逐题对象数组']
     ids = [row.get('id') for row in rows]
@@ -74,6 +79,11 @@ def validate_results(dataset, rows):
             return ['结果类别或执行链与题本不一致']
         if row.get('status') not in {'passed', 'partial', 'failed', 'skipped'}:
             return ['结果状态不合法']
+        checks = row.get("checks", {})
+        if not isinstance(checks, dict):
+            return ['结果 checks 必须是对象']
+        if row['status'] == 'passed' and (not checks or not all(value is True for value in checks.values())):
+            return [f"{row['id']} 声称 passed，但 checks 缺失、为空或存在未通过项"]
     return []
 
 
@@ -125,7 +135,7 @@ def main():
     elif args.results:
         results = json.loads(args.results.read_text(encoding="utf-8"))
         result_rows = results.get('cases') if isinstance(results, dict) else results
-        result_errors = validate_results(dataset, result_rows)
+        result_errors = validate_results(dataset, results)
         if result_errors:
             payload = {'status': 'invalid', 'errors': result_errors}
         else:
