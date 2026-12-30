@@ -183,11 +183,14 @@ class OllamaService:
         data = response.json()
         if require_complete and not isinstance(data, dict):
             return ""
+        message = data.get("message", {})
+        if require_complete and (data.get("done_reason") in ("refusal", "content_filter")
+                                 or isinstance(message, dict) and message.get("refusal")):
+            raise ProviderStreamError("provider_refused")
         if data.get("done_reason") == "length":
             raise ProviderOutputLimit()
-        message = data.get("message", {})
         if require_complete and (data.get("done") is False or data.get("done_reason") not in (None, "stop")
                                  or not isinstance(message, dict) or not isinstance(message.get("content"), str)
-                                 or message.get("tool_calls") or message.get("refusal")):
+                                 or message.get("tool_calls")):
             return ""
         return (message.get("content") or "").strip()

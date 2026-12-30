@@ -52,6 +52,10 @@ class NativeToolsUnavailable(ValueError):
     """当前模型明确拒绝原生工具协议。"""
 
 
+class InvalidNativeCall(ValueError):
+    """原生调用批次不完整，不能只执行其中一部分。"""
+
+
 class ChatProviderService:
     """模型供应商适配层。
 
@@ -316,13 +320,33 @@ class ChatProviderService:
                 if exc.status_code in (400, 422, 501) and mentions_tools and unsupported:
                     raise NativeToolsUnavailable() from None
                 raise
-        if not response.choices:
-            return "", []
-        if getattr(response.choices[0], "finish_reason", None) == "length":
+        choices = getattr(response, "choices", None)
+        if not isinstance(choices, list) or len(choices) != 1:
+            raise InvalidNativeCall()
+        choice = choices[0]
+        message = field(choice, "message")
+        finish = field(choice, "finish_reason")
+        if finish == "content_filter" or field(message, "refusal"):
+            raise ProviderStreamError("provider_refused")
+        if finish == "length":
             raise ProviderOutputLimit()
-        message = response.choices[0].message
-        return message.content or "", [(item.id, item.function.name, item.function.arguments)
-            for item in (message.tool_calls or []) if item.type == "function"]
+        index = field(choice, "index")
+        content = field(message, "content")
+        calls = field(message, "tool_calls")
+        if (type(index) is not int or index != 0 or field(message, "function_call") is not None
+                or (content is not None and not isinstance(content, str))):
+            raise InvalidNativeCall()
+        if finish == "stop" and calls in (None, []) and isinstance(content, str):
+            return content, []
+        if finish != "tool_calls" or not isinstance(calls, list) or not calls or (content or "").strip():
+            raise InvalidNativeCall()
+        native = []
+        for item in calls:
+            if field(item, "type") != "function":
+                raise InvalidNativeCall()
+            function = field(item, "function")
+            native.append((field(item, "id"), field(function, "name"), field(function, "arguments")))
+        return "", native
 
     async def complete_chat(
         self,
@@ -379,6 +403,8 @@ class ChatProviderService:
             if response.get("stop_reason") in ANTHROPIC_LENGTH_STOPS:
                 raise ProviderOutputLimit()
             if require_complete:
+                if response.get("stop_reason") == "refusal":
+                    raise ProviderStreamError("provider_refused")
                 blocks = response.get("content")
                 if (response.get("stop_reason") not in (None, "end_turn") or not isinstance(blocks, list)
                         or any(not isinstance(block, dict) or block.get("type") != "text"
@@ -423,6 +449,8 @@ class ChatProviderService:
             return ""
         choice = choices[0]
         finish = getattr(choice, "finish_reason", None)
+        if require_complete and (finish == "content_filter" or field(field(choice, "message"), "refusal")):
+            raise ProviderStreamError("provider_refused")
         if finish == "length":
             raise ProviderOutputLimit()
         # 部分兼容端没有结束标记，但明确拒答、工具调用和多候选都不能当成结构化决定。
@@ -430,7 +458,7 @@ class ChatProviderService:
         content = getattr(message, "content", None)
         if require_complete and (finish not in (None, "stop") or (response_format and not finish)
                                  or not isinstance(content, str)
-                                 or any(getattr(message, key, None) for key in ("refusal", "tool_calls", "function_call"))):
+                                 or any(getattr(message, key, None) for key in ("tool_calls", "function_call"))):
             return ""
         return (content or "").strip()
 

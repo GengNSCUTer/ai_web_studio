@@ -250,7 +250,7 @@ class ChatToolPersistence:
                 "compactions": state["agent_state"]["compactions"]})
             db.commit()
 
-    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=()):
+    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None):
         from app.services.tools.catalog import ToolCatalog
         with self.sessions() as db:
             chat = self._lock(db)
@@ -264,14 +264,32 @@ class ChatToolPersistence:
                             or current.description != expected.description):
                         raise ChatToolStateUnavailable("工具目录或权限已变化，请重新发起任务。")
             state = json.loads(chat.tool_progress_json or "{}")
+            if round_index is not None and state.get("plan_repair", {}).get("round") == round_index:
+                # 上一租约已发起本轮唯一纠正，接管不能再为同一轮发出模型请求。
+                raise ChatToolStateUnavailable("本轮计划已请求纠正，无法安全重复提交。")
             total = state.get("planning_tokens", 0) + tokens
             if total > maximum:
                 return None
             self._charge(db, requests=1)
             state["planning_tokens"] = total
+            if repair_reason:
+                state["plan_repair"] = dict(round=round_index, reason=repair_reason, status="scheduled")
+                ChatRunService(db)._event(chat, {"type": "tool_agent_plan_repair", **state["plan_repair"]})
             chat.tool_progress_json = json.dumps(state)
             db.commit()
             return total
+
+    def finish_plan_repair(self, round_index, status):
+        with self.sessions() as db:
+            chat = self._lock(db)
+            state = json.loads(chat.tool_progress_json or "{}")
+            repair = state.get("plan_repair", {})
+            if repair.get("round") != round_index or repair.get("status") != "scheduled":
+                return
+            repair["status"] = status
+            chat.tool_progress_json = json.dumps(state)
+            ChatRunService(db)._event(chat, {"type": "tool_agent_plan_repair", **repair})
+            db.commit()
 
     @staticmethod
     def _argument_hash(secrets, arguments):

@@ -1,0 +1,203 @@
+"""自动规划整批校验、一次纠正与工具账本边界。全部 HTTP 响应留在模拟传输内。"""
+
+import asyncio
+import json
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from sqlalchemy import select
+
+from app.models.chat_run import ChatRun, ChatRunEvent
+from app.services.chat_tool_runtime import ChatToolStateUnavailable
+from app.services.tools.action_guard import ActionScope, ToolActionGuard
+from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, decide_agent_step
+from app.services.tools.planner import LLMToolPlanner, PlannerRuntime
+from app.services.tools.run_policy import resolve_tool_run_policy
+from backend.tests import test_auto_agent as auto
+
+
+READ = "workspace.files.read"
+CALL = json.dumps(auto.plan_call(READ, {"file_id": "f"}), separators=(",", ":"))
+
+
+def native(key="capability_1", ident="one", arguments='{"file_id":"f"}'):
+    return dict(id=ident, type="function", function=dict(name=key, arguments=arguments))
+
+
+def repairs(events):
+    return [e for e in events if e.get("type") == "tool_agent_plan_repair"]
+
+
+class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
+    async def request(self, *replies, native_mode=False, tool=READ, persistence=None):
+        task = "根据工作区文件核对内容"
+        planner = LLMToolPlanner()
+        definition = planner.catalog.get(tool)
+        planner.candidate_selector = SimpleNamespace(_eligible=lambda *_: [definition],
+            select_async=AsyncMock(return_value=([definition], {"type": "tool_candidate_selection"})))
+        executor = SimpleNamespace(action_guard=ToolActionGuard(ActionScope(task, allow_external=False)))
+        service = SimpleNamespace(db=None, registry=planner.catalog, run_policy=resolve_tool_run_policy("auto"),
+                                  executor=executor)
+        context = SimpleNamespace(query=task, enabled=True, skill_context=None, recent_messages=[],
+                                  service=service, persistence=persistence)
+        state = dict(agent_state=dict(clock_date="2026-12-16", planning_tokens=0, compactions=0), routed_query=task,
+                     sources=[], observations=[], round_index=1)
+        url = "https://api.openai.com/v1" if native_mode else "https://api.deepseek.com/v1"
+        runtime = PlannerRuntime("openai-compatible", url, "fixture", "test", 16384, 512)
+        self.calls = []
+
+        async def respond(_, request):
+            self.calls.append(json.loads(request.content))
+            reply = replies[min(len(self.calls), len(replies)) - 1]
+            if callable(reply):
+                reply = reply()
+            if isinstance(reply, int):
+                return httpx.Response(reply, json={"error": {"message": "tools unsupported"}})
+            if isinstance(reply, list):
+                reply = dict(finish_reason="tool_calls", message={"tool_calls": reply})
+            if isinstance(reply, str):
+                reply = dict(finish_reason="stop", message={"content": reply})
+            choice = {"index": 0, **reply}
+            return httpx.Response(200, json={"choices": [choice]})
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", respond):
+            return await decide_agent_step(planner, state, context, runtime)
+
+    async def test_complete_json_only_and_deepseek_no_hidden_retries(self):
+        for raw in ("前缀 " + CALL, "\x60\x60\x60json\n" + CALL + "\n\x60\x60\x60", CALL + CALL,
+                    CALL.replace('"file_id":"f"', '"file_id":"secret","file_id":"f"'),
+                    CALL.replace('"f"', "NaN"), CALL.replace('"f"', "1e999")):
+            with self.subTest(raw=raw):
+                plan = await self.request(raw)
+                self.assertEqual((len(self.calls), plan.calls, plan.agent_action), (2, [], "clarify"))
+                self.assertEqual([e["status"] for e in repairs(plan.trace_events)], ["scheduled", "exhausted"])
+                for call in self.calls:
+                    self.assertEqual(call["response_format"], {"type": "json_object"})
+                    self.assertEqual(call["thinking"], {"type": "disabled"})
+                self.assertNotIn("secret", str(self.calls[1]))
+        plan = await self.request(503)
+        self.assertEqual((len(self.calls), plan.calls), (1, []))
+
+    async def test_clarify_example_only_in_repair_accepts_compact_action(self):
+        plan = await self.request('{"action":"clarify","question":"secret"}', '{"action":"clarify"}')
+        self.assertEqual((len(self.calls), plan.calls, plan.agent_action), (2, [], "clarify"))
+        self.assertEqual([e["status"] for e in repairs(plan.trace_events)], ["scheduled", "repaired"])
+        hint = '缺少必要用户信息时只返回 {"action":"clarify"}，具体追问留到回答阶段。'
+        self.assertNotIn(hint, self.calls[0]["messages"][0]["content"])
+        self.assertIn(hint, self.calls[1]["messages"][0]["content"])
+        self.assertNotIn("secret", str(self.calls[1]))
+
+    async def test_explicit_refusal_is_terminal_for_both_protocols(self):
+        for protocol in (False, True):
+            for finish, answer in (("content_filter", {"content": CALL}), ("stop", {"content": CALL, "refusal": "secret"})):
+                plan = await self.request(dict(finish_reason=finish, message=answer), native_mode=protocol)
+                self.assertEqual((len(self.calls), plan.calls, repairs(plan.trace_events)), (1, [], []))
+                self.assertNotIn("secret", str(plan.trace_events))
+
+    async def test_invalid_native_item_rejects_its_entire_batch(self):
+        for extra in (native(), native(ident=None), native(ident=" "), native(key="unknown", ident="two"),
+                      native(key="agent_control", ident="two", arguments=CALL),
+                      dict(type="custom", id="two", custom={"name": "secret"}),
+                      native(ident="two", arguments='{"file_id":"secret","file_id":"f"}'),
+                      native(ident="two", arguments='{"file_id":NaN}'), native(ident="two", arguments='{"file_id"')):
+            with self.subTest(extra=extra):
+                plan = await self.request([native(), extra], native_mode=True)
+                self.assertEqual((len(self.calls), plan.calls, plan.agent_action), (2, [], "clarify"))
+                self.assertNotIn("secret", str(self.calls[1]))
+                self.assertNotIn("secret", str(plan.trace_events))
+        for choice in (dict(finish_reason="stop", message={"tool_calls": [native()]}),
+                       dict(finish_reason="tool_calls", message={"content": CALL, "tool_calls": [native()]})):
+            self.assertFalse((await self.request(choice, native_mode=True)).calls)
+
+    async def test_repair_and_native_fallback_use_the_same_second_slot(self):
+        for first, reason in ((400, "native_unsupported"), (dict(finish_reason="length", message={"content": CALL}),
+                                                          "output_limit")):
+            result = await self.request(first, CALL, native_mode=True)
+            self.assertEqual((len(self.calls), len(result.calls)), (2, 1))
+            self.assertEqual(repairs(result.trace_events), [dict(type="tool_agent_plan_repair", round=1,
+                reason=reason, status=status) for status in ("scheduled", "repaired")])
+            if first == 400:
+                self.assertNotIn("tools", self.calls[1])
+                self.assertEqual(self.calls[1]["response_format"], {"type": "json_object"})
+        listed = await self.request([native(arguments="{}")], tool="workspace.files.list", native_mode=True)
+        self.assertEqual((len(self.calls), len(listed.calls)), (1, 1))
+        self.assertEqual(listed.calls[0].tool_key, "workspace.files.list")
+
+    async def test_invalid_schema_does_not_echo_unknown_key_or_value(self):
+        bad = json.dumps(auto.plan_call(READ, {"file_id": "f", "private-key": "private-value"}))
+        plan = await self.request(bad, CALL)
+        self.assertEqual(len(plan.calls), 1)
+        self.assertNotIn("private-", str(self.calls[1]))
+        self.assertEqual(repairs(plan.trace_events)[0]["reason"], "invalid_arguments")
+
+
+class RepairLedgerTests(unittest.IsolatedAsyncioTestCase):
+    setUp = auto.AutoAgentTest.setUp
+    tearDown = auto.AutoAgentTest.tearDown
+    fixture = auto.AutoAgentTest.fixture
+    create = auto.AutoAgentTest.create
+    call = auto.AutoAgentTest.call
+    run_agent = auto.AutoAgentTest.run_agent
+    request = AutoDecisionTests.request
+
+    def recorded(self, rid):
+        with self.sessions() as db:
+            return repairs([json.loads(value) for value in db.scalars(select(ChatRunEvent.event_json)
+                .where(ChatRunEvent.run_id == rid).order_by(ChatRunEvent.sequence))])
+
+    async def test_repaired_event_is_persisted_once_not_streamed_twice(self):
+        rid, _, store = self.fixture()
+        model = auto.ScriptedModel("前缀" + CALL, CALL, {"action": "finish"})
+        result = await self.run_agent(store, model, "请读取工作区文件 notes.txt 的内容，不联网。")
+        self.assertEqual(store.attempts_used(), 1)
+        self.assertEqual(len(model.calls), 3)
+        self.assertNotIn("tool_agent_plan_repair", [event.type for event in result.tool_events])
+        store.finish_plan_repair(1, "exhausted")
+        self.assertEqual(self.recorded(rid), [dict(type="tool_agent_plan_repair", round=1,
+            reason="invalid_json", status=status) for status in ("scheduled", "repaired")])
+
+    async def test_invalid_twice_and_replay_do_not_execute_any_tool(self):
+        rid, _, store = self.fixture()
+        model = auto.ScriptedModel('{"action":"call","extra-secret":"private"}', "前缀" + CALL)
+        await self.run_agent(store, model, "请读取工作区文件 notes.txt 的内容，不联网。")
+        self.assertEqual((len(model.calls), store.attempts_used()), (2, 0))
+        self.assertNotIn("extra-secret", str(model.calls[1]))
+        self.assertEqual(self.recorded(rid), [dict(type="tool_agent_plan_repair", round=1,
+            reason="invalid_plan", status=status) for status in ("scheduled", "exhausted")])
+        with self.assertRaises(ChatToolStateUnavailable):
+            store.reserve_planning_tokens(1, 100000, round_index=1)
+        self.assertEqual(len(self.recorded(rid)), 2)
+
+    async def test_budget_or_revocation_before_repair_never_spends_second_request(self):
+        rid, _, store = self.fixture()
+        with patch.object(store, "_verify_skill", side_effect=[None, ChatToolStateUnavailable()]):
+            with self.assertRaises(ChatToolStateUnavailable):
+                await self.request("bad", CALL, persistence=store)
+        self.assertEqual(len(self.calls), 1)
+        with self.sessions.begin() as db:
+            chat = db.get(ChatRun, rid)
+            progress = json.loads(chat.tool_progress_json)
+            self.assertGreater(progress["planning_tokens"], 0)
+            # 剩余额度只允许同样大小的首轮请求，纠正前必须再次检查并拒绝。
+            cap = progress["planning_tokens"] * 2
+        with patch("app.services.tools.agent_planning.settings", SimpleNamespace(
+                   agent_planner_output_token_target=512, agent_planner_total_token_limit=cap)):
+            with self.assertRaises(AgentPlanningBudgetExhausted):
+                await self.request("bad", CALL, persistence=store)
+        self.assertEqual((len(self.calls), self.recorded(rid)), (1, []))
+
+    async def test_transport_failure_during_repair_marks_exhausted_without_another_retry(self):
+        rid, _, store = self.fixture()
+        plan = await self.request("bad", 503, persistence=store)
+        self.assertEqual((len(self.calls), plan.calls, plan.agent_action), (2, [], "clarify"))
+        self.assertEqual([e["status"] for e in self.recorded(rid)], ["scheduled", "exhausted"])
+
+    async def test_cancellation_after_reservation_only_records_scheduled(self):
+        rid, _, store = self.fixture()
+        def cancel():
+            raise asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.request("bad", cancel, persistence=store)
+        self.assertEqual([e["status"] for e in self.recorded(rid)], ["scheduled"])

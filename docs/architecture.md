@@ -61,6 +61,10 @@ flowchart LR
 
 [运行服务](../backend/app/services/chat_run_service.py)把执行模式与来源分开记录。普通对话可以直接后台运行，也可以保留原运行 ID [转后台](chat.md#什么时候转后台)。[Agent Worker](../backend/app/services/agent_worker.py)按聊天并发配置领取交互任务，动态后台目标和原固定工具计划共用一个后台槽位。等待审批或沙箱回执时释放执行租约，恢复前核对回执、权限和剩余时间。
 
+[自动工具规划](../backend/app/services/tools/agent_planning.py)借鉴 DSH 的[参数错误识别](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-deepseek/src/translate.ts#L92-L105)和[重试边界](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-retry/README.md)，复用[结构化解析](../backend/app/services/structured_output.py)校验完整 JSON。混杂说明、代码围栏、重复键或非有限数值都会使本次决策无效。原生函数调用必须各有唯一 ID，不能同时附带非空白正文。批次中任何一项不合规，整批都不执行。
+
+每轮最多纠正一次，重新核对权限、剩余额度和截止时间。原生工具协议不受支持时改用 JSON，也占用这次机会。明确拒答或过滤时不要求模型改写。[运行账本](../backend/app/services/chat_tool_runtime.py)随额度预留写入 `tool_agent_plan_repair`，只记录轮次、原因和状态。已安排后若中断，记录可能停在 `scheduled`。看到 `repaired` 表示计划已通过校验，工具是否执行成功仍需核对实际回执。
+
 [计划接口](../backend/app/api/routes/workspace_schedules.py)限绑定账号，入口为 `/api/workspace/schedules`。`POST` 保存草稿，`GET` 分页读取。对具体计划调用 `confirm`、`pause`、`resume`、`cancel` 或 `run`，手动运行须传 `idempotency_key`。
 
 [计划服务](../backend/app/services/schedule_service.py)只领取归属工作区调度的计划。确认后，同一计划使用独立会话，每次触发建立新的 ChatRun。登记 `schedule_id` 和 `scheduled_at`、创建消息与运行、推进下次时间在同一事务提交。数据库唯一约束阻止重复定时触发。手动运行使用请求键去重。计划状态与单次运行结果分别读取。
