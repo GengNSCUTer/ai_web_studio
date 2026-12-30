@@ -9,7 +9,7 @@ from app.services.evidence_validation import usable_evidence
 from app.services.runtime_lease import utcnow
 from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, decide_agent_step, independent_file_read_ids
 from app.services.tools.agent_requirements import check_requirements, merge_requirements
-from app.services.tools.agent_goals import current_goals, goal_steps, FILE_LOOKUP_TOOLS
+from app.services.tools.agent_goals import current_goals, goal_steps, FILE_LOOKUP_SCOPE, FILE_LOOKUP_TOOLS
 from app.services.tools.file_edit_intent import edit_requested
 from app.services.tools.planner import LLMToolPlanner
 
@@ -352,9 +352,18 @@ def _process_agent_decision(state, context):
     state["events"].append(ToolTraceEvent("tool_agent_decision", {"round": state["round_index"], "action": action,
         "planning_tokens_reserved": agent["planning_tokens"], "compactions": agent["compactions"],
         "requirements": agent["requirement_report"]}))
+    files = getattr(context, "file_scope", None)
+    if files and files.ambiguous:
+        _agent_stop(state, context, "agent_clarify", "文件名重名或与排除项冲突，请明确要读取的文件 ID。")
+        return False
     if action == "call":
+        if (files and files.candidates and not edit_requested(context.query)
+                and any(call.tool_key in FILE_LOOKUP_TOOLS for call in state["plan"].calls)
+                and not files.declared(agent["requirements"]).ids.allow):
+            _agent_stop(state, context, "agent_clarify", "请明确哪些文件需要读取正文。")
+            return False
         if agent.get("file_read_only") and any(
-                call.tool_key not in FILE_LOOKUP_TOOLS or not context.service.registry.get(call.tool_key).read_only
+                not FILE_LOOKUP_SCOPE.admits(call.tool_key) or not context.service.registry.get(call.tool_key).read_only
                 for call in state["plan"].calls):
             _agent_stop(state, context, "action_scope_denied", "补查文件仅可使用获准的只读定位和读取工具。")
             return False
@@ -756,6 +765,12 @@ def finish(state, context) -> ExternalContextResult:
         "reason": "no_declared_requirements", "answer_semantics_verified": False}
     if context.adaptive:
         completion["agent_requirements"] = check_requirements(state["agent_state"]["requirements"], state["sources"])
+        if completion["agent_requirements"]:
+            if any(row["status"] != "verified" for row in completion["agent_requirements"]):
+                if completion["status"] in {"complete", "not_assessed"}:
+                    completion["status"] = "partial" if included_sources else "blocked"
+            elif not verdict and state["terminal_reason"] == "completed":
+                completion["status"] = "complete"
         completion["planning_tokens_reserved"] = state["agent_state"]["planning_tokens"]
         completion["planning_compactions"] = state["agent_state"]["compactions"]
     state["events"].append(ToolTraceEvent(type="tool_task_completion", payload=completion))

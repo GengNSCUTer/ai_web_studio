@@ -4,9 +4,11 @@ from app.services.evidence_validation import usable_evidence
 from app.services.tools.agent_requirements import check_requirements
 from app.services.tools.completion_verifier import CompletionVerdict, verify_completion
 from app.services.tools.task_spec import TaskSpec
+from app.services.tools.file_scope import ToolRestriction
 
 
 FILE_LOOKUP_TOOLS = frozenset({"workspace.files.list", "workspace.files.search", "workspace.files.read"})
+FILE_LOOKUP_SCOPE = ToolRestriction(allow=FILE_LOOKUP_TOOLS)
 
 _TOOL_KINDS = {
     "workspace.files.read": "resource",

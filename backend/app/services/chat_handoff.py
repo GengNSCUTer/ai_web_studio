@@ -27,6 +27,7 @@ from app.services.tools.action_guard import ARTIFACT_OUTPUT, SECRET
 from app.services.tools.agent_goals import FILE_LOOKUP_TOOLS
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.file_edit_intent import edit_requested
+from app.services.tools.file_intent import parse_file_intent
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.tools.schemas import PlannedToolCall, ToolPlan
@@ -46,7 +47,7 @@ def _spec(run):
             or any(options.get(key) for key in ("attachments", "system_prompt", "parallel_analysis"))):
         return None
     query = options["content"]
-    spec = build_task_spec(query=query)
+    spec = build_task_spec(query=query, auto=True)
     if (not spec or spec.required_tools != (READ,) or spec.evidence_mode != "required_tools"
             or not 1 <= len(spec.required_files) <= resolve_tool_run_policy("auto").max_total_tool_calls or edit_requested(query)
             or ARTIFACT_OUTPUT.search(query) or SECRET.search(query)
@@ -94,7 +95,9 @@ class Handoff:
 
     def preview(self):
         return {"project_id": self.project_id, "goal": self.goal,
-                "files": [{"id": key, "name": self.documents[key]} for key in self.reads]}
+                "files": [{"id": key, "name": self.documents[key]} for key in self.reads],
+                "pending_files": [{"id": key, "name": name} for key, name in self.documents.items()
+                                  if key not in self.reads]}
 
     def reference(self):
         return {"source_id": self.source_id, "documents": list(self.documents), "reads": self.reads}
@@ -152,10 +155,13 @@ def resolve(db, uid, run_id):
     rows = db.execute(select(ProjectFile.id, ProjectFile.file_name).where(ProjectFile.user_id == uid,
         ProjectFile.project_id == project.id, or_(ProjectFile.id.in_(ids), ProjectFile.file_name.in_(names)))
         .limit(len(targets) + 1)).all()
+    blocked = set(parse_file_intent(goal).targets("excluded", "other")) - set(spec.required_files)
     documents = {}
     for kind, value in targets:
         matches = [row for row in rows if (row.id if kind == "file_id" else row.file_name) == value]
         if len(matches) != 1 or WorkspaceFileToolProvider.is_sensitive_file_name(matches[0].file_name):
+            raise conflict
+        if f"file_id:{matches[0].id}" in blocked or f"file_name:{matches[0].file_name}" in blocked:
             raise conflict
         documents[matches[0].id] = matches[0].file_name
     prior = json.loads(run.request_json).get("handoff")

@@ -21,3 +21,9 @@
 - [evals/src/world/proactivity-stress.ts](https://github.com/n8n-io/nod/blob/bfcf8d30b40d4c6bbfe11760980a35ac1abf5ce5/evals/src/world/proactivity-stress.ts) 的目标变更、重复来源、处理竞态、暂缓与来源中断情形用于设计[本地虚构轨迹](../backend/evals/personal_followup_v1.json)。本地重写资料、时序和判定条件，未移植场景框架或运行服务。
 
 这里未引入 NOTICE 中另列的语音处理器、插件模式或图标。Python 服务无需 Node。更新上游时逐项复核版本、许可和适配测试，运行期间不拉取上游文件。
+
+## DeepSeek Harness
+
+固定版本为 deepseek-ai/deepseek-harness 的 `c66d0951286d8351e85186dc50d660ae2703ba4c`。随改编代码保留 [MIT 许可](deepseek-harness/LICENSE)，Copyright (c) 2026 DeepSeek。
+
+[工具注册表](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/index.ts#L34-L72)的集合限制及[注册时复制集合](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/index.ts#L267-L289)移植到 [file_scope.py](../backend/app/services/tools/file_scope.py)。本地用不可变集合取各层允许范围的交集，任一层拒绝即排除；将同一判定用于工作区文件 ID。原文引用解析和按用户、项目校验文件归属由本项目实现。未引入上游插件注册表、运行时或执行服务。

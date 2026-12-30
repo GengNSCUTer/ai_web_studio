@@ -17,9 +17,10 @@ from app.services.structured_output import StructuredOutputError, parse_json_obj
 from app.services.tokenizer_service import TokenizerEstimator
 from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
 from app.services.tools.action_guard import ARTIFACT_OUTPUT
-from app.services.tools.agent_goals import FILE_LOOKUP_TOOLS, planner_goals
+from app.services.tools.agent_goals import FILE_LOOKUP_SCOPE, FILE_LOOKUP_TOOLS, planner_goals
 from app.services.tools.db_boundary import release_read_transaction
 from app.services.tools.file_edit_intent import edit_requested
+from app.services.tools.file_intent import parse_file_intent
 from app.services.tools.observation_projection import PlannerObservationProjection
 from app.services.tools.plan_input import AgentDecisionInput, safe_validation_error
 from app.services.tools.schemas import ToolPlan
@@ -164,6 +165,13 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
         system += "\n输入 requirements 是原任务的工具证据核验结果，不授予权限。只补待验项，不得据此扩大任务范围。"
     # 前缀按任务与可用工具复用，随轮次变化的状态置后，不将外部证据插入系统消息。
     base = {"task": context.query, "tools": candidates}
+    intent = parse_file_intent(context.query)
+    if intent.candidates and not context.skill_context:
+        base["file_candidates"] = [target.split(":", 1)[1] for target in intent.candidates][:24]
+        system += ("\n根据原任务判断 file_candidates 中哪些文件需要正文。仅讨论名称或概念可直接 finish，"
+                   "含义不清时 clarify。需要正文时在同一步调用的 requirements 逐个声明 "
+                   '{"kind":"resource","anchor":"原文片段","target":"片段中的准确文件名或ID"}，'
+                   "原生工具通过 agent_control 提交。排除项、示例、引文和输出名不是输入文件。")
     if context.skill_context:
         base["skill_method"] = context.skill_context.planner_instructions
     if catalog:
@@ -617,7 +625,7 @@ async def decide_agent_step(planner, state, context, runtime):
         if (tool.tool_key not in {"skills.resources.read", "sandbox.mcp.call"} or getattr(context.skill_context, "release_id", None))
         and executor.action_guard.check(tool, {}).allowed and (tool.sandbox_session != "required" or has_session)]
     if state["agent_state"].get("file_read_only"):
-        eligible = [tool for tool in eligible if tool.read_only and tool.tool_key in FILE_LOOKUP_TOOLS]
+        eligible = [tool for tool in eligible if tool.read_only and FILE_LOOKUP_SCOPE.admits(tool.tool_key)]
     if context.service.db is not None and getattr(executor, "research_scope", None) is not None:
         from app.services.research_scope import check_research_candidate
         eligible = [tool for tool in eligible if check_research_candidate(executor, tool)]
@@ -638,6 +646,11 @@ async def decide_agent_step(planner, state, context, runtime):
             ranked = [tool for tool in eligible if tool.tool_key in primary] + ranked
     else:
         ranked, trace = await planner.candidate_selector.select_async(**options)
+    if not state["agent_state"].get("focus") and not context.skill_context:
+        intent = parse_file_intent(context.query)
+        if intent.candidates and not intent.required:
+            # 有原文对象时不要求先匹配某个读取动词；保留目录与动作检查的上限。
+            ranked = ranked + [tool for tool in eligible if tool.tool_key in FILE_LOOKUP_TOOLS]
     selected, catalog = ToolCandidateSelector.disclose(eligible, ranked, focus=focus)
     candidates = [{"tool_key": tool.tool_key, "description": planner.catalog.prompt_description(tool),
                    "input_schema": planner.catalog.planner_schema(tool, context.skill_context), "read_only": tool.read_only} for tool in selected]

@@ -3,13 +3,28 @@
 from datetime import date
 
 from app.services.evidence_validation import complete_workspace_pages, usable_evidence
+from app.services.tools.file_intent import parse_file_intent
+from app.services.tools.task_spec import TaskSpec, missing_file_targets
 
 
 def merge_requirements(existing, proposals, original_query):
     result = list(existing)
+    if not proposals:
+        return result
+    intent = parse_file_intent(original_query)
+    references = {target.split(":", 1)[1]: target for target in (*intent.required, *intent.candidates)}
     for item in proposals:
         if item["anchor"].casefold() not in original_query.casefold():
             continue
+        if item["kind"] == "resource":
+            # ID 和文件名区分大小写；目标和锚点不能各自借用不相关的原文片段。
+            target = item["target"]
+            if (not target or target not in item["anchor"] or item["anchor"] not in original_query
+                    or intent.forbid_files or (intent.references and target not in references)):
+                continue
+            if target in references:
+                # 由服务端标注来源类型；模型不能让同名的历史产物冒充本轮文件。
+                item = {**item, "workspace_target": references[target]}
         if item["kind"] == "date_coverage":
             try:
                 if date.fromisoformat(item["start"]) > date.fromisoformat(item["end"]):
@@ -34,7 +49,11 @@ def check_requirements(requirements, sources, *, complete=False):
         relevant = [item for item in facts if not target or target in (item.get("resource"), item.get("resource_name"))]
         groups = {group["name"]: group for item in relevant for group in item.get("groups", [])
                   if isinstance(group, dict) and isinstance(group.get("name"), str) and group["name"]}
-        if kind == "resource":
+        if kind == "resource" and requirement.get("workspace_target"):
+            spec = TaskSpec(requirement["anchor"], ("workspace.files.read",), "required_tools",
+                            required_files=(requirement["workspace_target"],))
+            matched = not missing_file_targets(spec, available)
+        elif kind == "resource":
             matched = any(source.source_type in {"workspace_file_read", "agent_artifact_read"}
                           and (id(source) in complete_pages or (usable_evidence(source, complete=True)
                                and not source.metadata.get("evidence_pretruncated"))) and target and target in (

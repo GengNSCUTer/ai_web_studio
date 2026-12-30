@@ -25,6 +25,8 @@ from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvid
 from app.services.tools.providers.sandbox import SandboxToolProvider
 from app.services.tools.providers.skill_resources import SkillResourceProvider
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
+from app.services.tools.file_intent import parse_file_intent
+from app.services.tools.file_scope import current_file_scope, resolve_file_scope
 from app.services.tools.file_edit_intent import needs_confirmation
 from app.services.tools.db_boundary import release_read_transaction
 from app.services.tools.mcp_client import McpResponseError, McpTransportError
@@ -66,7 +68,9 @@ class ToolExecutor:
         self.conversation_id = conversation_id
         self.assistant_message_id = assistant_message_id
         self.research_scope = None
-        self.action_guard = ToolActionGuard(ActionScope(original_task) if original_task is not None else None)
+        files = resolve_file_scope(parse_file_intent(original_task), db=db, user_id=user_id, project_id=project_id,
+                                   constrain_targets=False) if original_task is not None else None
+        self.action_guard = ToolActionGuard(ActionScope(original_task, file_scope=files) if original_task is not None else None)
 
     async def execute(self, call: PlannedToolCall) -> tuple[ToolCallResult, list[ToolTraceEvent]]:
         from app.services.tool_invocation_runtime import current_invocation_runtime
@@ -481,11 +485,15 @@ class ToolExecutor:
             await check_chat_execution()
             if call.arguments.get("execution_type") == "script" and definition.adapter_type == "sandbox":
                 self.adapter_runner.sandbox_provider.expected_release = self.action_guard.scope.skill_release_id
-            adapter_result = await self.adapter_runner.run(
-                definition=definition,
-                call=call,
-                api_key=credential.api_key if credential else None,
-            )
+            token = current_file_scope.set(self.action_guard.scope.file_scope if self.action_guard.scope else None)
+            try:
+                adapter_result = await self.adapter_runner.run(
+                    definition=definition,
+                    call=call,
+                    api_key=credential.api_key if credential else None,
+                )
+            finally:
+                current_file_scope.reset(token)
             await check_chat_execution()
             if isinstance(adapter_result[0], ToolCallResult):
                 result, deferred_events = adapter_result

@@ -66,7 +66,7 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         finally:
             current_tool_persistence.reset(token)
 
-    async def fixture(self, uid="u"):
+    async def fixture(self, uid="u", goal=GOAL):
         self.uid = uid
         with self.sessions() as db:
             db.add(Project(id="p", user_id=self.uid, name="测试"))
@@ -77,11 +77,11 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
                     file_name=name, storage_key="tests/" + name, parsed_text="资料正文仅供核对 " + key))
             db.commit()
             run = ChatRunService(db).create(user=db.get(User, self.uid), request_id="source",
-                payload=ChatStreamRequest(content=GOAL, conversation_id="c", tool_run_mode="auto"))
+                payload=ChatStreamRequest(content=goal, conversation_id="c", tool_run_mode="auto"))
             self.source_id, self.assistant_id = run.id, run.assistant_message_id
         self.url = "/api/chat/runs/" + self.source_id + "/handoff"
         claim = self.call("claim_next", "A")
-        await self.graph(claim, Planner(self.tool("first")))
+        await self.graph(claim, Planner(self.tool("first")), goal)
         self.assertTrue(self.call("finish", claim, status="cancelled"))
 
     async def test_two_sessions(self):
@@ -89,7 +89,8 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         client = self.client()
         self.assertEqual(self.client("v").get(self.url).status_code, 404)
         preview = client.get(self.url)
-        self.assertEqual(preview.json(), {"goal": GOAL, "files": [{"id": "f", "name": "notes.txt"}], "project_id": "p"})
+        self.assertEqual(preview.json(), {"goal": GOAL, "files": [{"id": "f", "name": "notes.txt"}],
+                                          "pending_files": [{"id": "g", "name": "next.txt"}], "project_id": "p"})
         for value in (False, 1, "true"):
             self.assertEqual(client.post(self.url, json={**CONFIRM, "confirmed": value}).status_code, 422)
         started = client.post(self.url, json=CONFIRM)
@@ -121,6 +122,19 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({s.metadata["file_id"] for s in result.sources}, {"f", "g"})
         self.assertTrue(self.call("finish", claim, status="succeeded", content="核对完成"))
         self.assertEqual(client.get(f'/api/chat/runs/{new["id"]}/handoff').status_code, 409)
+
+    async def test_excluded_file_cannot_become_pending_or_a_handoff_target(self):
+        goal = "读取 notes.txt，不要读取工作区文件 file_id=z"
+        await self.fixture(goal=goal)
+        client = self.client()
+        self.assertEqual(client.get(self.url).json(), {"goal": goal, "project_id": "p",
+            "files": [{"id": "f", "name": "notes.txt"}], "pending_files": []})
+        started = client.post(self.url, json=CONFIRM).json()
+        with self.sessions() as db:
+            run = db.get(ChatRun, started["id"])
+            self.assertEqual(json.loads(run.request_json)["handoff"]["documents"], ["f"])
+            scope = current_scope(db, self.uid, "p", run.assistant_message_id)
+            self.assertFalse(scope.arguments_ok("workspace.files.read", {"file_id": "z"}, {}))
 
     async def test_worker_uses_current_evidence_and_restricted_scope(self):
         await self.fixture()

@@ -11,6 +11,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.project_file import ProjectFile
+from app.services.tools.file_scope import current_file_scope
 from app.services.workspace_file_provenance import current_file_provenance
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolExecutionFeedbackError
 from app.services.tools.providers.workspace_file_paging import WorkspaceFileCursor
@@ -94,10 +95,12 @@ class WorkspaceFileToolProvider:
         raise ToolExecutionFeedbackError("未知工作区文件工具。")
 
     def _base_statement(self):
-        return select(ProjectFile).where(
+        statement = select(ProjectFile).where(
             ProjectFile.user_id == self.user_id,
             ProjectFile.project_id == self.project_id,
         )
+        scope = current_file_scope.get()
+        return scope.restrict(statement) if scope else statement
 
     def _page(self, call: PlannedToolCall, *, size: int) -> tuple[list[ProjectFile], dict]:
         statement = self._base_statement()

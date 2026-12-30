@@ -2,7 +2,7 @@
 
 import asyncio
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
 import time
 from weakref import WeakKeyDictionary
@@ -25,6 +25,10 @@ from app.services.tools.quality import is_usable_tool_result
 from app.services.tools.schemas import (PlannedToolCall, ToolTraceEvent,
     tool_execution_snapshot)
 from app.services.tools.task_spec import build_task_spec
+from app.services.tools.agent_goals import FILE_LOOKUP_TOOLS
+from app.services.tools.file_intent import parse_file_intent
+from app.services.tools.file_scope import FileScope, resolve_file_scope
+from app.services.tools.file_edit_intent import edit_requested
 from app.services.tool_invocation_runtime import InvocationReceipt, ToolInvocationRuntime, dependency_readiness
 from app.services.tools.workflow import ToolCallDeadlineExceeded, ToolExecutionFailed, ToolRunCallLedger, ToolWorkflowService
 
@@ -39,6 +43,7 @@ class AgentGraphContext:
     planner_runtime: object = None
     skill_context: object = None
     task_spec: object = None
+    file_scope: FileScope | None = None
     rewrite: object = None
     persistence: object = None
     wait_resolution: tuple | None = None
@@ -222,6 +227,18 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
 
 
 def _dispatch_tool(context, round_index, deadline, sources, call):
+    # Workflow 已校验并解析绑定。此时拒绝越界参数，不能将其当作旧回执授权失效。
+    if context.file_scope:
+        guard = context.workflow.executor.action_guard
+        definition = context.service.registry.get_or_none(call.tool_key)
+        if definition and guard.outside_files(definition, call.arguments):
+            async def denied():
+                from app.services.tools.executor import ToolExecutor
+                result, events = ToolExecutor._skipped(call, "文件超出原任务允许的范围。")
+                return result, [ToolTraceEvent("tool_action_intent_check", {
+                    "call_id": call.call_id, "tool_key": call.tool_key, "status": "denied",
+                    "reason": "outside_original_files", "field_paths": []}), *events]
+            return denied
     key = [round_index, call.call_id, ToolWorkflowService.call_fingerprint_for(call)]
     prior = tuple(source for source in sources if source._checkpoint_access and
         source._checkpoint_access["fingerprint"] == key[2]) if call.tool_key == "workspace.files.read" else ()
@@ -272,8 +289,20 @@ async def _wave(state, runtime: Runtime[AgentGraphContext]):
     wave = values["wave"]
     if wave["pending"]:
         dispatch = partial(_dispatch_tool, context, values["round_index"], deadline, values.get("sources", ()))
-        await context.workflow.run_wave(wave, plan=values["plan"], query=values["routed_query"],
-            call_ledger=values["call_ledger"], deadline=deadline, dispatch=dispatch)
+        files = context.file_scope
+        guard = None
+        if (not plan_only and context.adaptive and files and files.candidates and not edit_requested(context.query)
+                and any(call.tool_key in FILE_LOOKUP_TOOLS for call in values["plan"].calls)):
+            # 每波从原文和累计声明重算执行范围，不能污染下一轮可见的工具目录。
+            guard = context.workflow.executor.action_guard
+            original = guard.scope
+            guard.scope = replace(original, file_scope=files.declared(values["agent_state"]["requirements"]))
+        try:
+            await context.workflow.run_wave(wave, plan=values["plan"], query=values["routed_query"],
+                call_ledger=values["call_ledger"], deadline=deadline, dispatch=dispatch)
+        finally:
+            if guard:
+                guard.scope = original
     if wave["pending"]:
         return Command(goto="wave", update=_changes(state, values, context))
     result = context.workflow.finish_round(wave, values["plan"])
@@ -558,15 +587,20 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
     persistence = current_tool_persistence.get()
     context = AgentGraphContext(service=service, query=query, enabled=enabled, max_chars=max_chars,
         recent_messages=recent_messages, planner_runtime=planner_runtime, skill_context=skill_context,
-        task_spec=build_task_spec(query=query, skill_context=skill_context), persistence=persistence,
+        task_spec=build_task_spec(query=query, skill_context=skill_context, auto=service.run_policy.mode == "auto"), persistence=persistence,
         rewrite=service.query_rewriter.rewrite(query=query, recent_messages=recent_messages), workflow=service.workflow)
     explicit = skill_context and getattr(skill_context, "activation_mode", "explicit") == "explicit"
     selected = (frozenset(skill_context.allowed_tool_keys) if explicit and
         (context.adaptive or skill_context.source_kind.startswith("market_")) else frozenset())
+    context.file_scope = resolve_file_scope(parse_file_intent(query), db=service.db,
+        user_id=getattr(service.executor, "user_id", None), project_id=getattr(service.executor, "project_id", None),
+        constrain_targets=context.adaptive and not skill_context and not getattr(
+            getattr(service.executor, "research_scope", None), "task_id", None))
+    release_read_transaction(service.db)
     service.executor.action_guard = ToolActionGuard(ActionScope(query, selected, allow_external, context.adaptive,
         sandbox_script_and_code_only=bool(skill_context), skill_key=getattr(skill_context, "skill_key", None),
         skill_release_id=getattr(skill_context, "release_id", None), script_paths=getattr(skill_context, "script_paths", ()),
-        research_scope=getattr(service.executor, "research_scope", None)))
+        research_scope=getattr(service.executor, "research_scope", None), file_scope=context.file_scope))
     if persistence is not None:
         budget.wall_deadline = time.time() + budget.deadline - time.perf_counter()
     initial = tool_rounds.initial_state(context, budget)

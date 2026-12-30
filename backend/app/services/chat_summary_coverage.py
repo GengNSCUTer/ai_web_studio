@@ -68,7 +68,8 @@ class ChatSummaryCoverage:
         budget = governance.budget
         skill = assembly.skill_context
         query = assembly.query
-        spec = build_task_spec(query=query, skill_context=skill) or (skill and build_task_spec(query=query))
+        auto = getattr(assembly, "tool_run_mode", None) == "auto"
+        spec = build_task_spec(query=query, skill_context=skill, auto=auto) or (skill and build_task_spec(query=query, auto=auto))
         guidance = FINAL_COMPLETION_GUIDANCE if spec else assess_evidence_sufficiency(
             query=query, sources=[], skill_key=getattr(skill, "skill_key", None),
             completion_contract=getattr(skill, "completion_contract", None),

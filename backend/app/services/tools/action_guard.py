@@ -1,11 +1,13 @@
 """对外工具动作与数据检查。只从用户原任务获得动作范围，不从资料获得授权。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import base64
 import re
 from urllib.parse import unquote
 
 from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
+from app.services.tools.file_scope import FileScope, resolve_file_scope
+from app.services.tools.file_intent import parse_file_intent
 
 
 INTENT_PATTERNS = {
@@ -53,6 +55,7 @@ class ActionScope:
     skill_release_id: str | None = None
     script_paths: tuple[str, ...] = ()
     research_scope: object | None = None
+    file_scope: FileScope | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,12 @@ NO_ARTIFACT_OUTPUT = re.compile(
 
 class ToolActionGuard:
     def __init__(self, scope: ActionScope | None = None):
+        if scope and scope.file_scope is None:
+            # 独立调用不一定经过聊天图；仍执行原文禁令，名称限制由文件查询再次核对。
+            files = resolve_file_scope(parse_file_intent(scope.original_task), db=None, user_id=None,
+                                       project_id=None, constrain_targets=False)
+            if files:
+                scope = replace(scope, file_scope=files)
         self.scope = scope
         self.public_urls = {}
         self._protected: list[str] = []
@@ -143,6 +152,12 @@ class ToolActionGuard:
     def is_network_tool(definition):
         return definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox", "skill_resource"}
 
+    def outside_files(self, definition, arguments):
+        files = self.scope.file_scope if self.scope else None
+        return bool(files and definition.adapter_type in {"workspace_file", "sandbox"}
+                    and ((definition.adapter_type == "workspace_file" and files.ids.allow == frozenset())
+                         or not files.permits(arguments)))
+
     def check(self, definition, arguments):
         if (definition.tool_key == SANDBOX_EXECUTE and self.scope and self.scope.sandbox_script_and_code_only
                 and arguments.get("execution_type") == "command"):
@@ -151,6 +166,8 @@ class ToolActionGuard:
             if (not self.scope or not self.scope.skill_release_id or arguments.get("skill_key") != self.scope.skill_key
                     or arguments.get("script_path") not in self.scope.script_paths):
                 return GuardDecision(False, "skill_script_scope_mismatch")
+        if self.outside_files(definition, arguments):
+            return GuardDecision(False, "outside_original_files")
         network = self.is_network_tool(definition)
         research = self.scope.research_scope if self.scope else None
         if research and not research.allows(definition.tool_key):

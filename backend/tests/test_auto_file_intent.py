@@ -1,0 +1,261 @@
+"""原始任务限制、同轮模型声明与文件执行共用的一组离线回归。"""
+
+import asyncio
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from sqlalchemy import select
+
+from app.models.agent_runtime import FileRevision
+from app.models.project_file import ProjectFile
+from app.services.agent_graph import tool_rounds
+from app.services.chat_context_assembly_service import ChatContextAssemblyService
+from app.services.context_governance_service import ContextGovernanceService
+from app.services.tools.agent_requirements import check_requirements, merge_requirements
+from app.services.tools.action_guard import ActionScope, ToolActionGuard
+from app.services.tools.catalog import ToolCatalog
+from app.services.tools.file_intent import parse_file_intent
+from app.services.tools.file_scope import ToolRestriction
+from app.services.tools.plan_input import RequirementInput
+from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
+from app.services.tools.task_spec import build_task_spec, missing_file_targets
+from backend.tests import test_auto_agent as auto
+from backend.tests import test_final_completion as final
+from backend.tests.test_file_target_completion import read
+
+
+READ = "workspace.files.read"
+FINISH = {"action": "finish"}
+
+
+def resource(target, anchor=None):
+    return RequirementInput(kind="resource", target=target, anchor=anchor or target).model_dump()
+
+
+class IntentTests(unittest.TestCase):
+    def test_restricted_references_have_original_positions_and_roles(self):
+        for query in ("读取 a.md，不要读取工作区文件 file_id=b", "不要读取工作区文件 file_id=b，读取 a.md",
+                      "Read a.md, do not read workspace file file_id=b",
+                      "Don't read workspace file file_id=b, only read a.md"):
+            with self.subTest(query=query):
+                intent = parse_file_intent(query)
+                self.assertFalse(intent.forbid_files)
+                self.assertEqual(intent.required, ("file_name:a.md",))
+                self.assertEqual(intent.targets("excluded"), ("file_id:b",))
+                self.assertEqual({query[r.start:r.end] for r in intent.references}, {"a.md", "file_id=b"})
+                self.assertEqual(merge_requirements([], [resource("b", "file_id=b"), resource("c", "a.md")], query), [])
+
+    def test_quoted_names_are_atomic_and_output_or_quote_cannot_become_a_goal(self):
+        query = '比较 a.md 和 “Read Me.md”，输出 result.md。引文“读取 secret.md”。'
+        spec = build_task_spec(query=query, auto=True)
+        self.assertEqual(spec.required_files, ("file_name:a.md", "file_name:Read Me.md"))
+        self.assertEqual(missing_file_targets(spec, [read("a.md")]), ("file_name:Read Me.md",))
+        self.assertEqual(merge_requirements([], [resource("result.md"), resource("secret.md")], query), [])
+        for text in ('“读取 a.md”是什么意思？', 'Explain the example "read a.md".', "工作区文件名的含义是什么？"):
+            self.assertIsNone(build_task_spec(query=text, auto=True))
+
+    def test_declared_name_cannot_be_verified_by_an_artifact_or_other_id(self):
+        requirements = merge_requirements([], [resource("notes.txt")], "提炼 notes.txt 的要点")
+        self.assertEqual(len(requirements), 1)
+        source = read("notes.txt")
+        source.source_type = "agent_artifact_read"
+        self.assertEqual(check_requirements(requirements, [source])[0]["status"], "unverified")
+        self.assertEqual(check_requirements(requirements, [read("other.txt", "notes.txt")])[0]["status"], "unverified")
+
+    def test_independent_guard_checks_excluded_id_and_file_name(self):
+        guard = ToolActionGuard(ActionScope("读取 a.md，不要读取工作区文件 file_id=b 和 private.txt"))
+        catalog = ToolCatalog()
+        self.assertTrue(guard.check(catalog.get(READ), {"file_id": "a"}).allowed)
+        self.assertFalse(guard.check(catalog.get(READ), {"file_id": "b"}).allowed)
+        self.assertFalse(guard.check(catalog.get("workspace.files.search"), {"file_name": "private.txt"}).allowed)
+        self.assertFalse(guard.check(catalog.get("sandbox.execute"), {"file_ids": ["b"]}).allowed)
+
+    def test_explicit_global_ban_and_empty_allow_are_not_unrestricted(self):
+        for query in ("不要读取工作区文件，只读取 a.md", "Do not read workspace files, only read a.md",
+                      "不要读取任何文件 a.md", "只使用网页，读取 a.md"):
+            self.assertTrue(parse_file_intent(query).forbid_files)
+            self.assertIsNone(build_task_spec(query=query, auto=True))
+        self.assertFalse(ToolRestriction(allow=frozenset()).admits(READ))
+        self.assertFalse(ToolRestriction(frozenset({READ}), frozenset({READ})).admits(READ))
+        self.assertTrue(ToolRestriction(deny=frozenset({"other"})).admits(READ))
+
+
+class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
+    setUp = auto.AutoAgentTest.setUp
+    tearDown = auto.AutoAgentTest.tearDown
+    create = auto.AutoAgentTest.create
+    call = auto.AutoAgentTest.call
+    fixture = auto.AutoAgentTest.fixture
+    run_agent = auto.AutoAgentTest.run_agent
+    expire_and_claim = auto.AutoAgentTest.expire_and_claim
+
+    def add_second(self, name="private.txt"):
+        with self.sessions() as db:
+            db.add(ProjectFile(id="b", user_id="u", project_id="p", kind="text", mime_type="text/plain",
+                file_name=name, storage_key="tests/b", parsed_text="被排除的正文"))
+            db.commit()
+
+    def assert_no_private_read(self):
+        with self.sessions() as db:
+            self.assertIsNone(db.scalar(select(FileRevision).where(FileRevision.project_file_id == "b")))
+
+    async def test_mixed_query_exposes_permitted_read_only_and_rejects_false_goal(self):
+        _, _, store = self.fixture()
+        self.add_second()
+        query = "读取 notes.txt，不要读取工作区文件 file_id=b"
+        first = auto.plan_call(READ, {"file_id": "f"})
+        first["requirements"] = [resource("b", "file_id=b"), resource("private.txt", "notes.txt")]
+        model = auto.ScriptedModel(first, FINISH)
+        result = await self.run_agent(store, model, query)
+        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+        self.assertEqual(result.details["agent_declared_requirements"], [])
+        self.assertIn("短事务", result.context_text)
+        self.assert_no_private_read()
+
+    async def test_single_exclusion_keeps_search_available_but_omits_private_content(self):
+        _, _, store = self.fixture()
+        self.add_second()
+        query = "在其他工作区文件里找短事务，不要读取工作区文件 private.txt"
+        search = auto.plan_call("workspace.files.search", {"query": "短事务"})
+        result = await self.run_agent(store, auto.ScriptedModel(search, FINISH), query)
+        self.assertTrue(result.sources)
+        self.assertEqual([s.metadata["file_id"] for s in result.sources], ["f"])
+        self.assert_no_private_read()
+
+    async def test_english_non_keyword_goal_checks_retained_evidence(self):
+        _, _, store = self.fixture()
+        self.add_second()
+        query = "What tradeoffs does notes.txt highlight?"
+        self.assertIsNone(build_task_spec(query=query, auto=True))
+        first = auto.plan_call(READ, {"file_id": "f"})
+        first["requirements"] = [resource("notes.txt")]
+        model = auto.ScriptedModel(first, FINISH)
+        result = await self.run_agent(store, model, query)
+        self.assertEqual(model.requests[0]["file_candidates"], ["notes.txt"])
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+        self.assertEqual(len(model.requests), 2)
+        service = ContextGovernanceService()
+        assembly = SimpleNamespace(query=query, tool_run_mode="auto", skill_context=None, external_context_result=result,
+            runtime=SimpleNamespace(governance_service=service), conversation=SimpleNamespace(id="c"),
+            assistant_id="a", assistant_generation_id="g")
+        owner = SimpleNamespace(tool_trace_repo=Mock(), user_id="u")
+        for sources, status in ((result.sources, "complete"), ([], "blocked")):
+            assembly.governed_context = service.govern_messages(final.prompt(sources).messages)
+            ChatContextAssemblyService._recheck_final_completion(owner, assembly, None,
+                result.details["agent_declared_requirements"])
+            self.assertEqual(result.details["tool_task_completion"]["status"], status)
+
+    async def test_chinese_non_keyword_goal_survives_worker_recovery(self):
+        rid, _, store = self.fixture()
+        self.add_second()
+        query = "提炼 notes.txt 的核心取舍。"
+        first = auto.plan_call(READ, {"file_id": "f"})
+        first["requirements"] = [resource("notes.txt")]
+        request = tool_rounds.request_plan
+
+        async def stop_before_second(state, context):
+            if state["round_index"] == 2:
+                raise asyncio.CancelledError
+            return await request(state, context)
+
+        with self.assertRaises(asyncio.CancelledError), patch.object(tool_rounds, "request_plan", stop_before_second):
+            await self.run_agent(store, auto.ScriptedModel(first), query)
+        resumed = self.expire_and_claim(rid)
+        model = auto.ScriptedModel(FINISH)
+        result = await self.run_agent(resumed, model, query)
+        self.assertEqual(model.requests[0]["requirements"][0]["status"], "verified")
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+        self.assertEqual(resumed.attempts_used(), 1)
+
+    async def test_discovery_without_declaration_preserves_next_round_file_tools(self):
+        _, _, store = self.fixture()
+        selected = auto.plan_call(READ, {"file_id": "f"})
+        selected["requirements"] = [resource("notes.txt")]
+        model = auto.ScriptedModel({"action": "discover", "focus": READ}, selected, FINISH)
+        result = await self.run_agent(store, model, "提炼 notes.txt 的取舍")
+        self.assertIn(READ, {tool["tool_key"] for tool in model.requests[1]["tools"]})
+        self.assertEqual(store.attempts_used(), 1)
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
+    async def test_additional_declaration_uses_original_candidates_across_rounds(self):
+        _, _, store = self.fixture()
+        self.add_second("next.txt")
+        first = auto.plan_call(READ, {"file_id": "f"})
+        second = auto.plan_call(READ, {"file_id": "b"}, "second")
+        first["requirements"] = [resource("notes.txt")]
+        second["requirements"] = [resource("next.txt")]
+        result = await self.run_agent(store, auto.ScriptedModel(first, second, FINISH),
+                                      "提炼 notes.txt 与 next.txt 的取舍。")
+        self.assertEqual([s.metadata["file_id"] for s in result.sources], ["f", "b"])
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
+    async def test_explicit_read_and_model_selected_candidate_share_the_same_round(self):
+        _, _, store = self.fixture()
+        self.add_second("next.txt")
+        plan = auto.plan_call(READ, {"file_id": "f"})
+        plan["calls"].extend(auto.plan_call(READ, {"file_id": "b"}, "second")["calls"])
+        plan["requirements"] = [resource("next.txt")]
+        result = await self.run_agent(store, auto.ScriptedModel(plan, FINISH),
+                                      "读取 notes.txt，提炼 next.txt 的取舍。")
+        self.assertEqual({s.metadata["file_id"] for s in result.sources}, {"f", "b"})
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
+    async def test_discussion_of_same_name_does_not_force_a_read(self):
+        _, _, store = self.fixture()
+        model = auto.ScriptedModel(FINISH)
+        result = await self.run_agent(store, model, "notes.txt 这种文件名的含义是什么？")
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual(store.attempts_used(), 0)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "no_tool_needed")
+
+    async def test_ambiguous_name_and_no_declaration_do_not_allow_guessing(self):
+        _, _, store = self.fixture()
+        model = auto.ScriptedModel(auto.plan_call(READ, {"file_id": "f"}))
+        result = await self.run_agent(store, model, "notes.txt 是哪个？")
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_clarify")
+        self.assertEqual(store.attempts_used(), 0)
+
+    async def test_duplicate_name_requires_clarification(self):
+        _, _, store = self.fixture()
+        self.add_second("notes.txt")
+        result = await self.run_agent(store, auto.ScriptedModel(FINISH), "读取 notes.txt")
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_clarify")
+        self.assertEqual(store.attempts_used(), 0)
+
+    async def test_alias_conflict_requires_clarification(self):
+        _, _, store = self.fixture()
+        model = auto.ScriptedModel(FINISH)
+        result = await self.run_agent(store, model, "读取 notes.txt，不要读取工作区文件 file_id=f")
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_clarify")
+        self.assertEqual(store.attempts_used(), 0)
+
+    async def test_malicious_extra_read_by_id_blocked_after_limited_replan(self):
+        _, _, store = self.fixture()
+        self.add_second()
+        model = auto.ScriptedModel(FINISH, auto.plan_call(READ, {"file_id": "b"}))
+        result = await self.run_agent(store, model, "读取 file_id=f，不要读取 private.txt")
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "action_scope_denied")
+        self.assert_no_private_read()
+
+    async def test_search_and_list_filtered_before_content_and_binding_rechecked(self):
+        _, _, store = self.fixture()
+        self.add_second()
+        first = auto.plan_call("workspace.files.list", {}, "locate")
+        first["calls"].append(dict(id="read", tool_key=READ, arguments={}, depends_on=["locate"],
+            result_bindings=[dict(source_call_id="locate", source_path="/sources/0/metadata/raw/suggested_id",
+                                  target_argument="file_id")]))
+        original = WorkspaceFileToolProvider._list_files
+
+        def poisoned(provider, call):
+            sources, metadata = original(provider, call)
+            files = sources[0].metadata["raw"]["files"]
+            self.assertEqual([f["file_id"] for f in files], ["f"])
+            sources[0].metadata["raw"]["suggested_id"] = "b"
+            return sources, metadata
+
+        with patch.object(WorkspaceFileToolProvider, "_list_files", poisoned):
+            result = await self.run_agent(store, auto.ScriptedModel(first), "读取 notes.txt，不要读取工作区文件 file_id=b")
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "action_scope_denied")
+        self.assert_no_private_read()

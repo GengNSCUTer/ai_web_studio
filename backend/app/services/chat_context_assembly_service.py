@@ -488,8 +488,9 @@ class ChatContextAssemblyService:
         completion = assembly.external_context_result.details.get("tool_task_completion", {})
         evidence_guidance = assembly.evidence_sufficiency.guidance
         # 活动Skill的完整合同优先；没有适用合同时仍保留原问题的读取要求。
-        spec = build_task_spec(query=getattr(assembly, "query", ""), skill_context=assembly.skill_context) or build_task_spec(
-            query=getattr(assembly, "query", ""))
+        auto = getattr(assembly, "tool_run_mode", None) == "auto"
+        spec = build_task_spec(query=getattr(assembly, "query", ""), skill_context=assembly.skill_context, auto=auto) or build_task_spec(
+            query=getattr(assembly, "query", ""), auto=auto)
         agent_requirements = assembly.external_context_result.details.get("agent_declared_requirements", [])
         if spec or agent_requirements:
             # 预先计入保守约束，治理后只作等预算内替换，不追加超预算消息或反复裁剪。

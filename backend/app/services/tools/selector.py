@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import time
 
 from app.services.tools.catalog import ToolCatalog
+from app.services.tools.file_intent import GLOBAL_FILE_EXCLUSION, parse_file_intent
 from app.services.tools.schemas import ToolDefinition
 from app.services.tools.semantic_retrieval import ToolSemanticRetriever
 from app.services.tools.file_edit_intent import edit_requested, preview_requested, approval_requested
@@ -32,12 +33,7 @@ class ToolCandidateSelector:
     FILE_LIST_PATTERN = re.compile(r"(?:列出|列一下|有哪些|都有什么).{0,16}(?:文件|文档|附件)")
     FILE_EDIT_PATTERN = re.compile(r"(?:修改|编辑|替换|重构|diff|补丁|写入|改成|更改)|\b(?:edit|modify|replace|rewrite|patch|write)\b", re.I)
     FOLLOWUP_PATTERN = re.compile(r"(?:它|这份|那份|这个|那个|里面|其中|继续|上面|刚才|上述|这篇|那篇)|\b(?:it|that|previous|above)\b", re.I)
-    FILE_EXCLUSION_PATTERN = re.compile(
-        r"(?:不要|不用|别|无需|不)(?:使用|用|读取|读|查看|搜索|访问|检查)?(?:本地|工作区|项目)?(?:文件|文档)"
-        # 只能跨越明确的连接词，不能把“只读文件，不联网”跨标点/否定匹配成仅联网。
-        r"|(?:只|仅)(?:(?:允许|使用|进行|通过|根据|依据|基于|访问|搜索|查询|从|在|用)\s*){0,2}(?:联网|网上|网页|官网)"
-        r"|\b(?:do not|don't|never|no)\s+(?:(?:access|read|use|search)\s+)?(?:local|workspace)\s+files\b", re.I
-    )
+    FILE_EXCLUSION_PATTERN = GLOBAL_FILE_EXCLUSION
     WEB_EXCLUSION_PATTERN = re.compile(r"(?:不要|不用|别|无需|不)(?:使用|用|进行)?(?:联网|上网|网页搜索|网络搜索)|\b(?:do not|don't|never|no)\s+(?:(?:use|search|browse|access)\s+)?(?:the\s+)?(?:web|internet|online)\b", re.I)
     EXTERNAL_TOOL_EXCLUSION_PATTERN = NO_EXTERNAL_TOOLS
     KNOWLEDGE_ONLY_PATTERN = re.compile(r"(?:知识库|论文库|资料库|已选择的.{0,12}(?:库|资料))", re.I)
@@ -84,6 +80,7 @@ class ToolCandidateSelector:
 
     def _eligible(self, query: str, allowed_tool_keys: set[str] | None) -> list[ToolDefinition]:
         """两路召回共用前置范围，语义排名不能复活被排除的工具。"""
+        forbid_files = parse_file_intent(query).forbid_files
         return [tool for tool in self.catalog.list_definitions()
             if tool.enabled_by_default and self.catalog.visible_for_planning(tool.tool_key)
             and (allowed_tool_keys is None or tool.tool_key in allowed_tool_keys)
@@ -93,7 +90,7 @@ class ToolCandidateSelector:
                      and tool.adapter_type not in {'workspace_file', 'agent_artifact', 'sandbox', 'skill_resource'})
             and not (allowed_tool_keys is None and tool.category in {'github_read', 'feishu_document', 'skill_resource'}
                      and not self.CATEGORY_PATTERNS[tool.category].search(query))
-            and not (tool.category == 'workspace_file' and self.FILE_EXCLUSION_PATTERN.search(query))
+            and not (tool.category == 'workspace_file' and forbid_files)
             and not (preview_requested(query) and not tool.read_only)
             and not ((not tool.read_only or tool.quality_contract.get('semantic_profile') in {'approval_draft', 'file_revision'})
                      and not (self._edit_intent(query)
@@ -252,7 +249,7 @@ class ToolCandidateSelector:
     def _file_hint(cls, *, query: str, recent_messages: list[object]) -> str | None:
         """仅用同会话最近用户消息补充明确追问，不扫描工具/助手输出。"""
         text = query[:2400]
-        if cls.FILE_EXCLUSION_PATTERN.search(text):
+        if parse_file_intent(text).forbid_files:
             return None
         if cls.FILE_NAME_PATTERN.search(text):
             return "current_file_name"
@@ -276,7 +273,7 @@ class ToolCandidateSelector:
             if previous == query.strip():
                 continue
             # 只查看最近一个不同的用户问题，不越过已经切换的话题。
-            if not cls.FILE_EXCLUSION_PATTERN.search(previous) and (
+            if not parse_file_intent(previous).forbid_files and (
                 cls.FILE_NAME_PATTERN.search(previous)
                 or cls.CATEGORY_PATTERNS["workspace_file"].search(previous)
                 or cls.FILE_ORAL_PATTERN.search(previous)
@@ -322,9 +319,7 @@ class ToolCandidateSelector:
                 # 用户已选 Skill 时保留其证据步骤，库定位后仍能继续查正文。
                 score += 0.2
                 reasons.append("explicit_skill_capability")
-        if category_pattern and category_pattern.search(query) and not (
-            tool.category == "workspace_file" and self.FILE_EXCLUSION_PATTERN.search(query)
-        ):
+        if category_pattern and category_pattern.search(query):
             score += 1.4
             reasons.append(f"category_match:{tool.category}")
         if file_hint and tool.category == "workspace_file" and tool.read_only:
