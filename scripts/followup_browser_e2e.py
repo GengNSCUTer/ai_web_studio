@@ -284,6 +284,9 @@ def refocus(page, inbox):
 
 def exercise_learning(page, second):
     """同一条检查的两次修订不算两次独立纠正。仅在本进程显式开启学习。"""
+    from app.core.database import SessionLocal
+    from app.models.project_file import ProjectFile
+
     panel = page.locator('section[aria-label=个人方法]')
     expect(panel).to_have_count(0)
     os.environ['AIWS_PERSONAL_FOLLOWUP_LEARNING'] = '1'
@@ -347,6 +350,11 @@ def exercise_learning(page, second):
     assert method['selection']['steps'] == alternate
     assert method['selection']['user_condition'] == detail
     expect(panel).to_contain_text(detail)
+    summary = panel.locator('summary').first
+    current = panel.get_by_text('共同条件 · ' + detail, exact=True)
+    summary.click()
+    expect(current).to_have_count(0)
+    summary.click()
     panel.get_by_text('来源 · 2 次检查', exact=True).click()
     expect(panel.locator('details details')).to_contain_text('只看稳定版的识别改进。')
     messages = []
@@ -356,17 +364,38 @@ def exercise_learning(page, second):
     assert selected['method_release_id'] == method['release_id']
     plan = selected['methods'][0]['in_use'][0]['title']
     expect(panel).to_contain_text('使用中的计划 · ' + plan)
+    expect(current).to_have_count(0)
+    summary.click()
+    expect(current).to_be_visible()
+    expect(panel.get_by_text('其他限制继续适用', exact=False)).to_be_visible()
     for width in (390, 1440):
         page.set_viewport_size({'width': width, 'height': 960})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
+    # 仅更名使旧来源无法核对，计划版本未变。手动刷新仍应立即移除已显示的条件。
+    with SessionLocal.begin() as db:
+        file = db.get(ProjectFile, 'online')
+        previous_name = file.file_name
+        file.file_name = '临时更名.md'
+    button(page, '刷新记录').click()
+    expect(summary).to_contain_text('需核对')
+    expect(current).to_have_count(0)
+    expect(panel).not_to_contain_text(detail)
+    with SessionLocal.begin() as db:
+        db.get(ProjectFile, 'online').file_name = previous_name
+    button(page, '刷新记录').click()
+    expect(current).to_be_visible()
     other_title = '第二份选型复核计划'
     previous = page.url
     new_plan(page, {**second, 'goal': other_title})
-    panel.locator('summary').first.click()
+    expect(summary).to_contain_text('未使用')
+    expect(current).to_have_count(0)
+    summary.click()
     assert len(click_post(page, '用于本计划', '/methods')['methods'][0]['in_use']) == 2
     expect(button(page, '停用此方法')).to_be_visible()
     page.goto(previous, wait_until='networkidle')
-    panel.locator('summary').first.click()
+    expect(current).to_be_visible()
+    summary.click()
+    expect(current).to_have_count(0)
     expect(panel).to_contain_text(other_title)
     button(page, '编辑方法').click()
     expect(button(page, '保存新版本')).to_be_disabled()
@@ -405,6 +434,7 @@ def exercise_learning(page, second):
     expect(button(page, '预览方法')).to_be_visible()
     page.reload(wait_until='networkidle')
     expect(button(page, '用于本计划')).to_have_count(0)
+    expect(current).to_have_count(0)
     print('个人方法已验证不同检查、自定义条件预览和放弃、编辑保存、按计划启用、切换清空、回退、停用及撤回。', flush=True)
 
 

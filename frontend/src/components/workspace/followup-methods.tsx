@@ -29,6 +29,7 @@ type Method = Draft & {
 };
 type Methods = {
   version: number;
+  method_release_id: string | null;
   corrections: Correction[];
   methods: Method[];
 };
@@ -241,8 +242,12 @@ export function FollowupMethods({
       </div>
     );
   if (!data) return null;
-  if (data.version !== version) return <small>方法或跟进状态已变化，请刷新记录。</small>;
+  if (data.version !== version || data.method_release_id !== release)
+    return <small>方法或跟进状态已变化，请刷新记录。</small>;
   const current = data.methods.find((m) => m.release_id === release);
+  const condition = current?.available && current.selection.scope === "custom"
+    ? current.selection.user_condition
+    : null;
   const canLearn = active && new Set(data.corrections.map((c) => c.run_id)).size >= 2;
   if (!canLearn && !data.methods.length && !release) return null;
   return (
@@ -420,6 +425,12 @@ export function FollowupMethods({
           )}
         </div>
       </details>
+      {!open && condition && (
+        <div className="mt-1 min-w-0">
+          <p className="[overflow-wrap:anywhere]">共同条件 · {condition}</p>
+          <small>本次提醒条件中明确的例外优先，其他限制继续适用。</small>
+        </div>
+      )}
     </section>
   );
 }

@@ -220,7 +220,8 @@ export function FollowupPanel({
   const scope = "?" + query({ project_id: project });
   const readUrl =
     base + "?" + query({ project_id: project, run_id: selectedRun });
-  const [details, show] = useState<Details>();
+  const [record, show] = useState<Details>();
+  const details = record?.task_id === task ? record : undefined;
   const [error, fail] = useState("");
   const [busy, lock] = useState(false);
   const [attempt, reload] = useState(0);
@@ -306,7 +307,7 @@ export function FollowupPanel({
           )}
           {(details.learning_enabled || details.method_release_id) && (
             <FollowupMethods
-              key={details.version}
+              key={readUrl + ":" + details.version}
               open={methodsOpen}
               onOpen={setMethodsOpen}
               url={base + "/methods" + scope}
