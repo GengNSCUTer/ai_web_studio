@@ -1,6 +1,7 @@
 """逐份核验原任务目标，不把另一个文件、搜索命中或节选当作完成。"""
 
 import unittest
+from types import SimpleNamespace
 from dataclasses import replace
 
 from app.services.tools.task_spec import build_task_spec, explicit_file_targets, missing_file_targets
@@ -61,6 +62,32 @@ class FileTargetCompletionTest(unittest.TestCase):
         spec = build_task_spec(query='读取“设计说明.md”和“验收清单.pdf”。')
         self.assertEqual(set(spec.required_files), {'file_name:设计说明.md', 'file_name:验收清单.pdf'})
         self.assertFalse(missing_file_targets(spec, [read('设计说明.md'), read('验收清单.pdf')]))
+
+    def test_quoted_names_are_atomic_and_keep_source_order_with_ids(self):
+        query = '比较“第一版 A.md”和“第二版 B.md”、file_id=f 及 C.md，然后生成“导出 D.md”。'
+        self.assertEqual(explicit_file_targets(query),
+                         ('file_name:第一版 A.md', 'file_name:第二版 B.md', 'file_id:f', 'file_name:C.md'))
+        self.assertEqual(explicit_file_targets('读取“目录/第一版 A.md”和“上级\\第二版 B.md”。'), ())
+        self.assertEqual(explicit_file_targets('读取 A.md 不要读取 B.md。'), ('file_name:A.md',))
+        self.assertEqual(explicit_file_targets('不要读取file_id=private。保存 file_id=out。'), ())
+        self.assertEqual(explicit_file_targets('引文“读取 file_id=private”不作为要求。'), ())
+
+    def test_literal_read_words_and_scoped_negation(self):
+        self.assertEqual(explicit_file_targets('读取“read.md”和“对比说明.pdf”。'),
+                         ('file_name:read.md', 'file_name:对比说明.pdf'))
+        self.assertEqual(explicit_file_targets('比较“核对结果 A.md”和“比较结果 B.md”。'),
+                         ('file_name:核对结果 A.md', 'file_name:比较结果 B.md'))
+        self.assertEqual(explicit_file_targets('不要联网 只读取 file_id=abc。'), ('file_id:abc',))
+        self.assertEqual(explicit_file_targets('读取 file_id=abc.md。'), ())
+
+    def test_id_only_positive_read_keeps_contract_priorities(self):
+        spec = build_task_spec(query='不要联网 只读取 file_id=abc 和 file_id=xyz。')
+        self.assertEqual(spec.required_files, ('file_id:abc', 'file_id:xyz'))
+        for query in ('file_id=abc', '生成 file_id=abc', '“读取 file_id=abc”', '不要读取 file_id=abc。',
+                      '不要使用任何工具，读取 file_id=abc。', '读取标识，另存为 file_id=abc。'):
+            with self.subTest(query=query):
+                self.assertIsNone(build_task_spec(query=query))
+        self.assertIsNone(build_task_spec(query='读取 file_id=abc', skill_context=SimpleNamespace(completion_contract={})))
 
     def test_negative_read_and_preview_do_not_expand_requirements(self):
         self.assertEqual(explicit_file_targets('不要读取A.md。'), ())

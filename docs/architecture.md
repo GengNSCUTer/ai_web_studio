@@ -61,6 +61,10 @@ flowchart LR
 
 [运行服务](../backend/app/services/chat_run_service.py)把执行模式与来源分开记录。普通对话可以直接后台运行，也可以保留原运行 ID [转后台](chat.md#什么时候转后台)。[Agent Worker](../backend/app/services/agent_worker.py)按聊天并发配置领取交互任务，动态后台目标和原固定工具计划共用一个后台槽位。等待审批或沙箱回执时释放执行租约，恢复前核对回执、权限和剩余时间。
 
+Auto 借鉴 DeepSeek Harness 的[目标轮次提醒](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/goal/goal-round-driver/src/prompt.ts)与[整份清单更新](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/subsystems/todo.md)。[目标核验](../backend/app/services/tools/agent_goals.py)每轮从[原任务和已审核的 Skill 条件](../backend/app/services/tools/task_spec.py)拆出可查证的步骤，按文件逐项核对，并用当前有效证据重算模型声明的条件。恢复后过期证据不再计入，待审批不算已写入。时间线的步骤只含类别与核验状态，最终仍以回答实际保留的证据为准。
+
+规划器根据本轮缺口调整下一步，长清单优先展示待验项并保留总数。模型声明和失败回执都不能授权，工具报错只给固定提示。首轮直接结束时，[执行循环](../backend/app/services/agent_graph/tool_rounds.py)仅对满足条件的明确只读文件缺口允许一次纠正，后续候选限定为已获准的工作区列表、搜索和读取，共用原预算与截止时间。
+
 [自动工具规划](../backend/app/services/tools/agent_planning.py)借鉴 DSH 的[参数错误识别](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-deepseek/src/translate.ts#L92-L105)和[重试边界](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-retry/README.md)，复用[结构化解析](../backend/app/services/structured_output.py)校验完整 JSON。混杂说明、代码围栏、重复键或非有限数值都会使本次决策无效。原生函数调用必须各有唯一 ID，不能同时附带非空白正文。批次中任何一项不合规，整批都不执行。
 
 每轮最多纠正一次，重新核对权限、剩余额度和截止时间。原生工具协议不受支持时改用 JSON，也占用这次机会。明确拒答或过滤时不要求模型改写。[运行账本](../backend/app/services/chat_tool_runtime.py)随额度预留写入 `tool_agent_plan_repair`，只记录轮次、原因和状态。已安排后若中断，记录可能停在 `scheduled`。看到 `repaired` 表示计划已通过校验，工具是否执行成功仍需核对实际回执。

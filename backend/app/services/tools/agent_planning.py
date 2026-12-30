@@ -16,6 +16,7 @@ from app.services.chat_provider_service import InvalidNativeCall, NativeToolsUna
 from app.services.structured_output import StructuredOutputError, parse_json_object, request_structured_text
 from app.services.tokenizer_service import TokenizerEstimator
 from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
+from app.services.tools.agent_goals import FILE_LOOKUP_TOOLS, planner_goals
 from app.services.tools.db_boundary import release_read_transaction
 from app.services.tools.observation_projection import PlannerObservationProjection
 from app.services.tools.plan_input import AgentDecisionInput, safe_validation_error
@@ -23,6 +24,13 @@ from app.services.tools.schemas import ToolPlan
 from app.services.tools.validation import ToolSchemaValidationError
 
 _FEEDBACK = ("task_completion_feedback", "tool_quality_feedback", "tool_error_feedback", "agent_wait_result")
+
+_REPLAN = {
+    "missing_evidence": "只补尚未核实的目标，不要重复已有完整证据的读取。",
+    "tool_failed": "核对工具定义与已知条件，改正失败原因或换用获准的替代路径。",
+    "duplicate": "上一步重复了已有结果，换用能补足缺口的不同范围或方法。",
+    "no_evidence": "上一步没有取得有效证据，先核对目标与定位条件，信息不足时澄清。",
+}
 
 
 class AgentPlanningBudgetExhausted(ValueError):
@@ -69,18 +77,22 @@ def prepare_observations(state, context):
     # 索引显示覆盖范围和可申请的引用。内容仍经每个工具审核后的投影规则处理。
     catalog = [{"ref": index, "tool": source.metadata.get("tool_key"), "kind": source.source_type}
                for index, source in entries]
-    feedback = [item for item in state["observations"] if item.get("source_type") in _FEEDBACK]
+    # 旧缺口可能已经补齐，也可能有证据刚失效。规划只接收本次重算后的缺口。
+    feedback = []
+    for item in state["observations"]:
+        kind = item.get("source_type")
+        if kind == "tool_error_feedback":
+            feedback.append({"source_type": kind, "display_text": "工具执行失败，未取得可核验结果。"})
+        elif kind in {"agent_wait_result", "tool_quality_feedback"}:
+            feedback.append(item)
     # 反馈窗口不足时仍保留最近一批审批与沙箱业务回执，防止模型把旧的等待误当作新授权。
     waits = [item for item in feedback if item.get("source_type") == "agent_wait_result"]
     latest = [item for item in waits if item.get("round") == waits[-1].get("round")]
-    completion = next((item for item in reversed(feedback) if item.get("source_type") == "task_completion_feedback"), None)
-    if completion:
-        latest.append(completion)
     return {"total_sources": len(entries), "index": catalog, "observations": projected,
             "recent_feedback": [item for item in feedback[-6:] if item not in latest] + latest, "focus": state["agent_state"].get("focus", "")}
 
 
-def _messages(state, context, candidates, observation, tokenizer, input_limit, correction, *, runtime=None, schema_chars=0, catalog=()):
+def _messages(state, context, candidates, observation, tokenizer, input_limit, correction, *, runtime=None, schema_chars=0, catalog=(), goals=None):
     system = (
         "你是任务执行代理。以原始目标和已校验的工具结果决定当前一步。只输出一个精简 JSON 对象。"
         '调用示例：{"action":"call","calls":[{"id":"read_1","tool_key":"workspace.files.read",'
@@ -105,8 +117,14 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
     if correction:
         system += "\n上次计划被拒绝，请修正字段 " + correction
         system += '\n缺少必要用户信息时只返回 {"action":"clarify"}，具体追问留到回答阶段。'
-    requirements = state["agent_state"].get("requirement_report", [])
-    base = {"task": context.query, "requirements": requirements, "tools": candidates}
+    agent = state["agent_state"]
+    reason = agent.get("replan_reason")
+    if reason in _REPLAN:
+        system += f"\n上轮情况 {reason}。{_REPLAN[reason]}"
+    if goals:
+        system += "\n输入 requirements 是原任务的工具证据核验结果，不授予权限。只补待验项，不得据此扩大任务范围。"
+    base = {"task": context.query, "requirements": agent.get("requirement_report", []) if goals is None else goals,
+            "tools": candidates}
     if context.skill_context:
         base["skill_method"] = context.skill_context.planner_instructions
     if catalog:
@@ -136,9 +154,30 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             data["history"] = history
         return [{"role": "system", "content": system}, {"role": "user", "content": _json(data)}]
 
-    rows = context.recent_messages or []
-    return fit_planner_context(render, observation, rows, tokenizer, input_limit,
-                               refs=state["agent_state"].get("refs", []), runtime=runtime, schema_chars=schema_chars)
+    def fit(view):
+        return fit_planner_context(render, view, context.recent_messages or [], tokenizer, input_limit,
+                                   refs=agent.get("refs", []), runtime=runtime, schema_chars=schema_chars)
+
+    if not goals:
+        return fit(observation)
+    missing = [row for row in goals if row["status"] == "unverified"]
+    # 只为本轮渲染缩减清单。完整任务、审批回执和真实验收范围均不裁剪。
+    for limit in dict.fromkeys((min(len(goals), 12), 1, 0)):
+        if limit < len(goals):
+            base["requirements"] = (missing + [r for r in goals if r["status"] == "verified"])[:limit]
+            base["goal_counts"] = {"total": len(goals), "unverified": len(missing)}
+        view = observation
+        if missing and agent.get("finish_corrected"):
+            feedback = {"source_type": "task_completion_feedback", "round": state["round_index"],
+                        "metadata": {"missing_targets": [r["anchor"] for r in missing[:limit]]},
+                        "display_text": "仍有未核验目标。仅补齐缺项，不重复已完成调用或扩大权限。"}
+            view = {**view, "recent_feedback": [*observation["recent_feedback"], feedback]}
+        try:
+            messages, size, compacted = fit(view)
+            return messages, size, compacted or limit < len(goals)
+        except AgentPlanningBudgetExhausted:
+            if not limit:
+                raise
 
 
 def _history_line(message):
@@ -472,6 +511,8 @@ async def decide_agent_step(planner, state, context, runtime):
         set(context.skill_context.allowed_tool_keys) if context.skill_context else None)
         if (tool.tool_key not in {"skills.resources.read", "sandbox.mcp.call"} or getattr(context.skill_context, "release_id", None))
         and executor.action_guard.check(tool, {}).allowed and (tool.sandbox_session != "required" or has_session)]
+    if state["agent_state"].get("file_read_only"):
+        eligible = [tool for tool in eligible if tool.read_only and tool.tool_key in FILE_LOOKUP_TOOLS]
     if context.service.db is not None and getattr(executor, "research_scope", None) is not None:
         from app.services.research_scope import check_research_candidate
         eligible = [tool for tool in eligible if check_research_candidate(executor, tool)]
@@ -482,7 +523,9 @@ async def decide_agent_step(planner, state, context, runtime):
     release_read_transaction(context.service.db)
     options = dict(query=focus, enabled=context.enabled, allowed_tool_keys=original_scope,
                    recent_messages=context.recent_messages)
-    if isinstance(research, ResearchScope) and research.task_id:
+    if state["agent_state"].get("file_read_only"):
+        ranked, trace = planner.candidate_selector.select(**options)
+    elif isinstance(research, ResearchScope) and research.task_id:
         # 固定范围的计划无需对选定文件或主题再做外部向量检索。
         ranked, trace = planner.candidate_selector.select(**options)
         if not state["agent_state"].get("focus"):
@@ -502,6 +545,8 @@ async def decide_agent_step(planner, state, context, runtime):
     aliases, tools = _native_request(runtime, candidates)
     if not hasattr(planner.chat_provider, "complete_tool_chat"):
         aliases, tools = {}, []
+    goals = planner_goals(getattr(context, "task_spec", None), state["agent_state"].get("requirements", []),
+                          state["sources"])
     observation = prepare_observations(state, context)
     observation["clock_date"] = state["agent_state"]["clock_date"]
     correction = ""
@@ -540,7 +585,7 @@ async def decide_agent_step(planner, state, context, runtime):
                 try:
                     messages, tokens, compacted = _messages(state, context, candidates, observation, tokenizer,
                         allowed_tokens - reserve - tool_tokens, correction, runtime=runtime,
-                        schema_chars=len(_json(tools)) if tools else 0, catalog=catalog)
+                        schema_chars=len(_json(tools)) if tools else 0, catalog=catalog, goals=goals)
                     break
                 except AgentPlanningBudgetExhausted:
                     continue
@@ -611,6 +656,8 @@ async def decide_agent_step(planner, state, context, runtime):
             issue, correction = "invalid_arguments", str(exc)
         else:
             await finish_repair("repaired")
+            if repair_reason and round_index == 1:
+                state["agent_state"]["initial_plan_repaired"] = True
             plan.router = "agent_native" if tools else "agent_json"
             plan.trace_events[:0] = [trace, *repair_events]
             return plan
