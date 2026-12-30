@@ -2,7 +2,9 @@
 
 from datetime import datetime
 import os
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from sqlalchemy import delete, text
 
@@ -24,6 +26,40 @@ class AutoTimelineTest(unittest.IsolatedAsyncioTestCase):
     call = auto.AutoAgentTest.call
     run_agent = auto.AutoAgentTest.run_agent
     client = chat.ChatRunTest.client
+
+    async def test_real_read_then_removed_prompt_evidence_reaches_timeline(self):
+        from app.services.chat_context_assembly_service import ChatContextAssemblyService
+        from app.services.context_governance_service import ContextGovernanceService
+        from app.services.tools.task_spec import build_task_spec
+        from backend.tests.test_final_completion import prompt
+
+        rid, claim, store = self.fixture()
+        query = "请读取工作区文件 notes.txt 的内容，不联网。"
+        model = auto.ScriptedModel(auto.plan_call("workspace.files.read", {"file_id": "f"}), {"action": "finish"})
+        result = await self.run_agent(store, model, query)
+        self.assertIn("短事务", result.context_text)
+        # 工具执行时确实读过资料，最终请求中却没有保留它；不能沿用早先核验通过的结论。
+        service = ContextGovernanceService()
+        assembly = SimpleNamespace(external_context_result=result, runtime=SimpleNamespace(governance_service=service),
+            governed_context=service.govern_messages(prompt([]).messages), conversation=SimpleNamespace(id="c"),
+            assistant_id="a", assistant_generation_id="g", skill_context=None, tool_run_mode="quick_chat")
+        owner = SimpleNamespace(user_id="u", tool_trace_repo=Mock())
+        spec = build_task_spec(query=query)
+        ChatContextAssemblyService._recheck_final_completion(owner, assembly, spec)
+        self.assertFalse(any(e.payload.get("stage") == "final" for e in result.tool_events))
+        assembly.tool_run_mode = "auto"
+        ChatContextAssemblyService._recheck_final_completion(owner, assembly, spec)
+        self.assertTrue(self.call("append", claim, [event.to_public_dict() for event in result.tool_events]))
+        with self.client() as client:
+            response = client.get(f"/api/chat/runs/{rid}/timeline")
+        self.assertEqual(response.status_code, 200)
+        items = response.json()["items"]
+        self.assertTrue(any(item["type"] == "observed" and item["goal_steps_verified"] == 1 for item in items))
+        final, = [item for item in items if item["type"] == "final"]
+        self.assertEqual(final["goal_steps"], [{"kind": "resource", "status": "unverified"}])
+        self.assertEqual(final["goal_steps_verified"], 0)
+        self.assertNotIn("notes.txt", response.text)
+        self.assertNotIn("短事务", response.text)
 
     async def test_repaired_plan_and_tool_result_reach_timeline_once(self):
         rid, claim, store = self.fixture()
@@ -158,6 +194,51 @@ class TimelineTests(unit.Fixture):
         for query in ("limit=0", "limit=51", "after=-1", "after=999999999999"):
             self.assertEqual(self.client.get(self.path + "?" + query).status_code, 422)
         self.assertEqual(self.client.get(self.path + "?after=605").status_code, 400)
+
+    def test_goal_snapshots_can_regress_after_final_evidence_selection(self):
+        goals = [{"kind": "resource", "status": "verified", "path": "private-name"},
+                 {"kind": "approval", "status": "unverified", "anchor": "private-anchor"}]
+        complete = [{"kind": step["kind"], "status": "verified"} for step in goals]
+        self.append(dict(type="tool_agent_progress", stage="observed", goal_steps=goals,
+                         replan_reason="missing_evidence", round=1),
+                    dict(type="tool_agent_progress", stage="resolved", goal_steps=complete, round=2),
+                    dict(type="tool_task_completion", assessment_stage="after_final_prompt_governance",
+                         goal_steps=complete, missing=["private-target"], status="complete"),
+                    dict(type="tool_agent_progress", stage="final", goal_steps=goals, replan_reason="duplicate"),
+                    dict(type="run_status", status="succeeded"))
+        first = self.page(limit=3)
+        last = self.page(after=first["next_after"])
+        self.assertNotIn("private", str([first, last]))
+        observed, resolved = first["items"][1:]
+        self.assertEqual(observed["replan_reason"], "missing_evidence")
+        self.assertEqual((resolved["type"], resolved["goal_steps_verified"]), ("resolved", 2))
+        final, terminal = last["items"]
+        self.assertEqual((final["type"], final["goal_steps_verified"]), ("final", 1))
+        self.assertNotIn("replan_reason", final)
+        self.assertEqual(final["goal_steps"], [{"kind": row["kind"], "status": row["status"]} for row in goals])
+        self.assertEqual(terminal["type"], "succeeded")
+        self.assertNotIn("goal_steps", terminal)
+
+    def test_goal_projection_is_bounded_and_never_promotes_an_incomplete_snapshot(self):
+        good = {"kind": "resource", "status": "verified"}
+        base = dict(type="tool_agent_progress", stage="decided", replan_reason=["private"])
+        self.append(base, dict(type="tool_task_completion", status="complete"),
+                    dict(type="tool_task_completion", assessment_stage="private", goal_steps=[good]),
+                    dict(type="provider_usage", output_tokens=5, goal_steps=[good], replan_reason="duplicate"),
+                    *[dict(base, goal_steps=value) for value in (
+                        "private", [None], [good, dict(good, kind="private")], [dict(good, status=["verified"])],
+                        [good] * 25)],
+                    dict(base, goal_steps=[good], goal_steps_total=True),
+                    dict(base, goal_steps=[good], goal_steps_verified=0),
+                    dict(base, goal_steps=[good] * 24, goal_steps_total=26, goal_steps_verified=27),
+                    dict(base, goal_steps=[good] * 24, goal_steps_total=26, goal_steps_verified=25),
+                    dict(base, goal_steps=[]))
+        items = self.page()["items"]
+        self.assertNotIn("private", str(items))
+        self.assertFalse(any("goal_steps" in item or "replan_reason" in item for item in items[:-2]))
+        self.assertEqual(len(items[-2]["goal_steps"]), 24)
+        self.assertEqual((items[-2]["goal_steps_total"], items[-2]["goal_steps_verified"]), (26, 25))
+        self.assertEqual(items[-1]["goal_steps"], [])
 
     def test_corrupt_or_unknown_window_advances(self):
         self.append(*[dict(type="unknown") for _ in range(150)],

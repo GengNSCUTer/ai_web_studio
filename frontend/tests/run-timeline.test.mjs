@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describe, mergePage } from "../src/components/workspace/run-timeline-data.ts";
+import { describe, latestGoals, mergePage } from "../src/components/workspace/run-timeline-data.ts";
 
 function page(ids, next_after = null, pruned_through = 0) {
   return {
@@ -37,4 +37,39 @@ test("空页必须前进或明确结束，禁止游标回退", () => {
   assert.equal(mergePage(first, page([], 7), 6).next_after, 7);
   assert.equal(mergePage(first, page([]), 6).next_after, null);
   assert.throws(() => mergePage(first, page([], 6), 6));
+});
+
+test("按节点覆盖目标清单，最终证据可以退回未核验，终态成功不抹去缺项", () => {
+  const observed = {
+    sequence: 2, type: "observed", goal_steps_total: 2, goal_steps_verified: 2,
+    goal_steps: [{ kind: "resource", status: "verified" }, { kind: "resource", status: "verified" }],
+  };
+  const final = {
+    ...observed, sequence: 6, type: "final", goal_steps_verified: 1,
+    goal_steps: [observed.goal_steps[0], { kind: "resource", status: "unverified" }],
+  };
+  const first = { ...page([], 4), items: [observed] };
+  assert.equal(latestGoals(first.items).final, false);
+  const next = mergePage(first, { ...page([]), items: [final, { sequence: 7, type: "succeeded" }] }, 4);
+  assert.deepEqual(latestGoals(next.items), {
+    sequence: 6, final: true, verified: 1, total: 2, missing: "资料读取",
+    rows: [{ name: "资料读取", checked: true }, { name: "资料读取", checked: false }],
+  });
+  assert.equal(latestGoals([...next.items, { type: "requeued" }]), null);
+  assert.equal(latestGoals([...next.items, { type: "resolved", goal_steps: [] }]), null);
+  assert.equal(latestGoals(mergePage(first, page([7], null, 5), 4).items), null);
+  assert.equal(latestGoals(page([1, 2]).items), null);
+});
+
+test("重新规划只解释已知原因，超长清单以完整计数为准", () => {
+  const item = {
+    type: "resolved", goal_steps_total: 26, goal_steps_verified: 24,
+    goal_steps: Array(24).fill({ kind: "page_coverage", status: "verified" }),
+  };
+  assert.equal(latestGoals([item]).total, 26);
+  assert.match(describe({ ...item, replan_reason: "duplicate" }), /已核验 24\/26.*重复调用/);
+  for (const reason of ["missing_evidence", "no_evidence", "tool_failed"])
+    assert.match(describe({ ...item, replan_reason: reason }), /重新规划/);
+  assert.doesNotMatch(describe({ ...item, replan_reason: "私有" }), /私有/);
+  assert.equal(latestGoals([{ ...item, goal_steps: [{ kind: "__proto__", status: "verified" }] }]), null);
 });

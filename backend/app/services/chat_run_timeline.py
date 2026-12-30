@@ -22,10 +22,33 @@ _ERRORS = ("provider_empty_response", "provider_refused", "provider_busy", "prov
            "queue_timeout", "output_budget_exhausted", "context_budget_exceeded", "memory_scope_changed",
            "schedule_scope_changed", "tool_runtime_changed", "branch_budget_exhausted", "answer_review_budget_exhausted")
 _TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens")
+_GOALS = ("resource", "preview", "approval", "artifact", "date_coverage", "page_coverage",
+          "group_count", "group_evidence", "tool")
+_REPLAN = ("tool_failed", "duplicate", "no_evidence", "missing_evidence")
 
 
 def _counts(event, *keys):
     return {key: event[key] for key in keys if type(event.get(key)) is int and 0 <= event[key] <= 2**31 - 1}
+
+
+def _goals(event):
+    """整份检查无效时不展示，避免过滤未知缺项后误称全部核验。只保留类别和状态。"""
+    steps = event.get("goal_steps")
+    if not isinstance(steps, list) or len(steps) > 24:
+        return {}
+    visible = []
+    for step in steps:
+        if (not isinstance(step, dict) or step.get("kind") not in _GOALS
+                or step.get("status") not in ("verified", "unverified")):
+            return {}
+        visible.append({"kind": step["kind"], "status": step["status"]})
+    checked = sum(step["status"] == "verified" for step in visible)
+    total = event.get("goal_steps_total", len(visible))
+    verified = event.get("goal_steps_verified", checked if total == len(visible) else None)
+    if (type(total) is not int or type(verified) is not int or not 0 <= total <= 2**31 - 1
+            or len(visible) != min(total, 24) or not checked <= verified <= checked + total - len(visible)):
+        return {}
+    return {"goal_steps": visible, "goal_steps_total": total, "goal_steps_verified": verified}
 
 
 def _project(event):
@@ -43,11 +66,17 @@ def _project(event):
         return {"type": event["phase"]}
     if kind == "run_mode" and event.get("execution_mode") == "background":
         return {"type": "background"}
-    if kind == "tool_agent_progress" and event.get("stage") in ("decided", "observed"):
-        item = {"type": event["stage"], **_counts(event, "round", "compactions", "tool_calls", "observed_sources")}
+    if kind == "tool_agent_progress" and event.get("stage") in ("decided", "observed", "resolved"):
+        item = {"type": event["stage"], **_counts(event, "round", "compactions", "tool_calls", "observed_sources"),
+                **_goals(event)}
+        if event.get("replan_reason") in _REPLAN:
+            item["replan_reason"] = event["replan_reason"]
         if event["stage"] == "decided" and event.get("action") in ("call", "inspect", "finish", "clarify", "discover"):
             item["action"] = event["action"]
         return item
+    # 最终清单由实际发给模型的证据生成，旧版任务结论和工具执行进度不能代替它。
+    if kind == "tool_agent_progress" and event.get("stage") == "final" and (goals := _goals(event)):
+        return {"type": "final", **goals}
     if kind == "tool_agent_plan_repair" and status in ("scheduled", "repaired", "exhausted") and reason in _REPAIRS:
         return {"type": "repair_" + status, "reason": reason, **_counts(event, "round")}
     if kind in ("tool_call_error", "tool_call_timeout") or (kind == "tool_call_end" and status == "success"):
