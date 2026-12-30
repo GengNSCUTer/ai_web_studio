@@ -309,7 +309,7 @@ done
 
 **初测漏掉两次明确例外。固定草稿并区分新增情形与替换旧要求后，两次都命中。** [逐条结果](../backend/evals/results/personal_followup_suggested_v1.json)中，九次提炼给出五份有逐字引文的草稿、四次主动弃答。引文对得上并不保证完整保留原意，保存和启用仍需用户确认。
 
-2026-12-30 用官方 `deepseek-flash` 进行一轮合成测试。沿用[原三项偏好](../backend/evals/personal_followup_preferences_v1.json)，另在测量前固定[六对独立纠正](../backend/evals/personal_followup_suggestions_v1.json)。提炼温度为 0，后续跟进温度为 0.7，均关闭思考，top_p 为 1，单次最多生成 1,024 token。
+2026-12-30 用官方 `deepseek-flash` 进行一轮合成测试。最初的 33 次请求使用与 `130b7e8` 相同的提炼提示，后续 28 次判断沿用当时的三份草稿。当前运行 `--suite suggested` 会用新版提示重新提炼。沿用[原三项偏好](../backend/evals/personal_followup_preferences_v1.json)，另在测量前固定[六对独立纠正](../backend/evals/personal_followup_suggestions_v1.json)。提炼温度为 0，后续跟进温度为 0.7，均关闭思考，top_p 为 1，单次最多生成 1,024 token。
 
 1. 每项原偏好用两份模拟通知，经反馈接口提交用户纠正。真实执行本地预览并按用户选择顺序读取两条纠正，调用[生产提炼函数](../backend/app/services/followup_suggestion.py)。提炼模型的用户消息只有两个字符串组成的数组。原公告、手写偏好、后续任务和评分标记均不进入提炼。六组独立题只测试提炼，不保存或启用。
 2. 模拟用户原样接受通过校验的三份草稿。走实际保存与启用流程，每个新任务仍用两份独立计划，其中一份主动启用。若没有草稿，计划启用组记录为 `no_draft`，保留检查与必要提醒分母，不拿手写答案替代。此处模拟了用户授权和采纳，未衡量真人采纳率。
@@ -404,6 +404,45 @@ APP_ENV=test backend/.venv/bin/python "$OUT/after/scripts/evaluate_followup_over
 需要付费重测时，为进程安全提供 `DEEPSEEK_API_KEY`，两条 Python 命令均显式加 `--deepseek` 并另选输出路径。若要用旧说明重做最初的 33 个请求，改用 `"$OUT/before/scripts/evaluate_followup_deepseek.py"` 执行上文的 `--suite suggested` 命令，重新生成的草稿可能不同。
 
 </details>
+
+### 区分临时要求和长期偏好
+
+**两条纠正的题目从 18/25 提高到 22/25，独立的多条纠正仍为 3/6。** 逐条检查长期依据后，草稿较少照搬临时要求。多条纠正中，三个本应弃答的样本全部未通过输出校验。人工复核时仍要看适用对象是否写全，并确认是否意外丢掉长期限制。
+
+[逐项结果](../backend/evals/results/personal_followup_scope_v1.json)比较 `130b7e8` 的提炼提示和只改动 [`_PROMPT`](../backend/app/services/followup_suggestion.py) 的第二版。每组每版只调用一次官方 `deepseek-flash`，非思考、非流式 JSON，温度 0、top_p 为 1，最多生成 1,024 token。输入是用户选择顺序下的合成纠正，模型看不到题号、预期或评语。只调用生产提炼函数，不保存、启用或执行任务，无法衡量用户采纳率或后续提醒效果。
+
+| 样本 | 正确草稿，旧 → 第二版 | 有效弃答，旧 → 第二版 | 校验失败，旧 → 第二版 | 合计通过，旧 → 第二版 |
+|---|---:|---:|---:|---:|
+| [原偏好](../backend/evals/personal_followup_preferences_v1.json)和[独立纠正](../backend/evals/personal_followup_suggestions_v1.json) | 4/5 → 4/5 | 4/4 → 4/4 | 0 → 0 | 8/9 → 8/9 |
+| [新增两条纠正](../backend/evals/personal_followup_scope_v1.json) | 7/8 → 8/8 | 3/8 → 6/8 | 0 → 1 | 10/16 → 14/16 |
+| [每组三到八条](../backend/evals/personal_followup_scope_multi_v1.json) | 2/3 → 3/3 | 1/3 → 0/3 | 0 → 3 | 3/6 → 3/6 |
+| 合计 | 13/16 → 15/16 | 8/15 → 10/15 | 0 → 4 | 21/31 → 25/31 |
+
+前 25 组的预期在改动前写定，旧版结果用于调整提示。另 6 组在两版提示固定后独立编写。人工按预设要求核对草稿和全部引文。只有明确返回空条件与空引文数组才算有效弃答。无效输出保留分母。样本小，且只跑一轮。
+
+- 两次限当前出行、临时代购、仅一次常规静音偏好，第二版均弃答。寄存柜保留放得下头盔，去掉临时楼层限制。打印合同和讲义仍被合并为一条规则。扫描件恢复明确许可这一必要条件，却漏掉“扫描件”，两版都未通过。
+- 多条要求中，第二版不再把长椅可以没有靠背的临时例外写进草稿。播客纯音乐例外、花盆排水孔与口径下限均保留。临时收件、借车、跨语种续借、岸电矛盾共四组出现 `ValueError`。未留失败原文，无法断定是哪些字段导致失败。
+- 另用三条临时要求和四条矛盾要求各诊断一次。两次都通过结构校验，条件为 null、引文数为零，没能复现上述错误。只统计费用，未计入准确率。
+
+| 样本及提示 | 请求 | 输入 / 其中缓存命中 / 输出 token | 按[官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)估算（元） |
+|---|---:|---:|---:|
+| 两条，旧版 | 25 | 5,794 / 0 / 803 | 0.009006–0.018012 |
+| 两条，第二版 | 25 | 8,869 / 3,072 / 690 | 0.008618–0.017237 |
+| 多条，旧版 | 6 | 1,690 / 640 / 432 | 0.002791–0.005582 |
+| 多条，第二版 | 6 | 2,428 / 1,280 / 478 | 0.003086–0.006171 |
+| 独立诊断，第二版 | 2 | 738 / 256 / 20 | 0.000567–0.001134 |
+| 合计 | 64 | 19,519 / 5,248 / 2,423 | 0.024068–0.048136 |
+
+在仓库根目录使用[评测入口](../scripts/evaluate_followup_scope.py)。默认模拟固定复用第一条，只核对流程。两份输出应分别有 25 和 6 行，实际请求均为 0。
+
+```bash
+OUT=$(mktemp -d)
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup_scope.py --output "$OUT/pairs.json"
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup_scope.py --multi --output "$OUT/multi.json"
+APP_ENV=test PYTHONPATH=backend backend/.venv/bin/python -m unittest backend.tests.test_followup_scope_eval
+```
+
+要复现旧提示，先复制同一版本的 `backend/app`、`backend/evals` 和 `scripts` 到临时目录，只用 `git show 130b7e8:backend/app/services/followup_suggestion.py` 的输出替换副本中的同名文件，再从副本根目录以原解释器绝对路径运行以上两条评测命令。**真模型重测会计费。** 通过进程环境安全提供 `DEEPSEEK_API_KEY`，显式加 `--deepseek` 并另选输出文件。每次调用都会重新生成答案，须人工复核。
 
 ### 浏览器验收持续跟进
 

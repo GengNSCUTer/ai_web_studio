@@ -64,7 +64,7 @@ def preference_task(profile, text, exception=""):
 
 
 def propose(criteria, provider):
-    """仅把用户确认的两条纠正送入生产提炼器。模拟服务机械地复用首条，不评价语义。"""
+    """仅把用户确认的所选纠正送入生产提炼器。模拟服务机械地复用首条，不评价语义。"""
     from app.services.followup_suggestion import suggest_condition
 
     async def fixture(**options):
