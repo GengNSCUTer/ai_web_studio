@@ -1,5 +1,6 @@
 """跟进候选、证据、去重与事务内交付的定向测试。"""
 
+from datetime import timedelta
 import json
 import os
 from types import SimpleNamespace
@@ -7,14 +8,17 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from app.models.agent_runtime import FileRevision
 from app.models.chat_run import ChatRun
 from app.models.message import Message
 from app.models.personal import FollowupCheck, FollowupState, PersonalTask
 from app.models.project_file import ProjectFile
+from app.services.followup_context import historical_sources
 from app.services.followup_decision import decide, evaluate_candidate, repair_instruction
 from app.services.followup_service import _merge, recent_context, settle
 from app.services.workspace_file_provenance import ensure_current_revision
 from backend.tests import test_workspace_schedules as schedules
+from backend.tests.test_followup_learning import MethodFixture
 
 
 TEXT = "A 2.0 新增中文表格离线识别。尚未进行本地测试。"
@@ -252,6 +256,55 @@ class SettlementTests(schedules.Fixture):
             db.flush()
             self.assertEqual(recent_context(db, task, state), [])
 
+    def test_missing_old_revision_cannot_suppress_new_evidence(self):
+        first = self.enqueue()
+        with self.sessions.begin() as db:
+            self.finish(db, first).handled = True
+            file = db.get(ProjectFile, "selected")
+            file.parsed_text += "最新修订"
+            revision = ensure_current_revision(db=db, project_file=file)
+            db.delete(db.get(FileRevision, self.sources[0]["revision_id"]))
+            self.sources = [{**self.sources[0], "revision_id": revision.id, "text": file.parsed_text}]
+        second = self.enqueue()
+        with self.sessions.begin() as db:
+            check = self.finish(db, second)
+            self.assertEqual(check.outcome, "notify")
+            self.assertEqual(check.sources[0]["revision_id"], revision.id)
+
+    def test_visible_history_beyond_hidden_batch(self):
+        # 前四项仍可查。最后三项的旧来源已失效，其中一项与更早的已处理提醒相同。
+        records = []
+        for i in range(7):
+            rid = self.enqueue()
+            with self.sessions.begin() as db:
+                check = self.finish(db, rid, {**NOTICE, "events": [dict(EVENT, subject=f"对象{i}")]})
+                check.created_at = schedules.STAMP + timedelta(seconds=i)
+                check.handled = i == 1
+                records.append(rid)
+        with self.sessions.begin() as db:
+            for rid in records[4:]:
+                check = db.get(FollowupCheck, rid)
+                check.sources = [dict(check.sources[0], revision_id="missing")]
+            db.get(FollowupCheck, records[6]).events = db.get(FollowupCheck, records[1]).events
+
+        with patch("app.services.followup_service._HISTORY_BATCH", 3):
+            with self.sessions() as db:
+                task, state = db.get(PersonalTask, self.task_id), db.get(FollowupState, self.task_id)
+                history = recent_context(db, task, state)
+                self.assertEqual(len(history), 3)
+                for i, summary in enumerate(history, 1):
+                    self.assertIn(f"对象{i}", summary)
+                self.assertIn("已提醒且已处理", history[0])
+
+            rid = self.enqueue()
+            hidden, handled = (dict(EVENT, subject=f"对象{i}") for i in (4, 1))
+            with self.sessions.begin() as db, patch("app.services.followup_context.historical_sources",
+                                                   wraps=historical_sources) as verify:
+                check = self.finish(db, rid, {**NOTICE, "events": [handled, hidden]})
+                self.assertEqual(check.events, [hidden])
+                batches = [{row.run_id for row in call.args[2]} for call in verify.call_args_list]
+                self.assertEqual(batches, [{records[4], records[6]}, {records[1]}])
+
     def test_does_not_expose_unrelated_pending_question_or_more_than_three_rounds(self):
         for i in range(4):
             run_id = self.enqueue()
@@ -270,3 +323,20 @@ class SettlementTests(schedules.Fixture):
         with self.sessions.begin() as db:
             self.assertEqual(self.finish(db, run_id, {**NOTICE, "events": []}).outcome, "incomplete")
             self.assertIsNone(db.get(FollowupState, self.task_id).last_success_run_id)
+
+
+class MethodHistoryTests(MethodFixture):
+    database = schedules.ScheduleTests.database
+
+    def test_disabled_method_still_deduplicates_until_revoked(self):
+        release = self.enable()["release_id"]
+        self.issue("3.0")
+        self.apply("disable", release_id=release)
+        duplicate = self.issue("3.0")
+        with self.sessions() as db:
+            self.assertEqual(db.get(FollowupCheck, duplicate).outcome, "quiet")
+        self.apply("revoke", release_id=release, affected_task_ids=[])
+        self.issue("3.1")
+        fresh = self.issue("3.0")
+        with self.sessions() as db:
+            self.assertEqual(db.get(FollowupCheck, fresh).outcome, "notify")

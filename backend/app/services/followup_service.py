@@ -23,6 +23,7 @@ _SUMMARY = {
     "incomplete": "检查不完整。未能核验全部资料或判断，请稍后重试。",
     "superseded": "已失效。计划、授权或资料已变化，本次未发布建议。",
 }
+_HISTORY_BATCH = 64
 _COMPLETE = ("quiet", "prepare", "notify")
 UNCHANGED_REASON = "所选资料修订和提醒条件未变，本次未调用模型。"
 _SOURCE_KEYS = ("label", "title", "file_id", "revision_id", "url")
@@ -63,41 +64,56 @@ def _successful(task):
             .execution_options(populate_existing=True))
 
 
+def _history(task, *columns):
+    """按既有计划时间索引倒序读取，批量大小不限制可回溯的历史范围。"""
+    return (_successful(task).with_only_columns(FollowupCheck.run_id, *columns)
+            .order_by(FollowupCheck.created_at.desc(), FollowupCheck.run_id.desc()))
+
+
+def _summary(check, state):
+    parts = []
+    if (check.run_id == state.last_success_run_id and check.outcome == "prepare" and check.events
+            and state.pending_question == check.events[0]["next_step"]):
+        parts.append("待查问题：" + state.pending_question)
+    summary = _SUMMARY[check.outcome].split("。")[0]
+    if check.outcome == "notify":
+        summary = "已提醒且已处理" if check.handled else "已提醒"
+        # 先保留对象和版本，避免较长的理由挤掉已通知的范围。
+        for event in check.events:
+            parts.append(event["subject"] + (" 版本 " + event["version"] if event.get("version") else ""))
+    parts.extend(event["fact"] for event in check.events)
+    # 引文只供识别转载，并与本轮证据区分。先留出空间给对象、事实和适用条件。
+    for event in check.events:
+        parts.append("适用：" + event["condition"])
+        if event["evidence"]:
+            parts.append("旧引文：" + event["evidence"][0]["quote"][:100])
+    parts.append(check.reason)
+    for part in parts:
+        if len(summary) + len(part) + 1 <= 400:
+            summary += " " + part
+    return summary if safe_summary(summary) == summary else None
+
+
 def recent_context(db, task, state) -> list[str]:
     """保留已处理记录，条件变更前的结论不再注入。旧引文和用户反馈不作为新证据。"""
     from app.services.followup_context import historical_sources
-    query = (_successful(task).where(FollowupCheck.version.between(state.review_from_version, state.version),
-                                     FollowupCheck.outcome.in_(_COMPLETE),
-                                     or_(ChatRun.model_attempts > 0, FollowupCheck.reason != UNCHANGED_REASON))
-             .order_by(FollowupCheck.created_at.desc(), FollowupCheck.run_id.desc()).limit(3))
+    query = (_history(task, FollowupCheck.outcome, FollowupCheck.handled, FollowupCheck.events,
+                      FollowupCheck.reason, FollowupCheck.sources, FollowupCheck.method_release_id)
+             .where(FollowupCheck.version.between(state.review_from_version, state.version),
+                    FollowupCheck.outcome.in_(_COMPLETE),
+                    or_(ChatRun.model_attempts > 0, FollowupCheck.reason != UNCHANGED_REASON)))
     history = []
-    rows = db.scalars(query).all()
-    visible = historical_sources(db, task, rows)
-    for check in rows:
-        if check.run_id not in visible:
-            continue
-        parts = []
-        if (check.run_id == state.last_success_run_id and check.outcome == "prepare" and check.events
-                and state.pending_question == check.events[0]["next_step"]):
-            parts.append("待查问题：" + state.pending_question)
-        summary = _SUMMARY[check.outcome].split("。")[0]
-        if check.outcome == "notify":
-            summary = "已提醒且已处理" if check.handled else "已提醒"
-            # 先保留对象和版本，避免较长的理由挤掉已通知的范围。
-            for event in check.events:
-                parts.append(event["subject"] + (" 版本 " + event["version"] if event.get("version") else ""))
-        parts.extend(event["fact"] for event in check.events)
-        # 引文只供识别转载，并与本轮证据区分。先留出空间给对象、事实和适用条件。
-        for event in check.events:
-            parts.append("适用：" + event["condition"])
-            if event["evidence"]:
-                parts.append("旧引文：" + event["evidence"][0]["quote"][:100])
-        parts.append(check.reason)
-        for part in parts:
-            if len(summary) + len(part) + 1 <= 400:
-                summary += " " + part
-        if safe_summary(summary) == summary:
-            history.append(summary)
+    # 首批通常已足够，遇到不可见或不安全的摘要再按大批量继续查。
+    with db.execute(query.execution_options(yield_per=3)) as rows:
+        batch = rows.fetchmany(3)
+        while batch:
+            visible = historical_sources(db, task, batch)
+            for check in batch:
+                if check.run_id in visible and (summary := _summary(check, state)):
+                    history.append(summary)
+                    if len(history) == 3:
+                        return history[::-1]
+            batch = rows.fetchmany(_HISTORY_BATCH)
     return history[::-1]
 
 
@@ -134,15 +150,38 @@ def _merge(events: list[dict], notified) -> list[dict]:
     return list(kept.values())
 
 
+def _matching_notices(db, task, events):
+    """只为精确命中的候选批量查权限。隐藏的记录不能挡住更早的可见提醒。"""
+    from app.services.followup_context import historical_sources
+    pending = {_identity(event) for event in events}
+    query = _history(task, FollowupCheck.events).where(FollowupCheck.outcome == "notify")
+    matches = []
+    with db.execute(query.execution_options(yield_per=_HISTORY_BATCH)) as rows:
+        for batch in rows.partitions():
+            hits = {row.run_id: row for row in batch if any(_identity(e) in pending for e in row.events)}
+            if not hits:
+                continue
+            checks = db.execute(select(FollowupCheck.run_id, FollowupCheck.sources, FollowupCheck.method_release_id,
+                                       FollowupCheck.handled, FollowupCheck.feedback)
+                                .where(FollowupCheck.run_id.in_(hits)))
+            # 暂缓到期只放行被暂缓的那次建议，仍须有本轮重新取得的证据。
+            eligible = [check for check in checks if check.handled or not any(
+                item["action"] == "snooze" for item in check.feedback)]
+            for run_id in historical_sources(db, task, eligible):
+                row = hits[run_id]
+                keys = pending.intersection(_identity(event) for event in row.events)
+                if keys:
+                    matches.append(row)
+                    pending.difference_update(keys)
+                if not pending:
+                    return matches
+    return matches
+
+
 def _result(db, task, state, decision):
     if decision["outcome"] == "quiet":
         return decision
-    notified = _successful(task).where(FollowupCheck.outcome == "notify")
-    history = db.scalars(notified)
-    # 暂缓到期只放行被暂缓的那次建议，仍须有本轮重新取得的证据。
-    eligible = (check for check in history if check.handled or not any(
-        item["action"] == "snooze" for item in check.feedback))
-    events = _merge(decision["events"], eligible)
+    events = _merge(decision["events"], _matching_notices(db, task, decision["events"]))
     if not events:
         return dict(outcome="quiet", events=[], reason="相同事实已经提醒或处理。")
     if state.snooze_until and utc(state.snooze_until) > now():

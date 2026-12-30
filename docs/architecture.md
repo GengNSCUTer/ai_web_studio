@@ -73,6 +73,8 @@ flowchart LR
 
 [运行服务](../backend/app/services/chat_run_service.py)核对租约、停止状态和预算后，调用[跟进结算](../backend/app/services/followup_service.py)。在同一事务中依次锁定计划与跟进状态，复查版本、资料权限、来源与[原文引用](../backend/app/services/followup_decision.py)，合并重复事实。反馈也按计划、状态的顺序加锁并递增版本。过期结果记为 `superseded`，读取或判断不完整记为 `incomplete`，两者均不推进最近完整检查。运行失败或取消沿用 ChatRun 终态。
 
+[Graphiti 用户报告](https://github.com/getzep/graphiti/issues/1956)中曾出现失效记录挤满固定候选窗口、漏掉当前事实的情况。本项目沿用 SQLAlchemy 分批回溯历史，无需图数据库。对象、版本、事实和适用条件精确匹配后，只有来源和方法仍可见的旧提醒（含已处理项）能阻止重复通知，已暂缓的建议到期后须凭本轮证据重新判断。
+
 `quiet` 只记录状态，`prepare` 留作私有草稿，只有 `notify` 能进入[待看列表](../backend/app/services/followup_inbox.py)。专属会话只保留简短状态。查看历史时重新检查来源权限，失去权限后隐藏引文和建议。
 
 ### 个人方法的授权范围
