@@ -271,8 +271,12 @@ class ChatContextAssemblyService:
         assembly.project_id = getattr(assembly.conversation, "project_id", None)
         assembly.system_prompt = clean_optional_str(assembly.conversation.system_prompt) or clean_optional_str(
             getattr(assembly.runtime.settings, "system_prompt", None))
+        from app.services.chat_tool_runtime import current_tool_persistence
+        handoff = getattr(current_tool_persistence.get(), "handoff", None)
+        if handoff:
+            assembly.system_prompt = None
         assembly.memory_read_settings = SimpleNamespace(
-            memory_enabled=getattr(assembly.runtime.settings, "memory_enabled", True),
+            memory_enabled=not handoff and getattr(assembly.runtime.settings, "memory_enabled", True),
             memory_max_chars=getattr(assembly.runtime.settings, "memory_max_chars", 4000),
         )
         self._preflight_context(assembly)

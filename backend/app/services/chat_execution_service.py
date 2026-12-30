@@ -132,7 +132,9 @@ class ChatExecutionService:
             except ValueError as exc:
                 raise ContextBudgetExceeded() from exc
         skill = self._resolve_skill_execution_context(skill_key=payload.skill_key, conversation=turn.conversation)
-        if (not payload.skill_key and payload.tool_run_mode == "auto" and isinstance(self.db, Session)
+        from app.services.chat_tool_runtime import current_tool_persistence
+        if (not getattr(current_tool_persistence.get(), "handoff", None)
+                and not payload.skill_key and payload.tool_run_mode == "auto" and isinstance(self.db, Session)
                 and getattr(turn.user_message, "origin", "chat") == "chat"):
             skill = SkillCatalog().match_installed(db=self.db, user_id=self.current_user.id,
                 project_id=turn.conversation.project_id, query=turn.user_message.content)

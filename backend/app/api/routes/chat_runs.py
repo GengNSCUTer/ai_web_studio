@@ -7,6 +7,7 @@ import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -58,6 +59,26 @@ def conversation_runs(conversation_id: str, db=Depends(get_db), user=Depends(get
 @router.get("/{run_id}")
 def get_chat_run(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     return ChatRunService.snapshot(ChatRunService(db).owned(run_id, user.id))
+
+
+class HandoffConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirmed: bool = Field(strict=True)
+    client_request_id: str = Field(min_length=1, max_length=128, pattern=r"\S")
+
+
+@router.get("/{run_id}/handoff")
+def preview_handoff(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.chat_handoff import resolve
+    return resolve(db, user.id, run_id).preview()
+
+
+@router.post("/{run_id}/handoff", status_code=202)
+def continue_handoff(run_id: str, payload: HandoffConfirmation, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.chat_handoff import start
+    if not payload.confirmed:
+        raise HTTPException(422, "请确认在新会话继续任务")
+    return ChatRunService.snapshot(start(db, user, run_id, payload.client_request_id))
 
 
 @router.get("/{run_id}/timeline")

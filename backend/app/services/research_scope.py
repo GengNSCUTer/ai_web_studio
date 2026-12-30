@@ -59,6 +59,7 @@ class ResearchScope:
     documents: tuple = ()
     delivery: str = 'conversation'
     run_id: str | None = None
+    handoff_id: str | None = None
 
     @property
     def planner_hint(self):
@@ -69,6 +70,9 @@ class ResearchScope:
             parts.append('只可读取指定或本轮搜索返回的 HTTPS 链接。完整证据用 web.public.document(url)，搜索或 Exa 摘录不代表全文。')
         if self.urls:
             parts.append('指定链接：' + ' '.join(self.urls))
+        if self.handoff_id:
+            parts.append('按原问题目标顺序对应的文件 ID：' + ' '.join(self.documents)
+                         + '。仅补查未核验文件，不要重读已核验文件。')
         if self.task_id:
             parts.append('工作区所选文件 ID：' + ' '.join(self.documents) + '。仅限这些 ID，核对每个来源。')
             if self.delivery == 'followup':
@@ -84,7 +88,7 @@ class ResearchScope:
             if self.delivery == 'followup' and key != DOCUMENT:
                 return False
             return bool(self.query or self.urls)
-        return (not self.task_id or key == 'workspace.files.read' and bool(self.documents))
+        return (not (self.task_id or self.handoff_id) or key == 'workspace.files.read' and bool(self.documents))
 
     def arguments_ok(self, key, args, learned):
         if not self.allows(key):
@@ -101,7 +105,7 @@ class ResearchScope:
                 return False
             urls = [args.get('url')] if key == DOCUMENT else args.get('urls')
             return bool(isinstance(urls, list) and urls and all(safe_link(url) and (url in self.urls or url in learned) for url in urls))
-        if self.task_id:
+        if self.task_id or self.handoff_id:
             return args.get('file_id') in self.documents
         return True
 
@@ -137,7 +141,12 @@ def current_scope(db, user_id, project_id, assistant_id):
                     return ResearchScope(task_id=task.id, run_id=row.id)
             return schedule_scope(task, row.id)
         return ResearchScope(task_id=row.schedule_id, run_id=row.id)
-    request = json.loads(row.request_json)['payload']
+    saved = json.loads(row.request_json)
+    if "handoff" in saved:
+        from app.services.chat_handoff import recheck
+        handoff = recheck(db, db.get(ChatRun, row.id, populate_existing=True))
+        return ResearchScope(run_id=row.id, handoff_id=handoff.source_id, documents=tuple(handoff.documents))
+    request = saved['payload']
     if not request.get('web_search_enabled') or forbids_network(row.content):
         return ResearchScope(run_id=row.id)
     query = request.get('public_query')
@@ -156,6 +165,9 @@ def check_execution(db, executor, call, *, replay=False):
     scope = getattr(guard.scope, 'research_scope', None)
     if not isinstance(scope, ResearchScope):
         scope = getattr(executor, 'research_scope', None)
+    if isinstance(scope, ResearchScope) and scope.handoff_id:
+        return bool(db and scope.arguments_ok(key, call.arguments, {}) and scope == current_scope(
+            db, executor.user_id, executor.project_id, executor.assistant_message_id))
     if isinstance(scope, ResearchScope) and scope.task_id:
         from app.services.personal_tasks import owner_id
         if (owner_id() != executor.user_id or not db or scope != current_scope(db, executor.user_id, executor.project_id,

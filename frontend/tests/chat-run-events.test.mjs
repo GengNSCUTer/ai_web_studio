@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  canPreviewHandoff,
   updateProgress,
   subscribeChatRun,
   runMessageStatus,
@@ -396,4 +397,18 @@ test("运行进度保持过期、中断等真实终态，忽略迟到数据", ()
 
 test("工具版本变化后提示核对原成果再重新执行", () => {
   assert.match(chatRunFailureMessage("tool_runtime_changed"), /核对原有成果/);
+});
+
+test("续办入口只接受服务端标记的终态普通对话任务", () => {
+  const run = { id: "r", last_event_id: 5, source: "chat", status: "cancelled" };
+  assert.equal(canPreviewHandoff(run), false);
+  const next = updateProgress(run, {
+    type: "run_snapshot", run_id: "r", event_id: 6,
+    run: { ...run, handoff_available: true },
+  });
+  assert.equal(canPreviewHandoff(next), true);
+  for (const change of [
+    { status: "running" }, { status: "waiting_approval" }, { source: "schedule" },
+    { parallel_analysis: true }, { schedule_id: "s" }, { handoff_available: false },
+  ]) assert.equal(canPreviewHandoff({ ...next, ...change }), false);
 });

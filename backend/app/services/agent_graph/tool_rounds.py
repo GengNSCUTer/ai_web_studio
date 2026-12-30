@@ -108,6 +108,11 @@ def record_reserve_failure(state, context, reason):
 
 async def request_plan(state, context):
     """模型请求和消耗随原生 Task 回执保存。"""
+    handoff = getattr(context.persistence, "handoff", None)
+    if handoff and (plan := handoff.plan(context.service.registry, context.service.run_policy, state["round_index"])):
+        # 复核也走同一套计划、预算、授权、工具回执与证据投影。
+        state["agent_state"]["file_read_only"] = True
+        return {"plan": plan}
     planner_kwargs = {
         "query": state["routed_query"],
         "enabled": context.enabled,

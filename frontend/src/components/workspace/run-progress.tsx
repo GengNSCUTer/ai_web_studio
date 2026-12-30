@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { request, statuses, time } from "@/lib/assistant";
 import {
+  canPreviewHandoff,
   runMessageStatus,
   subscribeChatRun,
   updateProgress,
@@ -11,6 +12,7 @@ import {
   type ProgressView,
 } from "@/lib/chat-run-events";
 import { Branches } from "./branches";
+import { RunHandoff } from "./run-handoff";
 import { RunTimeline } from "./run-timeline";
 import { Deliveries } from "../deliveries/deliveries";
 import { contextReport } from "@/lib/run-context";
@@ -201,6 +203,9 @@ export function RunProgressPanel({
           {warning}
         </p>
       ))}
+      {!inline && project && canPreviewHandoff(run) && (
+        <RunHandoff key={run.id} run={run.id} project={project} />
+      )}
       {!inline && <RunTimeline key={run.id} run={run.id} latest={run.last_event_id} />}
       {!inline && run.parallel_analysis && (
         <Branches
@@ -267,13 +272,22 @@ export function LiveRun({
         (e) => setRun((current) => current && updateProgress(current, e)),
         snapshot.last_event_id,
       );
-      if (!signal.aborted) router.refresh();
+      if (signal.aborted) return;
+      router.refresh();
+      // 终态事件只含进度，需从最终快照读取是否可续办。
+      if (project && snapshot.source === "chat" && !snapshot.parallel_analysis) {
+        const final = await request<ChatRunSnapshot>(
+          "chat/runs/" + encodeURIComponent(id), undefined, "GET", signal,
+        );
+        if (!signal.aborted && final.id === id)
+          setRun((old) => !old || final.last_event_id >= old.last_event_id ? final : old);
+      }
     }
     void load().catch((e) => {
       if (!signal.aborted) fail(e.message);
     });
     return () => controller.abort();
-  }, [id, attempt, router]);
+  }, [id, attempt, project, router]);
   if (error)
     return (
       <p role="alert">

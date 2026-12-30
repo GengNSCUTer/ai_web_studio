@@ -76,6 +76,7 @@ class ChatToolPersistence:
         self.sessions, self.claim = sessions, claim
         self.policy = self.skill = None
         self.parallel = False
+        self.handoff = None
         # 同一Run的短写入排队；网络调用仍并行。SQLite测试也不依赖无效的FOR UPDATE。
         self.write_lock = asyncio.Lock()
 
@@ -107,8 +108,9 @@ class ChatToolPersistence:
         return chat
 
     def verify(self):
+        from app.services.chat_handoff import recheck
         with self.sessions() as db:
-            self._lock(db)
+            self.handoff = recheck(db, self._lock(db))
 
     def validate_state(self, state, context, *, next_node, pending_sources=(), pending_artifacts=()):
         """接管前核对业务事实，模型预算仍以已登记消耗为准。"""
@@ -119,6 +121,12 @@ class ChatToolPersistence:
         with self.sessions() as db:
             chat = self._lock(db)
             progress = json.loads(chat.tool_progress_json or "{}")
+            if "handoff" in json.loads(chat.request_json):
+                from app.services.research_scope import current_scope
+                scope = current_scope(db, chat.user_id, chat.project_id, chat.assistant_message_id)
+                if (not self.handoff or not scope or not scope.handoff_id or not context.adaptive or self.skill
+                        or scope != executor.action_guard.scope.research_scope or context.query != self.handoff.goal):
+                    raise ChatToolStateUnavailable("续办只能使用已确认的只读工作区资料")
             planning_tokens = progress.get("planning_tokens", 0)
             if state is None:
                 if (chat.tool_finished_at is not None or progress.get("read_attempts") or progress.get("operations")):
@@ -242,6 +250,8 @@ class ChatToolPersistence:
             if marker in progress.get("progress_markers", []):
                 return
             progress.setdefault("progress_markers", []).append(marker)
+            from app.services.chat_handoff import remember_reads
+            remember_reads(chat, progress, state, stage, self.skill)
             chat.tool_progress_json = json.dumps(progress)
             if stage in {"decided", "observed"}:
                 ChatRunService(db).progress(chat, step="确定下一步" if stage == "decided" else "核对工具结果")

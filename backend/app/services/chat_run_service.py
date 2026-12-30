@@ -245,7 +245,8 @@ class ChatRunService:
 
     @staticmethod
     def snapshot(run):
-        return {"id": run.id, "conversation_id": run.conversation_id,
+        from app.services.chat_handoff import available
+        return {"handoff_available": available(run), "id": run.id, "conversation_id": run.conversation_id,
             "execution_mode": run.execution_mode, "source": run.source, "schedule_id": run.schedule_id,
             "scheduled_at": aware(run.scheduled_at).isoformat() if run.scheduled_at else None,
             "parallel_analysis": run.branch_requests is not None,

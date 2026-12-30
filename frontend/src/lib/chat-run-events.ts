@@ -12,6 +12,7 @@ export type RunProgress = {
   usage: { input_tokens?: number; output_tokens?: number; estimated?: boolean };
 };
 export type ChatRunSnapshot = {
+  handoff_available?: boolean;
   parallel_analysis?: boolean;
   execution_mode?: "interactive" | "background";
   source?: "chat" | "schedule";
@@ -83,6 +84,7 @@ export type ProgressView = Pick<
   | "context_info"
   | "error_code"
   | "source"
+  | "handoff_available"
   | "parallel_analysis"
   | "execution_mode"
   | "progress"
@@ -90,6 +92,16 @@ export type ProgressView = Pick<
   | "scheduled_at"
   | "last_event_id"
 >;
+export function canPreviewHandoff(run: ProgressView) {
+  return (
+    run.handoff_available === true &&
+    run.source === "chat" &&
+    !run.schedule_id &&
+    !run.parallel_analysis &&
+    runMessageStatus(run.status) !== "streaming"
+  );
+}
+
 export function updateProgress(
   current: ProgressView,
   event: Record<string, unknown>,
