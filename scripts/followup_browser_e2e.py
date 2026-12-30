@@ -1,4 +1,4 @@
-"""在临时 PostgreSQL 库运行真实页面、API 与 Worker，只模拟模型列表和流式响应。"""
+"""在临时 PostgreSQL 库运行真实页面、API 与 Worker，只模拟模型列表和答复。"""
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -69,7 +69,8 @@ def servers():
             probe.bind((HOST, port))
     server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=API, log_level='warning'))
     thread = Thread(target=server.run, daemon=True)
-    with patch.object(ChatProviderService, 'list_models', return_value=['fixture']):
+    with (patch.object(ChatProviderService, 'list_models', return_value=['fixture']),
+          patch.object(ChatProviderService, 'complete_chat') as model):
         thread.start()
         try:
             env = dict(os.environ, BACKEND_BASE_URL=f'http://{HOST}:{API}', NEXT_TELEMETRY_DISABLED='1')
@@ -80,7 +81,7 @@ def servers():
                     while thread.is_alive() and frontend.poll() is None and time.monotonic() < deadline:
                         with socket.socket() as probe:
                             if server.started and probe.connect_ex((HOST, WEB)) == 0:
-                                yield
+                                yield model
                                 return
                         time.sleep(.1)
                     raise RuntimeError('隔离服务未能启动，请检查前端构建和端口')
@@ -251,8 +252,12 @@ def open_page(browser, token, errors):
     return observe(context.new_page(), errors)
 
 
+def accept_dialog(dialog):
+    dialog.accept()
+
+
 def observe(page, errors):
-    page.on('dialog', lambda d: d.accept())
+    page.on('dialog', accept_dialog)
     page.on('console', lambda msg: errors.append(msg.text[:180]) if msg.type == 'error' else None)
     page.on('pageerror', lambda exc: errors.append(str(exc)[:180]))
     page.on('response', lambda r: errors.append(f'{r.status} {urlsplit(r.url).path}') if r.status >= 500 else None)
@@ -282,7 +287,68 @@ def refocus(page, inbox):
         session.detach()
 
 
-def exercise_learning(page, second):
+def exercise_suggestion(page, model, panel, condition, detail):
+    label = '用模型提炼共同条件'
+    expected = ['只看稳定版的识别改进。', '只看稳定版新增的中文表格识别。']
+    result = dict(condition='只看稳定版的识别变化', quotes=['只看稳定版的识别改进', '只看稳定版新增的中文表格识别'])
+    model.side_effect = [json.dumps(dict(condition=None, quotes=[])), json.dumps(result), json.dumps(result)]
+    messages, requests = [], []
+
+    def dismiss(dialog):
+        messages.append(dialog.message)
+        dialog.dismiss()
+
+    def capture(request):
+        if urlsplit(request.url).path.endswith('/methods/suggest'):
+            requests.append(request.post_data_json)
+
+    page.on('request', capture)
+    expect(panel.locator('ol li')).to_have_text(expected)
+    page.remove_listener('dialog', accept_dialog)
+    page.once('dialog', dismiss)
+    button(page, label).click()
+    page.on('dialog', accept_dialog)
+    assert '本计划使用的聊天模型' in messages[-1] and '费用' in messages[-1]
+    assert all(text in messages[-1] for text in expected)
+    model.assert_not_awaited()
+    assert not requests
+    # 模拟网关返回空数据，不能冒充模型明确弃答，更不能覆盖已有输入。
+    page.route('**/methods/suggest?*', lambda route: route.fulfill(json=None, body='null'), times=1)
+    button(page, label).click()
+    expect(panel).to_contain_text('未能安全提炼')
+    expect(condition).to_have_value(detail)
+    click_post(page, label, '/methods/suggest')
+    expect(panel).to_contain_text('未找到明确的共同条件')
+    expect(condition).to_have_value(detail)
+    click_post(page, label, '/methods/suggest')
+    expect(panel).to_contain_text('建议 · ' + result['condition'])
+    for i, quote in enumerate(result['quotes'], 1):
+        expect(panel).to_contain_text(f'依据 {i} · {quote}')
+    for width in (390, 1440):
+        page.set_viewport_size({'width': width, 'height': 960})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
+    expect(condition).to_have_value(detail)
+    page.remove_listener('dialog', accept_dialog)
+    page.once('dialog', dismiss)
+    button(page, '采用建议').click()
+    page.on('dialog', accept_dialog)
+    expect(condition).to_have_value(detail)
+    button(page, '放弃建议').click()
+    expect(condition).to_have_value(detail)
+    expect(button(page, '采用建议')).to_have_count(0)
+    click_post(page, label, '/methods/suggest')
+    button(page, '采用建议').click()
+    expect(condition).to_have_value(result['condition'])
+    assert model.await_count == 3 and len(requests) == 4
+    for call in model.await_args_list:
+        assert json.loads(call.kwargs['messages'][1]['content']) == expected
+    assert all(set(payload) == {'expected_version', 'sources'} and len(payload['sources']) == 2
+               and all(set(item) == {'run_id', 'version'} for item in payload['sources']) for payload in requests)
+    page.remove_listener('request', capture)
+    print('模拟模型已验证确认发送、取消、空响应、无共同条件、原文核对、放弃与采用。', flush=True)
+
+
+def exercise_learning(page, second, model):
     """同一条检查的两次修订不算两次独立纠正。仅在本进程显式开启学习。"""
     from app.core.database import SessionLocal
     from app.models.project_file import ProjectFile
@@ -343,6 +409,8 @@ def exercise_learning(page, second):
     expect(steps).to_have_value(original)
     steps.select_option(alternate)
     scope.select_option('custom')
+    condition.fill(detail)
+    exercise_suggestion(page, model, panel, condition, detail)
     condition.fill(detail)
     saved = click_post(page, '保存方法', '/methods')
     method = saved['methods'][0]
@@ -438,7 +506,7 @@ def exercise_learning(page, second):
     print('个人方法已验证不同检查、自定义条件预览和放弃、编辑保存、按计划启用、切换清空、回退、停用及撤回。', flush=True)
 
 
-def exercise(browser, tokens, errors):
+def exercise(browser, tokens, errors, model):
     dataset = json.loads((ROOT / 'backend/evals/personal_followup_v1.json').read_text(encoding='utf-8'))
     tracks = {t['id']: t for t in dataset['tracks']}
     first = tracks['offline']
@@ -535,7 +603,7 @@ def exercise(browser, tokens, errors):
         if day == 3:
             print('D3 乙接受云端稳定版，收到同一份 1.2 公告的建议。', flush=True)
     expect(button(other, '已处理')).to_have_count(1)
-    exercise_learning(other, second)
+    exercise_learning(other, second, model)
     other.context.close()
 
 
@@ -544,11 +612,11 @@ def main():
     demo = os.getenv('FOLLOWUP_DEMO') == '1'
     with database():
         tokens = seed()
-        with servers(), sync_playwright() as playwright:
+        with servers() as model, sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=not demo, slow_mo=300 if demo else 0,
                                                  executable_path=os.getenv('LAB_CHROMIUM'))
             try:
-                exercise(browser, tokens, errors)
+                exercise(browser, tokens, errors, model)
             finally:
                 browser.close()
     assert not errors, errors

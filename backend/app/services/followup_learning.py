@@ -139,13 +139,18 @@ def _corrections(db, uid, project_id, refs=None):
     return {key: row for key, row in valid.items() if key[0] not in methods or methods[key[0]] in visible}
 
 
-def _candidate(corrections, refs):
+def selected_criteria(corrections, refs):
+    """本地预览与可选模型提炼均只使用本人选中的纠正，保持选择顺序。"""
     if not 2 <= len(refs) <= 8 or len({ref["run_id"] for ref in refs}) != len(refs):
         raise HTTPException(422, "请选取不同检查中的纠正")
     try:
-        return propose_method([corrections[ref["run_id"], ref["version"]]["criteria"] for ref in refs])
+        return [corrections[ref["run_id"], ref["version"]]["criteria"] for ref in refs]
     except KeyError:
         raise HTTPException(404, "找不到所选纠正或已无权使用") from None
+
+
+def _candidate(corrections, refs):
+    return propose_method(selected_criteria(corrections, refs))
 
 
 def _publication(service, uid, release):

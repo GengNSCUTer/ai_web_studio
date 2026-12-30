@@ -24,6 +24,7 @@ class Trigger(Input):
 
 
 Criteria = Annotated[str, Field(min_length=1, max_length=1000, pattern=r'^[^\x00]+$')]
+CONDITION_LINK = re.compile(r'://|www\.|(?:mailto|data|javascript|file):|(?:[\w-]+\.)+[a-z]{2,}(?![a-z0-9])', re.I)
 
 
 class FollowupSpec(Input):
@@ -60,6 +61,18 @@ class Correction(Input):
     version: int = Field(ge=1, strict=True)
 
 
+class FollowupSuggestionRequest(Input):
+    expected_version: int = Field(ge=1, strict=True)
+    sources: list[Correction] = Field(min_length=2, max_length=8)
+
+    @field_validator("sources")
+    @classmethod
+    def distinct_checks(cls, sources):
+        if len({ref.run_id for ref in sources}) != len(sources):
+            raise ValueError("请从不同的检查中各选一次纠正")
+        return sources
+
+
 class MethodSelection(Input):
     scope: Id
     steps: Id
@@ -75,8 +88,7 @@ class MethodSelection(Input):
             raise ValueError('请用一行简短文字概括共同条件')
         text = unicodedata.normalize('NFKC', value.strip())
         # 这是私有条件，不限制语言或单位。检查凭据值和链接，避免把普通技术名词当作密钥。
-        link = re.search(r'://|www\.|(?:mailto|data|javascript|file):|(?:[\w-]+\.)+[a-z]{2,}(?![a-z0-9])', text, re.I)
-        if (not text or not any(c.isalnum() for c in text) or link or SECRET.search(text)
+        if (not text or not any(c.isalnum() for c in text) or CONDITION_LINK.search(text) or SECRET.search(text)
                 or PERSONAL.search(text) or safe_summary(text) != text):
             raise ValueError('共同条件仅接受简短文字，不要填写凭据、个人信息或链接')
         return value.strip()

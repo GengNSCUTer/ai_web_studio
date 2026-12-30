@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { request, time } from "@/lib/assistant";
 import { useFeedback } from "./feedback";
+import { FollowupSuggestion } from "./followup-suggestion";
 
 const fields = { scope: "适用范围", steps: "操作步骤", exception: "例外" };
 type Field = keyof typeof fields;
@@ -100,7 +101,7 @@ function MethodText({
           <strong className="text-sm">{sharing}</strong>
         </div>
       )}
-      <small>依据 · {custom ? "你根据所选纠正自行概括，当前任务明确的例外优先。" : draft.basis}</small>
+      <small>依据 · {custom ? "请核对所选纠正与共同条件，当前任务明确的例外优先。" : draft.basis}</small>
     </div>
   );
 }
@@ -249,6 +250,9 @@ export function FollowupMethods({
     ? current.selection.user_condition
     : null;
   const canLearn = active && new Set(data.corrections.map((c) => c.run_id)).size >= 2;
+  const selected = sources.flatMap((s) =>
+    data.corrections.filter((c) => c.run_id === s.run_id && c.version === s.version),
+  );
   if (!canLearn && !data.methods.length && !release) return null;
   return (
     <section aria-label="个人方法" inert={busy}>
@@ -281,6 +285,25 @@ export function FollowupMethods({
                   ? "编辑「" + editing.title + "」版本 " + editing.version
                   : "候选方法 · 尚未保存"}
               </strong>
+              {open && !editing && !busy && selected.length >= 2 && selected.length === sources.length && (
+                <FollowupSuggestion
+                  key={draft.selection.scope}
+                  url={url}
+                  version={version}
+                  selected={selected}
+                  input={draft.selection.user_condition}
+                  adopt={(user_condition) =>
+                    edit({ ...draft, selection: { ...draft.selection, scope: "custom", user_condition } })
+                  }
+                  invalidate={() => {
+                    show(undefined);
+                    start();
+                    select([]);
+                    notify("方法或来源状态已变化，已放弃候选。请重新核对。");
+                    refresh();
+                  }}
+                />
+              )}
               <MethodText draft={draft} edit={(selection) => edit({ ...draft, selection })} />
               <small>保存到本工作区后，还需单独选择使用方法的计划。</small>
               <div className="tools">

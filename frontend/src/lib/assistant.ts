@@ -63,14 +63,25 @@ export type Letter = {
   created_at: string;
 };
 
+export class RequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export async function request<T>(
   path: string,
   body?: object,
   method = "POST",
+  signal?: AbortSignal,
 ): Promise<T> {
+  const timeout = AbortSignal.timeout(20000);
   const res = await fetch("/api/backend/" + path, {
     cache: "no-store",
-    signal: AbortSignal.timeout(20000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     ...(body && {
       method,
       ...(body instanceof FormData
@@ -83,7 +94,7 @@ export async function request<T>(
   });
   const data = await res.json().catch(() => null);
   if (!res.ok)
-    throw Error(
+    throw new RequestError(
       typeof data?.detail === "string"
         ? data.detail
         : typeof data?.detail?.message === "string"
@@ -91,6 +102,7 @@ export async function request<T>(
           : res.status === 401
             ? "登录已过期，请刷新页面。"
             : `请求失败（${res.status}），请检查输入后重试。`,
+      res.status,
     );
   if (!body && data === null) throw Error("服务暂时不可用，请稍后重试。");
   return data;

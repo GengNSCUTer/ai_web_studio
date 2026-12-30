@@ -4,8 +4,8 @@ from fastapi import APIRouter, Query
 
 from app.api.personal_access import DB, Owner, Current
 from app.services import workspace_authorization as auth
-from app.schemas.schedule import Draft, FollowupFeedback, FollowupMethodRequest, Grant, Policy, Trigger
-from app.services import followup_inbox, followup_learning, followup_service, schedule_service
+from app.schemas.schedule import Draft, FollowupFeedback, FollowupMethodRequest, FollowupSuggestionRequest, Grant, Policy, Trigger
+from app.services import followup_inbox, followup_learning, followup_service, followup_suggestion, schedule_service
 
 router = APIRouter(tags=["workspace_schedules"])
 
@@ -42,6 +42,12 @@ def followup_methods(key: str, db: DB, uid: Owner, project_id: str = Query(min_l
 def followup_method_change(key: str, payload: FollowupMethodRequest, db: DB, uid: Owner,
                            project_id: str = Query(min_length=1, max_length=36)):
     return followup_learning.manage(db, uid, key, project_id, payload)
+
+
+@router.post("/workspace/schedules/{key}/followup/methods/suggest")
+async def suggest_method(key: str, payload: FollowupSuggestionRequest, db: DB, uid: Owner,
+                         project_id: str = Query(min_length=1, max_length=36)):
+    return await followup_suggestion.suggest(db, uid, key, project_id, payload)
 
 
 @router.post("/workspace/schedules/{key}/followup/feedback")
