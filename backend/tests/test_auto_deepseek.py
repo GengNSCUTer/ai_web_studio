@@ -73,6 +73,24 @@ class AutoTaskTests(unittest.TestCase):
         self.assertEqual(set(seen), {(True, "enabled", False), (False, "disabled", False)})
         self.assertNotIn(marker, str(report))
 
+    def test_diagnostics_keep_only_local_status_and_counts(self):
+        marker = "敏感内容"
+        events = [dict(type="tool_agent_terminal", reason="agent_clarify"),
+                  dict(type="tool_agent_plan_repair", status="repaired", reason=marker),
+                  dict(type="tool_agent_plan_repair", status=marker),
+                  dict(type="tool_task_completion", status=marker, agent_requirements=[dict(anchor=marker)])]
+        result = auto.diagnostics(auto.TASKS[0], auto.Message(content=marker), events, marker)
+        self.assertEqual(result["terminal"], "agent_clarify")
+        self.assertEqual(result["repairs"], ["repaired"])
+        self.assertEqual(result["accepted_requirements"], 1)
+        self.assertNotIn(marker, str(result))
+        events[0]["reason"] = marker
+        events[-1]["agent_requirements"] = marker
+        result = auto.diagnostics(auto.TASKS[0], auto.Message(content=marker), events, marker)
+        self.assertEqual(result["terminal"], "unknown")
+        self.assertIsNone(result["accepted_requirements"])
+        self.assertNotIn(marker, str(result))
+
     def test_fault_needs_new_model_decision(self):
         probe = auto.AutoProbe(auto.TASKS[-1], None)
         events = [dict(type="tool_call_error", tool_key=auto.PREFIX + "search")]
@@ -117,6 +135,9 @@ class AutoTaskTests(unittest.TestCase):
             self.assertTrue(row["checks"]["provider"])
             self.assertEqual(row["passed"], all(row["checks"].values()))
             self.assertTrue(row["checks"]["answer"])
+            self.assertEqual(row["diagnostics"]["terminal"], "completed")
+            if task.named:
+                self.assertEqual(row["diagnostics"]["accepted_requirements"], 1)
             self.assertGreater(row["elapsed_s"], 0)
             self.assertNotIn(task.query, str(report))
             for _, body in task.files + task.excluded:

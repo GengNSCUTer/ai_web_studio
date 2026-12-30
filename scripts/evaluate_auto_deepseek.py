@@ -293,8 +293,19 @@ def answer_diagnostics(task, answer):
 
 
 def diagnostics(task, message, events, review):
-    completion = next((e.get("status") for e in reversed(events) if e["type"] == "tool_task_completion"), None)
+    last = next((e for e in reversed(events) if e["type"] == "tool_task_completion"), {})
+    completion = last.get("status")
+    requirements = last.get("agent_requirements")
+    terminal = next((e.get("reason") for e in reversed(events) if e["type"] == "tool_agent_terminal"), None)
+    # 仅保留本地状态枚举和合并后接受的声明数量，不复制锚点、计划或纠错文本。
+    reasons = ("completed", "no_tool_needed", "agent_invalid_plan", "agent_clarify", "agent_no_progress",
+               "task_evidence_incomplete", "action_scope_denied", "tool_planning_unavailable",
+               "tool_wall_clock_budget_exhausted", "agent_planning_tokens_exhausted")
+    repairs = [e["status"] for e in events if e["type"] == "tool_agent_plan_repair"
+               and e.get("status") in ("scheduled", "repaired", "exhausted")]
     return dict(answer=answer_diagnostics(task, message.content or ""),
+                terminal=terminal if terminal in reasons else "unknown", repairs=repairs,
+                accepted_requirements=len(requirements) if isinstance(requirements, list) and len(requirements) <= 12 else None,
                 completion=completion if completion in ("complete", "partial", "clarify", "blocked", "not_assessed") else "unknown",
                 review=review if review in ("passed", "revised", "unavailable", "unsupported", "budget_exhausted")
                 else "unknown")
