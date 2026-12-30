@@ -232,7 +232,7 @@ class ExperimentTests(unittest.TestCase):
         self.dataset["tracks"] = self.dataset["tracks"][-1:]
 
         def quiet_on_expiry(messages):
-            if "已到期" in messages[1]["content"]:
+            if "已到期" in messages[1]["content"] or "仍处于暂缓期" in messages[1]["content"]:
                 return json.dumps({"action": "quiet", "reason": "没有提出建议", "events": []})
             return fixture_answer(messages)
 
@@ -241,10 +241,11 @@ class ExperimentTests(unittest.TestCase):
         rows = [row for row in result["rows"] if row["strategy"] == "C"]
         self.assertEqual(rows[4]["actual"], "quiet")
         self.assertEqual(rows[5]["feedback_applied"], ["condition_only"])
+        self.assertEqual(rows[5]["feedback_unapplied"], ["handled"])
         self.assertIn("用户已处理 4.2", rows[5]["criteria"])
         self.assertNotIn("已到期", rows[5]["criteria"])
 
-    def test_condition_only_snooze_expires_after_sqlite_round_trip(self):
+    def test_condition_only_snooze_without_card_never_hides_an_unsupported_proposal(self):
         from unittest.mock import patch
         from scripts.followup_experiment import experiment, fixture_answer
 
@@ -257,12 +258,17 @@ class ExperimentTests(unittest.TestCase):
                 return json.dumps({"action": "quiet", "reason": "没有提出建议", "events": []})
             return fixture_answer(messages)
 
-        # +08:00 的 08:00 到期，次日检查在 09:00，UTC 入库后应已解禁。
+        # 模拟器忽略条件并固定提议查看首句。无原卡时记录实际误报，不能靠全计划静默得分。
         with patch("scripts.followup_experiment.fixture_answer", side_effect=no_initial_card):
             result = experiment(self.dataset, live=False, rounds=1, followup_only=True)
         rows = result["rows"]
         self.assertEqual(rows[3]["feedback_applied"], ["condition_only"])
-        self.assertEqual(rows[3]["actual"], "quiet")
+        self.assertEqual(rows[3]["feedback_unapplied"], ["snooze"])
+        self.assertEqual(rows[3]["expected"], "quiet")
+        self.assertEqual(rows[3]["actual"], "notify")
+        self.assertFalse(rows[3]["valid"])
+        self.assertIn("仍处于暂缓期", rows[3]["criteria"])
+        self.assertIn("已到期", rows[4]["criteria"])
         self.assertEqual(rows[4]["actual"], "notify")
 
     def test_no_credit_for_invalid_quotes_or_non_json_answers(self):

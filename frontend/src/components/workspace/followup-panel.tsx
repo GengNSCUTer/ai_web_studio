@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { request, time } from "@/lib/assistant";
 import type { FollowupSpec } from "@/lib/schedules";
-import { query } from "@/lib/workspace";
+import { query, taskLink } from "@/lib/workspace";
 import { useFeedback } from "./feedback";
 import { FollowupMethods } from "./followup-methods";
 
@@ -12,6 +13,7 @@ const labels = {
   handled: "已处理",
   snooze: "暂缓",
   revise: "修改条件",
+  restrict: "撤回这条纠正的学习权限",
 };
 const results = {
   quiet: "无需提醒",
@@ -56,7 +58,6 @@ type Details = FollowupSpec & {
   method_release_id: string | null;
   plan_status: string;
   pending_question: string;
-  snooze_until: string | null;
   checks: Check[];
 };
 
@@ -195,7 +196,7 @@ function Actions({
             暂缓到（本机时间）
             <input type="datetime-local" required name="until" />
             <small>
-              暂缓期间不再提醒。到期后需要重新检查，不会重发旧建议。
+              只暂缓这条建议中的全部变化。其他建议仍可处理，到期后须重新检查，不会重发旧建议。
             </small>
           </label>
         )}
@@ -219,6 +220,10 @@ function Actions({
             if (action === "snooze" || action === "revise") {
               fail("");
               choose(action);
+            } else if (action === "restrict") {
+              if (confirm(
+                "将这条纠正设为仅用于本计划？当前提醒条件保持不变。\n引用该纠正的方法会失效，使用它的计划需先停用方法才能继续检查。",
+              )) send({ action });
             } else send({ action });
           }}
         >
@@ -288,11 +293,13 @@ export function FollowupPanel({
       if (next.task_id !== task) throw Error("当前工作区没有该跟进。");
       show(next);
       if (next.plan_status !== "active") refreshPlan();
-      notify(
-        feedback.action === "useful"
-          ? "已记录有用，建议仍待处理。"
-          : "跟进已更新",
-      );
+      notify({
+        useful: "已记录有用，建议仍待处理。",
+        handled: "这条建议已处理。",
+        snooze: "仅暂缓了这条建议，到期后须重新检查。",
+        revise: "已保存提醒条件和使用范围。",
+        restrict: "已撤回这条纠正的学习权限，当前提醒条件未变。",
+      }[feedback.action]);
     } catch (e) {
       refreshPlan();
       refresh({ error: e instanceof Error ? e.message : "请重新核对最新的检查结果。" });
@@ -309,7 +316,12 @@ export function FollowupPanel({
     <section className="card" aria-label="跟进记录" aria-busy={busy}>
       <div className="row">
         <h3>跟进记录</h3>
-        <button disabled={busy} onClick={() => refresh()}>
+        {selectedRun && (
+          <Link href={taskLink("schedules", project, { schedule: task })}>
+            返回最新记录
+          </Link>
+        )}
+        <button disabled={busy} onClick={() => { refreshPlan(); refresh(); }}>
           刷新记录
         </button>
       </div>
@@ -324,14 +336,11 @@ export function FollowupPanel({
           {details.pending_question && (
             <p>待查问题 · {details.pending_question}</p>
           )}
-          {details.snooze_until && (
-            <p>
-              暂缓至北京时间 {time(details.snooze_until)}，到期后须重新检查。
-            </p>
-          )}
+          {selected && <small>所选检查已置顶。上方显示的是当前计划条件。</small>}
           {(details.learning_enabled || details.method_release_id) && (
             <FollowupMethods
               key={readUrl + ":" + details.version}
+              project={project}
               open={methodsOpen}
               onOpen={setMethodsOpen}
               url={base + "/methods" + scope}
@@ -347,6 +356,7 @@ export function FollowupPanel({
           {!details.checks.length && <small>暂无已完成的检查。</small>}
           {ordered.map((check, index) => {
             const previous = check.feedback.findLast((f) => f.action === "revise");
+            const until = check.feedback.findLast((f) => f.action === "snooze")?.until;
             const body = (
               <div className="grid gap-3">
                 <p>{check.reason}</p>
@@ -361,7 +371,9 @@ export function FollowupPanel({
                     {f.until && "至 " + time(f.until)}
                   </small>
                 ))}
-                {active && details.enabled && check.actions.length > 0 && (
+                {until && <small>仅此建议暂缓。到期后以重新检查的结果为准。</small>}
+                {check.pending && <small>「有用」只记录评价。「已处理」和「暂缓」只影响这条建议。</small>}
+                {check.actions.length > 0 && ((active && details.enabled) || check.actions.includes("restrict")) && (
                   <div inert={busy}>
                     <Actions
                       key={details.version}
@@ -379,6 +391,8 @@ export function FollowupPanel({
                 {time(check.created_at)} · {results[check.outcome]}
                 {check === selected && " · 所选检查"}
                 {check.handled && " · 已处理"}
+                {until && " · 暂缓至 " + time(until)}
+                {previous && " · " + (previous.plan_only ? "已限制复用" : "有纠正记录")}
               </>
             );
             return check.pending || index === 0 ? (

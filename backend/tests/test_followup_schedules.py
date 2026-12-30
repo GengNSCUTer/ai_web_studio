@@ -88,6 +88,33 @@ class FollowupCalendar(schedules.Fixture):
         self.assertEqual(self.manual().status_code, 409)
         self.assertEqual(self.client.post(self.path + '/resume').status_code, 200)
 
+    def test_missing_state_is_quarantined_on_an_enabled_followup(self):
+        self.check_quarantine('1')
+
+    def test_missing_state_does_not_roll_back_peer_pauses(self):
+        self.check_quarantine('0')
+
+    def check_quarantine(self, enabled):
+        broken = self.confirm(**FOLLOWUP, idempotency_key='broken-' + enabled)
+        peer = self.confirm(**FOLLOWUP, idempotency_key='peer-' + enabled)
+        ordinary = self.confirm(idempotency_key='daily-' + enabled, schedule='daily', at='09:00')
+        with self.sessions.begin() as db:
+            db.delete(db.get(FollowupState, broken['id']))
+            db.get(PersonalTask, ordinary['id']).next_run_at = STAMP - timedelta(days=1)
+        with patch.dict(os.environ, AIWS_PERSONAL_FOLLOWUP=enabled), self.assertLogs(plans.logger, 'WARNING') as log:
+            self.assertEqual(self.tick(), 1)
+        self.assertIn(broken['id'], str(log.output))
+        self.assertEqual(self.tick(), 0)
+        with self.sessions() as db:
+            task = db.get(PersonalTask, broken['id'])
+            self.assertEqual(task.status, 'paused')
+            self.assertIn('缺失', task.progress)
+            self.assertIsNone(task.next_run_at)
+            self.assertEqual(db.get(PersonalTask, peer['id']).status, 'active' if enabled == '1' else 'paused')
+        self.path = schedules.BASE + '/' + broken['id']
+        self.assertEqual(self.client.post(self.path + '/resume').status_code, 409)
+        self.assertEqual(self.client.post(self.path + '/cancel').status_code, 200)
+
     def test_disabled_followup_backlog_leaves_room_for_ordinary_plans(self):
         daily = dict(schedule='daily', at='09:00')
         backlog = [self.confirm(**FOLLOWUP, **daily, idempotency_key=f'older-{i}') for i in range(4)]

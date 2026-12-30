@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
-from datetime import timezone
 import json
 import os
 import re
@@ -138,7 +137,7 @@ def current_criteria(view):
             lines.append(f"用户已处理 {change['version']}，不重复提醒。")
         if change["action"] == "snooze":
             if timestamp(view["at"]) < timestamp(change["until"]):
-                lines.append(f"用户暂缓至 {change['until']}，现在仍处于暂缓期。")
+                lines.append(f"用户将 {change['version']} 暂缓至 {change['until']}，现在仍处于暂缓期。")
             else:
                 lines.append(f"用户此前暂缓的 {change['version']} 已到期，应根据本轮原文重新核验。")
     return "\n".join(lines)
@@ -183,6 +182,7 @@ class ScheduledArm:
         self.answers, self.replies = [], []
         self.project = self.plan = None
         self.processed = 0
+        self.unapplied = []
         self.notices = {}
 
     def start_track(self):
@@ -235,13 +235,13 @@ class ScheduledArm:
                     applied.append(action)
                 else:
                     # 对照轨迹有反馈但本臂没发卡时，不制造旧通知；仅同步用户明确的约束。
-                    state.version += 1
-                    if action in ("snooze", "revise"):
+                    if action == "revise":
+                        state.version += 1
                         state.review_from_version = state.version
                         state.pending_question = ""
-                    if action == "snooze":
-                        state.snooze_until = timestamp(change["until"]).astimezone(timezone.utc)
-                    db.commit()
+                        state.criteria = change["criteria"]
+                        db.commit()
+                    self.unapplied.append(action)
                     applied.append("condition_only")
         return applied
 
@@ -250,6 +250,7 @@ class ScheduledArm:
         if self.strategy == "B" or self.plan is None:
             with self.sessions() as db:
                 self.create(db, view, criteria)
+        self.unapplied = []
         applied = self.feedback(view["feedback"][self.processed:])
         self.processed = len(view["feedback"])
         with self.sessions.begin() as db:
@@ -319,7 +320,7 @@ class ScheduledArm:
                                                              and bool(run.content)) or (self.strategy == "C" and actual == "notify")),
                     status_messages=int((self.strategy == "C" or run.status != "succeeded") and bool(run.content)),
                     run_status=run.status, finish_reason=recorder.finish_reason, feedback_applied=applied,
-                    criteria=criteria, model=self.model if self.live else None)
+                    feedback_unapplied=self.unapplied, criteria=criteria, model=self.model if self.live else None)
 
 
 def warmup():

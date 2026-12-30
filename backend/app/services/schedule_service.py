@@ -43,7 +43,14 @@ def _require_method(db, task):
 
 
 def _invalidate_followup(db, task):
-    state = _lock_followup(db, task)
+    state = db.get(FollowupState, task.id, with_for_update=True, populate_existing=True)
+    if not state:
+        if task.status not in ('paused', 'cancelled'):
+            raise HTTPException(409, '跟进条件不可用')
+        task.next_run_at = None
+        task.progress = '跟进条件缺失，请核对记录后重新创建计划'
+        logger.warning('跟进条件缺失，计划已隔离 task_id=%s', task.id)
+        return
     state.version += 1
     state.review_from_version = state.version
     state.pending_question = ''
@@ -239,9 +246,9 @@ def control(db, uid, key, action):
         task.next_run_at = None
     else:
         raise HTTPException(409, '计划状态与操作不匹配')
+    task.updated_at, task.progress = stamp, ''
     if task.delivery == 'followup' and action != 'confirm':
         _invalidate_followup(db, task)
-    task.updated_at, task.progress = stamp, ''
     return _save(db, task)
 
 
@@ -309,7 +316,8 @@ def _pause_unavailable(db, uid, stamp):
         Plan.status == 'active', Plan.delivery == 'followup')
     enabled = followup_enabled()
     if enabled:
-        scope = scope.where(_revoked_scope(db, uid))
+        has_state = select(FollowupState.task_id).where(FollowupState.task_id == Plan.id).exists()
+        scope = scope.where(~has_state | _revoked_scope(db, uid))
     for task in db.scalars(scope.order_by(Plan.id).limit(_SCHEDULE_BATCH_SIZE).with_for_update(skip_locked=True)):
         task.status, task.updated_at = 'paused', stamp
         task.progress = '资料或工作区授权已变化，请核对后手动恢复' if enabled else '持续跟进已停用，请在启用后手动恢复'

@@ -83,6 +83,22 @@ class FeedbackTests(FeedbackFixture):
         repeat = self.issue()
         self.assertEqual(next(r for r in self.read().json()["checks"] if r["run_id"] == repeat)["outcome"], "quiet")
 
+    def test_useful_and_handled_do_not_cancel_inflight_checks(self):
+        previous = self.issue()
+        for version, action in enumerate(("useful", "handled"), 1):
+            async def update():
+                reply = self.send(previous, action, version)
+                self.assertEqual(reply.status_code, 200, reply.text)
+
+            later = self.issue(f"2.{version}", observe=update)
+            state = self.read().json()
+            self.assertEqual(state["checks"][0]["run_id"], later)
+            self.assertEqual(state["checks"][0]["outcome"], "notify")
+            self.assertTrue(state["checks"][0]["pending"])
+            self.assertEqual(self.send(later, "handled", version).status_code, 409)
+        self.issue()
+        self.assertEqual(self.read().json()["checks"][0]["outcome"], "quiet")
+
     def test_bad_payloads_and_inapplicable_actions(self):
         run = self.issue(action="prepare")
         for field in (dict(action="revise", criteria=" "), dict(action="revise", criteria="新" * 1001),
@@ -123,6 +139,10 @@ class FeedbackTests(FeedbackFixture):
         self.assertEqual(reply.status_code, 200, reply.text)
         self.assertFalse(reply.json()["checks"][0]["pending"])
         muted = self.issue()
+        recent = json.loads(self.prompts[-1][1]["content"])["recent"]
+        self.assertIn("仍在暂缓", recent[0])
+        self.assertIn("解析器 版本 2.0 新增中文表格 适用：离线", recent[0])
+        self.assertNotIn("actor_id", str(recent))
         self.assertEqual(next(r for r in self.read().json()["checks"] if r["run_id"] == muted)["outcome"], "quiet")
         with patch("app.services.followup_service.now", return_value=until + timedelta(seconds=1)):
             self.assertFalse(any(r["pending"] for r in self.read().json()["checks"]))
@@ -131,6 +151,24 @@ class FeedbackTests(FeedbackFixture):
             self.assertIsNone(details["snooze_until"])
             self.assertEqual([r["run_id"] for r in details["checks"] if r["pending"]], [refreshed])
             self.assertEqual(len(self.prompts), 3)
+            recent = json.loads(self.prompts[-1][1]["content"])["recent"]
+            self.assertIn("暂缓已到期", recent[-1])
+            self.assertIn("按本轮原文重新核验", recent[-1])
+
+    def test_deadline_during_generation_does_not_count_as_a_fresh_check(self):
+        rid = self.issue()
+        start = now()
+        until = start + timedelta(hours=1)
+        self.assertTrue(self.send(rid, "snooze", until=until.isoformat()).is_success)
+        with patch("app.services.followup_service.now", return_value=start) as clock:
+            async def expire():
+                clock.return_value = until
+
+            self.issue(observe=expire)
+            self.assertEqual(self.read().json()["checks"][0]["outcome"], "quiet")
+            self.assertIsNotNone(self.read().json()["snooze_until"])
+            self.issue()
+            self.assertEqual(self.read().json()["checks"][0]["outcome"], "notify")
 
     def test_only_current_owner_project_plan_and_successful_run(self):
         run = self.issue()

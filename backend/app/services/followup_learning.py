@@ -99,7 +99,7 @@ def _correction_rows(db, uid, project_id, refs=None):
             if check.method_release_id:
                 methods[check.run_id] = check.method_release_id
             valid[check.run_id, item["version"]] = dict(
-                run_id=check.run_id, version=item["version"], task_title=safe_summary(task.title),
+                run_id=check.run_id, version=item["version"], task_id=task.id, task_title=safe_summary(task.title),
                 criteria=safe_summary(item["criteria"]), created_at=item["created_at"])
     return valid, methods
 

@@ -193,6 +193,23 @@ class ResearchFollowupTests(schedules.Fixture):
         self.assertEqual(self.urls, [URL, URL])
         self.assertEqual(len(self.prompts), 1)
 
+    def test_card_feedback_between_search_and_read_keeps_new_release(self):
+        self.plan()
+        old = self.execute([[SEARCH], [READ]])
+        self.body = '发布版本四，支持本地识别，精度有改进。'
+
+        def change():
+            for version, action in enumerate(('useful', 'handled'), 1):
+                response = self.client.post(self.path + '/followup/feedback?project_id=p',
+                    json=dict(run_id=old.run_id, expected_version=version, action=action))
+                self.assertEqual(response.status_code, 200, response.text)
+
+        self.before_read = change
+        current = self.execute([[SEARCH], [READ]], 'another')
+        self.assertEqual(current.outcome, 'notify')
+        self.assertEqual(current.events[0]['version'], '版本四')
+        self.assertEqual(self.urls, [URL, URL])
+
     def test_revoke_between_search_and_read(self):
         self.plan()
 

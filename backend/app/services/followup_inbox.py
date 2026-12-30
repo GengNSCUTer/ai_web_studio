@@ -8,6 +8,7 @@ from sqlalchemy import select, tuple_
 from app.models.chat_run import ChatRun
 from app.models.personal import FollowupCheck as Check, FollowupState as State, PersonalTask as Plan
 from app.services import schedule_service
+from app.services.followup_service import snoozed_until
 from app.services.personal_tasks import utc
 from app.services.personal_threads import _before, _cursor
 
@@ -18,7 +19,8 @@ def _visible(db, rows):
     # 同计划一批只核对一次范围和历史修订。撤权记录不参与分页计数。
     grouped = defaultdict(list)
     for task, check in rows:
-        grouped[task].append(check)
+        if not snoozed_until(check):
+            grouped[task].append(check)
     allowed = set()
     for task, checks in grouped.items():
         try:
@@ -36,7 +38,7 @@ def page(db, uid, project_id, cursor, limit):
     query = (select(Plan, Check).join(State, State.task_id == Plan.id).join(Check, Check.task_id == Plan.id)
              .join(ChatRun, ChatRun.id == Check.run_id)
              .where(schedule_service._scope(uid), Plan.project_id == project_id, Plan.delivery == "followup",
-                    Plan.status == "active", State.snooze_until.is_(None), Check.outcome == "notify",
+                    Plan.status == "active", Check.outcome == "notify",
                     Check.handled.is_(False), Check.version.between(State.review_from_version, State.version),
                     ChatRun.status == "succeeded", ChatRun.source == "schedule", ChatRun.schedule_id == Plan.id,
                     ChatRun.user_id == uid, ChatRun.project_id == project_id, ChatRun.conversation_id == Plan.conversation_id)

@@ -99,6 +99,59 @@ class CorrectionVersionsTests(MethodFixture):
         self.assertEqual(self.send(rid, "revise", 2, criteria=response.json()["criteria"],
                                    plan_only=False).status_code, 409)
 
+    def test_withdraw_old_correction_does_not_replace_current_condition_or_reopen_method(self):
+        method = self.save()
+        rid = self.read().json()["checks"][0]["run_id"]
+        self.correct("只看离线版", "3.1")
+        pending = self.issue("3.2")
+        state = self.read().json()
+        version = state["version"]
+        self.assertEqual(state["checks"][-1]["actions"], ["restrict"])
+        self.assertEqual(self.send(rid, "restrict", version, criteria="旧卡改写").status_code, 422)
+        self.assertEqual(self.send(rid, "restrict", version, plan_only=False).status_code, 422)
+        self.assertEqual(self.send(rid, "revise", version, criteria="旧卡改写").status_code, 409)
+        self.assertEqual(self.send(rid, "restrict", version - 1).status_code, 409)
+        response = self.send(rid, "restrict", version)
+        self.assertEqual(response.status_code, 200, response.text)
+        current = response.json()
+        self.assertEqual(current["criteria"], "只看离线版")
+        self.assertEqual([row["run_id"] for row in current["checks"] if row["pending"]], [pending])
+        old = current["checks"][-1]
+        self.assertTrue(old["feedback"][-1]["plan_only"])
+        self.assertEqual(old["feedback"][-1]["criteria"], "只看正式版")
+        self.assertEqual(old["actions"], [])
+        self.assertEqual(self.send(rid, "restrict", version + 1).status_code, 409)
+        self.assertFalse(self.methods()["methods"][0]["available"])
+        self.assertEqual(self.post("enable", release_id=method["release_id"]).status_code, 409)
+        self.assert_suggestion_rejected(method["sources"])
+
+    def test_restrict_after_later_check_blocks_enabled_method_until_explicit_disable(self):
+        method = self.enable()
+        source = self.read().json()["checks"][0]["run_id"]
+        correction = next(row for row in self.methods()["corrections"] if row["run_id"] == source)
+        self.assertEqual(correction["task_id"], self.key)
+        affected = self.issue("3.1")
+        state = self.read().json()
+        response = self.send(source, "restrict", state["version"])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["checks"][0]["run_id"], affected)
+        self.assertFalse(response.json()["checks"][0]["events"])
+        self.assertFalse(self.methods()["methods"][0]["available"])
+        release = method["release_id"]
+        self.assertEqual(self.methods()["method_release_id"], release)
+        self.assertEqual(self.manual("unavailable").status_code, 409)
+        self.assertIsNone(self.apply("disable", release_id=release)["method_release_id"])
+        self.issue("3.2")
+        self.assertNotIn("method", json.loads(self.prompts[-1][1]["content"]))
+
+    def test_paused_plan_still_allows_withdrawing_correction(self):
+        rid = self.correct("只看稳定版", "3.1")["run_id"]
+        self.assertEqual(self.client.post(self.path + "/pause").status_code, 200)
+        response = self.send(rid, "restrict", 3)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(self.methods()["corrections"])
+        self.assertEqual(response.json()["plan_status"], "paused")
+
     def test_highest_revision_wins_before_owner_and_validity_checks(self):
         rid = self.correct("只看正式版", "2.0")["run_id"]
         with self.sessions() as db:

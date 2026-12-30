@@ -2,9 +2,10 @@
 
 import re
 import unicodedata
+from datetime import datetime
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from app.core.config import settings
 from app.models.chat_run import ChatRun
@@ -33,7 +34,7 @@ def _source_ref(source):
     return {key: source.get(key) for key in _SOURCE_KEYS}
 
 
-def needs_check(db, task, state, sources, *, run_id) -> bool:
+def needs_check(db, task, state, sources, *, run_id, skipped=False) -> bool:
     """只有完整的本地快照可免模型。按上一轮实际终态判定，不能跳过失败或缺口去找旧成功。"""
     from app.services.followup_context import sources_current
     if (task.public_query or task.urls or not task.file_ids or not state.last_success_run_id
@@ -50,7 +51,8 @@ def needs_check(db, task, state, sources, *, run_id) -> bool:
         return True
     status, last = previous
     if (status != "succeeded" or not last or last.task_id != task.id or last.run_id != state.last_success_run_id
-            or last.outcome not in _COMPLETE or last.version != state.version
+            or last.outcome not in _COMPLETE or not state.accepts(last.version)
+            or (not skipped and last.version != state.version)
             or last.sources != [_source_ref(item) for item in sources]):
         return True
     return not sources_current(db, task, sources)
@@ -64,13 +66,35 @@ def _successful(task):
             .execution_options(populate_existing=True))
 
 
+def current_check(db, task, state, check):
+    """运行跨版本时逐次确认变更来源，无法解释的版本跳跃必须阻断后续工具与交付。"""
+    if not state.accepts(check.version):
+        return False
+    if check.version == state.version:
+        return True
+    query = _successful(task).with_only_columns(FollowupCheck.feedback).where(
+        FollowupCheck.outcome == "notify", func.json_array_length(FollowupCheck.feedback) > 0)
+    confirmed = set()
+    with db.scalars(query.execution_options(yield_per=_HISTORY_BATCH)) as rows:
+        for feedback in rows:
+            for item in feedback:
+                version = item.get("version")
+                if type(version) is not int or not check.version < version <= state.version:
+                    continue
+                if (version in confirmed or item.get("actor_id") != task.user_id
+                        or item.get("action") not in ("useful", "handled", "snooze")):
+                    return False
+                confirmed.add(version)
+    return len(confirmed) == state.version - check.version
+
+
 def _history(task, *columns):
     """按既有计划时间索引倒序读取，批量大小不限制可回溯的历史范围。"""
     return (_successful(task).with_only_columns(FollowupCheck.run_id, *columns)
             .order_by(FollowupCheck.created_at.desc(), FollowupCheck.run_id.desc()))
 
 
-def _summary(check, state):
+def _summary(check, state, *, deadline=None):
     parts = []
     if (check.run_id == state.last_success_run_id and check.outcome == "prepare" and check.events
             and state.pending_question == check.events[0]["next_step"]):
@@ -78,6 +102,9 @@ def _summary(check, state):
     summary = _SUMMARY[check.outcome].split("。")[0]
     if check.outcome == "notify":
         summary = "已提醒且已处理" if check.handled else "已提醒"
+        if deadline:
+            summary = ("仍在暂缓，仅跳过下列相同事实，其他变化正常判断。" if deadline > now()
+                       else "暂缓已到期，须按本轮原文重新核验下列事实。")
         # 先保留对象和版本，避免较长的理由挤掉已通知的范围。
         for event in check.events:
             parts.append(event["subject"] + (" 版本 " + event["version"] if event.get("version") else ""))
@@ -98,18 +125,33 @@ def recent_context(db, task, state) -> list[str]:
     """保留已处理记录，条件变更前的结论不再注入。旧引文和用户反馈不作为新证据。"""
     from app.services.followup_context import historical_sources
     query = (_history(task, FollowupCheck.outcome, FollowupCheck.handled, FollowupCheck.events,
-                      FollowupCheck.reason, FollowupCheck.sources, FollowupCheck.method_release_id)
+                      FollowupCheck.reason, FollowupCheck.sources, FollowupCheck.method_release_id, FollowupCheck.feedback)
              .where(FollowupCheck.version.between(state.review_from_version, state.version),
                     FollowupCheck.outcome.in_(_COMPLETE),
                     or_(ChatRun.model_attempts > 0, FollowupCheck.reason != UNCHANGED_REASON)))
     history = []
+    # 暂缓期间可能已有多次其他检查，优先保留最近到期或仍在等待的建议。
+    if state.snooze_until:
+        prior = query.where(FollowupCheck.outcome == "notify", FollowupCheck.handled.is_(False),
+                            func.json_array_length(FollowupCheck.feedback) > 0)
+        with db.execute(prior.execution_options(yield_per=_HISTORY_BATCH)) as rows:
+            for batch in rows.partitions():
+                waiting = [row for row in batch if (deadline := snoozed_until(row))
+                           and deadline >= utc(state.snooze_until)]
+                allowed = historical_sources(db, task, waiting)
+                for row in waiting:
+                    if row.run_id in allowed and (summary := _summary(row, state, deadline=snoozed_until(row))):
+                        history.append(summary)
+                        if len(history) == 3:
+                            return history[::-1]
     # 首批通常已足够，遇到不可见或不安全的摘要再按大批量继续查。
     with db.execute(query.execution_options(yield_per=3)) as rows:
         batch = rows.fetchmany(3)
         while batch:
             visible = historical_sources(db, task, batch)
             for check in batch:
-                if check.run_id in visible and (summary := _summary(check, state)):
+                # 暂缓的事实到期须基于本轮证据重判，不能作为“已经提醒”抑制模型回答。
+                if check.run_id in visible and not snoozed_until(check) and (summary := _summary(check, state)):
                     history.append(summary)
                     if len(history) == 3:
                         return history[::-1]
@@ -150,7 +192,22 @@ def _merge(events: list[dict], notified) -> list[dict]:
     return list(kept.values())
 
 
-def _matching_notices(db, task, events):
+def snoozed_until(check):
+    """暂缓以整张建议为单位，即使已到期也不恢复旧卡。"""
+    return max((utc(datetime.fromisoformat(item["until"])) for item in check.feedback
+                if item["action"] == "snooze" and item.get("until")), default=None)
+
+
+def _next_deadline(db, task, stamp):
+    # 仅在成功复核到期建议时重算。保留条件变化前仍有期限的反馈，不反复触发过期项。
+    query = _history(task, FollowupCheck.feedback).where(
+        FollowupCheck.outcome == "notify", FollowupCheck.handled.is_(False),
+        func.json_array_length(FollowupCheck.feedback) > 0)
+    with db.execute(query.execution_options(yield_per=_HISTORY_BATCH)) as rows:
+        return min((deadline for row in rows if (deadline := snoozed_until(row)) and deadline > stamp), default=None)
+
+
+def _matching_notices(db, task, events, stamp):
     """只为精确命中的候选批量查权限。隐藏的记录不能挡住更早的可见提醒。"""
     from app.services.followup_context import historical_sources
     pending = {_identity(event) for event in events}
@@ -165,8 +222,8 @@ def _matching_notices(db, task, events):
                                        FollowupCheck.handled, FollowupCheck.feedback)
                                 .where(FollowupCheck.run_id.in_(hits)))
             # 暂缓到期只放行被暂缓的那次建议，仍须有本轮重新取得的证据。
-            eligible = [check for check in checks if check.handled or not any(
-                item["action"] == "snooze" for item in check.feedback)]
+            eligible = [check for check in checks if check.handled
+                        or not (deadline := snoozed_until(check)) or deadline > stamp]
             for run_id in historical_sources(db, task, eligible):
                 row = hits[run_id]
                 keys = pending.intersection(_identity(event) for event in row.events)
@@ -178,14 +235,12 @@ def _matching_notices(db, task, events):
     return matches
 
 
-def _result(db, task, state, decision):
+def _result(db, task, decision, stamp):
     if decision["outcome"] == "quiet":
         return decision
-    events = _merge(decision["events"], _matching_notices(db, task, decision["events"]))
+    events = _merge(decision["events"], _matching_notices(db, task, decision["events"], stamp))
     if not events:
-        return dict(outcome="quiet", events=[], reason="相同事实已经提醒或处理。")
-    if state.snooze_until and utc(state.snooze_until) > now():
-        return dict(outcome="quiet", events=[], reason="仍在暂缓期内，到期后重新核对。")
+        return dict(outcome="quiet", events=[], reason="相同事实已经提醒、暂缓或处理。")
     if len(events) != len(decision["events"]):
         return dict(outcome=decision["outcome"], events=events, reason="已合并重复信息，以下为本轮变化。")
     return {**decision, "events": events}
@@ -221,7 +276,7 @@ def settle(db, run, result: dict) -> str:
     if check.outcome:
         return _SUMMARY[check.outcome]
     if (not task or not state or not schedule_service.followup_enabled() or task.delivery != "followup"
-            or task.status != "active" or check.version != state.version or run.source != "schedule"
+            or task.status != "active" or not current_check(db, task, state, check) or run.source != "schedule"
             or check.method_release_id != state.method_release_id
             or run.branch_requests is not None
             or task.project_id != run.project_id or task.conversation_id != run.conversation_id
@@ -239,7 +294,7 @@ def settle(db, run, result: dict) -> str:
     try:
         if result.get("skipped"):
             if (run.model_attempts or result.get("outcome") != "quiet" or result.get("reason") != UNCHANGED_REASON
-                    or needs_check(db, task, state, sources, run_id=run.id)):
+                    or needs_check(db, task, state, sources, run_id=run.id, skipped=True)):
                 return _save(db, check, "incomplete")
         elif not sources_current(db, task, sources, run=run, evidence=result.get("evidence")):
             return _save(db, check, "superseded")
@@ -249,11 +304,13 @@ def settle(db, run, result: dict) -> str:
         return _save(db, check, "incomplete")
     if decision["outcome"] == "incomplete":
         return _save(db, check, "incomplete")
-    final = _result(db, task, state, decision)
+    # 暂缓期间取得的资料不能因生成耗时跨过截止时间就算作到期后的重新核验。
+    stamp = result.get("checked_at") or now()
+    final = _result(db, task, decision, stamp)
     state.last_success_run_id = run.id
     state.pending_question = final["events"][0]["next_step"] if final["outcome"] == "prepare" else ""
-    if state.snooze_until and utc(state.snooze_until) <= now():
-        state.snooze_until = None
+    if state.snooze_until and utc(state.snooze_until) <= stamp:
+        state.snooze_until = _next_deadline(db, task, stamp)
     return _save(db, check, **final, sources=sources)
 
 
@@ -268,14 +325,17 @@ def _load(db, uid, key, project_id, *, lock=False):
 
 
 def _actions(task, state, check, visible) -> list[str]:
-    if (not visible or not schedule_service.followup_enabled() or task.status != "active"
-            or check.outcome not in _COMPLETE or check.version > state.version):
+    if not visible or check.outcome not in _COMPLETE or check.version > state.version:
         return []
-    if check.version < state.review_from_version:
-        # 最近一次有效检查仍可用于更正刚改错的条件，旧卡始终不会重新待看。
-        return ["revise"] if check.run_id == state.last_success_run_id else []
+    active = schedule_service.followup_enabled() and task.status == "active"
+    if not active or check.version < state.review_from_version:
+        if active and check.run_id == state.last_success_run_id:
+            return ["revise"]
+        # 旧纠正只可缩小复用范围，暂停或停止后仍允许撤回授权。
+        previous = latest_revision(check, task.user_id)
+        return ["restrict"] if previous and not previous.get("plan_only") else []
     actions = ["revise"]
-    if check.outcome == "notify" and not check.handled and not state.snooze_until:
+    if check.outcome == "notify" and not check.handled and not snoozed_until(check):
         if not any(item["action"] == "useful" for item in check.feedback):
             actions.append("useful")
         actions.extend(("handled", "snooze"))
@@ -355,7 +415,7 @@ def feedback(db, uid, key, project_id, payload):
     task, state = _load(db, uid, key, project_id, lock=True)
     if state.version != payload.expected_version:
         raise HTTPException(409, "跟进状态已变化，请刷新后重试")
-    schedule_service.check_scope(db, task)
+    schedule_service.check_scope(db, task, for_history=payload.action == "restrict")
     check = db.scalar(_successful(task).where(FollowupCheck.run_id == payload.run_id))
     if not check:
         raise HTTPException(404, "跟进记录不存在")
@@ -377,8 +437,13 @@ def feedback(db, uid, key, project_id, payload):
     if payload.action == "handled":
         check.handled = True
     elif payload.action == "snooze":
-        state.snooze_until = utc(payload.until)
-        item["until"] = state.snooze_until.isoformat()
+        deadline = utc(payload.until)
+        item["until"] = deadline.isoformat()
+        if not state.snooze_until or utc(state.snooze_until) > deadline:
+            state.snooze_until = deadline
+    elif payload.action == "restrict":
+        # 只追加同一来源的新修订，让已保存的方法失效，绝不写回计划当前条件。
+        item.update(action="revise", criteria=latest_revision(check, uid)["criteria"], plan_only=True)
     elif payload.action == "revise":
         state.criteria = item["criteria"] = payload.criteria
         if plan_only:
@@ -387,7 +452,7 @@ def feedback(db, uid, key, project_id, payload):
             task.status = "paused"
             task.next_run_at = None
             task.progress = "新条件禁止联网，请新建仅使用本地资料的跟进。"
-    if payload.action in ("snooze", "revise"):
+    if payload.action == "revise":
         state.review_from_version = state.version
         state.pending_question = ""
     check.feedback = [*check.feedback, item]

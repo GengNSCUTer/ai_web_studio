@@ -317,6 +317,7 @@ function ScheduleDetail({
       {followup && !draft && plan.project_id && (
         <FollowupPanel
           key={[
+            selectedRun,
             plan.status,
             plan.recent_runs?.[0]?.run_id,
             inFlight(plan),

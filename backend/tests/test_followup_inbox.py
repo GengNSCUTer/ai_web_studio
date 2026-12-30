@@ -71,6 +71,61 @@ class InboxTests(InboxFixture):
             self.assertEqual(self.client.post(self.path + "/" + action).status_code, 200)
             self.assertFalse(self.pending())
 
+    def test_snooze_applies_to_one_card_and_each_deadline_needs_a_fresh_check(self):
+        a, b = self.issue("2.0"), self.issue("2.1")
+        early = now() + timedelta(hours=1)
+        late = early + timedelta(hours=2)
+        self.assertTrue(self.send(a, "snooze", until=late.isoformat()).is_success)
+        self.assertEqual(self.pending(), {b})
+        self.assertTrue(self.send(b, "useful", 2).is_success)
+        c = self.issue("2.2")
+        self.assertEqual(self.pending(), {b, c})
+        self.assertTrue(self.send(b, "snooze", 3, until=early.isoformat()).is_success)
+        self.assertEqual(self.pending(), {c})
+        self.issue("2.1")
+        with patch("app.services.followup_service.now", return_value=early):
+            self.assertEqual(self.pending(), {c})
+            fresh_b = self.issue("2.1")
+            self.assertEqual(self.pending(), {fresh_b, c})
+            self.issue("2.0")
+            self.assertEqual(self.pending(), {fresh_b, c})
+            self.assertTrue(self.read().json()["snooze_until"])
+        with patch("app.services.followup_service.now", return_value=late):
+            self.assertEqual(self.pending(), {fresh_b, c})
+            fresh_a = self.issue("2.0")
+            self.assertEqual(self.pending(), {fresh_a, fresh_b, c})
+            self.assertIsNone(self.read().json()["snooze_until"])
+            calls = len(self.prompts)
+            self.issue("2.0")
+            self.assertEqual(len(self.prompts), calls)
+
+    def test_snoozed_multi_fact_card_filters_only_matching_facts_from_mixed_result(self):
+        from backend.tests.test_followup_postgres import notify
+
+        def check(facts):
+            text = "，".join(facts)
+            with self.sessions.begin() as db:
+                db.get(ProjectFile, "selected").parsed_text = text
+            rid = self.manual(text).json()["run_id"]
+            answer = notify(text)
+            answer["events"] = [dict(answer["events"][0], fact=fact) for fact in facts]
+            self.execute(answer=answer)
+            return rid
+
+        old = check(["新增中文表格", "可读取图片"])
+        until = now() + timedelta(days=1)
+        self.assertTrue(self.send(old, "snooze", until=until.isoformat()).is_success)
+        new = check(["新增中文表格", "可读取图片", "支持离线运行"])
+        self.assertEqual(self.pending(), {new})
+        latest = self.read().json()["checks"][0]
+        self.assertEqual([event["fact"] for event in latest["events"]], ["支持离线运行"])
+        self.assertNotIn("内部候选", latest["reason"])
+        self.assertTrue(self.send(new, "handled", 2).is_success)
+        with patch("app.services.followup_service.now", return_value=until):
+            check(["支持离线运行", "新增中文表格", "可读取图片"])
+            latest = self.read().json()["checks"][0]
+            self.assertEqual([event["fact"] for event in latest["events"]], ["新增中文表格", "可读取图片"])
+
     def test_prepared_and_invalid_results_are_never_pending(self):
         self.issue(action="prepare")
         self.assertFalse(self.pending())

@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { taskLink } from "@/lib/workspace";
 import { useEffect, useState } from "react";
 import { request, time } from "@/lib/assistant";
 import { useFeedback } from "./feedback";
@@ -10,6 +12,7 @@ type Field = keyof typeof fields;
 type Source = { run_id: string; version: number };
 type Correction = Source & {
   criteria: string;
+  task_id: string;
   task_title: string;
   created_at: string;
 };
@@ -111,6 +114,7 @@ function sourceLabel(item: Correction) {
 }
 
 type Props = {
+  project: string;
   url: string;
   version: number;
   open: boolean;
@@ -124,6 +128,7 @@ type Props = {
 };
 
 export function FollowupMethods({
+  project,
   url,
   version,
   open,
@@ -250,7 +255,24 @@ export function FollowupMethods({
   const selected = sources.flatMap((s) =>
     data.corrections.filter((c) => c.run_id === s.run_id && c.version === s.version),
   );
-  if (!canLearn && !data.methods.length && !release) return null;
+  const history = data.corrections.length > 0 && (
+    <details>
+      <summary>查看可复用的纠正与权限（{data.corrections.length}）</summary>
+      <small>打开原检查可限制学习权限。查看记录不会自动选中纠正。</small>
+      <div className="grid max-h-64 gap-2 overflow-y-auto">
+        {data.corrections.map((item) => (
+          <Link
+            key={item.run_id}
+            className="entry break-words"
+            href={taskLink("schedules", project, { schedule: item.task_id, run: item.run_id })}
+          >
+            {sourceLabel(item)} · {item.criteria} → 查看原检查
+          </Link>
+        ))}
+      </div>
+    </details>
+  );
+  if (!canLearn && !data.methods.length && !release) return history;
   return (
     <section aria-label="个人方法" inert={busy}>
       {release && !current?.available && (
@@ -445,6 +467,7 @@ export function FollowupMethods({
           )}
         </div>
       </details>
+      {history}
       {!open && condition && (
         <div className="mt-1 min-w-0">
           <p className="[overflow-wrap:anywhere]">共同条件 · {condition}</p>

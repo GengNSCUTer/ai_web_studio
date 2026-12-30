@@ -35,7 +35,7 @@ class FollowupSpec(Input):
 class FollowupFeedback(Input):
     run_id: Id
     expected_version: int = Field(ge=1, strict=True)
-    action: Literal['useful', 'handled', 'snooze', 'revise']
+    action: Literal['useful', 'handled', 'snooze', 'revise', 'restrict']
     until: AwareDatetime | None = None
     criteria: Criteria | None = None
     plan_only: bool = Field(default=False, strict=True)

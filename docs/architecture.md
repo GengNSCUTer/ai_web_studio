@@ -77,15 +77,17 @@ Auto 借鉴 DeepSeek Harness 的[目标轮次提醒](https://github.com/deepseek
 
 ### 持续跟进如何结算
 
-[持续跟进](assistant.md#持续跟进一项决定)沿用计划与 ChatRun。入队时每个运行记录当前条件版本。[检查上下文](../backend/app/services/followup_context.py)包含用户目标、本次获准资料和用户指定的上次判断。借鉴 [DeepSeek Harness 更新运行时上下文](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/README.md#L164)和 [Hermes 按任务加载偏好](https://github.com/NousResearch/hermes-agent/blob/fc21b1988dfb20325014cc473c25430d595da5c1/agent/prompt_builder.py#L271-L284)的思路，每轮在输入末尾给出完整的最新提醒条件，只有用户明确选用个人方法的计划才会附带该方法。自定义条件是默认偏好。用户明确增加可接受的情形时，原有或新增情形均可。明确替换要求时按新要求判断。未改动的限制仍有效。用户明示的例外无需资料再次证明意图，相关事实仍须由本轮原文支持。历史只取当前条件下仍有权查看的最近 3 次检查摘要，每次最多 400 字。旧判断只供比较，不能作为本轮证据。[跟进说明](../backend/app/skill_manifests/followup/SKILL.md)改编自 [Hermes Agent 的监测和引用技能](../third_party/README.md#hermes-agent)，不授予工具权限。
+[持续跟进](assistant.md#持续跟进一项决定)沿用计划与 ChatRun。入队时每个运行记录当前条件版本。[检查上下文](../backend/app/services/followup_context.py)包含用户目标、本次获准资料和用户指定的上次判断。借鉴 [DeepSeek Harness 更新运行时上下文](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/README.md#L164)和 [Hermes 按任务加载偏好](https://github.com/NousResearch/hermes-agent/blob/fc21b1988dfb20325014cc473c25430d595da5c1/agent/prompt_builder.py#L271-L284)的思路，每轮在输入末尾给出完整的最新提醒条件，只有用户明确选用个人方法的计划才会附带该方法。自定义条件是默认偏好。用户明确增加可接受的情形时，原有或新增情形均可。明确替换要求时按新要求判断。未改动的限制仍有效。用户明示的例外无需资料再次证明意图，相关事实仍须由本轮原文支持。历史只取当前条件下仍有权查看的检查摘要，最多 3 条，每条最多 400 字。优先说明仍在暂缓或到期需复核的事实，余下名额按检查时间从近到远补齐。旧判断只供比较，不能作为本轮证据。[跟进说明](../backend/app/skill_manifests/followup/SKILL.md)改编自 [Hermes Agent 的监测和引用技能](../third_party/README.md#hermes-agent)，不授予工具权限。
 
 公开检索单独使用公开主题，指定来源须取得正文。本地修订未变且无需复查时可跳过模型，仍须提交本次检查。模型与网络请求在事务锁外执行。
 
 [Worker](../backend/app/services/chat_run_worker.py)在内存中合并候选片段，只接受正常结束的回答。支持时请求 JSON 输出，仍逐项检查字段、版本和引文。首答有可纠正的问题时，重新核对输入预算、租约、条件版本和资料授权，以原请求加固定错误提示再判断一次。修复不会重做检索，也不附带首答、异常原文或新工具。首次判断、修复和故障接管合计最多两次最终生成。模型截断、连接失败或取消不会触发格式修复。[用量记录](chat.md#跟进判断的请求与用量)单独标明每次判断。
 
-[运行服务](../backend/app/services/chat_run_service.py)核对租约、停止状态和预算后，调用[跟进结算](../backend/app/services/followup_service.py)。在同一事务中依次锁定计划与跟进状态，复查版本、资料权限、来源与[原文引用](../backend/app/services/followup_decision.py)，合并重复事实。反馈也按计划、状态的顺序加锁并递增版本。过期结果记为 `superseded`，读取或判断不完整记为 `incomplete`，两者均不推进最近完整检查。运行失败或取消沿用 ChatRun 终态。
+[运行服务](../backend/app/services/chat_run_service.py)核对租约、停止状态和预算后，调用[跟进结算](../backend/app/services/followup_service.py)。在同一事务中依次锁定计划与跟进状态，复查版本、资料权限、来源与[原文引用](../backend/app/services/followup_decision.py)，合并重复事实。反馈也按计划、状态的顺序加锁，以当前版本检查并发冲突。每次反馈递增版本。修改条件、切换方法、暂停、恢复或停止会推进可用版本下界，跨版本的在途检查只有在中间每次变更都能追溯到本人的「有用」「已处理」或「暂缓」反馈时才能继续。过期结果记为 `superseded`，读取或判断不完整记为 `incomplete`，两者均不推进最近完整检查。运行失败或取消沿用 ChatRun 终态。
 
 [Graphiti 用户报告](https://github.com/getzep/graphiti/issues/1956)中曾出现失效记录挤满固定候选窗口、漏掉当前事实的情况。本项目沿用 SQLAlchemy 分批回溯历史，无需图数据库。对象、版本、事实和适用条件精确匹配后，只有来源和方法仍可见的旧提醒（含已处理项）能阻止重复通知，已暂缓的建议到期后须凭本轮证据重新判断。
+
+参考 [Nod 按事项暂缓的测试](https://github.com/n8n-io/nod/blob/a450386200a67dc7c6d8acdf76b8fbca89acd84c/evals/src/world/proactivity-stress.ts#L518-L528)，每张建议将期限保存在自己的反馈中，结算时按事实逐一排除重复项。计划的 `snooze_until` 只记录下一次需复核的时间。到期前开始的检查不能解除暂缓。到期后的完整检查会更新下一个期限，旧卡始终退出待看区。
 
 `quiet` 只记录状态，`prepare` 留作私有草稿，只有 `notify` 能进入[待看列表](../backend/app/services/followup_inbox.py)。专属会话只保留简短状态。查看历史时重新检查来源权限，失去权限后隐藏引文和建议。
 
@@ -93,7 +95,7 @@ Auto 借鉴 DeepSeek Harness 的[目标轮次提醒](https://github.com/deepseek
 
 [个人方法](assistant.md#从纠正中提炼个人方法)默认关闭。[方法服务](../backend/app/services/followup_learning.py)只接受同一工作区本人在不同检查中提交的有效纠正。预览在本地生成选项，用户也可自行概括共同条件。保存时复查来源，调用[私有发行](../backend/app/services/plugin_market.py)与[安装服务](../backend/app/services/plugin_service.py)，不启用方法。普通插件、会话自动匹配和其他项目均排除这些发行。
 
-[反馈服务](../backend/app/services/followup_service.py)保留全部修改记录。每次检查只有版本号最高的纠正可供提炼，处理和暂缓不影响选择。「仅用于本计划」仍会更新提醒条件，但该纠正不能用于个人方法，也不会退回旧版。同一检查再次修改时，未指定范围则沿用上次选择。只改范围也会产生新版本。
+[反馈服务](../backend/app/services/followup_service.py)保留全部修改记录。每次检查只有版本号最高的纠正可供提炼，处理和暂缓不影响选择。保存新条件时选「仅用于本计划」仍会更新提醒条件，但该纠正不能用于个人方法，也不会退回旧版。后续检查完成后，旧纠正只能通过 `restrict` 收窄范围，服务端复制原纠正文字并追加仅限本计划的修订，保留当前条件。同一检查再次修改时，未指定范围则沿用上次选择。只改范围也会产生新版本。
 
 方法按检查和纠正版本核权。改过的来源不会自动替换到已保存的方法中。原方法及其派生方法失效，相关旧建议从待看和检查上下文中移除，也不参与判重。用户仍可停用或撤回方法。[依赖核验](../backend/tests/test_followup_correction_versions.py)只放行全部来源有效的分支，缺失或循环依赖不影响其他分支。
 

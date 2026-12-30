@@ -117,6 +117,7 @@ def sources_current(db, task, sources, *, run=None, evidence=None) -> bool:
 
 
 def require_current_state(db, plan, chat):
+    from app.services.followup_service import current_check
     if (not schedules.followup_enabled() or plan.delivery != 'followup' or plan.status != 'active'
             or chat.schedule_id != plan.id or chat.conversation_id != plan.conversation_id
             or chat.project_id != plan.project_id or chat.user_id != plan.user_id
@@ -125,7 +126,7 @@ def require_current_state(db, plan, chat):
     schedules.check_scope(db, plan)
     check = db.get(FollowupCheck, chat.id, populate_existing=True)
     state = db.get(FollowupState, plan.id, populate_existing=True)
-    if (not state or not check or check.task_id != plan.id or check.outcome or check.version != state.version
+    if (not state or not check or check.task_id != plan.id or check.outcome or not current_check(db, plan, state, check)
             or check.method_release_id != state.method_release_id):
         raise HTTPException(409)
     return state
@@ -168,7 +169,7 @@ async def _research(service, turn, runtime, scope, stats):
 
 
 async def prepare_followup(service, turn, plan):
-    from app.services.followup_service import recent_context, needs_check, UNCHANGED_REASON
+    from app.services.followup_service import recent_context, needs_check, now, UNCHANGED_REASON
     from app.services.followup_learning import resolve_method
 
     db, uid, key = service.db, service.current_user.id, plan.id
@@ -186,7 +187,7 @@ async def prepare_followup(service, turn, plan):
         raise HTTPException(409)
     messages, tokens = [], 0
     stats = {}
-    result = dict(sources=[])
+    result = dict(sources=[], checked_at=now())
     verify_external = None
 
     def stale():
@@ -194,7 +195,7 @@ async def prepare_followup(service, turn, plan):
 
     try:
         state = require_current_state(db, plan, chat)
-        version, goal = state.version, plan.goal
+        goal = plan.goal
         reference = resolve_method(db, plan, state)
         if plan.public_query:
             scope = schedule_scope(plan, chat.id)
@@ -203,7 +204,7 @@ async def prepare_followup(service, turn, plan):
             chat = persistence._lock(db)
             plan = schedules.get(db, uid, key)
             state = require_current_state(db, plan, chat)
-            if (version != state.version or scope != schedule_scope(plan, chat.id)
+            if (scope != schedule_scope(plan, chat.id)
                     or resolve_method(db, plan, state) != reference):
                 raise HTTPException(409)
             result['evidence'] = evidence
@@ -257,7 +258,7 @@ async def prepare_followup(service, turn, plan):
                 run = persistence._lock(fresh)
                 current = schedules.get(fresh, uid, key)
                 latest = require_current_state(fresh, current, run)
-                if (latest.version != version or current.goal != goal
+                if (current.goal != goal
                         or resolve_method(fresh, current, latest) != reference
                         or not sources_current(fresh, current, result['sources'], run=run,
                                                evidence=result.get('evidence'))):

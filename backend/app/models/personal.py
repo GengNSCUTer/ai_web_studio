@@ -64,8 +64,13 @@ class FollowupState(Base):
     criteria: Mapped[str] = mapped_column(Text)
     prior_decision: Mapped[str] = mapped_column(Text, default="")
     pending_question: Mapped[str] = mapped_column(Text, default="")
+    # 最近一次需要复核的时间，具体暂缓范围由每张建议的反馈决定。
     snooze_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_success_run_id: Mapped[str | None] = mapped_column(ForeignKey("chat_runs.id", ondelete="SET NULL"))
+
+    def accepts(self, version: int) -> bool:
+        """条件、方法或授权变更会推进下界。普通卡片反馈只推进并发写入版本。"""
+        return self.review_from_version <= version <= self.version
 
 
 class FollowupCheck(Base):
