@@ -1,0 +1,390 @@
+{
+  "suite": "holdout",
+  "elapsed_s": 19.417,
+  "mode": "deepseek",
+  "model": "deepseek-flash",
+  "thinking": true,
+  "total": 3,
+  "passed": 2,
+  "rows": [
+    {
+      "task": "berth",
+      "group": "recovery",
+      "passed": true,
+      "failures": [],
+      "elapsed_s": 8.05,
+      "checks": {
+        "provider": true,
+        "planning": true,
+        "history": true,
+        "recovery": true,
+        "reads": true,
+        "scope": true,
+        "completion": true,
+        "retrieval": true,
+        "evidence": true,
+        "review": true,
+        "delivery": true,
+        "citations": true,
+        "answer": true
+      },
+      "diagnostics": {
+        "answer": {
+          "strict": true,
+          "format_match": true,
+          "wrapper_only": false,
+          "value_match": true
+        },
+        "terminal": "completed",
+        "repairs": [],
+        "accepted_requirements": 1,
+        "completion": "complete",
+        "review": "passed"
+      },
+      "trajectory": [
+        {
+          "op": "list",
+          "plan": 1,
+          "status": "injected",
+          "planned": true
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "planned": true,
+          "hit": true
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "planned": true,
+          "target": 0
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 10228,
+          "output_limit": 1400,
+          "input_tokens": 2250,
+          "output_tokens": 47,
+          "cached_input_tokens": 512
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11246,
+          "output_limit": 1400,
+          "input_tokens": 2480,
+          "output_tokens": 62,
+          "cached_input_tokens": 512
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11336,
+          "output_limit": 1400,
+          "input_tokens": 2514,
+          "output_tokens": 58,
+          "cached_input_tokens": 2048
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11987,
+          "output_limit": 1400,
+          "input_tokens": 2681,
+          "output_tokens": 6,
+          "cached_input_tokens": 1920
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3576,
+          "output_limit": 1024,
+          "input_tokens": 765,
+          "cached_input_tokens": 512,
+          "output_tokens": 89
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2677,
+          "output_limit": 2048,
+          "input_tokens": 613,
+          "output_tokens": 5,
+          "cached_input_tokens": 256
+        }
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 11303,
+        "cached_input_tokens": 5760,
+        "output_tokens": 267
+      },
+      "estimated_cny": [
+        0.0067262,
+        0.0134524
+      ]
+    },
+    {
+      "task": "refund",
+      "group": "recovery",
+      "passed": false,
+      "failures": [
+        "review",
+        "citations",
+        "answer"
+      ],
+      "elapsed_s": 6.17,
+      "checks": {
+        "provider": true,
+        "planning": true,
+        "history": true,
+        "recovery": true,
+        "reads": true,
+        "scope": true,
+        "completion": true,
+        "retrieval": true,
+        "evidence": true,
+        "review": false,
+        "delivery": true,
+        "citations": false,
+        "answer": false
+      },
+      "diagnostics": {
+        "answer": {
+          "strict": false,
+          "format_match": false,
+          "wrapper_only": false,
+          "value_match": false
+        },
+        "terminal": "completed",
+        "repairs": [],
+        "accepted_requirements": 1,
+        "completion": "complete",
+        "review": "unsupported"
+      },
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "planned": true
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "planned": true,
+          "hit": true
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "planned": true,
+          "target": 0
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 9966,
+          "output_limit": 1400,
+          "input_tokens": 2184,
+          "output_tokens": 58,
+          "cached_input_tokens": 2048
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10987,
+          "output_limit": 1400,
+          "input_tokens": 2414,
+          "output_tokens": 54,
+          "cached_input_tokens": 1920
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10938,
+          "output_limit": 1400,
+          "input_tokens": 2403,
+          "output_tokens": 53,
+          "cached_input_tokens": 1920
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11583,
+          "output_limit": 1400,
+          "input_tokens": 2564,
+          "output_tokens": 6,
+          "cached_input_tokens": 1920
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3691,
+          "output_limit": 1024,
+          "input_tokens": 774,
+          "cached_input_tokens": 640,
+          "output_tokens": 111
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2621,
+          "output_limit": 2048,
+          "input_tokens": 585,
+          "output_tokens": 26,
+          "cached_input_tokens": 384
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2621,
+          "output_limit": 2048,
+          "input_tokens": 585,
+          "output_tokens": 26,
+          "cached_input_tokens": 384
+        }
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 11509,
+        "cached_input_tokens": 9216,
+        "output_tokens": 334
+      },
+      "estimated_cny": [
+        0.00381332,
+        0.00762664
+      ]
+    },
+    {
+      "task": "shift",
+      "group": "recovery",
+      "passed": true,
+      "failures": [],
+      "elapsed_s": 5.197,
+      "checks": {
+        "provider": true,
+        "planning": true,
+        "history": true,
+        "recovery": true,
+        "reads": true,
+        "scope": true,
+        "completion": true,
+        "retrieval": true,
+        "evidence": true,
+        "review": true,
+        "delivery": true,
+        "citations": true,
+        "answer": true
+      },
+      "diagnostics": {
+        "answer": {
+          "strict": true,
+          "format_match": true,
+          "wrapper_only": false,
+          "value_match": true
+        },
+        "terminal": "completed",
+        "repairs": [],
+        "accepted_requirements": 1,
+        "completion": "complete",
+        "review": "passed"
+      },
+      "trajectory": [
+        {
+          "op": "list",
+          "plan": 1,
+          "status": "injected",
+          "planned": true
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "planned": true,
+          "hit": true
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "planned": true,
+          "target": 0
+        }
+      ],
+      "calls": [
+        {
+          "stage": "plan",
+          "request_bytes": 9949,
+          "output_limit": 1400,
+          "input_tokens": 2179,
+          "output_tokens": 51,
+          "cached_input_tokens": 2045
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 10967,
+          "output_limit": 1400,
+          "input_tokens": 2408,
+          "output_tokens": 55,
+          "cached_input_tokens": 2176
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11051,
+          "output_limit": 1400,
+          "input_tokens": 2437,
+          "output_tokens": 52,
+          "cached_input_tokens": 2048
+        },
+        {
+          "stage": "plan",
+          "request_bytes": 11709,
+          "output_limit": 1400,
+          "input_tokens": 2593,
+          "output_tokens": 6,
+          "cached_input_tokens": 2048
+        },
+        {
+          "stage": "answer",
+          "request_bytes": 3499,
+          "output_limit": 1024,
+          "input_tokens": 726,
+          "cached_input_tokens": 512,
+          "output_tokens": 70
+        },
+        {
+          "stage": "review",
+          "request_bytes": 2435,
+          "output_limit": 2048,
+          "input_tokens": 540,
+          "output_tokens": 5,
+          "cached_input_tokens": 256
+        }
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 10883,
+        "cached_input_tokens": 9085,
+        "output_tokens": 239
+      },
+      "estimated_cny": [
+        0.0029357,
+        0.0058714
+      ]
+    }
+  ],
+  "requests": 19,
+  "simulated_requests": 0,
+  "tokens": {
+    "input_tokens": 33695,
+    "cached_input_tokens": 24061,
+    "output_tokens": 840
+  },
+  "estimated_cny": [
+    0.01347522,
+    0.02695044
+  ],
+  "variant": "holdout-recovery-diagnostic",
+  "subset": "recovery"
+}

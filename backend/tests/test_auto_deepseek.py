@@ -143,6 +143,33 @@ class AutoTaskTests(unittest.TestCase):
             for _, body in task.files + task.excluded:
                 self.assertNotIn(body, str(report))
 
+    def test_independent_recovery_requires_immediate_replan(self):
+        tasks = auto.RECOVERY
+        self.assertEqual(len({t.name for t in auto.TASKS + auto.HOLDOUT + tasks}), 24)
+        self.assertEqual(sorted(t.fault for t in tasks), ["list"] * 3 + ["search"] * 3)
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("禁止联网")) as connect:
+            report = asyncio.run(auto.evaluate(suite="recovery", thinking=True))
+        connect.assert_not_called()
+        self.assertEqual((report["passed"], report["requests"]), (6, 0),
+                         [(r["task"], r["failures"]) for r in report["rows"]])
+        for task, row in zip(tasks, report["rows"], strict=True):
+            self.assertTrue(task.history and task.named and task.distractors)
+            self.assertEqual(len({task.file_id(n) for n, _ in task.workspace_files}), 2)
+            self.assertTrue(all(row["checks"].values()))
+            for value in (task.query, task.history, *(body for _, body in task.workspace_files)):
+                self.assertNotIn(value, str(report))
+            probe = auto.AutoProbe(task, None)
+            probe.trace = row["trajectory"]
+            events = [dict(type="tool_call_error", tool_key=auto.PREFIX + task.fault)]
+            probe.feedback = {2, 3}
+            self.assertTrue(auto.recovered(probe, events))
+            probe.trace[0]["planned"] = False
+            self.assertFalse(auto.recovered(probe, events))
+            probe.trace[0]["planned"] = True
+            probe.trace[1]["plan"] += 1
+            probe.trace[2]["plan"] += 1
+            self.assertFalse(auto.recovered(probe, events))
+
     def test_excluded_read_or_context_fails_even_with_right_answer(self):
         task = auto.HOLDOUT[0]
         probe = auto.AutoProbe(task, None)

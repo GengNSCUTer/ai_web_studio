@@ -57,7 +57,7 @@
 | `ask` | 默认模式。核对文件、原文和替换内容后批准或拒绝提案。 |
 | `full_workspace` | 允许符合条件的 `workspace.files.apply_edit` 直接应用。明确要求「等我确认」会把本次操作收紧到审批模式。 |
 
-[文件工具](../backend/app/services/tools/providers/workspace_files.py)按用户、项目和文件 ID 定位，隐藏敏感文件并脱敏。先列举或搜索，再读目标片段，避免凭同名文件猜测对象。
+[文件工具](../backend/app/services/tools/providers/workspace_files.py)按用户、项目和文件 ID 定位，隐藏敏感文件并脱敏。先列举或搜索，再读目标片段，避免凭同名文件猜测对象。「列表失败就改为搜索 a.md」只切换查找方式，「把 a.md 中的‘甲’改为‘乙’」才是[编辑请求](../backend/app/services/tools/file_edit_intent.py)。
 
 在 Auto 中，用「比较 a.md 和 “Read Me.md”」指定两份必读正文。中文和中英文混合文件名可以直接写，例如「读取 销售plan.md，跳过 plan.md」。带空格、含特殊字符或容易与指令混淆的名字请用成对引号或书名号括起来，例如「读取“阅读笔记.md”」或「读取《季度 plan.md》」。重名时用 `file_id` 指定要读的文件，按文件名排除会排除所有同名文件。若只需第一份，可写「读取 a.md，不要读取工作区文件 file_id=b」。[原文解析](../backend/app/services/tools/file_intent.py)区分必读项、排除项、引文或输出名和候选项。[文件范围](../backend/app/services/tools/file_scope.py)按当前用户和项目核对 ID 与文件名，限制列表、搜索和读取。绑定上游返回的 ID 后仍要复查。明确禁用全部文件时，指定文件不能恢复读取权限。若一个名字既可能是指令的一部分，又可能是完整文件名，请用引号标明边界。无法绑定原文中的完整名称时，不会改读同尾文件。
 

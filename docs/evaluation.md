@@ -486,10 +486,13 @@ PYTHONPATH=backend backend/.venv/bin/python scripts/evaluate_agent_tasks.py \
 ```bash
 APP_ENV=test backend/.venv/bin/python scripts/evaluate_auto_deepseek.py
 APP_ENV=test backend/.venv/bin/python scripts/evaluate_auto_deepseek.py --suite holdout --thinking
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_auto_deepseek.py --suite recovery --thinking
 APP_ENV=test PYTHONPATH=backend backend/.venv/bin/python -m unittest backend.tests.test_auto_deepseek backend.tests.test_auto_answer_review
 ```
 
 默认使用[已知六题](../scripts/auto_tasks.py)，三组各两题。`--suite holdout` 使用[独立合成十二题](../scripts/auto_holdout.py)，每组各三题。多文件题另建真实干扰文件，读取排除项、将其正文或来源片段送入最终上下文均失败。自然问法题用含空格的文件名，未指定读取动词。其余两组分别考查文件结合知识库干扰片段、故障换路结合上轮条件。标准短答仅用于模拟响应和评分。
+
+`--suite recovery` 使用[独立恢复六题](../scripts/auto_recovery.py)，列表和搜索各持续故障三题。每题给出首选工具、文件名和上轮条件，工作区另含相似文件，题面不提示替代工具。干扰文件可以被查询发现。沿用以下恢复评分，并要求第一次工具执行就是模型提出的故障调用，紧接着的规划请求收到失败反馈、提出替代查询并命中目标 ID。只定位到文件或从搜索摘要答对均不算换路读取成功。
 
 每题创建独立 SQLite、临时 BM25 索引和工作区，走 `ChatRunService` → `ChatRunWorker` → Auto 规划 → 真实文件工具 → 证据治理、回答、审核和落库。只允许文件列表、搜索和读取，工具候选采用生产规则选择，关闭在线语义召回。
 
@@ -497,11 +500,45 @@ APP_ENV=test PYTHONPATH=backend backend/.venv/bin/python -m unittest backend.tes
 - 混合检索题在临时库预置正确片段和干扰片段，使用生产词法检索与来源记录，要求只选中目标片段并结合文件作答。不测解析上传、向量召回、在线重排或 PostgreSQL。
 - 恢复题在适配器处让指定的列表或搜索持续报错。检查真实错误事件和失败反馈。模型必须在后续轮次提出替代查询，工具返回的列表记录或搜索结果须包含目标 ID。再下一轮或更晚由模型提出读取该 ID 并取得正文。空结果、先读后查、同轮猜中、执行层自动补齐均不算恢复。历史三轮按各自当时口径展示，未记录命中与模型计划的旧轨迹不回填或重评分。
 
-显式设置进程环境变量 `DEEPSEEK_API_KEY` 并加 `--deepseek` 会产生费用。仅向官方 `https://api.deepseek.com/chat/completions` 发送内置合成任务及其运行产生的上下文，模型为 `deepseek-flash`，默认关闭思考，窗口 8,192。规划与审核用 JSON，温度 0、top_p 0.1，单次最多 2,048 输出 token。流式生成温度 0.7、top_p 1，最多 1,024 输出 token。每题最多 7 次、已知题最多 42 次、留出题最多 84 次请求，每次请求体最多 20,000 字节。关闭 SDK 自动重试，应用内的重规划、空答或繁忙补试、修订复核均计入上限。合规请求达到上限后，下一次请求在发送前被拒绝，本题记为 `local_request_limit` 失败，继续下一题。配置或请求不合规、用量异常、运行异常和越界工具仍会中止全批。每次发出新请求前先检查同题已有用量，未运行题保留在分母中。
+显式设置进程环境变量 `DEEPSEEK_API_KEY` 并加 `--deepseek` 会产生费用。仅向官方 `https://api.deepseek.com/chat/completions` 发送内置合成任务及其运行产生的上下文，模型为 `deepseek-flash`，默认关闭思考，窗口 8,192。规划与审核用 JSON，温度 0、top_p 0.1，单次最多 2,048 输出 token。流式生成温度 0.7、top_p 1，最多 1,024 输出 token。每题最多 7 次，已知题和独立恢复题各最多 42 次，十二题留出集最多 84 次请求，每次请求体最多 20,000 字节。关闭 SDK 自动重试，应用内的重规划、空答或繁忙补试、修订复核均计入上限。合规请求达到上限后，下一次请求在发送前被拒绝，本题记为 `local_request_limit` 失败，继续下一题。配置或请求不合规、用量异常、运行异常和越界工具仍会中止全批。每次发出新请求前先检查同题已有用量，未运行题保留在分母中。
 
 单独加 `--thinking` 仍然离线。与 `--deepseek` 同用时仅最终流式生成请求开启思考，规划和审核保持关闭。输出上限不变，思考增量在评测入口丢弃，费用按供应商返回的总输出计。
 
 报告保留每题分项、脱敏轨迹、失败项及分阶段用量，`elapsed_s` 计入建库至评分的耗时，未启动的题计 0 秒且不通过，费用沿用[官方对照口径](#官方接口与复现)。`trajectory.plan` 表示调用工具时已发生的模型请求数，`target` 从 0 开始对应题本文件。严格通过要求工具和检索证据齐全、最后一次工具完成事件为 `complete`、逐份有效引文、审核通过、事件与落库一致，且移除引用标签并归一空白后的答案精确匹配。只要有一项失败，脚本就以非零状态退出。额外的 `format_match` 只检查字段形状，`value_match` 只认有限的短答装饰和题面字段名，`wrapper_only` 标记仅有引文外括号的差异，均不改变严格成绩。
+
+#### 自主换路对照
+
+旧版用 `git archive bbcfe5c` 隔离，新版产品代码对应 `2923b79`。两版共用 `auto_tasks.py`、`auto_holdout.py`、`auto_recovery.py` 和 `evaluate_auto_deepseek.py`。官方调用前确定题面和评分，按旧版、新版顺序分别运行十二题和六题，每批一次，未补跑。均用官方 `deepseek-flash`，仅生成开启思考。十二题已有历史结果，新六题首次实测，两个分母分开报告。
+
+短答列按严格匹配计数。换路读取仅统计故障题，要求 `recovery` 和 `reads` 同时通过。时间包括建库、模型请求和评分，缓存命中包含在输入中。小样本单次运行，采样和缓存都会影响结果。
+
+**既有十二题**
+
+| 批次 | 严格通过 | 完成 | 短答 | 换路读取 | 引文 | 审核 | 秒 | 规划 / 生成 / 审核请求 | 输入 / 缓存命中 / 输出 token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [旧版](../backend/evals/results/auto_file_tasks/deepseek-replan-holdout-base.json) | 8/12 | 11 | 9 | 3/3 | 12 | 12 | 56.792 | 33 / 12 / 14 | 93,613 / 71,799 / 2,543 |
+| [新版](../backend/evals/results/auto_file_tasks/deepseek-replan-holdout-current.json) | 9/12 | 11 | 10 | 3/3 | 11 | 11 | 60.026 | 33 / 12 / 14 | 93,662 / 60,155 / 2,763 |
+
+两版都成功换路读取三题，严格通过其中一题。`berth` 均答对，但完成状态为 `not_assessed`。`refund` 均未匹配短答，新版还未通过引文和审核。新增严格通过的是多文件题 `latency`。
+
+**独立恢复六题**
+
+| 批次 | 严格通过 | 完成 | 短答 | 换路读取 | 引文 | 审核 | 秒 | 规划 / 生成 / 审核请求 | 输入 / 缓存命中 / 输出 token |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [旧版](../backend/evals/results/auto_file_tasks/deepseek-replan-recovery-base.json) | 3/6 | 3 | 3 | 3/6 | 3 | 6 | 31.174 | 18 / 6 / 6 | 49,764 / 19,712 / 2,075 |
+| [新版](../backend/evals/results/auto_file_tasks/deepseek-replan-recovery-current.json) | 5/6 | 6 | 5 | 6/6 | 6 | 6 | 37.055 | 24 / 6 / 7 | 66,120 / 32,640 / 1,867 |
+
+搜索故障两版均严格通过 3/3。列表故障时，旧版三题都只执行了失败的列表调用，终止原因为 `agent_no_progress`。新版三题均在下一次规划改用搜索、命中目标 ID，再由模型提出读取，严格通过 2/3，余下一题仅短答不匹配。
+
+四批共 185 次请求，上限 252 次，估算 0.15953–0.31906 元。
+
+**“改为”意图识别修复后的局部复核**
+
+产品版本 `f4be7b9` 修复了[将“改为搜索”误判为文件编辑](../backend/app/services/tools/file_edit_intent.py)的问题。本次仅筛选原 `holdout` 的 `recovery` 组三题，沿用相同题序、参数和评分，运行一次。该组题目和先前结果已知，本次没有重测其余任务，不能据此更新上面两套题的成绩。
+
+[三题诊断](../backend/evals/results/auto_file_tasks/deepseek-replan-holdout-diagnostic.json)严格通过 2/3。三题均成功换路读取，各接受一项目标，完成状态均为 `complete`。`berth` 从 `not_assessed` 变为 `complete`，与 `shift` 一同通过短答、引文和审核。`refund` 短答和引文仍未通过，审核为 `unsupported`。
+
+本次耗时 19.417 秒，规划、生成、审核分别请求 12、3、4 次。输入 33,695 token，缓存命中 24,061，输出 840，估算 0.01348–0.02695 元。与上述四批合计 204 次请求，估算 0.17301–0.34601 元。
 
 #### 2026-12-30 独立留出与已知题对照
 

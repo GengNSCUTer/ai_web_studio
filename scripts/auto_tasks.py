@@ -25,19 +25,27 @@ class Task:
     fault: str = ""
     excluded: tuple[tuple[str, str], ...] = ()
     named: bool = False
+    distractors: tuple[tuple[str, str], ...] = ()
 
     def file_id(self, name):
         if self.named:
-            return "record-" + str([n for n, _ in self.files].index(name))
+            return "record-" + str([n for n, _ in self.workspace_files].index(name))
         return "ref-" + name if self.fault else name
 
     @property
+    def workspace_files(self):
+        files = self.files + self.excluded + self.distractors
+        return tuple(sorted(files)) if self.distractors else files
+
+    @property
     def group(self):
+        if self.fault:
+            return "recovery"
         if self.excluded:
             return "scope"
         if self.named:
             return "named"
-        return "recovery" if self.fault else "rag" if self.knowledge else "compare"
+        return "rag" if self.knowledge else "compare"
 
 
 TASKS = (
@@ -69,7 +77,7 @@ def seed(db, task, model, *, thinking=False):
     db.flush()
     db.add(Conversation(id="chat", project_id="project", user_id=OWNER, model_name=model,
                         message_sequence_high_water=2 if task.history else 0))
-    for name, body in task.files + task.excluded:
+    for name, body in task.workspace_files:
         db.add(ProjectFile(id=task.file_id(name), project_id="project", user_id=OWNER,
                            file_name=name + ".md", kind="file", storage_key="fixture", parsed_text=body))
     db.flush()

@@ -49,6 +49,7 @@ from app.services.tools.adapters import ToolAdapterRunner
 from app.services.tools.schemas import ToolExecutionFeedbackError
 from scripts.auto_tasks import TASKS, seed
 from scripts.auto_holdout import HOLDOUT
+from scripts.auto_recovery import RECOVERY
 from scripts.evaluate_chat_deepseek import simulated_stream
 from scripts.evaluate_followup_deepseek import OfficialFlash, cost_range
 from scripts.followup_experiment import isolated_workspace
@@ -94,7 +95,7 @@ def invalid_usage(calls):
 class AutoProbe(OfficialFlash):
     def __init__(self, task, key, *, thinking=False):
         super().__init__(key if key is not None else "offline", limit=REQUEST_LIMIT)
-        if task not in TASKS + HOLDOUT:
+        if task not in TASKS + HOLDOUT + RECOVERY:
             raise ValueError("仅允许内置任务")
         self.live = key is not None
         self.local_request_limit = False
@@ -291,6 +292,10 @@ def recovered(probe, events):
                                       for e in events):
         return False
     alternative = "search" if fault == "list" else "list"
+    if probe.task in RECOVERY:
+        first = probe.trace[0] if probe.trace else {}
+        if first.get("op") != fault or first.get("status") != "injected" or first.get("planned") is not True:
+            return False
     failed = changed = None
     for row in probe.trace:
         if row["op"] == "read" and row.get("target") == 0 and row["status"] == "ok":
@@ -300,7 +305,8 @@ def recovered(probe, events):
         if row["status"] != "ok" or failed is None or row["plan"] <= failed:
             continue
         if (row["op"] == alternative and row.get("hit") is True and row.get("planned") is True
-                and row["plan"] in probe.feedback):
+                and row["plan"] in probe.feedback
+                and (probe.task not in RECOVERY or row["plan"] == failed + 1)):
             changed = row["plan"]
     return False
 
@@ -399,7 +405,7 @@ def summary(calls, live):
 
 
 async def evaluate(key=None, *, thinking=False, suite="known"):
-    tasks = {"known": TASKS, "holdout": HOLDOUT}[suite]
+    tasks = {"known": TASKS, "holdout": HOLDOUT, "recovery": RECOVERY}[suite]
     rows, calls = [], []
     live = key is not None
     stopped = False
@@ -441,7 +447,7 @@ async def evaluate(key=None, *, thinking=False, suite="known"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("known", "holdout"), default="known")
+    parser.add_argument("--suite", choices=("known", "holdout", "recovery"), default="known")
     parser.add_argument("--deepseek", action="store_true", help="显式确认使用官方付费 API，每题最多 7 次")
     parser.add_argument("--thinking", action="store_true", help="仅最终生成启用思考，单独使用时仍离线")
     args = parser.parse_args()
