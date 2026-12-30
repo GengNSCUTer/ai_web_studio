@@ -7,6 +7,8 @@ from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.edit_preview_completion import missing_preview_tools
 from app.services.tools.file_intent import parse_file_intent
+from app.services.tools.file_edit_intent import edit_requested, preview_requested, write_requested
+from app.services.tools.selector import ToolCandidateSelector
 from app.services.tools.literal_file_edit import parse_literal_edit
 from app.services.tools.sensitive_text import contains_personal, contains_secret, redact_sensitive_text
 
@@ -54,6 +56,37 @@ class ActionBoundaryTest(unittest.TestCase):
             "tool_key": "workspace.files." + key, "file_id": "f", "file_name": "表.md", "revision_id": "r"}}
             for kind, key in (("read", "read"), ("edit_preview", "propose_edit"))]
         self.assertIn("workspace.files.read", missing_preview_tools(query, observations))
+
+    def test_changing_method_or_denied_assignment_never_authorizes_edit(self):
+        selector = ToolCandidateSelector()
+        tool = ToolCatalog().get("workspace.files.apply_edit")
+        for task in ("先浏览目录，不成功就改为按名称查找 ‘资料清单.md’ 并读正文",
+                     "先读 a.md，若失败就改成搜索 ‘资料清单.md’", "先读 a.md 改为查找 b.md",
+                     "先浏览 a.md 失败后改为按文件名定位 b.md", "把查询方式改为搜索 a.md",
+                     "不要把 a.md 中的‘甲’改为‘乙’", "不要把 a.md 的标题改成‘新值’", "请勿将‘旧值’改为‘新值’，只读 a.md",
+                     "读取 a.md，不要将正文改成‘新内容’", "读取‘改成新版.md’，转述‘把正文改为新值’"):
+            with self.subTest(task=task):
+                self.assertFalse(edit_requested(task))
+                self.assertFalse(write_requested(task))
+                self.assertNotIn(tool.tool_key, {t.tool_key for t in selector._eligible(task, None)})
+                self.assertFalse(ToolActionGuard(ActionScope(task)).check(tool, {"file_id": "a"}).allowed)
+
+    def test_assignment_in_file_preview_does_not_grant_write(self):
+        task = "请预览 notes.txt 中将项目采用改为项目使用，暂不写入。"
+        self.assertTrue(preview_requested(task))
+        self.assertTrue(edit_requested(task))
+        self.assertFalse(write_requested(task))
+
+    def test_assignments_still_allow_edit_candidates(self):
+        selector = ToolCandidateSelector()
+        tool = ToolCatalog().get("workspace.files.apply_edit")
+        for task in ("把 a.md 中的‘甲’改为‘乙’", "把 a.md 改为‘新内容’", "将 a.md 的标题改成新标题", "读取 a.md，把正文改为‘新值’",
+                     "读取 a.md，将‘旧，值’改成‘新，值’", "修改 a.md 中的段落", "a.md 的内容改为新值"):
+            with self.subTest(task=task):
+                self.assertTrue(edit_requested(task))
+                self.assertTrue(write_requested(task))
+                self.assertIn(tool.tool_key, {t.tool_key for t in selector._eligible(task, None)})
+                self.assertTrue(ToolActionGuard(ActionScope(task)).check(tool, {"file_id": "a"}).allowed)
 
     def test_read_cannot_authorize_writing(self):
         tool = ToolCatalog().get("workspace.files.apply_edit")

@@ -1,8 +1,12 @@
 """仅解释用户原问题的文件编辑意图，不从工具正文获得写入授权。"""
 
-from app.services.tools.file_intent import EDIT_TERMS, instruction_text, parse_file_intent, words
+from itertools import chain
 
-_EDIT = (*EDIT_TERMS, "diff", "补丁")
+from app.services.tools.file_intent import EDIT_TERMS, _clauses, _objects, instruction_text, parse_file_intent, words
+
+_ASSIGN = ("改为", "改成")
+_DIRECT = tuple(term for term in EDIT_TERMS if term not in _ASSIGN)
+_EDIT = (*_DIRECT, "diff", "补丁")
 _EN_EDIT = {"edit", "modify", "replace", "rewrite", "patch", "write"}
 _PREVIEW = ("提案", "草稿", "预览", "diff")
 _NEGATIVE = ("不要", "不得", "请勿", "不许", "不允许", "禁止", "严禁", "无需", "不用", "别", "勿", "不可", "不")
@@ -14,8 +18,49 @@ def _file_hint(query):
                 or {"file", "workspace"}.intersection(words(query)) or parse_file_intent(query).references)
 
 
-def _contains_edit(text):
-    return any(s in text.lower() for s in _EDIT) or bool(_EN_EDIT.intersection(words(text)))
+def _assignment_requested(query):
+    """连接词只连接同一分句中的明确更改对象和新值，不能借用前句提过的文件。"""
+    if not any(term in query for term in _ASSIGN):
+        return False
+    # 分句只在对象之间切分。文件名、所选正文和引用中的指令均不参与匹配。
+    last = 0
+    subject = False
+    clause_start = True
+    denied = False
+    for start, end, target, quote in chain(_objects(query), [(len(query), len(query), None, "")]):
+        gap = query[last:start].replace(",", "，")
+        for clause, boundary in _clauses(gap):
+            text = "".join(clause.split()).removeprefix("请")
+            for term in _ASSIGN:
+                before, marker, after = text.partition(term)
+                if not marker or not (after or (not boundary and (target or quote.strip()))):
+                    continue
+                if denied or any(neg in before for neg in _NEGATIVE):
+                    continue
+                if subject and (not before or (before.startswith(("中将", "中把")) and len(before) > 2)):
+                    return True
+                noun = (before.removeprefix("中").removeprefix("的") if subject else
+                        before.removeprefix("把").removeprefix("将"))
+                if noun in ("文件", "正文", "标题", "内容", "选中的内容"):
+                    return True
+            if boundary:
+                subject = denied = False
+                clause_start = True
+            else:
+                # 保留同句的否定与文件归属，如“不要把 a.md 中的‘旧值’改成…”。
+                denied |= any(neg in text for neg in _NEGATIVE)
+                subject = bool(target or quote.strip()) and (
+                    text in ("把", "将") or (clause_start and (not text or text in _PREVIEW)) or
+                    (subject and text in ("的", "中", "中的", "中把", "中将")))
+                clause_start = False
+        last = end
+    return False
+
+
+def _contains_edit(query):
+    text = instruction_text(query)
+    return (any(s in text.lower() for s in _EDIT) or bool(_EN_EDIT.intersection(words(text)))
+            or _assignment_requested(query))
 
 
 def _compact(text):
@@ -57,22 +102,23 @@ def edit_requested(query: str) -> bool:
     """只读预览仍需编辑工具，否定的写入指令本身不能授权。"""
     if preview_requested(query):
         return True
-    if not _contains_edit(query):
-        return False
-    text = " ".join(query.lower().replace("’", "'").split())
+    if _assignment_requested(query):
+        return True
+    text = " ".join(instruction_text(query).lower().replace("’", "'").split())
     for neg in (*_NEGATIVE, "do not ", "don't ", "never "):
         if neg not in text:
             continue
         for verb in (*_WRITE, *_EN_EDIT):
             for modifier in ("实际", "直接", ""):
                 text = text.replace(neg + modifier + verb, "")
-    return _contains_edit(text)
+    return any(s in text for s in _EDIT) or bool(_EN_EDIT.intersection(words(text)))
 
 
 def write_requested(query):
     text = instruction_text(query)
     return (not preview_requested(query) and not _no_approval(_compact(query))
-            and (any(term in text for term in EDIT_TERMS) or bool(_EN_EDIT.intersection(words(text)))))
+            and (any(term in text for term in _DIRECT) or bool(_EN_EDIT.intersection(words(text)))
+                 or _assignment_requested(query)))
 
 
 def approval_requested(query: str) -> bool:

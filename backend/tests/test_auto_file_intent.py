@@ -236,6 +236,23 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_clarify")
         self.assertEqual(store.attempts_used(), 0)
 
+    async def test_method_change_still_requires_declaration_before_lookup(self):
+        _, _, store = self.fixture()
+        query = "先浏览目录，不成功就改为按名称查找 ‘notes.txt’ 并读正文。"
+        lookup = auto.plan_call("workspace.files.list")
+
+        def repair(request):
+            self.assertEqual(store.attempts_used(), 0)
+            self.assertIn("requirements", request["correction"])
+            return {**lookup, "requirements": [resource("notes.txt")]}
+
+        model = auto.ScriptedModel(lookup, repair, auto.plan_call(READ, {"file_id": "f"}, "read"), FINISH)
+        result = await self.run_agent(store, model, query)
+        self.assertEqual(model.requests[0]["file_candidates"], ["notes.txt"])
+        self.assertNotIn("workspace.files.apply_edit", str(model.requests))
+        self.assertEqual(store.attempts_used(), 2)
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
     async def test_lookup_repaired_before_dispatch_then_read_with_saved_declaration(self):
         _, _, store = self.fixture()
         first = auto.plan_call("workspace.files.list")
