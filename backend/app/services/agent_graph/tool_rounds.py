@@ -9,6 +9,8 @@ from app.services.evidence_validation import usable_evidence
 from app.services.runtime_lease import utcnow
 from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, decide_agent_step
 from app.services.tools.agent_requirements import check_requirements, merge_requirements
+from app.services.tools.agent_goals import current_goals, goal_steps, FILE_LOOKUP_TOOLS
+from app.services.tools.file_edit_intent import edit_requested
 from app.services.tools.planner import LLMToolPlanner
 
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
@@ -66,6 +68,7 @@ def _read_is_current(context, source) -> bool:
 def record_budget_timeout(state, context, *, round_index: int, stage: str) -> None:
     """超时只结束工具阶段；已获得的有效证据仍可用于有限回答。"""
 
+    state["agent_state"].pop("replan_reason", None)
     state["terminal_reason"] = "tool_wall_clock_budget_exhausted"
     state["next_action"] = "finalize_partial" if _usable(state["sources"]) else "stop"
     state["error_message"] = state["error_message"] or "工具阶段超过当前模式允许时长。"
@@ -136,6 +139,7 @@ async def request_plan(state, context):
 
 
 def apply_plan(state, context, reply) -> bool:
+    state["agent_state"].pop("replan_reason", None)
     if "budget_error" in reply:
         _agent_stop(state, context, reply["budget_error"], "工具规划达到上下文或累计 Token 预算，回答仅使用已核对的资料。")
         return False
@@ -251,6 +255,7 @@ def apply_plan(state, context, reply) -> bool:
     return True
 
 def _agent_stop(state, context, reason, notice="", *, action=None):
+    state["agent_state"].pop("replan_reason", None)
     state["terminal_reason"], state["next_action"] = reason, action or ("finalize_partial" if _usable(state["sources"]) else "clarify")
     if notice:
         state["notices"].append(notice)
@@ -266,12 +271,11 @@ def _usable(sources):
 
 
 def _targets(state, context):
-    sources = _usable(state["sources"])
     agent = state["agent_state"]
-    report = check_requirements(agent["requirements"], sources)
+    verdict, report = current_goals(context.task_spec, agent["requirements"], state["sources"])
     agent["requirement_report"] = report
-    verdict = verify_completion(spec=context.task_spec, sources=sources,
-                                terminal_reason="completed") if context.task_spec else None
+    if context.adaptive:
+        agent["goal_steps"] = goal_steps(context.task_spec, verdict, agent["requirements"], report)
     missing = list(verdict.missing) if verdict else []
     missing.extend(item["anchor"] for item in report if item["status"] == "unverified")
     verified = sum(item["status"] == "verified" for item in report)
@@ -321,7 +325,22 @@ def _agent_continue(state, context, reason, count=0, **options):
         _agent_stop(state, context, action.reason, action.notice, action=action.action)
         return False
     state["next_action"] = "replan"
+    if reason == "finish_correction":
+        state["agent_state"]["replan_reason"] = "missing_evidence"
     return True
+
+
+def _first_file_gap(state, context):
+    """首轮未执行就结束时，只允许补查本轮确实向模型披露过的只读文件。"""
+    spec = context.task_spec
+    if (state["round_index"] != 1 or state["agent_state"].get("initial_plan_repaired")
+            or not spec or spec.evidence_mode != "required_tools"
+            or spec.required_tools != ("workspace.files.read",) or edit_requested(context.query)
+            or not missing_file_targets(spec, _usable(state["sources"]))):
+        return False
+    read = context.service.registry.get_or_none("workspace.files.read")
+    return bool(read and read.read_only and any("workspace.files.read" in event.get("schema_keys", ())
+        for event in state["plan"].trace_events if event.get("type") == "tool_candidate_selection"))
 
 
 def _process_agent_decision(state, context):
@@ -333,6 +352,11 @@ def _process_agent_decision(state, context):
         "planning_tokens_reserved": agent["planning_tokens"], "compactions": agent["compactions"],
         "requirements": agent["requirement_report"]}))
     if action == "call":
+        if agent.get("file_read_only") and any(
+                call.tool_key not in FILE_LOOKUP_TOOLS or not context.service.registry.get(call.tool_key).read_only
+                for call in state["plan"].calls):
+            _agent_stop(state, context, "action_scope_denied", "补查文件仅可使用获准的只读定位和读取工具。")
+            return False
         agent["refs"] = []
         state["events"].append(ToolTraceEvent("tool_plan", {"round": state["round_index"], "plan": state["plan"].to_public_dict()}))
         return True
@@ -351,8 +375,13 @@ def _process_agent_decision(state, context):
             router, "agent_clarify")
         _agent_stop(state, context, reason, "工具阶段需要补充信息或检查模型配置。")
     elif missing:
-        if agent.get("last_progress") and not agent.get("finish_corrected"):
+        first_gap = _first_file_gap(state, context)
+        if (context.enabled and router in {"agent_json", "agent_native"} and not agent.get("finish_corrected")
+                and (first_gap or agent.get("last_progress"))):
             agent["finish_corrected"] = True
+            if first_gap:
+                # 范围随检查点保存，后续再规划或接管也不能扩大。
+                agent["file_read_only"] = True
             state["observations"].append({"source_type": "task_completion_feedback", "round": state["round_index"],
                 "metadata": {"missing_targets": missing},
                 "display_text": "仍有未核验目标。仅补齐列出的缺项，不要重复已完成调用或扩大权限。"})
@@ -409,6 +438,7 @@ def observe_round(state, context, workflow_result) -> bool:
                 "metadata": {},
             }
         )
+    verified, missing_targets = _targets(state, context)
     if getattr(workflow_result, "deadline_exhausted", False) or time.perf_counter() >= state["budget"].deadline:
         # 先合并有效证据、计数和终态，再停止；不因超时重新执行已完成步骤。
         record_budget_timeout(state, context, round_index=state["round_index"], stage="execution")
@@ -429,7 +459,6 @@ def observe_round(state, context, workflow_result) -> bool:
         observation.get("next_action") == "replan"
         for observation in quality_observations
     )
-    verified, missing_targets = _targets(state, context)
     if context.adaptive:
         # Auto 只给可核实的目标缺口。调用顺序与是否换路由模型决定。
         completion_replan_required = bool(missing_targets)
@@ -519,6 +548,17 @@ def observe_round(state, context, workflow_result) -> bool:
                                            verified_complete=complete, repeated=repeated, advanced=advanced)
     elif workflow_action.action == "replan":
         workflow_action = _continue_action(state, context, workflow_action, count, repeated=repeated, advanced=advanced)
+    if context.adaptive and workflow_action.action == "replan":
+        agent = state["agent_state"]
+        if repeated or (not count and (duplicate_count or any(
+                item.get("type") == "tool_completed_target_reuse" for item in state["plan"].trace_events))):
+            agent["replan_reason"] = "duplicate"
+        elif steps and all(step.error_category == "quality_result_not_usable" for step in steps):
+            agent["replan_reason"] = "no_evidence"
+        elif workflow_result.aggregate.failed_steps or workflow_result.error_message:
+            agent["replan_reason"] = "tool_failed"
+        elif not count and not advanced:
+            agent["replan_reason"] = "no_evidence"
     _progress(state, count, workflow_action.action, workflow_action.reason)
     state["next_action"] = workflow_action.action
     if workflow_action.notice:
@@ -603,8 +643,8 @@ def accept_tool_resolution(state, context, result):
     count = len(_usable(added))
     success = bool(states) and all(item["status"] == ("consumed" if item["kind"] == "approval" else "succeeded")
                                    for item in states)
+    verified, missing = _targets(state, context)
     if success:
-        verified, missing = _targets(state, context)
         if context.adaptive or missing or any(item["kind"] == "sandbox" for item in states):
             aggregate = state["workflow_aggregate"]
             complete = bool(verified and not missing and count and not state["plan"].need_more_rounds

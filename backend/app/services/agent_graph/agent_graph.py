@@ -172,13 +172,14 @@ async def _request_tool_plan(state):
 async def _plan(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
     values = await _read_state(state, context, sources=True)
-    planned = await _request_tool_plan(values)
+    # PostgreSQL 可能仍在保存原生 Task 回执。应用决定时只改副本，接管才能重放原决定。
+    planned = deepcopy(await _request_tool_plan(values))
     values["agent_state"] = planned["agent_state"]
     values["planning_elapsed_ms"] = planned["elapsed_ms"]
     ready = tool_rounds.apply_plan(values, context, planned)
     _record(values, "plan")
     plan = values["plan"]
-    if context.persistence is not None and plan is not None:
+    if context.persistence is not None and planned.get("plan") is not None:
         values["tool_snapshots"] = planned.get("tool_snapshots", {})
         if ready:
             await asyncio.to_thread(context.persistence.verify_plan, context.workflow.executor,
@@ -307,6 +308,8 @@ async def _wait(state, runtime: Runtime[AgentGraphContext]):
         raise _waiting(values)
     again = tool_rounds.accept_tool_resolution(values, context, context.wait_resolution)
     _record(values, "wait")
+    if context.persistence is not None and context.adaptive:
+        await asyncio.to_thread(context.persistence.record_agent_progress, values, "resolved")
     return Command(goto="reserve" if again else "finalize", update=_changes(state, values, context))
 
 

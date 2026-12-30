@@ -21,6 +21,7 @@ from app.services.chat_agent_wait import wait_metadata, wait_states
 from app.services.chat_run_service import ChatLeaseLost, ChatRunService
 from app.services.runtime_lease import aware, utcnow
 from app.services.tools import runtime_codec as codec
+from app.services.tools.agent_goals import goal_progress
 from app.services.tools.business_receipt import current_business_invocation, restore_business_receipt
 from app.services.tools.run_policy import ToolRunBudget, ToolRunPolicy
 from app.services.tools.quality import is_usable_tool_result
@@ -244,10 +245,14 @@ class ChatToolPersistence:
             chat.tool_progress_json = json.dumps(progress)
             if stage in {"decided", "observed"}:
                 ChatRunService(db).progress(chat, step="确定下一步" if stage == "decided" else "核对工具结果")
-            ChatRunService(db)._event(chat, {"type": "tool_agent_progress",
-                "stage": stage, "round": state["round_index"], "action": getattr(state["plan"], "agent_action", None),
-                "tool_calls": state["budget"].tool_calls_used, "observed_sources": len(state["sources"]),
-                "compactions": state["agent_state"]["compactions"]})
+            agent = state["agent_state"]
+            event = {"type": "tool_agent_progress", "stage": stage, "round": state["round_index"],
+                "action": getattr(state["plan"], "agent_action", None), "tool_calls": state["budget"].tool_calls_used,
+                "observed_sources": len(state["sources"]), "compactions": agent["compactions"],
+                **goal_progress(agent.get("goal_steps", []))}
+            if reason := agent.get("replan_reason"):
+                event["replan_reason"] = reason
+            ChatRunService(db)._event(chat, event)
             db.commit()
 
     def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None):

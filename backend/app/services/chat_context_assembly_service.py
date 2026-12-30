@@ -45,6 +45,7 @@ from app.services.mcp_resource_service import McpResourceService
 from app.services.tools.formatter import ExternalContextAssembler
 from app.services.tools.task_spec import build_task_spec
 from app.services.tools.agent_requirements import check_requirements
+from app.services.tools.agent_goals import goal_progress, goal_steps
 from app.services.tools.completion_verifier import verify_final_completion, sources_from_final_map, FINAL_COMPLETION_GUIDANCE
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
 
@@ -598,6 +599,7 @@ class ChatContextAssemblyService:
         prior = external.details.get("tool_task_completion", {})
         source_map = assembly.governed_context.final_source_map
         final_sources = sources_from_final_map(source_map)
+        verdict, report = None, []
         if spec:
             verdict = verify_final_completion(spec=spec, final_source_map=source_map,
                 terminal_reason=external.diagnostics.get("external_agent_terminal_reason", "no_tool_needed"),
@@ -622,7 +624,12 @@ class ChatContextAssemblyService:
         external.details.setdefault("tool_task_completion_before_governance", prior)
         external.details["tool_task_completion"] = payload
         external.diagnostics["external_tool_task_completion"] = payload
-        external.tool_events = [e for e in external.tool_events if e.type != "tool_task_completion"]
+        external.tool_events = [e for e in external.tool_events if e.type != "tool_task_completion"
+            and not (e.type == "tool_agent_progress" and e.payload.get("stage") == "final")]
+        if getattr(assembly, "tool_run_mode", None) == "auto":
+            steps = goal_steps(spec, verdict, agent_requirements, report)
+            if steps:
+                external.tool_events.append(ToolTraceEvent("tool_agent_progress", {"stage": "final", **goal_progress(steps)}))
         external.tool_events.append(ToolTraceEvent(type="tool_task_completion", payload=payload))
         external.details["tool_events"] = [e.to_public_dict() for e in external.tool_events]
         status_text = ("最终必要工具证据完整保留；仅根据所给正文回答，不宣称已验证答案语义或整份原文。"
