@@ -17,6 +17,7 @@ from app.api.deps import get_current_user, get_db
 from app.api.resource_limits import chat_subscription_capacity
 from app.api.routes import agent_runtime, artifacts, chat_runs, document_tasks, personal, workspace_runs
 from app.core.database import Base
+from app.core.migrations import upgrade_database
 from app.models.agent_runtime import AgentApproval, AgentRun, FileRevision
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
@@ -39,11 +40,11 @@ class WorkspaceRuns(unittest.TestCase):
         binding.start()
         self.addCleanup(binding.stop)
         if self.postgres:
-            engine = create_engine(os.environ["TEST_POSTGRES_URL"])
+            engine = self.engine
         else:
             engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+            self.addCleanup(engine.dispose)
             Base.metadata.create_all(engine)
-        self.addCleanup(engine.dispose)
         conn = engine.connect()
         self.addCleanup(conn.close)
         if self.postgres:
@@ -256,3 +257,14 @@ class WorkspaceRuns(unittest.TestCase):
 @unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要独立 PostgreSQL 数据库")
 class WorkspaceRunsPostgres(WorkspaceRuns):
     postgres = True
+
+    @classmethod
+    def setUpClass(cls):
+        from backend.tests.test_migrations_postgres import MigrationPostgresTest
+
+        # TEST_POSTGRES_URL 只提供建库权限，每个用例仍在独立事务内回滚。
+        database = MigrationPostgresTest()
+        database.setUp()
+        cls.addClassCleanup(database.tearDown)
+        cls.engine = database.engine
+        upgrade_database(cls.engine)
