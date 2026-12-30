@@ -57,16 +57,13 @@ class FollowupDecision(_Strict):
 
 def instructions() -> str:
     return (
-        '只返回一个 JSON 对象，顶层只有 action、reason、events，不加解释。'
-        'action 只选 quiet、prepare、notify。reason 用 400 字以内说明判断。'
-        'quiet 的 events 为空数组，其他动作给 1 至 8 个事件。'
-        '每项填写 subject、fact、condition、impact、next_step、evidence，next_step 只写在事件内。'
-        '仅有明确发布版本时按所引正文原文填 version，不另造简称。不把日期、编号、修订说明当版本。'
-        '每项须有 1 至 8 条证据，只用本轮提供的 label 和正文中连续且逐字相符的短引文（最多 240 字）。'
-        '历史、用户反馈和目标只用于比较，不能作新证据。'
-        '格式示例：{"action":"notify","reason":"建议查看的原因","events":['
-        '{"subject":"对象","fact":"本次变化","condition":"适用范围",'
-        '"impact":"与旧判断相比的影响","next_step":"建议","evidence":[{"label":"T1","quote":"原文短句"}]}]}'
+        '只返回一个 JSON 对象。先写 reason，向用户简述决定性条件和本轮事实（最多 400 字），再写 action 和 events。'
+        'action 只选 quiet、prepare、notify。quiet 示例：{"reason":"资料没有说明必要条件是否满足","action":"quiet","events":[]}。'
+        '其余动作给 1 至 8 个完整事件。subject 沿用稳定名称，明确有发布版本才另填 version，照录完整原文，不填日期或编号。'
+        'next_step 只写在事件内。每项给 1 至 8 条本轮 label 和连续逐字引文（最多 240 字）。'
+        '示例：{"reason":"新事实符合提醒条件","action":"notify","events":['
+        '{"subject":"对象","fact":"变化","condition":"适用范围","impact":"对原判断的影响",'
+        '"next_step":"建议","evidence":[{"label":"T1","quote":"原文短句"}]}]}'
     )
 
 

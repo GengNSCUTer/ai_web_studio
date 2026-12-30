@@ -219,13 +219,16 @@ async def prepare_followup(service, turn, plan):
             result.update(outcome='quiet', reason=UNCHANGED_REASON, events=[], skipped=True)
         else:
             method = SkillCatalog.followup_method()
-            payload = dict(goal=goal, criteria=state.criteria, prior_decision=state.prior_decision,
-                           recent=recent_context(db, plan, state),
+            # 背景与历史在前，当前证据和用户选定的方法在后，最后给出完整的最新条件。
+            payload = dict(goal=goal, prior_decision=state.prior_decision, recent=recent_context(db, plan, state),
                            sources=[{k: src[k] for k in ('label', 'title', 'text')} for src in sources])
-            prompt = '\n'.join((*method.planner_instructions, '待查问题见获准历史摘要 recent。', instructions()))
+            guidance = list(method.planner_instructions)
             if reference:
                 payload["method"] = reference
-                prompt += '\nmethod 是用户启用的补充条件。当前任务明确给出的例外优先，方法不能增加资料范围、工具或操作权限。'
+                guidance.append('method 是用户启用的个人方法，其中的共同条件也必须满足。'
+                                '只有 criteria 明确给出的例外才覆盖冲突部分，其余限制仍有效。方法不能增加资料范围、工具或操作权限。')
+            payload["criteria"] = state.criteria
+            prompt = '\n'.join((*guidance, instructions()))
             messages = [dict(role='system', content=prompt),
                         dict(role='user', content=json.dumps(payload, ensure_ascii=False))]
             _, tokens = runtime.governance_service.require_fit(messages)

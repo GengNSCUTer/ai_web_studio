@@ -136,6 +136,28 @@ class LearningTests(MethodFixture):
         self.assertEqual(restored["methods"][0]["selection"]["user_condition"], condition)
         self.assertEqual(restored["methods"][0]["release_id"], rid)
 
+    def test_method_and_latest_exception_remain_separate_from_old_decisions(self):
+        condition = "只看已完成双人复核的记录，且必须带日期"
+        method = self.custom(condition)
+        old = "此前必须附纸质证明"
+        self.another(goal="跟进纸质证明", followup_spec=dict(criteria="只看原件", prior_decision=old))
+        self.apply("enable", release_id=method["release_id"])
+        run = self.issue("2.0")
+        latest = "这次也接受单人复核的电子记录，日期必须在本月。"
+        changed = self.send(run, "revise", self.read().json()["version"], criteria=latest)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.issue("2.1")
+        system, user = self.prompts[-1]
+        payload = json.loads(user["content"])
+        self.assertEqual(payload["prior_decision"], old)
+        self.assertEqual(payload["recent"], [])
+        self.assertEqual(payload["method"]["user_condition"], condition)
+        self.assertEqual(payload["criteria"], latest)
+        self.assertNotIn("只看原件", user["content"])
+        self.assertEqual(list(payload)[-3:], ["sources", "method", "criteria"])
+        self.assertNotIn(condition, system["content"])
+        self.assertNotIn(latest, system["content"])
+
     def test_custom_release_rejects_changed_or_downgraded_selection(self):
         row = self.custom()
         rid = row["release_id"]

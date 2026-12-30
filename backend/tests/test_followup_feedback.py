@@ -110,6 +110,7 @@ class FeedbackTests(FeedbackFixture):
         self.assertEqual(self.client.get(self.path).json()["followup_spec"], FOLLOWUP["followup_spec"])
         self.issue("2.1")
         prompt = json.loads(self.prompts[-1][1]["content"])
+        self.assertEqual(list(prompt)[-2:], ["sources", "criteria"])
         self.assertEqual(prompt["criteria"], "只看稳定版")
         self.assertFalse(prompt["recent"])
         self.assertNotIn("只看测试版", str(prompt))

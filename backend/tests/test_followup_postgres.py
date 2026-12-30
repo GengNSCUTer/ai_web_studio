@@ -173,6 +173,35 @@ class FollowupWorkerTests(schedules.Fixture):
         self.assertEqual((chat.model_attempts, len(self.prompts)), (2, 1))
         self.assertEqual(self.stats(chat)['followup_repair'], 'skipped_limit')
 
+    def test_user_facing_reason_precedes_action_in_examples_and_works_in_either_order(self):
+        for index, keys in enumerate((("reason", "action", "events"), ("action", "reason", "events"))):
+            with self.sessions.begin() as db:
+                db.get(ProjectFile, 'selected').parsed_text = f'观察记录 {index}'
+            rid = self.enqueue(f'order{index}')
+            data = dict(reason="没有新变化", action="quiet", events=[])
+            self.execute(answer={key: data[key] for key in keys})
+            chat, _ = self.verify(rid, 'quiet')
+            self.assertEqual(chat.model_attempts, 1)
+        system, user = self.prompts[-1]
+        self.assertEqual((system["role"], user["role"]), ("system", "user"))
+        self.assertNotIn("method", json.loads(user["content"]))
+        prompt = system["content"]
+        decoder = json.JSONDecoder()
+        actions = []
+        for offset, char in enumerate(prompt):
+            if char != "{":
+                continue
+            try:
+                data, _ = decoder.raw_decode(prompt, offset)
+            except json.JSONDecodeError:
+                continue
+            if not {"action", "reason"} <= data.keys():
+                continue
+            self.assertEqual(list(data), ["reason", "action", "events"])
+            actions.append(data["action"])
+        self.assertIn("quiet", actions)
+        self.assertIn("notify", actions)
+
     def test_duplicate_trigger_and_events_private_until_settlement(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, retry = pool.map(self.enqueue, ('same', 'same'))
