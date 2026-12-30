@@ -3,11 +3,13 @@
 import json
 import re
 from collections import defaultdict
+from graphlib import CycleError, TopologicalSorter
 from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Bundle
 
 from app.core.config import settings
 from app.models.chat_run import ChatRun
@@ -65,7 +67,9 @@ def _instructions(preview, selection):
 
 
 def _correction_rows(db, uid, project_id, refs=None):
-    query = (select(PersonalTask, FollowupCheck)
+    columns = Bundle("check", FollowupCheck.run_id, FollowupCheck.version, FollowupCheck.feedback,
+                     FollowupCheck.sources, FollowupCheck.method_release_id)
+    query = (select(PersonalTask, columns)
              .join(FollowupCheck, FollowupCheck.task_id == PersonalTask.id)
              .join(ChatRun, ChatRun.id == FollowupCheck.run_id)
              .where(PersonalTask.user_id == uid, PersonalTask.project_id == project_id,
@@ -74,29 +78,29 @@ def _correction_rows(db, uid, project_id, refs=None):
                     ChatRun.schedule_id == PersonalTask.id, ChatRun.conversation_id == PersonalTask.conversation_id,
                     ChatRun.status == "succeeded", FollowupCheck.outcome.in_(("quiet", "notify", "prepare")),
                     func.json_array_length(FollowupCheck.feedback) > 0))
-    if refs is not None:
-        query = query.where(FollowupCheck.run_id.in_([item["run_id"] for item in refs]))
+    requested = {(ref["run_id"], ref["version"]) for ref in refs} if refs is not None else None
+    if requested is not None:
+        query = query.where(FollowupCheck.run_id.in_({run_id for run_id, _ in requested}))
     groups = defaultdict(list)
     for task, check in db.execute(query.execution_options(populate_existing=True)):
-        groups[task].append(check)
+        item = followup_service.latest_revision(check, uid)
+        if item and not item.get("plan_only") and (requested is None or (check.run_id, item["version"]) in requested):
+            groups[task].append((check, item))
     valid, methods = {}, {}
     for task, checks in groups.items():
         try:
             schedule_service.check_scope(db, task, for_history=True)
         except HTTPException:
             continue
-        allowed = readable_sources(db, task, checks)
-        for check in checks:
+        allowed = readable_sources(db, task, [check for check, _ in checks])
+        for check, item in checks:
             if check.run_id not in allowed:
                 continue
-            for item in check.feedback:
-                if (item.get("actor_id") == uid and item.get("action") == "revise"
-                        and item["version"] > check.version and item.get("criteria")):
-                    if check.method_release_id:
-                        methods[check.run_id] = check.method_release_id
-                    valid[check.run_id, item["version"]] = dict(
-                        run_id=check.run_id, version=item["version"], task_title=safe_summary(task.title),
-                        criteria=safe_summary(item["criteria"]), created_at=item["created_at"])
+            if check.method_release_id:
+                methods[check.run_id] = check.method_release_id
+            valid[check.run_id, item["version"]] = dict(
+                run_id=check.run_id, version=item["version"], task_title=safe_summary(task.title),
+                criteria=safe_summary(item["criteria"]), created_at=item["created_at"])
     return valid, methods
 
 
@@ -127,9 +131,22 @@ def visible_methods(db, uid, project, ids):
             dependencies[release.id] = {methods[r["run_id"]] for r in pub.followup_sources["sources"]
                                         if r["run_id"] in methods}
         pending = set(methods.values()) - checked
+    return _visible_dependencies(dependencies)
+
+
+def _visible_dependencies(dependencies):
+    sorter = TopologicalSorter(dependencies)
+    try:
+        sorter.prepare()
+    except CycleError:
+        # 循环和依赖循环的节点无法就绪，仍可处理其他独立分支。
+        pass
     visible = set()
-    while ready := {key for key, deps in dependencies.items() if deps <= visible} - visible:
-        visible.update(ready)
+    while ready := sorter.get_ready():
+        # graphlib 会自动补入缺失的前置节点，不能将这些未通过核验的版本标记为完成。
+        verified = [key for key in ready if key in dependencies]
+        visible.update(verified)
+        sorter.done(*verified)
     return visible
 
 
@@ -245,12 +262,12 @@ def _describe(db, task, state):
         if not pub:
             continue
         used = _in_use(db, uid, project, release.id)
-        previous = service.previous_release(uid, release)
         try:
             preview, _ = _verified(pub, release, corrections)
             available = True
         except HTTPException:
             preview, available = propose_method([]), False
+        previous = service.previous_release(uid, release) if available else None
         result["methods"].append(dict(
             release_id=release.id, version=release.version,
             title=json.loads(pub.manifest_json)["name"] if available else "来源不可用的方法",

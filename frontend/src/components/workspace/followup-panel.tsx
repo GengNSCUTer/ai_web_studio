@@ -21,7 +21,7 @@ const results = {
   superseded: "已失效",
 };
 type Action = keyof typeof labels;
-type Feedback = { action: Action; until?: string; criteria?: string };
+type Feedback = { action: Action; until?: string; criteria?: string; plan_only?: boolean };
 type Check = {
   run_id: string;
   created_at: string;
@@ -128,10 +128,12 @@ function Evidence({ check, project }: { check: Check; project: string }) {
 function Actions({
   check,
   criteria,
+  previous,
   send,
 }: {
   check: Check;
   criteria: string;
+  previous?: Feedback;
   send: (feedback: Feedback) => void;
 }) {
   const [edit, choose] = useState<"snooze" | "revise">();
@@ -141,8 +143,23 @@ function Actions({
     const form = new FormData(event.currentTarget);
     if (edit === "revise") {
       const next = String(form.get("criteria") || "").trim();
-      if (!next || next === criteria) return fail("请填写新的完整提醒条件。");
-      send({ action: edit, criteria: next });
+      const planOnly = form.has("plan_only");
+      const scopeChanged = previous?.criteria === criteria && !!previous.plan_only !== planOnly;
+      if (!next) return fail("请填写新的完整提醒条件。");
+      if (next === criteria && !scopeChanged)
+        return fail(previous?.criteria === criteria
+          ? "请修改提醒条件或使用范围。"
+          : "请修改完整提醒条件。只有这次检查保存的条件仍在使用时，才能单独改变范围。");
+      if (previous && !confirm(
+        "确定将这次检查的纠正更新为新版本？\n" +
+          (planOnly ? "仅用于本计划后续检查，不用于提炼方法。" : "这条纠正可在本工作区选作提炼方法的来源。") +
+          (previous.plan_only ? "" : "\n引用旧版纠正的方法将失效，需要在使用它的计划中停用。"),
+      )) return;
+      send({
+        action: edit,
+        criteria: next,
+        ...(planOnly || previous?.plan_only ? { plan_only: planOnly } : {}),
+      });
     } else if (edit === "snooze") {
       const until = new Date(String(form.get("until")));
       if (!(until.getTime() > Date.now())) return fail("请选择未来的时间。");
@@ -153,17 +170,26 @@ function Actions({
     return (
       <form onSubmit={submit}>
         {edit === "revise" ? (
-          <label>
-            新的完整提醒条件
-            <textarea
-              name="criteria"
-              required
-              maxLength={1000}
-              defaultValue={criteria}
-              rows={3}
-            />
-            <small>保存后按新条件检查，旧建议退出待看区。</small>
-          </label>
+          <>
+            <label>
+              新的完整提醒条件
+              <textarea
+                name="criteria"
+                required
+                maxLength={1000}
+                defaultValue={criteria}
+                rows={3}
+              />
+            </label>
+            <label>
+              <input type="checkbox" name="plan_only" defaultChecked={previous?.plan_only} />
+              仅用于本计划，不用于提炼方法
+            </label>
+            <small>保存后，条件会持续用于本计划后续检查，直到再次修改。旧建议退出待看区。</small>
+            {previous && !previous.plan_only && (
+              <small>再次保存会让引用这次检查旧版纠正的方法失效。请在使用它的计划中停用后重新提炼。</small>
+            )}
+          </>
         ) : (
           <label>
             暂缓到（本机时间）
@@ -242,6 +268,13 @@ export function FollowupPanel({
     };
   }, [readUrl, task, attempt]);
 
+  function refresh(result?: { version?: number; error?: string }) {
+    // 方法启停会改变跟进版本。新记录到达前，不再允许编辑旧数据。
+    fail(result?.error ?? "");
+    if (result?.version === undefined || result.version !== details?.version) show(undefined);
+    reload((n) => n + 1);
+  }
+
   async function send(run_id: string, feedback: Feedback) {
     if (busy || !details) return;
     lock(true);
@@ -261,10 +294,8 @@ export function FollowupPanel({
           : "跟进已更新",
       );
     } catch (e) {
-      fail(e instanceof Error ? e.message : "请重新核对最新的检查结果。");
       refreshPlan();
-      show(undefined);
-      reload((n) => n + 1);
+      refresh({ error: e instanceof Error ? e.message : "请重新核对最新的检查结果。" });
     } finally {
       lock(false);
     }
@@ -278,14 +309,7 @@ export function FollowupPanel({
     <section className="card" aria-label="跟进记录" aria-busy={busy}>
       <div className="row">
         <h3>跟进记录</h3>
-        <button
-          disabled={busy}
-          onClick={() => {
-            fail("");
-            show(undefined);
-            reload((n) => n + 1);
-          }}
-        >
+        <button disabled={busy} onClick={() => refresh()}>
           刷新记录
         </button>
       </div>
@@ -317,11 +341,12 @@ export function FollowupPanel({
               release={details.method_release_id}
               busy={busy}
               lock={lock}
-              refresh={() => reload((n) => n + 1)}
+              refresh={refresh}
             />
           )}
           {!details.checks.length && <small>暂无已完成的检查。</small>}
           {ordered.map((check, index) => {
+            const previous = check.feedback.findLast((f) => f.action === "revise");
             const body = (
               <div className="grid gap-3">
                 <p>{check.reason}</p>
@@ -329,6 +354,9 @@ export function FollowupPanel({
                 {check.feedback.map((f) => (
                   <small key={f.version}>
                     {time(f.created_at)} · {labels[f.action]}
+                    {f.action === "revise" && " · 修订 " + f.version}
+                    {f.plan_only && " · 仅用于本计划"}
+                    {f.action === "revise" && f !== previous && " · 已被新修订替代"}
                     {f.criteria && " · " + f.criteria}
                     {f.until && "至 " + time(f.until)}
                   </small>
@@ -338,6 +366,7 @@ export function FollowupPanel({
                     <Actions
                       key={details.version}
                       check={check}
+                      previous={previous}
                       criteria={details.criteria}
                       send={(feedback) => void send(check.run_id, feedback)}
                     />

@@ -282,6 +282,27 @@ def _actions(task, state, check, visible) -> list[str]:
     return actions
 
 
+def latest_revision(check, uid):
+    """先定本次检查的最新纠正，再检查归属与有效性，失效时不能回退。"""
+    revisions = [item for item in check.feedback if item.get("action") == "revise"]
+    if not revisions or any(type(item.get("version")) is not int for item in revisions):
+        return None
+    latest = max(revisions, key=lambda item: item["version"])
+    if (latest["version"] <= check.version or latest.get("actor_id") != uid
+            or not isinstance(latest.get("criteria"), str) or not latest["criteria"].strip()
+            or not latest.get("created_at") or type(latest.get("plan_only", False)) is not bool
+            or sum(item["version"] == latest["version"] for item in revisions) != 1):
+        return None
+    return latest
+
+
+def _feedback_view(item):
+    fields = {key: item[key] for key in ("action", "created_at", "version", "until", "criteria") if key in item}
+    if item["action"] == "revise" and item.get("plan_only") is True:
+        fields["plan_only"] = True
+    return fields
+
+
 def _describe(db, task, state, run_id=None):
     from app.services.followup_context import historical_sources
     try:
@@ -314,9 +335,8 @@ def _describe(db, task, state, run_id=None):
         checks.append(dict(run_id=check.run_id, version=check.version, created_at=utc(check.created_at),
                            outcome=check.outcome, reason=reason, events=check.events if visible else [],
                            sources=[_source_ref(s) for s in check.sources] if visible else [], handled=check.handled,
-                           pending="handled" in actions, actions=actions, feedback=[
-                               {key: item[key] for key in ("action", "created_at", "version", "until", "criteria")
-                                if key in item} for item in check.feedback]))
+                           pending="handled" in actions, actions=actions,
+                           feedback=[_feedback_view(item) for item in check.feedback]))
     return dict(task_id=task.id, version=state.version, enabled=schedule_service.followup_enabled(),
                 plan_status=task.status, progress=task.progress,
                 learning_enabled=settings.personal_followup_learning, method_release_id=state.method_release_id,
@@ -345,8 +365,13 @@ def feedback(db, uid, key, project_id, payload):
     stamp = now()
     if payload.action == "snooze" and payload.until <= stamp:
         raise HTTPException(422, "暂缓时间必须晚于当前时间")
-    if payload.action == "revise" and payload.criteria == state.criteria:
-        raise HTTPException(409, "提醒条件未变化")
+    if payload.action == "revise":
+        previous = latest_revision(check, uid)
+        restricted = bool(previous and previous.get("plan_only"))
+        plan_only = payload.plan_only if "plan_only" in payload.model_fields_set else restricted
+        if payload.criteria == state.criteria and not (
+                previous and previous["criteria"] == state.criteria and plan_only != restricted):
+            raise HTTPException(409, "提醒条件未变化")
     state.version += 1
     item = dict(action=payload.action, actor_id=uid, version=state.version, created_at=stamp.isoformat())
     if payload.action == "handled":
@@ -356,6 +381,8 @@ def feedback(db, uid, key, project_id, payload):
         item["until"] = state.snooze_until.isoformat()
     elif payload.action == "revise":
         state.criteria = item["criteria"] = payload.criteria
+        if plan_only:
+            item["plan_only"] = True
         if task.public_query and forbids_network(state.criteria):
             task.status = "paused"
             task.next_run_at = None

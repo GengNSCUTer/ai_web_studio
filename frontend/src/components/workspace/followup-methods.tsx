@@ -120,7 +120,7 @@ type Props = {
   release: string | null;
   busy: boolean;
   lock: (busy: boolean) => void;
-  refresh: () => void;
+  refresh: (result?: { version?: number; error?: string }) => void;
 };
 
 export function FollowupMethods({
@@ -173,17 +173,14 @@ export function FollowupMethods({
         start(await request<Draft>(url, payload));
         return;
       }
-      show(await request<Methods>(url, payload));
+      const next = await request<Methods>(url, payload);
+      show(next);
       start();
       select([]);
-      refresh();
+      refresh({ version: next.version });
       if (message) notify(message);
     } catch (e) {
-      fail(e instanceof Error ? e.message : "方法状态已变化，请刷新记录。");
-      show(undefined);
-      start();
-      select([]);
-      refresh();
+      refresh({ error: e instanceof Error ? e.message : "方法状态已变化，请刷新记录。" });
     } finally {
       lock(false);
     }
@@ -258,7 +255,7 @@ export function FollowupMethods({
     <section aria-label="个人方法" inert={busy}>
       {release && !current?.available && (
         <div className="tools">
-          <p>所选方法暂不可用。请修复来源或停用此方法再检查。</p>
+          <p>所选方法的来源已失效或暂不可用。请先停用此方法再检查。可从最新的有效纠正重新提炼。</p>
           {disable}
         </div>
       )}
@@ -355,7 +352,7 @@ export function FollowupMethods({
                       </details>
                     </>
                   ) : (
-                    <small>版本 {method.version} 或来源已失效，无法使用。</small>
+                    <small>版本 {method.version} 或来源不可用。旧版纠正不会自动替换，请用有效纠正重新提炼。</small>
                   )}
                   <p>使用中的计划 · {method.in_use.map((t) => t.title).join("、") || "无"}</p>
                   <div className="tools">
@@ -407,7 +404,7 @@ export function FollowupMethods({
                 <div className="grid gap-2">
                   <strong>从我的纠正中提炼方法</strong>
                   <small>
-                    选择 2 至 8 次不同检查，每次选一条。预览不会自动保存。
+                    选择 2 至 8 次不同检查。每次只列出最新纠正，已限制为仅本计划的纠正不会列出。预览不会自动保存。
                     可选用稳定版或离线要求等快捷建议，也能亲自概括共同条件。
                   </small>
                   <div className="grid max-h-64 gap-2 overflow-y-auto">

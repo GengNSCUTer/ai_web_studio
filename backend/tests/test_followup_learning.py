@@ -279,13 +279,14 @@ class LearningTests(MethodFixture):
         cases = ("并非只看稳定版", "只看稳定版以外的变化", "允许测试版", "关注新版，内部编号 ZX983")
         for index, criteria in enumerate(cases):
             second = self.correct(criteria, f"1.{index + 1}")
-            preview = self.apply("preview", sources=[first, second])
+            self.assertEqual(self.post("preview", sources=[first, second]).status_code, 404)
+            preview = self.apply("preview", sources=[other, second])
             self.assertNotIn("稳定版", str(preview))
             self.assertNotIn("ZX983", str(preview))
         useful = self.issue("2.0")
         result = self.send(useful, "useful", self.read().json()["version"]).json()
         for fake in (dict(run_id=useful, version=result["version"]), {**second, "version": 999}):
-            self.assertEqual(self.post("preview", sources=[first, fake]).status_code, 404)
+            self.assertEqual(self.post("preview", sources=[other, fake]).status_code, 404)
 
     def test_same_owner_other_project_and_other_user_cannot_reuse(self):
         row = self.save()

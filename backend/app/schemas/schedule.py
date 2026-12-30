@@ -38,6 +38,7 @@ class FollowupFeedback(Input):
     action: Literal['useful', 'handled', 'snooze', 'revise']
     until: AwareDatetime | None = None
     criteria: Criteria | None = None
+    plan_only: bool = Field(default=False, strict=True)
 
     @field_validator('until', mode='before')
     @classmethod
@@ -50,6 +51,8 @@ class FollowupFeedback(Input):
 
     @model_validator(mode='after')
     def check_action(self):
+        if self.action != 'revise' and 'plan_only' in self.model_fields_set:
+            raise ValueError('仅修改条件可指定仅用于本计划')
         if ((self.action == 'snooze') != (self.until is not None)
                 or (self.action == 'revise') != (self.criteria is not None)):
             raise ValueError('仅暂缓需要截止时间，仅修改条件需要完整新条件')

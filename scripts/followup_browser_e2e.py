@@ -349,7 +349,7 @@ def exercise_suggestion(page, model, panel, condition, detail):
 
 
 def exercise_learning(page, second, model):
-    """同一条检查的两次修订不算两次独立纠正。仅在本进程显式开启学习。"""
+    """同次检查只可使用最新且未限制范围的纠正。仅在本进程显式开启学习。"""
     from app.core.database import SessionLocal
     from app.models.project_file import ProjectFile
 
@@ -359,23 +359,71 @@ def exercise_learning(page, second, model):
     page.reload(wait_until='networkidle')
     expect(panel).to_have_count(0)
 
-    def revise(text):
+    local = page.get_by_role('checkbox', name='仅用于本计划，不用于提炼方法')
+    editor = page.locator('textarea[name=criteria]')
+
+    def revise(text, *, plan_only=None):
         button(page, '修改条件').first.click()
-        page.locator('textarea[name=criteria]').fill(text)
-        click_post(page, '保存条件', '/feedback')
+        editor.fill(text)
+        assert local.is_checked() == (plan_only is False)
+        if plan_only is not None:
+            local.set_checked(plan_only)
+        with page.expect_request(lambda r: urlsplit(r.url).path.endswith('/feedback')) as sent:
+            updated = click_post(page, '保存条件', '/feedback')
+        body = sent.value.post_data_json
+        if plan_only is None:
+            assert 'plan_only' not in body
+        else:
+            assert body['plan_only'] is plan_only
+        latest = next(c for c in updated['checks'] if c['run_id'] == body['run_id'])['feedback'][-1]
+        assert latest['criteria'] == text
+        if plan_only:
+            assert latest['plan_only'] is True
+        else:
+            assert 'plan_only' not in latest
+        expect(editor).to_have_count(0)
         expect(page.get_by_text('提醒条件 · ' + text, exact=True)).to_be_visible()
 
+    # 初始条件不是本人对这次检查的纠正，不能只改使用范围。
+    button(page, '修改条件').first.click()
+    local.check()
+    button(page, '保存条件').click()
+    expect(page.get_by_text('请修改完整提醒条件。', exact=False)).to_be_visible()
+    button(page, '取消').click()
     revise('只看稳定版。')
     revise('只看稳定版的识别改进。')
     page.reload(wait_until='networkidle')
     expect(panel).to_have_count(0)
     check(page, 'online', second['steps'][4])
-    revise('只看稳定版新增的中文表格识别。')
+    current_text = '只看稳定版新增的中文表格识别。'
+    revise(current_text)
+    button(page, '修改条件').first.click()
+    local.check()
+    for width in (390, 1440):
+        page.set_viewport_size({'width': width, 'height': 960})
+        expect(local).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
+    messages = []
+    page.on('dialog', lambda dialog: messages.append(dialog.message))
+    page.remove_listener('dialog', accept_dialog)
+    page.once('dialog', lambda dialog: dialog.dismiss())
+    button(page, '保存条件').click()
+    page.on('dialog', accept_dialog)
+    assert '引用旧版纠正的方法将失效' in messages[-1]
+    expect(local).to_be_checked()
+    button(page, '取消').click()
+    revise(current_text, plan_only=True)
+    page.reload(wait_until='networkidle')
+    expect(page.get_by_text('· 仅用于本计划', exact=False)).to_be_visible()
+    expect(panel).to_have_count(0)
+    revise(current_text, plan_only=False)
+    assert '可在本工作区选作提炼方法的来源' in messages[-1]
     panel.locator('summary').first.click()
     choices = panel.get_by_role('checkbox')
-    expect(choices).to_have_count(3)
+    expect(choices).to_have_count(2)
+    expect(panel).not_to_contain_text('只看稳定版。')
+    expect(page.get_by_text('已被新修订替代', exact=False).first).to_be_visible()
     choices.nth(1).check()
-    expect(choices.nth(2)).to_be_disabled()
     expect(button(page, '预览方法')).to_be_disabled()
     choices.first.check()
     click_post(page, '预览方法', '/methods')
@@ -425,14 +473,20 @@ def exercise_learning(page, second, model):
     summary.click()
     panel.get_by_text('来源 · 2 次检查', exact=True).click()
     expect(panel.locator('details details')).to_contain_text('只看稳定版的识别改进。')
-    messages = []
-    page.on('dialog', lambda dialog: messages.append(dialog.message))
     selected = click_post(page, '用于本计划', '/methods')
     assert detail in messages[-1] and '随计划目标发给模型' in messages[-1]
     assert selected['method_release_id'] == method['release_id']
     plan = selected['methods'][0]['in_use'][0]['title']
     expect(panel).to_contain_text('使用中的计划 · ' + plan)
     expect(current).to_have_count(0)
+    # 详情读取失败时不展示旧操作，用户可重新读取，同时保留面板的展开状态。
+    page.route('**/followup?*', lambda route: route.fulfill(body='null'), times=1)
+    button(page, '刷新记录').click()
+    expect(page.get_by_text('服务暂时不可用，请稍后重试。', exact=True)).to_be_visible()
+    expect(button(page, '修改条件')).to_have_count(0)
+    button(page, '刷新记录').click()
+    expect(button(page, '停用此方法')).to_be_visible()
+    expect(panel).to_contain_text('使用中的计划 · ' + plan)
     summary.click()
     expect(current).to_be_visible()
     expect(panel.get_by_text('其他限制继续适用', exact=False)).to_be_visible()
@@ -453,15 +507,30 @@ def exercise_learning(page, second, model):
     button(page, '刷新记录').click()
     expect(current).to_be_visible()
     other_title = '第二份选型复核计划'
-    previous = page.url
     new_plan(page, {**second, 'goal': other_title})
     expect(summary).to_contain_text('未使用')
     expect(current).to_have_count(0)
     summary.click()
     assert len(click_post(page, '用于本计划', '/methods')['methods'][0]['in_use']) == 2
     expect(button(page, '停用此方法')).to_be_visible()
-    page.goto(previous, wait_until='networkidle')
+    def switch_to(title):
+        page.locator('a', has_text='全部计划').click()
+        page.locator('.list > a.card', has_text=title).click()
+
+    switch_to(plan)
     expect(current).to_be_visible()
+    button(page, '修改条件').first.click()
+    local.check()
+    editor.fill('未保存的临时内容')
+    switch_to(other_title)
+    expect(panel).to_contain_text('已选用')
+    expect(editor).to_have_count(0)
+    switch_to(plan)
+    expect(current).to_be_visible()
+    button(page, '修改条件').first.click()
+    expect(editor).to_have_value(current_text)
+    expect(local).not_to_be_checked()
+    button(page, '取消').click()
     summary.click()
     expect(current).to_have_count(0)
     expect(panel).to_contain_text(other_title)
@@ -503,6 +572,36 @@ def exercise_learning(page, second, model):
     page.reload(wait_until='networkidle')
     expect(button(page, '用于本计划')).to_have_count(0)
     expect(current).to_have_count(0)
+    # 引用被重新修订的纠正时必须明确停用，旧方法不会自动改用新来源。
+    summary.click()
+    choices.first.check()
+    choices.nth(1).check()
+    click_post(page, '预览方法', '/methods')
+    scope.select_option('custom')
+    condition.fill(detail)
+    click_post(page, '保存方法', '/methods')
+    click_post(page, '用于本计划', '/methods')
+    expect(button(page, '停用此方法')).to_be_visible()
+    revise(current_text, plan_only=True)
+    expect(summary).to_contain_text('需核对')
+    expect(panel).to_contain_text('请先停用此方法')
+    expect(panel).not_to_contain_text(detail)
+    expect(panel).not_to_contain_text(current_text)
+    expect(button(page, '预览方法')).to_have_count(0)
+    disabled = click_post(page, '停用此方法', '/methods')
+    assert not disabled['method_release_id'] and not disabled['methods'][0]['available']
+    assert not disabled['methods'][0]['sources']
+    expect(summary).to_contain_text('未使用')
+    revise(current_text, plan_only=False)
+    expect(choices).to_have_count(2)
+    expect(button(page, '用于本计划')).to_have_count(0)
+    expect(panel).not_to_contain_text(detail)
+    choices.first.check()
+    choices.nth(1).check()
+    click_post(page, '预览方法', '/methods')
+    fresh = click_post(page, '保存方法', '/methods')
+    assert sum(m['available'] for m in fresh['methods']) == 1 and not fresh['method_release_id']
+    print('仅本计划的纠正已验证范围切换、历史保留、旧来源失效和重新提炼。', flush=True)
     print('个人方法已验证不同检查、自定义条件预览和放弃、编辑保存、按计划启用、切换清空、回退、停用及撤回。', flush=True)
 
 
@@ -538,6 +637,7 @@ def exercise(browser, tokens, errors, model):
             button(page, '修改条件').first.click()
             criteria = first['steps'][5]['feedback'][0]['criteria']
             page.locator('textarea[name=criteria]').fill(criteria)
+            page.locator('input[name=plan_only]').check()
             click_post(page, '保存条件', '/feedback')
             page.reload(wait_until='networkidle')
             expect(page.get_by_text(criteria, exact=False).first).to_be_visible()
