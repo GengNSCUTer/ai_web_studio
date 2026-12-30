@@ -38,6 +38,10 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 [问题改写](../backend/app/services/knowledge_query_rewriter.py)尝试消解追问，指代不明或配置缺失时保留原问题。改写和[双语扩展](../backend/app/services/knowledge_query_expansion.py)共用[结构化补全](../backend/app/services/structured_output.py)，单次调用分别限时 8 秒和 4 秒。超时、重复键、未知字段或类型错误都会保留该步骤的输入问题。
 复现时同时保存原问、检索问和 `knowledge_query_rewrite`，避免拿孤立短句与有历史的 Chat 直接比较。
 
+[双语检索开关](../backend/.env.example) `KNOWLEDGE_QUERY_EXPANSION_ENABLED` 默认关闭。设为 `true` 后，含汉字且不超过 500 字的待检索问题会发给账户配置的 OpenAI 兼容或 vLLM 聊天模型，在原问题后追加英文译文。待检索问题可能包含从上文消解出的敏感信息，调用可能计费。启用前请确认服务商可接收这些内容。服务不支持、地址无效或翻译请求超时等普通故障会回退到原问题。运行额度耗尽、授权撤销或租约失效时会中止本轮检索，并取消仍在进行的同批任务。
+
+设置或关闭后，重启执行检索的 API 和 `agent-worker` 进程，单独运行的评测也要核对环境。设回 `false` 可关闭自动扩展，代码显式指定的检索策略优先。同一次运行的多库并发只请求一次翻译，成功结果通过 [cachetools](https://pypi.org/project/cachetools/8.0.5/) 在进程内按用户、模型、服务地址与凭据隔离，最多 256 条，30 分钟后失效。命中时不再请求翻译，各库仍分别核对权限和检索资料。
+
 | 环节 | 应核对的约束 |
 | --- | --- |
 | [过滤参数](../backend/app/schemas/knowledge.py) | 文档、文件类型、页码上下界、章节先缩小范围，再取各通道 TopK。向量 SQL 和词法允许集必须同用户、同库、同版本。 |

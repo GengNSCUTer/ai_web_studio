@@ -1,14 +1,18 @@
 """对检索问题做有界双语扩展，失败时保留原问题。"""
 from __future__ import annotations
-from collections import OrderedDict
+
+import asyncio
 import json
 import re
-import time
+from threading import Lock
 
+import httpx
+from cachetools import TTLCache
 from pydantic import BaseModel, Field
 
 from app.services.chat_provider_service import ChatProviderService, resolve_provider_base_url
 from app.services.provider_capabilities import ProviderOutputLimit
+from app.services.provider_client_pool import provider_cache_key
 from app.services.structured_output import REQUEST_ERRORS, StructuredOutputError, complete_structured
 
 
@@ -17,9 +21,10 @@ class _Translation(BaseModel):
 
 
 class KnowledgeQueryExpansionService:
-    # 缓存按用户和模型配置隔离，仅保存问题；短时缓存命中不改变权限。
-    cache: OrderedDict = OrderedDict()
-    MAX_CACHE = 256
+    # 只缓存成功的检索问题。跨线程共享缓存，在途等待则限定在当前循环和运行租约内。
+    cache = TTLCache(maxsize=256, ttl=1800)
+    _pending: dict[tuple, asyncio.Future[tuple[str, str]]] = {}
+    _lock = Lock()
 
     def __init__(self, setting_service):
         self.settings = setting_service
@@ -28,16 +33,55 @@ class KnowledgeQueryExpansionService:
         if not re.search(r"[\u4e00-\u9fff]", query) or len(query) > 500:
             return query, "not_needed"
         cfg = self.settings.get_or_create_user_settings(user_id)
-        key = (user_id, cfg.provider_type, cfg.api_base_url, cfg.default_model, query)
-        cached = self.cache.get(key)
-        if cached and time.monotonic() - cached[0] < 1800:
-            return cached[1], "cached"
         if cfg.provider_type not in {"openai-compatible", "vllm"}:
             return query, "unsupported_provider"
-        runtime = dict(provider_type=cfg.provider_type,
-            base_url=resolve_provider_base_url(provider_type=cfg.provider_type,
-                configured_api_base_url=cfg.api_base_url, configured_ollama_base_url=cfg.ollama_base_url),
-            api_key=self.settings.resolve_provider_api_key(user_id), model_name=cfg.default_model)
+        base_url = resolve_provider_base_url(provider_type=cfg.provider_type,
+            configured_api_base_url=cfg.api_base_url, configured_ollama_base_url=cfg.ollama_base_url)
+        try:
+            url = httpx.URL(base_url)
+        except httpx.InvalidURL:
+            return query, "fallback"
+        if not url.host or url.scheme not in ("http", "https"):
+            return query, "fallback"
+        api_key = self.settings.resolve_provider_api_key(user_id)
+        runtime = dict(provider_type=cfg.provider_type, base_url=base_url, api_key=api_key, model_name=cfg.default_model)
+        endpoint = provider_cache_key("query", cfg.provider_type, base_url, api_key)
+        key = (user_id, endpoint, cfg.default_model, query)
+        from app.services.chat_run_service import ChatLeaseLost
+        from app.services.chat_tool_runtime import current_tool_persistence
+        loop = asyncio.get_running_loop()
+        flight = (loop, getattr(current_tool_persistence.get(), "claim", None), key)
+        with self._lock:
+            cached = self.cache.get(key)
+            if cached is not None:
+                return cached, "cached"
+            pending = self._pending.get(flight)
+            leader = pending is None
+            if leader:
+                pending = self._pending[flight] = loop.create_future()
+        if not leader:
+            return await asyncio.shield(pending)
+
+        # 发起者取消时等待者可用原问题。租约、预算或授权失效则整组一起终止。
+        result = query, "fallback"
+        try:
+            result = await self._translate(query, runtime)
+            if result[1] == "translated":
+                with self._lock:
+                    self.cache[key] = result[0]
+            return result
+        except (Exception, ChatLeaseLost) as exc:
+            pending.set_exception(exc)
+            pending.exception()  # 即使没有等待者，异常也已在此取出并向上传播。
+            raise
+        finally:
+            with self._lock:
+                del self._pending[flight]
+            if not pending.done():
+                pending.set_result(result)
+
+    @staticmethod
+    async def _translate(query, runtime) -> tuple[str, str]:
         from app.services.chat_tool_runtime import charge_auxiliary_request
         await charge_auxiliary_request()
         try:
@@ -55,9 +99,4 @@ class KnowledgeQueryExpansionService:
         if not text:
             return query, "invalid_output"
         # 原始问题始终保留；扩展不会作为答案事实注入。
-        expanded = query + "\n" + text
-        self.cache[key] = (time.monotonic(), expanded)
-        self.cache.move_to_end(key)
-        while len(self.cache) > self.MAX_CACHE:
-            self.cache.popitem(last=False)
-        return expanded, "translated"
+        return query + "\n" + text, "translated"

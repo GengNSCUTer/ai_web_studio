@@ -16,6 +16,14 @@ from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from app.core.config import settings
 
 
+def provider_cache_key(kind: str, provider_type: str, base_url: str, api_key: str | None) -> tuple[str, str, str, str]:
+    """保留路径大小写。密钥和可能带凭据的地址都只在进程内用指纹区分。"""
+    def fingerprint(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    return kind, provider_type, fingerprint(str(httpx.URL(base_url))), fingerprint(api_key or "")
+
+
 @dataclass
 class _ClientEntry:
     """客户端只在没有借用者时淘汰，关闭动作兼容 SDK 和 HTTPX。"""
@@ -49,16 +57,6 @@ class ProviderClientPool:
             self._loop = loop
         elif self._loop is not loop:
             raise RuntimeError("Provider 客户端不能跨事件循环使用")
-
-    @staticmethod
-    def _key(kind: str, provider_type: str, base_url: str, api_key: str | None) -> tuple[str, str, str, str]:
-        # URL 的路径可能区分大小写，不能把整个地址 lower；密钥只在内部以指纹作键。
-        return (
-            kind,
-            provider_type,
-            str(httpx.URL(base_url)),
-            hashlib.sha256((api_key or "").encode("utf-8")).hexdigest(),
-        )
 
     @staticmethod
     def _limits() -> httpx.Limits:
@@ -120,7 +118,7 @@ class ProviderClientPool:
             )
             return _ClientEntry(client=client, close=client.close)
 
-        entry = await self._acquire(self._key("openai", provider_type, base_url, api_key), create)
+        entry = await self._acquire(provider_cache_key("openai", provider_type, base_url, api_key), create)
         try:
             yield entry.client
         finally:
@@ -134,7 +132,7 @@ class ProviderClientPool:
             client = httpx.AsyncClient(timeout=None, limits=self._limits())
             return _ClientEntry(client=client, close=client.aclose)
 
-        entry = await self._acquire(self._key("http", provider_type, base_url, api_key), create)
+        entry = await self._acquire(provider_cache_key("http", provider_type, base_url, api_key), create)
         try:
             yield entry.client
         finally:

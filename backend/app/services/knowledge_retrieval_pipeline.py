@@ -92,7 +92,9 @@ class KnowledgeRetrievalPipeline:
         bind = db.get_bind() if db is not None else None
         self.pg_bind = bind if bind is not None and bind.dialect.name == "postgresql" else None
         self.diagnostics: dict[str, int | str] = {}
-        self.enhancement = enhancement if enhancement is not None else getattr(settings, "knowledge_retrieval_enhancement", "none")
+        if enhancement is None:
+            enhancement = "query" if settings.knowledge_query_expansion_enabled else "none"
+        self.enhancement = enhancement
         self.lexical_store = lexical_store or KnowledgeLexicalStore(contextual=self.enhancement in {"context", "both"})
         self.query_expansion = KnowledgeQueryExpansionService(setting_service)
 

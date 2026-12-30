@@ -118,17 +118,21 @@ class KnowledgeContextService:
         started_at = time.monotonic()
         # 测试替身仍可通过原来的单库结果接口供给上下文。
         collect_only = self.index_service is None
-        partials = await asyncio.gather(
-            *[
-                self._build_single_context(
-                    knowledge_base_id=base_id,
-                    original_query=rewrite.original_query,
-                    retrieval_query=rewrite.rewritten_query,
-                    rewrite=rewrite, collect_only=collect_only,
-                )
-                for base_id in resolved_ids
-            ],
-        )
+        tasks = [asyncio.create_task(self._build_single_context(
+            knowledge_base_id=base_id,
+            original_query=rewrite.original_query,
+            retrieval_query=rewrite.rewritten_query,
+            rewrite=rewrite, collect_only=collect_only,
+        )) for base_id in resolved_ids]
+        try:
+            partials = await asyncio.gather(*tasks)
+        except BaseException:
+            # 父运行的额度、授权或租约失效时，先回收其余库的检索再退出。
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         latency_ms = int((time.monotonic() - started_at) * 1000)
         notices = [notice for partial in partials for notice in partial.notices]
         if collect_only:
@@ -291,6 +295,8 @@ class KnowledgeContextService:
                 notices=[f"知识库「{knowledge_base.name}」尚未生成索引，已跳过检索。"],
             )
 
+        from app.services.branch_service import BranchBudgetExceeded
+        from app.services.chat_tool_runtime import ChatToolStateUnavailable
         started_at = time.monotonic()
         try:
             index_service = self.index_service
@@ -313,6 +319,8 @@ class KnowledgeContextService:
                 ),
                 timeout=settings.knowledge_context_timeout_seconds,
             )
+        except (BranchBudgetExceeded, ChatToolStateUnavailable):
+            raise
         except asyncio.TimeoutError:
             return self._empty(
                 enabled=True,
