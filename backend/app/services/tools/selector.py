@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 import time
 
 from app.services.tools.catalog import ToolCatalog
-from app.services.tools.file_intent import GLOBAL_FILE_EXCLUSION, parse_file_intent
+from app.services.tools.file_intent import parse_file_intent, words
 from app.services.tools.schemas import ToolDefinition
 from app.services.tools.semantic_retrieval import ToolSemanticRetriever
 from app.services.tools.file_edit_intent import edit_requested, preview_requested, approval_requested
-from app.services.tools.action_guard import ARTIFACT_OUTPUT, INTENT_PATTERNS, NO_EXTERNAL_TOOLS, NO_TOOLS
+from app.services.tools.action_guard import (
+    ToolActionGuard, artifact_requested, category_requested, external_tools_forbidden,
+    tools_forbidden, web_forbidden,
+)
 
 
 @dataclass(frozen=True)
@@ -23,40 +25,36 @@ class ToolCandidateSelector:
     """根据当前问题和有限追问线索筛选候选；不构造参数，也不授予权限。"""
 
     max_candidates = 6
-    # 文件名只是召回线索，不能直接作为已授权路径或文件 ID。
-    FILE_NAME_PATTERN = re.compile(
-        r"[^\s/\\<>\"'`，。；！？:：]{1,100}\.(?:md|txt|pdf|docx?|xlsx?|csv|jsonl?|ya?ml|"
-        r"toml|xml|html?|py|java|js|jsx|ts|tsx|log)(?=$|[\s，。；！？,;!?：:）)\]】\"'`])",
-        re.I,
-    )
-    FILE_ORAL_PATTERN = re.compile(r"(?:上传|附件|读一下|读一读|翻一翻)")
-    FILE_LIST_PATTERN = re.compile(r"(?:列出|列一下|有哪些|都有什么).{0,16}(?:文件|文档|附件)")
-    FILE_EDIT_PATTERN = re.compile(r"(?:修改|编辑|替换|重构|diff|补丁|写入|改成|更改)|\b(?:edit|modify|replace|rewrite|patch|write)\b", re.I)
-    FOLLOWUP_PATTERN = re.compile(r"(?:它|这份|那份|这个|那个|里面|其中|继续|上面|刚才|上述|这篇|那篇)|\b(?:it|that|previous|above)\b", re.I)
-    FILE_EXCLUSION_PATTERN = GLOBAL_FILE_EXCLUSION
-    WEB_EXCLUSION_PATTERN = re.compile(r"(?:不要|不用|别|无需|不)(?:使用|用|进行)?(?:联网|上网|网页搜索|网络搜索)|\b(?:do not|don't|never|no)\s+(?:(?:use|search|browse|access)\s+)?(?:the\s+)?(?:web|internet|online)\b", re.I)
-    EXTERNAL_TOOL_EXCLUSION_PATTERN = NO_EXTERNAL_TOOLS
-    KNOWLEDGE_ONLY_PATTERN = re.compile(r"(?:知识库|论文库|资料库|已选择的.{0,12}(?:库|资料))", re.I)
-    NO_TOOL_PATTERN = NO_TOOLS
-    SMALLTALK_PATTERN = re.compile(r"\s*(?:谢谢(?:你)?|好的|收到|thanks(?:,? that is all)?|thank you|ok)[！!。.\s]*", re.I)
     SEMANTIC_MIN = 0.35
-
-    CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
-        "web_search": re.compile(r"(最新|今天|现在|新闻|官网|搜索|查询|资料|总统|版本|政策|价格|实时)"),
-        "web_fetch": re.compile(r"https?://|网页正文|阅读网页|读取网页|打开链接|链接内容", re.I),
-        "documentation": re.compile(r"(官方文档|技术文档|库文档|API文档|context7|sqlalchemy|fastapi|react|next\.js|redis|pgvector)", re.I),
-        "weather": re.compile(r"(天气|气温|温度|下雨|降雨|台风|空气质量|冷不冷|热不热|明天|后天)"),
-        "map_route": re.compile(r"(路线|怎么去|怎么走|导航|驾车|开车|步行|地铁|公交|多久到|开车多久|要多久|耗时|预计耗时|路上|沿途|途中)"),
-        "map_distance": re.compile(r"(多远|相距|距离|几公里|多少公里|哪个近|更近|分别离|离.+远)"),
-        "map_poi": re.compile(r"(附近|周边|位置|地址|在哪|哪里|地图|服务区|景点|酒店|餐厅|医院|学校|车站)"),
-        "map_geo": re.compile(r"(经纬度|坐标|地理编码|行政区|区划|地址解析)"),
-        "workspace_file": re.compile(r"(工作区|项目文件|文件|文档|资料|附件|报告|代码|读取|查找|修改|编辑|替换|重构|diff)"),
-        "agent_artifact": re.compile(r"导出|下载|docx|markdown|产物|历史.{0,8}(?:报告|草稿|结果)|之前.{0,8}(?:报告|草稿)|artifact", re.I),
-        "sandbox": re.compile(INTENT_PATTERNS["sandbox"], re.I),
-        "github_read": re.compile(INTENT_PATTERNS["github_read"], re.I),
-        "feishu_document": re.compile(INTENT_PATTERNS["feishu_document"], re.I),
-        "skill_resource": re.compile(r"Skill (?:资源|参考资料)|SKILL\.md|references/|assets/", re.I),
+    # 旧普通规划的补充排序信号。Auto 可按标识发现未命中的已授权工具。
+    _HINTS = {
+        "web_search": "今天 现在 查询 资料 总统 版本 政策 价格 实时".split(),
+        "web_fetch": "阅读网页 读取网页 打开链接 链接内容".split(),
+        "documentation": "库文档 next.js redis".split(),
+        "weather": "台风 空气质量 冷不冷 热不热 明天 后天".split(),
+        "map_route": "怎么走 要多久 途中".split(),
+        "map_distance": "多少公里 更近 分别离".split(),
+        "map_poi": "在哪 哪里 学校".split(),
+        "map_geo": "行政区 区划".split(),
+        "workspace_file": "工作区 项目文件 文件 文档 资料 附件 报告 代码 读取 查找 修改 编辑 替换 重构 diff 上传 读一下 读一读 翻一翻".split(),
+        "agent_artifact": "导出 下载 docx markdown 产物 artifact".split(),
+        "skill_resource": ("skill 资源", "skill 参考资料", "skill.md", "references/", "assets/"),
     }
+
+    @classmethod
+    def _category_hint(cls, category: str, query: str) -> bool:
+        text = query.casefold()
+        if any(hint in text for hint in cls._HINTS.get(category, ())):
+            return True
+        if category == "agent_artifact":
+            return ("历史" in text or "之前" in text) and any(item in text for item in ("报告", "草稿", "结果"))
+        return category_requested(category, query)
+
+    @staticmethod
+    def _skip(query):
+        return tools_forbidden(query) or " ".join(query.casefold().strip("！!。. \t\r\n").split()) in {
+            "谢谢", "谢谢你", "好的", "收到", "thanks", "thanks that is all", "thanks, that is all", "thank you", "ok"
+        }
 
     def __init__(self, catalog: ToolCatalog | None = None, *, max_candidates: int | None = None,
                  semantic_retriever: ToolSemanticRetriever | None = None) -> None:
@@ -67,37 +65,55 @@ class ToolCandidateSelector:
                 raise ValueError("候选工具数量必须是正整数。")
             self.max_candidates = max_candidates
 
-    @classmethod
-    def _edit_intent(cls, query: str) -> bool:
-        return edit_requested(query)
-
-    @classmethod
-    def _knowledge_only(cls, query: str) -> bool:
-        """仅知识库证据请求不再走Tool目录；混合工作区/产物任务保留本地能力。"""
-        return bool(cls.KNOWLEDGE_ONLY_PATTERN.search(query) and cls.EXTERNAL_TOOL_EXCLUSION_PATTERN.search(query)
-                    and not cls.FILE_NAME_PATTERN.search(query) and not ARTIFACT_OUTPUT.search(query)
-                    and not re.search(r'工作区|附件|项目文件|产物|artifact|workspace', query, re.I))
+    @staticmethod
+    def _knowledge_only(query: str) -> bool:
+        """知识库证据由上游提供，混合文件和产物任务保留本地能力。"""
+        if not external_tools_forbidden(query):
+            return False
+        text = query.casefold()
+        knowledge = any(term in text for term in ("知识库", "论文库", "资料库", "已选择的资料"))
+        return (knowledge and not parse_file_intent(query).references and not artifact_requested(query)
+                and not any(term in text for term in ("工作区", "附件", "项目文件", "产物", "artifact", "workspace")))
 
     def _eligible(self, query: str, allowed_tool_keys: set[str] | None) -> list[ToolDefinition]:
-        """两路召回共用前置范围，语义排名不能复活被排除的工具。"""
+        """公开目录先检查原请求和权限。Auto 另由执行器检查动作范围与参数。"""
+        if tools_forbidden(query):
+            return []
         forbid_files = parse_file_intent(query).forbid_files
-        return [tool for tool in self.catalog.list_definitions()
-            if tool.enabled_by_default and self.catalog.visible_for_planning(tool.tool_key)
-            and (allowed_tool_keys is None or tool.tool_key in allowed_tool_keys)
-            and not (tool.category in {'web_search', 'web_fetch', 'documentation', 'github_read', 'feishu_document'}
-                     and (self.WEB_EXCLUSION_PATTERN.search(query) or self.EXTERNAL_TOOL_EXCLUSION_PATTERN.search(query)))
-            and not (self.EXTERNAL_TOOL_EXCLUSION_PATTERN.search(query)
-                     and tool.adapter_type not in {'workspace_file', 'agent_artifact', 'sandbox', 'skill_resource'})
-            and not (allowed_tool_keys is None and tool.category in {'github_read', 'feishu_document', 'skill_resource'}
-                     and not self.CATEGORY_PATTERNS[tool.category].search(query))
-            and not (tool.category == 'workspace_file' and forbid_files)
-            and not (preview_requested(query) and not tool.read_only)
-            and not ((not tool.read_only or tool.quality_contract.get('semantic_profile') in {'approval_draft', 'file_revision'})
-                     and not (self._edit_intent(query)
-                         or (tool.tool_key == "agent.artifacts.render" and (
-                             ARTIFACT_OUTPUT.search(query) or (allowed_tool_keys and tool.tool_key in allowed_tool_keys)))
-                         or (tool.adapter_type == 'sandbox'
-                         and self.CATEGORY_PATTERNS['sandbox'].search(query))))]
+        forbid_external = external_tools_forbidden(query)
+        forbid_web = web_forbidden(query)
+        preview = preview_requested(query)
+        edit = edit_requested(query)
+        output = artifact_requested(query)
+        sandbox = category_requested("sandbox", query)
+        eligible = []
+        for tool in self.catalog.list_definitions():
+            if not tool.enabled_by_default or not self.catalog.visible_for_planning(tool.tool_key):
+                continue
+            if allowed_tool_keys is not None and tool.tool_key not in allowed_tool_keys:
+                continue
+            if forbid_external and (ToolActionGuard.is_network_tool(tool) or tool.external_network_side_effect):
+                continue
+            if forbid_web and (tool.external_network_side_effect or tool.category in {
+                    "web_search", "web_fetch", "documentation", "github_read", "feishu_document"}):
+                continue
+            if (forbid_files and tool.category == "workspace_file") or (preview and not tool.read_only):
+                continue
+            if not tool.read_only or tool.quality_contract.get("semantic_profile") in {"approval_draft", "file_revision"}:
+                render = tool.tool_key == "agent.artifacts.render" and (output or allowed_tool_keys is not None)
+                if not (edit or render or (tool.adapter_type == "sandbox" and sandbox)):
+                    continue
+            eligible.append(tool)
+        return eligible
+
+    def _rankable(self, query, allowed_tool_keys):
+        definitions = self._eligible(query, allowed_tool_keys)
+        if allowed_tool_keys is not None:
+            return definitions
+        # 未指定范围的普通规划不主动召回私有连接器。Auto 由动作检查限定可见范围。
+        return [tool for tool in definitions
+                if tool.category not in {"github_read", "feishu_document", "skill_resource"}
+                or self._category_hint(tool.category, query)]
 
     @staticmethod
     def disclose(eligible, ranked, *, focus, limit=4):
@@ -121,14 +137,14 @@ class ToolCandidateSelector:
                                        recent_messages=recent_messages)
             trace['retrieval'] = diagnostics
             return tools, trace
-        if not enabled or self.NO_TOOL_PATTERN.search(query) or self.SMALLTALK_PATTERN.fullmatch(query):
+        if not enabled or self._skip(query):
             tools, trace = rule_fallback(dict(mode='skipped', elapsed_ms=0))
             trace['retrieval']['fallback_reason'] = trace['reason']
             return tools, trace
         if self._knowledge_only(query):
             return [], self._trace(query=query, candidates=[], reason="knowledge_context_only",
                                    allowed_tool_keys=allowed_tool_keys)
-        definitions = self._eligible(query, allowed_tool_keys)
+        definitions = self._rankable(query, allowed_tool_keys)
         if not definitions:
             tools, trace = rule_fallback(dict(mode='skipped', elapsed_ms=0))
             trace['retrieval']['fallback_reason'] = trace['reason']
@@ -144,7 +160,7 @@ class ToolCandidateSelector:
                 if role == 'user' and str(content).strip() != query.strip():
                     semantic_query = f'{str(content)[:600]}\n{query}'
                     break
-        categories = {name for name, pattern in self.CATEGORY_PATTERNS.items() if pattern.search(query)}
+        categories = {name for name in {tool.category for tool in definitions} if self._category_hint(name, query)}
         if file_hint:
             categories.add('workspace_file')
         semantic, diagnostics = await self.semantic_retriever.scores(query=semantic_query, definitions=definitions,
@@ -204,7 +220,7 @@ class ToolCandidateSelector:
         allowed_tool_keys: set[str] | None = None,
         recent_messages: list[object] | None = None,
     ) -> tuple[list[ToolDefinition], dict]:
-        definitions = self._eligible(query, allowed_tool_keys)
+        definitions = self._rankable(query, allowed_tool_keys)
         if not enabled:
             return [], self._trace(
                 query=query,
@@ -212,7 +228,7 @@ class ToolCandidateSelector:
                 reason="external_tools_disabled",
                 allowed_tool_keys=allowed_tool_keys,
             )
-        if self.NO_TOOL_PATTERN.search(query) or self.SMALLTALK_PATTERN.fullmatch(query):
+        if self._skip(query):
             return [], self._trace(query=query, candidates=[], reason="user_requested_no_tools",
                                    allowed_tool_keys=allowed_tool_keys)
         if self._knowledge_only(query):
@@ -249,20 +265,21 @@ class ToolCandidateSelector:
     def _file_hint(cls, *, query: str, recent_messages: list[object]) -> str | None:
         """仅用同会话最近用户消息补充明确追问，不扫描工具/助手输出。"""
         text = query[:2400]
-        if parse_file_intent(text).forbid_files:
+        intent = parse_file_intent(text)
+        if intent.forbid_files:
             return None
-        if cls.FILE_NAME_PATTERN.search(text):
+        if intent.references:
             return "current_file_name"
-        if cls.CATEGORY_PATTERNS["workspace_file"].search(text) or cls.FILE_ORAL_PATTERN.search(text):
+        if cls._category_hint("workspace_file", text):
             return "current_file_intent"
-        if len(text) > 240 or not cls.FOLLOWUP_PATTERN.search(text):
+        if len(text) > 240 or not (
+            any(term in text for term in "它 这份 那份 这个 那个 里面 其中 继续 上面 刚才 上述 这篇 那篇".split())
+            or {"it", "that", "previous", "above"}.intersection(words(text))
+        ):
             return None
-        # 当前问题有明确的新领域时，不让旧文件话题污染召回。
-        # “别联网”是禁止项，不能被当成切换到联网话题而丢失文件追问线索。
-        topic_text = cls.WEB_EXCLUSION_PATTERN.sub("", text)
-        if any(cls.CATEGORY_PATTERNS[name].search(topic_text) for name in (
+        if any(cls._category_hint(name, text) for name in (
             "weather", "map_route", "map_distance", "map_poi", "map_geo"
-        )) or re.search(r"(?:联网|网上|网页|官网|新闻)", topic_text):
+        )) or (not web_forbidden(text) and cls._category_hint("web_search", text)):
             return None
         for message in reversed(recent_messages[-8:]):
             role = message.get("role") if isinstance(message, dict) else getattr(message, "role", None)
@@ -273,10 +290,9 @@ class ToolCandidateSelector:
             if previous == query.strip():
                 continue
             # 只查看最近一个不同的用户问题，不越过已经切换的话题。
-            if not parse_file_intent(previous).forbid_files and (
-                cls.FILE_NAME_PATTERN.search(previous)
-                or cls.CATEGORY_PATTERNS["workspace_file"].search(previous)
-                or cls.FILE_ORAL_PATTERN.search(previous)
+            previous_intent = parse_file_intent(previous)
+            if not previous_intent.forbid_files and (
+                previous_intent.references or cls._category_hint("workspace_file", previous)
             ):
                 return "recent_user_file_followup"
             break
@@ -298,7 +314,7 @@ class ToolCandidateSelector:
             # 明确申请审批时给实际审批能力保留位置，避免被同类别的一般只读能力挤出。
             score += 3.0
             reasons.append("explicit_file_approval_request")
-        if tool.private_artifact_output and ARTIFACT_OUTPUT.search(query):
+        if tool.private_artifact_output and artifact_requested(query):
             score += 3.0
             reasons.append("explicit_artifact_output")
         if skill_scope:
@@ -307,19 +323,19 @@ class ToolCandidateSelector:
         # 编辑预览虽不落正文、标为 read_only，也不应被普通文件追问一并召回。
         # 使用已有结果合同类型判断，避免只对某个工具名称写特例。
         if tool.category == "workspace_file" and tool.quality_contract.get("semantic_profile") in {"approval_draft", "file_revision"} \
-                and not self._edit_intent(query):
+                and not edit_requested(query):
             return ToolCandidate(definition=tool, score=0.0, reasons=["file_edit_intent_absent"])
 
-        category_pattern = self.CATEGORY_PATTERNS.get(tool.category)
+        category_match = self._category_hint(tool.category, query)
         if tool.category in {"web_search", "web_fetch", "documentation"}:
-            if not skill_scope and category_pattern and not category_pattern.search(query):
+            if not skill_scope and not category_match:
                 # 通用“读取/资料”等元数据不能挤掉文件任务的真正候选。
                 return ToolCandidate(definition=tool, score=0.0, reasons=["public_lookup_intent_absent"])
             if skill_scope:
                 # 用户已选 Skill 时保留其证据步骤，库定位后仍能继续查正文。
                 score += 0.2
                 reasons.append("explicit_skill_capability")
-        if category_pattern and category_pattern.search(query):
+        if category_match:
             score += 1.4
             reasons.append(f"category_match:{tool.category}")
         if file_hint and tool.category == "workspace_file" and tool.read_only:
@@ -328,7 +344,7 @@ class ToolCandidateSelector:
             # 明确文件名时优先搜索/读取，列表问题优先列表；其他文件工具仍按元数据匹配。
             if tool.tool_key in {"workspace.files.search", "workspace.files.read"}:
                 score += 0.2
-            if tool.tool_key == "workspace.files.list" and self.FILE_LIST_PATTERN.search(query):
+            if tool.tool_key == "workspace.files.list" and any(word in query for word in ("列出", "列一下", "有哪些", "都有什么")):
                 score += 0.4
 
         haystack = " ".join(
@@ -341,19 +357,20 @@ class ToolCandidateSelector:
                 " ".join(tool.when_to_use),
             ]
         ).lower()
-        query_terms = [term for term in re.split(r"\s+|，|,|。|；|;|\?|？", query.lower()) if len(term) >= 2]
-        stopwords = {'in', 'it', 'is', 'to', 'of', 'the', 'and', 'or', 'do', 'me', 'a', 'an', 'this', 'that', 'will', 'how', 'from'}
-        metadata_hits = sum(1 for term in set(query_terms) if term not in stopwords and (
-            bool(re.search(r'\b'+re.escape(term)+r'\b', haystack)) if re.fullmatch(r'[a-z]+', term) else term in haystack))
+        query_terms = set(query.casefold().translate(str.maketrans("，,。；;?？", " " * 7)).split())
+        stopwords = {"in", "it", "is", "to", "of", "the", "and", "or", "do", "me", "an", "this", "that", "will", "how", "from"}
+        vocabulary = set(words(haystack))
+        metadata_hits = sum(1 for term in query_terms - stopwords if len(term) >= 2 and (
+            term in vocabulary if term.isascii() and term.isalpha() else term in haystack))
         if metadata_hits:
             score += min(metadata_hits * 0.25, 1.0)
             reasons.append(f"metadata_hits:{metadata_hits}")
 
         # 工具来自 MCP 或已启用，只证明可用，不给语义相关性加分。
-        if tool.tool_key == "amap.maps.text_search" and re.search(r"(服务区|地点|地址|哪里|在哪|路上)", query):
+        if tool.tool_key == "amap.maps.text_search" and any(term in query for term in ("服务区", "地点", "地址", "哪里", "在哪", "路上")):
             score += 0.25
             reasons.append("text_search_preferred_for_keyword_poi")
-        if tool.tool_key == "amap.maps.around_search" and not re.search(r"(附近|周边|周围|半径)", query):
+        if tool.tool_key == "amap.maps.around_search" and not any(term in query for term in ("附近", "周边", "周围", "半径")):
             score -= 0.2
             reasons.append("around_search_needs_center_location")
         # 只读和风险等级是权限属性，不能单独证明语义相关性。

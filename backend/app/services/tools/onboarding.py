@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 
 from app.services.tools.quality import validate_json_pointer, validate_quality_contract
 from app.services.tools.evidence_projection_profile import (
+    valid_projection_name,
     validate_evidence_projection_profile,
 )
 
@@ -62,9 +62,6 @@ _MAPPER_COMMON_KEYS = {
 }
 _OBJECT_MAPPER_KEYS = _MAPPER_COMMON_KEYS | {"object_path"}
 _COLLECTION_MAPPER_KEYS = _MAPPER_COMMON_KEYS | {"collection_path", "max_items"}
-_CANONICAL_FIELD_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-_SHA256 = re.compile(r"^[a-f0-9]{64}$")
-_TOOL_KEY = re.compile(r"^[a-z][a-z0-9_.-]{1,219}$")
 _RESERVED_CANONICAL_FIELDS = frozenset({"result_semantics", "raw", "metadata"})
 _FIXTURE_BUNDLE_KEYS = {"format", "cases"}
 _FIXTURE_CASE_KEYS = {"id", "response", "expected", "request_context"}
@@ -492,7 +489,7 @@ def _validate_tool_identity(value: Any) -> dict[str, Any]:
                 f"Tool onboarding contract.tool.{field_name} must be a non-empty string."
             )
     tool_key = str(value["tool_key"]).strip()
-    if not _TOOL_KEY.fullmatch(tool_key):
+    if not valid_projection_name(tool_key, tool=True):
         raise ToolOnboardingContractError("Tool onboarding contract.tool.tool_key is invalid.")
     if str(value["adapter_type"]).strip() != "mcp_http":
         raise ToolOnboardingContractError("Tool onboarding only supports adapter_type=mcp_http.")
@@ -584,7 +581,7 @@ def _validate_canonical_mapper(value: Any) -> dict[str, Any]:
         )
     normalized_fields: dict[str, str] = {}
     for field_name, pointer in canonical_fields.items():
-        if not isinstance(field_name, str) or not _CANONICAL_FIELD_NAME.fullmatch(field_name):
+        if not valid_projection_name(field_name, field=True):
             raise ToolOnboardingContractError("Tool onboarding canonical field name is invalid.")
         if field_name in _RESERVED_CANONICAL_FIELDS:
             raise ToolOnboardingContractError(
@@ -627,7 +624,7 @@ def _validate_fixture_manifest(value: Any) -> dict[str, Any]:
             f"Tool onboarding fixture_manifest.format must be {ONBOARDING_FIXTURE_FORMAT}."
         )
     digest = value.get("bundle_digest")
-    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+    if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         raise ToolOnboardingContractError(
             "Tool onboarding fixture_manifest.bundle_digest must be a lowercase SHA-256 digest."
         )

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 import json
-import re
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -23,7 +22,7 @@ from app.services.chat_run_service import ChatRunService, TERMINAL, _plain_chat
 from app.services.conversation_service import ConversationService
 from app.services.evidence_validation import usable_evidence
 from app.services.resource_quota_service import quota_lock
-from app.services.tools.action_guard import ARTIFACT_OUTPUT, SECRET
+from app.services.tools.action_guard import artifact_requested, contains_secret
 from app.services.tools.agent_goals import FILE_LOOKUP_TOOLS
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.file_edit_intent import edit_requested
@@ -50,8 +49,8 @@ def _spec(run):
     spec = build_task_spec(query=query, auto=True)
     if (not spec or spec.required_tools != (READ,) or spec.evidence_mode != "required_tools"
             or not 1 <= len(spec.required_files) <= resolve_tool_run_policy("auto").max_total_tool_calls or edit_requested(query)
-            or ARTIFACT_OUTPUT.search(query) or SECRET.search(query)
-            or re.search(r"审批|写回|删除|上传到|发送|另存|导出|https?://", query, re.I)):
+            or artifact_requested(query) or contains_secret(query)
+            or any(term in query.lower() for term in ("审批", "写回", "删除", "上传到", "发送", "另存", "导出", "http://", "https://"))):
         return None
     return spec
 

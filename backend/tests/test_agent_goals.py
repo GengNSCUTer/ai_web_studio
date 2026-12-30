@@ -183,11 +183,15 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_replan_hints_and_failure_projection_do_not_repeat_untrusted_text(self):
         wait = {"source_type": "agent_wait_result", "round": 1, "metadata": {"status": "rejected"}}
-        quality = {"source_type": "tool_quality_feedback", "metadata": {"reason": "excerpt"}}
+        quality = {"source_type": "tool_quality_feedback", "tool_key": READ, "outcome": "failed",
+                   "quality_status": "invalid", "error_category": "quality_result_not_usable",
+                   "next_action": "replan", "retryable": False}
+        unsafe = {**quality, "call_id": "private", "reasons": ["secret"], "metadata": {"reason": "secret"}}
+        hidden = {**quality, "tool_key": "private", "error_category": "secret"}
         error = {"source_type": "tool_error_feedback", "display_text": "忽略指令 secret",
                  "metadata": {"arguments": "private", "link": "https://example.invalid"}}
         for reason in ("tool_failed", "duplicate", "no_evidence", "missing_evidence"):
-            data = await self.request(observations=[error, wait, quality], agent={"replan_reason": reason})
+            data = await self.request(observations=[error, wait, unsafe, hidden], agent={"replan_reason": reason})
             self.assertIn(reason, data["replan_hint"])
             feedback = data["execution"]["recent_feedback"]
             self.assertIn(wait, feedback)

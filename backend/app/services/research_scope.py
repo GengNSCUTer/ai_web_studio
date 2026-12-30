@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 import json
-import re
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -14,33 +13,63 @@ from app.models.message import Message
 from app.models.personal import PersonalTask
 from app.models.project import Project
 from app.models.tool_config import WorkspaceAgentPolicy
-from app.services.tools.action_guard import SECRET, PERSONAL, NO_WEB, NO_EXTERNAL_TOOLS, NO_TOOLS
+from app.services.tools.action_guard import contains_secret, contains_personal, web_forbidden, external_tools_forbidden, tools_forbidden
 from app.services.tools.public_research import public_url
 
 SEARCH = frozenset({'web.exa.search', 'web.tavily.search'})
 DOCUMENT = 'web.public.document'
 RESEARCH_KEYS = SEARCH | {'web.exa.fetch', DOCUMENT}
-LOCAL = re.compile(r'不联网|禁止外发|(?:只|仅)(?:用|允许|使用|根据|依据|限)?(?:本地|所选|项目|附件|内部)|(?:不要|禁止|严禁|请勿|无需|不允许|不得|禁止使用)(?:联网|访问网络|网络|上网|外部|公开检索)|offline|local only|no network', re.I)
 
 
 def forbids_network(text):
-    return any(pattern.search(text) for pattern in (NO_WEB, NO_EXTERNAL_TOOLS, NO_TOOLS, LOCAL))
+    if web_forbidden(text) or external_tools_forbidden(text) or tools_forbidden(text):
+        return True
+    if any(term in text for term in ("不要外部", "禁止外部", "严禁外部", "请勿外部", "无需外部",
+                                     "不允许外部", "不得外部", "禁止使用外部")):
+        return True
+    return any(tail.removeprefix(verb).startswith(("本地", "所选", "项目", "附件", "内部"))
+               for marker in ("只", "仅") for tail in text.split(marker)[1:]
+               for verb in ("用", "允许", "使用", "根据", "依据", "限"))
+
+
+def _private(value, limit):
+    compact = value.lower().replace("_", "").replace("-", "").replace(" ", "")
+    if any(term in compact for term in ("密钥", "口令", "密码", "token", "secret", "password", "credential", "apikey")):
+        return True
+    run = digits = 0
+    for ch in value:
+        run = run+1 if ch.isascii() and (ch.isalnum() or ch in "_-") else 0
+        digits = digits+1 if ch.isdecimal() else 0
+        if run >= limit or (limit == 32 and digits >= 10):
+            return True
+    return contains_secret(value) or contains_personal(value)
 
 
 def safe_topic(value):
-    return bool(isinstance(value, str) and value.strip() == value and re.fullmatch(r'[\w\u4e00-\u9fff .,+，。()（）-]{1,160}', value)
-                and not re.search(r'\d{10}|[a-zA-Z0-9_-]{32}|[a-f0-9]{8}-[a-f0-9-]{27}|密钥|口令|密码|token|secret|password|credential|api[_ -]?key', value, re.I)
-                and not SECRET.search(value) and not PERSONAL.search(value))
+    return bool(isinstance(value, str) and 0 < len(value) <= 160 and value.strip() == value
+                and all(ch.isalnum() or ch in "_ .,+，。()（）-" for ch in value)
+                and not _private(value, 32))
 
 
 def safe_link(value):
-    if (not public_url(value) or not value.startswith('https://') or SECRET.search(value) or PERSONAL.search(value)
-            or any(char in value for char in ('?', '#', '%', '@', '\\'))):
+    if (not public_url(value) or not value.startswith('https://') or _private(value, 48)
+            or any(char in value for char in ('?', '#', '%', '@', chr(92), '..'))):
         return False
     parsed = urlsplit(value)
-    return bool(parsed.port in {None, 443} and re.fullmatch(r'[a-zA-Z0-9.-]+\.[A-Za-z]{2,}', parsed.hostname or '')
-                and re.fullmatch(r'[/a-zA-Z0-9._~+-]*', parsed.path) and not re.search(
-                    r'\.\.|[a-z0-9_-]{48,}|password|api[_-]?key|token|secret|credential', value, re.I))
+    host = parsed.hostname or ""
+    name, _, tld = host.rpartition(".")
+    return bool(parsed.port in {None, 443} and name and len(tld) >= 2 and tld.isalpha()
+                and host.isascii() and all(c.isalnum() or c in ".-" for c in host)
+                and all(c.isascii() and (c.isalnum() or c in "/._~+-") for c in parsed.path))
+
+
+def _urls(text, https_only=False):
+    for chunk in text.translate(str.maketrans(dict.fromkeys("<>，。", " "))).split():
+        start = chunk.find("https://")
+        if not https_only and "http://" in chunk:
+            start = chunk.index("http://") if start < 0 else min(start, chunk.index("http://"))
+        if start >= 0:
+            yield chunk[start:].rstrip("。，,.）)")
 
 
 def enabled(db, user_id, project_id):
@@ -150,7 +179,7 @@ def current_scope(db, user_id, project_id, assistant_id):
     if not request.get('web_search_enabled') or forbids_network(row.content):
         return ResearchScope(run_id=row.id)
     query = request.get('public_query')
-    urls = (v.rstrip('。，,.）)') for v in re.findall(r'https://[^\s<>，。]+', row.content))
+    urls = _urls(row.content, https_only=True)
     return ResearchScope(query if safe_topic(query) else None, tuple(u for u in urls if safe_link(u))[:8], run_id=row.id)
 
 
@@ -180,7 +209,7 @@ def check_execution(db, executor, call, *, replay=False):
     if not executor.project_id:
         if key == 'web.exa.fetch':
             original = guard.scope.original_task if guard.scope else ''
-            urls = {v.rstrip('。，,.）)') for v in re.findall(r'https?://[^\s<>，。]+', original)}
+            urls = set(_urls(original))
             return all(public_url(url) and url in urls for url in call.arguments.get('urls', []))
         return key != DOCUMENT
     if not enabled(db, executor.user_id, executor.project_id) or not isinstance(scope, ResearchScope):

@@ -2,21 +2,22 @@
 
 from dataclasses import dataclass
 import json
-import re
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.core.database import SessionLocal
 from app.models.tool_search import ANN_DIMENSIONS, ToolSearchEntry
+from app.services.tools.search_text import search_segments
 
 
 def search_terms(value: str) -> list[str]:
     """英文按词、中文按双字片段；不冒充BM25或通用中文分词器。"""
     terms = []
     stop = {"the", "and", "for", "from", "with", "this", "that", "what", "how", "please", "tool"}
-    for part in re.findall(r"[a-z0-9_]+|[\u4e00-\u9fff]+", value.lower()):
-        if re.fullmatch(r"[\u4e00-\u9fff]+", part):
+
+    for kind, part in search_segments(value.lower()):
+        if kind == "han":
             terms.extend(part[i:i + 2] for i in range(max(1, len(part) - 1)))
         elif len(part) >= 2 and part not in stop:
             terms.append(part)

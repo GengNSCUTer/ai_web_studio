@@ -86,13 +86,13 @@ class MethodSelection(Input):
     @classmethod
     def plain_condition(cls, value):
         from app.services.personal_threads import safe_summary
-        from app.services.tools.action_guard import PERSONAL, SECRET
+        from app.services.tools.action_guard import contains_personal, contains_secret
         if not isinstance(value, str) or not value.isprintable() or len(value) > 160:
             raise ValueError('请用一行简短文字概括共同条件')
         text = unicodedata.normalize('NFKC', value.strip())
         # 这是私有条件，不限制语言或单位。检查凭据值和链接，避免把普通技术名词当作密钥。
-        if (not text or not any(c.isalnum() for c in text) or CONDITION_LINK.search(text) or SECRET.search(text)
-                or PERSONAL.search(text) or safe_summary(text) != text):
+        if (not text or not any(c.isalnum() for c in text) or CONDITION_LINK.search(text) or contains_secret(text)
+                or contains_personal(text) or safe_summary(text) != text):
             raise ValueError('共同条件仅接受简短文字，不要填写凭据、个人信息或链接')
         return value.strip()
 

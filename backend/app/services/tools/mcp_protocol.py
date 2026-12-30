@@ -1,7 +1,6 @@
 """MCP两代HTTP协议的元数据与参数头；不包含鉴权或业务权限决策。"""
 
 import base64
-import re
 
 
 MODERN_VERSION = "2026-07-28"
@@ -26,7 +25,8 @@ def parameter_headers(schema: dict, arguments: dict) -> dict[str, str]:
             name = node["x-mcp-header"]
             if (not reachable or not path or not isinstance(node.get("type"), str)
                     or node.get("type") not in {"string", "integer", "boolean"}
-                    or not isinstance(name, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+                    or not isinstance(name, str) or not name or not name.isascii()
+                    or any(not c.isalnum() and c not in "!#$%&'*+.^_`|~-" for c in name)
                     or name.lower() in names):
                 raise RuntimeError("MCP工具的参数请求头声明无效。")
             names.add(name.lower())

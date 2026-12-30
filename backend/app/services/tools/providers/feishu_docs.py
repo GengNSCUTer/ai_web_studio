@@ -1,6 +1,5 @@
 """使用当前用户保存的飞书 user_access_token 读取已授权 Docx。"""
 import json
-import re
 from urllib.parse import urlsplit
 
 import httpx
@@ -8,15 +7,19 @@ import httpx
 from app.services.tools.schemas import ExternalSource, ToolExecutionFeedbackError
 
 
+def _document_id(value):
+    return isinstance(value, str) and 8 <= len(value) <= 128 and value.isascii() and value.isalnum()
+
+
 def docx_reference(value):
-    if re.fullmatch(r"[A-Za-z0-9]{8,128}", value):
+    if _document_id(value):
         return value, None
     url = urlsplit(value)
-    match = re.fullmatch(r"/docx/([A-Za-z0-9]{8,128})/?", url.path)
+    document = url.path[6:].removesuffix("/") if url.path.startswith("/docx/") else ""
     if (url.scheme != "https" or not url.hostname or not url.hostname.endswith((".feishu.cn", ".larksuite.com"))
-            or url.username or url.password or url.port not in (None, 443) or not match):
+            or url.username or url.password or url.port not in (None, 443) or not _document_id(document)):
         raise ToolExecutionFeedbackError("请提供飞书 Docx 链接或文档标识。")
-    return match[1], f"https://{url.hostname}/docx/{match[1]}"
+    return document, f"https://{url.hostname}/docx/{document}"
 
 
 async def read_feishu_docx(call, token):

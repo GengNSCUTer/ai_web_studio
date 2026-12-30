@@ -1,17 +1,24 @@
 """明确字面替换的代码规划；只构造现有工具调用，不授予写入权限。"""
 
 from dataclasses import dataclass, field
-import re
 
 from app.services.tools.file_edit_intent import approval_requested, preview_requested
 
-NON_EXECUTING = re.compile(r'假设|如果|示例|例子|示范|只解释|仅解释|不要执行|不执行|不要申请|不用申请|禁止修改|不要修改|\b(?:example|hypothetical|do not execute)\b', re.I)
+from app.services.tools.file_intent import parse_file_intent, words
 
 
-def _file_names(text):
-    names = set(re.findall(r'(?<![A-Za-z0-9_./\\-])([A-Za-z0-9_.-]+\.(?:md|txt|py|json|ya?ml|docx?))(?![A-Za-z0-9_.-])', text, re.I))
-    names.update(re.findall(r'[“‘"\x27`]([^/\\\n“”‘’"\x27`]+\.(?:md|txt|py|json|ya?ml|docx?))[”’"\x27`]', text, re.I))
-    return names
+def _non_executing(query):
+    return any(term in query.lower() for term in ("假设", "如果", "示例", "例子", "示范", "只解释", "仅解释",
+                "不要执行", "不执行", "不要申请", "不用申请", "禁止修改", "不要修改", "do not execute")) or bool(
+                {"example", "hypothetical"}.intersection(words(query)))
+
+
+def edit_names(text):
+    intent = parse_file_intent(text)
+    if intent.forbid_files:
+        return set()
+    return {target.split(":", 1)[1] for target in (*intent.required, *intent.candidates)
+            if target.startswith("file_name:")}
 
 
 @dataclass(frozen=True)
@@ -44,38 +51,53 @@ def _quoted(text, start):
     return value, end + 1
 
 
+def literal_replacement(query):
+    """逐对匹配引号，保留字面空白和区间，不从引文中提取第二条指令。"""
+    i = 0
+    matches = []
+    while i < len(query):
+        if query[i] not in "“‘\"'`":
+            i += 1
+            continue
+        old = _quoted(query, i)
+        if not old:
+            return None
+        prefix = query[:i].rstrip()
+        i = old[1]
+        if not prefix.lower().endswith(("把", "将", "replace")):
+            continue
+        tail = query[i:].lstrip()
+        connector = next((s for s in ("替换为", "替换成", "修改为", "更新为", "改为", "改成", "with")
+                          if tail.lower().startswith(s)), None)
+        if not connector:
+            return None
+        new = _quoted(query, len(query) - len(tail[len(connector):].lstrip()))
+        if not new or not old[0] or old[0] == new[0] or max(len(old[0]), len(new[0])) > 12000:
+            return None
+        i = new[1]
+        matches.append((old[0], new[0], len(prefix), i))
+    return matches[0] if len(matches) == 1 else None
+
+
 def parse_literal_edit(query: str) -> LiteralFileEdit | None:
-    """仅识别一份明确文件及一组带引号的原文/替换文本，不推断改写意图。"""
     preview = preview_requested(query)
-    if not (preview or approval_requested(query)):
+    if not (preview or approval_requested(query)) or _non_executing(query):
         return None
-    if NON_EXECUTING.search(query):
+    pair = literal_replacement(query)
+    if not pair:
         return None
-    matches = list(re.finditer(r'(?:把|将|\breplace\s+)[ \t]*[“‘"\x27`]', query, re.I))
-    if len(matches) != 1:
-        return None
-    old = _quoted(query, matches[0].end() - 1)
-    if not old:
-        return None
-    connector = re.match(r'\s*(?:替换为|替换成|改为|改成|with)\s*', query[old[1]:], re.I)
-    new = _quoted(query, old[1] + connector.end()) if connector else None
-    if not new or not old[0] or old[0] == new[0] or max(len(old[0]), len(new[0])) > 12000:
-        return None
-    # 排除替换文本中的文件名，避免把正文里的另一个.md误当成操作目标。
-    target_text = query[:matches[0].start()] + query[new[1]:]
-    names = _file_names(target_text)
+    old, new, start, end = pair
+    names = edit_names(query[:start] + " " + query[end:])
     if len(names) != 1:
         return None
-    if '..' in next(iter(names)):
-        return None
-    return LiteralFileEdit(next(iter(names)), old[0], new[0], preview)
+    return LiteralFileEdit(next(iter(names)), old, new, preview)
 
 
 def parse_edit_discovery(query):
     """已明确单一文件的复杂编辑也可先定位/读取；old为空时绝不由代码猜编辑参数。"""
-    if not (preview_requested(query) or approval_requested(query)) or NON_EXECUTING.search(query):
+    if not (preview_requested(query) or approval_requested(query)) or _non_executing(query):
         return None
-    names = _file_names(query)
+    names = edit_names(query)
     if len(names) != 1 or '..' in next(iter(names)):
         return None
     return LiteralFileEdit(next(iter(names)), '', '', preview_requested(query))

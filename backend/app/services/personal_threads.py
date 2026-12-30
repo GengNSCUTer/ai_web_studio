@@ -16,7 +16,7 @@ from app.models.project import Project
 from app.models.user_setting import UserSetting
 from app.services.memory_extraction_policy import REDACTED, redact_source
 from app.services.personal_tasks import lock_owner, owned
-from app.services.tools.schemas import SENSITIVE_TEXT_PATTERNS
+from app.services.tools.sensitive_text import redact_sensitive_text
 
 
 # 为 JSON、授权头和含密码的 URL 补充常规键值文本以外的脱敏。
@@ -29,10 +29,7 @@ _INLINE_SECRET = re.compile(
 def safe_summary(text):
     if _INLINE_SECRET.search(text):
         return REDACTED
-    text = redact_source(text)
-    for pattern in SENSITIVE_TEXT_PATTERNS:
-        text = pattern.sub('***', text)
-    return text
+    return redact_sensitive_text(redact_source(text))
 
 
 def _cursor(stamp, key):

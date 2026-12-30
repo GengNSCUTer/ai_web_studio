@@ -2,46 +2,111 @@
 
 from dataclasses import dataclass, replace
 import base64
-import re
 from urllib.parse import unquote
 
 from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
 from app.services.tools.file_scope import FileScope, resolve_file_scope
-from app.services.tools.file_intent import parse_file_intent
+from app.services.tools.file_intent import parse_file_intent, words
+from app.services.tools.sensitive_text import contains_personal, contains_secret, secret_field
 
-
-INTENT_PATTERNS = {
-    "web_search": r"联网|上网|网页|网上|互联网|外部网站|官网|搜索|最新|新闻|公开资料|\b(?:web|internet|online|search|latest|official)\b",
-    "web_fetch": r"https?://|网页|网站|官网|联网|\b(?:web|website|fetch|url|online)\b",
-    "github_read": r"github|\bissue\b|pull request|提交记录|\bpr\b",
-    "sandbox": r"python|脚本|沙箱|统计|计算|清洗|聚合|去重|csv|xlsx|pptx|pdf|图表|幻灯片|演示文稿|表格|数据分析|代码执行|执行结果|浏览器|浏览网页|网页截图|stdio|playwright",
-    "feishu_document": r"飞书|lark|feishu",
-    "documentation": r"官方文档|技术文档|context7|API|SQLAlchemy|FastAPI|React|httpx|pgvector|\b(?:docs|documentation|framework)\b",
-    "weather": r"天气|温度|气温|多少度|下雨|降雨|预报|\b(?:weather|temperature|rain|forecast)\b",
-    "map_route": r"路线|导航|驾车|开车|步行|地铁|公交|耗时|多久到|怎么去|路上|沿途|\b(?:route|drive|driving|walking|transit|directions)\b",
-    "map_distance": r"距离|多远|相距|几公里|哪个近|\b(?:distance|nearest|closer)\b",
-    "map_poi": r"附近|周边|地点|地址|地图|位置|服务区|景点|酒店|餐厅|医院|车站|\b(?:nearby|place|location|restaurant|hotel|map)\b",
-    "map_geo": r"经纬度|坐标|地理编码|地址|路线|驾车|开车|步行|距离|\b(?:geocode|coordinate|address|route|distance)\b",
+# 仅供独立调用的动作范围校验和候选排序。工具结果不能扩大原任务的权限。
+_CATEGORY_HINTS = {
+    "web_search": "联网 上网 网页 网上 互联网 外部网站 官网 搜索 最新 新闻 公开资料 web internet online search latest official",
+    "web_fetch": "http:// https:// 网页 网站 官网 联网 web website fetch url online",
+    "github_read": "github issue 提交记录 pr",
+    "sandbox": "python 脚本 沙箱 统计 计算 清洗 聚合 去重 csv xlsx pptx pdf 图表 幻灯片 演示文稿 表格 数据分析 代码执行 执行结果 浏览器 浏览网页 网页截图 stdio playwright",
+    "feishu_document": "飞书 lark feishu",
+    "documentation": "官方文档 技术文档 context7 api sqlalchemy fastapi react httpx pgvector docs documentation framework",
+    "weather": "天气 温度 气温 多少度 下雨 降雨 预报 weather temperature rain forecast",
+    "map_route": "路线 导航 驾车 开车 步行 地铁 公交 耗时 多久到 怎么去 路上 沿途 route drive driving walking transit directions",
+    "map_distance": "距离 多远 相距 几公里 哪个近 distance nearest closer",
+    "map_poi": "附近 周边 地点 地址 地图 位置 服务区 景点 酒店 餐厅 医院 车站 nearby place location restaurant hotel map",
+    "map_geo": "经纬度 坐标 地理编码 地址 路线 驾车 开车 步行 距离 geocode coordinate address route distance",
 }
-NO_WEB = re.compile(
-    r"(?:不要|不允许|不用|无需|禁止|严禁|不得|请勿|勿|别|不)\s*(?:再|使用|调用|进行|访问|用|连接)?\s*"
-    r"(?:联网|上网|网络|网页搜索|外部网站|公开检索|外发|互联网|外网)|禁网|断网|离线模式"
-    r"|(?:只|仅)(?:允许|使用|根据|依据|基于|限|用|从|读|看){0,3}(?:本地|工作区文件|项目文件|所选资料|已选文件|附件|内部资料|上传的文件)"
-    r"|\b(?:do not|don't|never|no)\s+(?:(?:use|search|browse|access)\s+)?(?:the\s+)?(?:web|internet|online|network)\b"
-    r"|\b(?:offline|local only|only (?:use )?local)\b", re.I)
-NO_EXTERNAL_TOOLS = re.compile(
-    r"(?:禁止|严禁|不得|请勿|不要|不用|别|无需|不)(?:使用|用|调用|进行)?(?:外部工具|联网工具|外部服务|远程工具|MCP)"
-    r"|\b(?:do not|don't|never|no)\s+(?:(?:use|call)\s+)?(?:external|remote)\s+tools\b", re.I)
-NO_TOOLS = re.compile(r"(?:不要|不用|别|无需|不)(?:再|去)?(?:调用|使用)(?:任何|所有)?工具"
-                      r"|\b(?:do not|don't|never)\s+(?:use|call)\s+(?:any\s+)?tools\b", re.I)
-LOCAL_ONLY = re.compile(r"仅(?:根据|使用)|只(?:根据|依据|使用|总结|整理)|\b(?:only|solely)\b", re.I)
-SECRET = re.compile(
-    r"\b(?:api[_ -]?key|access[_ -]?token|password|passwd|secret|authorization)\b[\"']?\s*[:=]\s*[\"']?[^\s,;\"']{4,}"
-    r"|\b(?:sk-[A-Za-z0-9_-]{16,}|tvly-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,})\b"
-    r"|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
-    r"|\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
-    r"|https?://[^/@\s]+:[^/@\s]+@", re.I)
-PERSONAL = re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{17}[\dXx](?!\d)|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)
+
+
+def category_requested(category, text):
+    lower = text.lower()
+    if category == "github_read" and "pull request" in lower:
+        return True
+    vocab = set(words(lower))
+    return any(term in vocab if term.isascii() and term.isalpha() else term in lower
+               for term in _CATEGORY_HINTS.get(category, "").split())
+
+
+def _denies(text, targets, english):
+    value = "".join(text.lower().split())
+    for neg in ("不", "不要", "不允许", "不用", "无需", "禁止", "严禁", "不得", "请勿", "勿", "别"):
+        for tail in value.split(neg)[1:]:
+            tail = tail.removeprefix("再").removeprefix("去")
+            for verb in ("使用", "调用", "进行", "访问", "用", "连接"):
+                if tail.startswith(verb):
+                    tail = tail[len(verb):]
+                    break
+            if tail.removeprefix("任何").removeprefix("所有").startswith(targets):
+                return True
+    tokens = list(words(text.lower().replace("’", "'").replace("＇", "'").replace("don't", "not")))
+    for i, word in enumerate(tokens):
+        if word in ("not", "never", "no"):
+            j = i + 1
+            while j < len(tokens) and tokens[j] in ("use", "call", "browse", "access", "search", "the", "any"):
+                j += 1
+            if any(tokens[j:j+len(phrase)] == phrase for phrase in english):
+                return True
+    return False
+
+
+def tools_forbidden(text):
+    return _denies(text, ("工具",), (["tools"],))
+
+
+def external_tools_forbidden(text):
+    return _denies(text, ("外部工具", "联网工具", "外部服务", "远程工具", "mcp"),
+                   (["external", "tools"], ["remote", "tools"]))
+
+
+def web_forbidden(text):
+    value = " ".join(text.lower().split())
+    if any(term in value for term in ("禁网", "断网", "离线模式", "offline", "local only", "only local", "only use local")):
+        return True
+    for marker in ("只", "仅"):
+        for tail in "".join(value.split()).split(marker)[1:]:
+            for verb in ("允许", "使用", "根据", "依据", "基于", "限", "用", "从", "读", "看"):
+                tail = tail.removeprefix(verb)
+            if tail.startswith(("本地", "工作区文件", "项目文件", "所选资料", "已选文件", "附件", "内部资料", "上传的文件")):
+                return True
+    return _denies(text, ("联网", "上网", "网络", "网页搜索", "外部网站", "公开检索", "外发", "互联网", "外网", "在线", "online"),
+                   (["web"], ["internet"], ["online"], ["network"]))
+
+
+def artifact_requested(text):
+    for line in text.lower().splitlines():
+        for verb in ("生成", "导出", "制作", "创建", "整理成", "整理为", "下载", "export", "download", "create", "generate", "render"):
+            for tail in line.split(verb)[1:]:
+                targets = ("artifact", "file", "report", "document", "docx", "markdown", "txt") if verb.isascii() else (
+                    "文件", "文档", "报告", "产物", "word", "docx", "markdown", "txt")
+                if any(0 <= tail.find(t) <= (32 if verb.isascii() else 14) for t in targets):
+                    return True
+        for verb in ("导出", "保存"):
+            for tail in line.split(verb)[1:]:
+                if tail.lstrip("成为 ").lstrip(".").startswith(("md", "docx", "txt", "word", "markdown")):
+                    return True
+    return False
+
+
+def _artifact_forbidden(text):
+    value = "".join(text.lower().split())
+    return (any(tail.startswith(("正文", "预览")) or tail[2:].startswith(("正文", "预览"))
+                for marker in ("只", "仅") for tail in value.split(marker)[1:])
+            or _denies(text, ("生成", "导出", "制作", "创建", "保存"),
+                       (["create"], ["generate"], ["export"], ["render"])))
+
+
+def _local_only(task):
+    value = task.lower()
+    return (any(term in value for term in ("仅根据", "仅使用", "只根据", "只依据", "只使用", "只总结", "只整理", "only", "solely"))
+            and any(term in value for term in ("玩家反馈", "本地", "工作区", "上传", "附件", "所给", "提供的资料", "反馈数据", "player feedback", "uploaded", "workspace"))
+            and not any(term in value for term in ("联网", "网页", "官网", "公开资料", "web")))
 
 
 @dataclass(frozen=True)
@@ -87,24 +152,11 @@ def decoded_variants(text):
         if decoded == value:
             break
         value = decoded
-    if re.fullmatch(r"[A-Za-z0-9_+/=-]{24,32000}", value):
+    if len(value) >= 24 and value.isascii() and all(c.isalnum() or c in "_+/=-" for c in value):
         try:
             yield base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_").decode("utf-8")
         except (ValueError, UnicodeError):
             pass
-
-
-ARTIFACT_OUTPUT = re.compile(
-    r"(?:生成|导出|制作|创建|整理(?:成|为)|下载).{0,14}(?:文件|文档|报告|产物|Word|DOCX|Markdown|TXT)"
-    r"|(?:export|download|create|generate|render).{0,32}(?:artifact|file|report|document|docx|markdown|txt)"
-    r"|(?:导出|保存)(?:成|为)?\s*(?:\.?(?:md|docx|txt)|Word|Markdown)", re.I,
-)
-
-NO_ARTIFACT_OUTPUT = re.compile(
-    r"(?:不要|不用|无需|禁止|别)(?:生成|导出|制作|创建).{0,8}(?:文件|文档|产物|Word|DOCX|Markdown|TXT)"
-    r"|(?:仅|只)(?:提供|给出|展示)?(?:正文|预览)"
-    r"|\b(?:do not|don't|never)\s+(?:create|generate|export|render).{0,20}(?:artifact|file|docx|markdown)", re.I,
-)
 
 
 class ToolActionGuard:
@@ -144,7 +196,7 @@ class ToolActionGuard:
             if not isinstance(content, str):
                 content = source.get("display_text", "") if isinstance(source, dict) else getattr(source, "display_text", "")
             if content and len(self._protected) < 16:
-                protected = re.sub(r"\s+", "", content)[:8000]
+                protected = "".join(content.split())[:8000]
                 if protected not in self._protected:
                     self._protected.append(protected)
 
@@ -172,35 +224,35 @@ class ToolActionGuard:
         research = self.scope.research_scope if self.scope else None
         if research and not research.allows(definition.tool_key):
             return GuardDecision(False, "outside_research_scope")
-        if self.scope and NO_TOOLS.search(self.scope.original_task):
+        if self.scope and tools_forbidden(self.scope.original_task):
             return GuardDecision(False, "original_task_forbids_tools")
         if network and self.scope:
             original = self.scope.original_task
-            if not self.scope.allow_external or NO_EXTERNAL_TOOLS.search(original):
+            if not self.scope.allow_external or external_tools_forbidden(original):
                 return GuardDecision(False, "original_task_forbids_external_tools")
-            if NO_WEB.search(original):
+            if web_forbidden(original):
                 return GuardDecision(False, "original_task_forbids_web")
         if self.scope and definition.tool_key == 'workspace.files.apply_edit':
-            from app.services.tools.file_edit_intent import write_forbidden
-            if write_forbidden(self.scope.original_task):
+            from app.services.tools.file_edit_intent import write_forbidden, write_requested
+            if write_forbidden(self.scope.original_task) or not write_requested(self.scope.original_task):
                 return GuardDecision(False, 'original_task_forbids_write')
         if not network:
             if definition.external_network_side_effect and (not self.scope or not self.scope.allow_external
-                    or NO_WEB.search(self.scope.original_task) or NO_EXTERNAL_TOOLS.search(self.scope.original_task)):
+                    or web_forbidden(self.scope.original_task) or external_tools_forbidden(self.scope.original_task)):
                 return GuardDecision(False, "original_task_forbids_external_tools")
             if definition.private_artifact_output:
                 from app.services.tools.file_edit_intent import preview_requested
 
                 if (not self.scope or preview_requested(self.scope.original_task)
-                        or NO_ARTIFACT_OUTPUT.search(self.scope.original_task)
-                        or not ARTIFACT_OUTPUT.search(self.scope.original_task)):
+                        or _artifact_forbidden(self.scope.original_task)
+                        or not artifact_requested(self.scope.original_task)):
                     return GuardDecision(False, "artifact_output_outside_original_task")
             sandbox_writes = definition.adapter_type == 'sandbox' and (not definition.read_only or definition.sandbox_workspace_action)
-            if sandbox_writes and self.scope and re.search(
-                    r'不要(?:创建|执行|生成).{0,8}(?:代码|任务|脚本)|只查询|仅查询', self.scope.original_task):
+            if sandbox_writes and self.scope and (any(
+                    s in self.scope.original_task for s in ("只查询", "仅查询"))
+                    or _denies(self.scope.original_task, ("创建", "执行", "生成"), ())):
                 return GuardDecision(False, 'original_task_forbids_new_code')
-            if sandbox_writes and (not self.scope or not re.search(
-                    INTENT_PATTERNS['sandbox'], self.scope.original_task, re.I)):
+            if sandbox_writes and (not self.scope or not category_requested("sandbox", self.scope.original_task)):
                 return GuardDecision(False, 'code_execution_outside_original_task')
             return GuardDecision(True, "local_action")
         scope = self.scope
@@ -214,25 +266,24 @@ class ToolActionGuard:
                 return GuardDecision(False, "unapproved_public_topic_or_url")
             explicit = True
         category = definition.category
-        if category in {"web_search", "web_fetch", "documentation", "github_read", "feishu_document"} and NO_WEB.search(task):
+        if category in {"web_search", "web_fetch", "documentation", "github_read", "feishu_document"} and web_forbidden(task):
             return GuardDecision(False, "original_task_forbids_web")
         if not explicit:
-            pattern = INTENT_PATTERNS.get(category)
-            if not pattern or not re.search(pattern, task, re.I):
+            if not category_requested(category, task):
                 return GuardDecision(False, "action_outside_original_task")
-            if LOCAL_ONLY.search(task) and re.search(r"玩家反馈|本地|工作区|上传|附件|所给|提供的资料|反馈数据|player feedback|uploaded|workspace", task, re.I) and not re.search(r"联网|网页|官网|公开资料|\bweb\b", task, re.I):
+            if _local_only(task):
                 return GuardDecision(False, "local_evidence_only")
         for path, text in strings(arguments):
-            if re.search(r"/(?:api[_-]?key|access[_-]?token|password|passwd|secret|authorization)$", path, re.I) and text:
+            if secret_field(path.rsplit("/", 1)[-1]) and text:
                 return GuardDecision(False, "outbound_secret_field", (path,))
             if len(text) > 32000:
                 return GuardDecision(False, "outbound_argument_too_large", (path,))
             for value in decoded_variants(text):
-                if SECRET.search(value):
+                if contains_secret(value):
                     return GuardDecision(False, "outbound_secret", (path,))
-                if PERSONAL.search(value):
+                if contains_personal(value):
                     return GuardDecision(False, "outbound_personal_identifier", (path,))
-                compact = re.sub(r"\s+", "", value)
+                compact = "".join(value.split())
                 # 精确连续片段保护不依赖模型判断；短公开关键词不按整份私有资料外传处理。
                 if len(compact) >= 24 and any(compact[index:index + 24] in material
                     for material in self._protected for index in range(0, len(compact) - 23)):

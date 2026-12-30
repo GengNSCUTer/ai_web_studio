@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import httpx
@@ -142,9 +141,9 @@ class AmapToolProvider:
                     candidates.append(value)
 
         # 高德天气接口要求城市/区县级 city 或 adcode；街道级地点常返回 OK 但 lives 为空。
-        compact = re.sub(r"\s+", "", location)
+        compact = "".join(location.split())
         if compact.endswith(("街道", "镇", "乡")) and len(compact) > 2:
-            stripped = re.sub(r"(街道|镇|乡)$", "", compact)
+            stripped = compact[:-2] if compact.endswith("街道") else compact[:-1]
             if stripped and stripped not in candidates:
                 candidates.append(stripped)
         return candidates
@@ -597,122 +596,137 @@ class AmapToolProvider:
             )
         ]
 
-    @staticmethod
-    def _extract_city(query: str) -> str:
-        cleaned = re.sub(r"(今天|明天|后天|现在|当前|最近|请问|帮我|查一下|查询)", "", query)
-        match = re.search(r"([\u4e00-\u9fa5]{2,10}?)(?:的)?(?:天气|气温|温度|下雨|降雨|空气质量)", cleaned)
-        if match:
-            city = AmapToolProvider._extract_city_name_from_place(match.group(1))
-            if city:
-                return city
-        return "广州"
+    # 仅供旧自然语言接口和离线兜底，结构化调用直接使用工具参数。
+    WEATHER = ("天气", "气温", "温度", "下雨", "降雨", "台风", "空气质量", "冷不冷", "热不热")
+    DISTANCE = ("多远", "相距", "距离", "几公里", "多少公里", "哪个近", "更近")
+    ROUTE = ("路线", "导航", "怎么走", "怎么去", "开车", "驾车", "预计耗时", "耗时", "多久到", "路上", "沿途", "途中")
+    POI = "咖啡店 咖啡 酒店 宾馆 餐厅 饭店 商场 医院 银行 地铁站 停车场 景点 超市 便利店 药店 公园 充电站 加油站".split()
+    _FILLERS = ("请问", "帮我", "查一下", "查询", "一下")
 
     @staticmethod
-    def _extract_route_query(query: str) -> tuple[str, str, str] | None:
-        compact = re.sub(r"\s+", "", query.strip())
-        patterns = [
-            r"(.+?)分别到(.+?)(?:有)?(?:多远|多少公里|几公里|要多久|多久|开车多久|步行多久)",
-            r"从(.+?)到(.+?)(?:怎么走|怎么去|路线|导航|驾车|开车|步行|公交|地铁|公共交通|$)",
-            r"(.+?)到(.+?)(?:路上|沿途|途中)(?:有|有哪些|有什么)?",
-            r"(.+?)到(.+?)(?:预计耗时|耗时|多久到)",
-            r"(.+?)到(.+?)(?:怎么走|怎么去|路线|导航|驾车|开车|步行|公交|地铁|公共交通)",
-            r"(.+?)(?:离|距离)(.+?)(?:有)?(?:多远|多少公里|几公里|要多久|多久|开车多久|步行多久)",
-            r"(.+?)(?:和|与|跟)(.+?)(?:相距|距离)(?:多远|多少公里|几公里|多久)?",
-            r"(.+?)到(.+?)(?:有)?(?:多远|多少公里|几公里|要多久|多久|开车多久|步行多久)",
-        ]
-        for pattern in patterns:
-            match = re.search(pattern, compact)
-            if not match:
-                continue
-            origin = AmapToolProvider._clean_place_text(match.group(1))
-            destination = AmapToolProvider._clean_place_text(match.group(2))
-            if not origin or not destination or origin == destination:
-                continue
-            mode = "driving"
-            if re.search(r"(步行|走路)", compact):
-                mode = "walking"
-            elif re.search(r"(公交|地铁|公共交通)", compact):
-                mode = "transit"
-            return origin, destination, mode
-        return None
+    def _before(text: str, markers) -> str:
+        return text[:min((index for word in markers if (index := text.find(word)) >= 0), default=len(text))]
 
     @staticmethod
-    def _extract_district_keyword(query: str) -> str | None:
-        if not re.search(r"(行政区|行政区域|区划|下辖|下级区域)", query):
+    def split_places(text: str) -> list[str]:
+        places = []
+        for part in text.replace("以及", "、").translate(str.maketrans({c: "、" for c in "和与跟及,，/\|"})).split("、"):
+            for suffix in ("分别", "各自", "两者", "二者"):
+                part = part.removesuffix(suffix)
+            if place := AmapToolProvider._clean_place_text(part):
+                places.append(place)
+        return list(dict.fromkeys(places))
+
+    @classmethod
+    def weather_cities(cls, query: str) -> list[str]:
+        prefix = cls._before("".join(query.split()), cls.WEATHER)
+        for term in (*cls._FILLERS, "今天", "明天", "后天", "现在", "当前", "最近", "分别", "各自", "怎么样", "如何"):
+            prefix = prefix.replace(term, "")
+        cities = (cls._extract_city_name_from_place(part.removesuffix("的")) for part in cls.split_places(prefix))
+        return list(dict.fromkeys(city for city in cities if city))
+
+    @classmethod
+    def _extract_city(cls, query: str) -> str:
+        return next(iter(cls.weather_cities(query)), "广州")
+
+    @classmethod
+    def _extract_route_query(cls, query: str) -> tuple[str, str, str] | None:
+        compact = "".join(query.split())
+        # “甲和乙相距”与“甲和乙分别离丙”有不同的终点，先按明确连接词分开。
+        endpoints = compact.partition("从")[2] or compact
+        start, connector, tail = endpoints.replace("距离", "离").partition("离")
+        if not connector or not tail or tail.startswith(("多远", "多少公里", "几公里")):
+            start, connector, tail = endpoints.partition("到")
+            if not connector:
+                pair = cls._before(endpoints, ("相距", "距离"))
+                if pair == endpoints:
+                    return None
+                places = cls.split_places(pair)
+                if len(places) != 2:
+                    return None
+                start, tail = places
+            elif "从" not in compact and not any(term in tail for term in (
+                *cls.ROUTE, *cls.DISTANCE, "步行", "公交", "地铁", "公共交通", "多久"
+            )):
+                return None
+        elif not any(term in tail for term in (*cls.DISTANCE, "多久")):
             return None
-        cleaned = re.sub(r"(请问|帮我|查一下|查询|一下|的|行政区|行政区域|区划|下辖|下级区域|有哪些|是什么)", "", query)
-        cleaned = AmapToolProvider._clean_place_text(cleaned)
-        return cleaned or None
+        origin = cls._clean_place_text(start.removesuffix("分别"))
+        destination = cls._before(tail, (*cls.ROUTE, *cls.DISTANCE, "步行", "公交", "地铁", "公共交通", "要多久", "多久"))
+        destination = cls._clean_place_text(destination.removesuffix("有"))
+        if not origin or not destination or origin == destination:
+            return None
+        mode = "driving"
+        if "步行" in compact or "走路" in compact:
+            mode = "walking"
+        elif any(term in compact for term in ("公交", "地铁", "公共交通")):
+            mode = "transit"
+        return origin, destination, mode
 
-    @staticmethod
-    def _extract_map_keyword(query: str) -> str | None:
-        compact = re.sub(r"\s+", "", query.strip())
-        nearby_match = re.search(r"(.+?)(?:附近|周边)", compact)
-        if nearby_match:
-            return AmapToolProvider._clean_place_text(nearby_match.group(1))
+    @classmethod
+    def _extract_district_keyword(cls, query: str) -> str | None:
+        terms = ("行政区域", "行政区", "区划", "下辖", "下级区域")
+        if not any(term in query for term in terms):
+            return None
+        for term in (*terms, *cls._FILLERS, "的", "有哪些", "是什么"):
+            query = query.replace(term, "")
+        return cls._clean_place_text(query) or None
 
-        cleaned = re.sub(
-            r"(请问|帮我|查一下|查询|一下|地图|位置|地址|在哪里|在哪|哪里|怎么去|怎么走|导航|路线|附近|周边|距离|有多远|显示|打开|的)",
-            "",
-            compact,
-        )
-        return AmapToolProvider._clean_place_text(cleaned) or None
+    @classmethod
+    def _extract_map_keyword(cls, query: str) -> str | None:
+        compact = "".join(query.split())
+        anchor = cls._before(compact, ("附近", "周边"))
+        if anchor and anchor != compact:
+            return cls._clean_place_text(anchor)
+        for term in (*cls._FILLERS, "地图", "位置", "地址", "在哪里", "在哪", "哪里", "怎么去",
+                     "怎么走", "导航", "路线", "附近", "周边", "距离", "有多远", "显示", "打开", "的"):
+            compact = compact.replace(term, "")
+        return cls._clean_place_text(compact) or None
 
-    @staticmethod
-    def _extract_poi_query(query: str) -> tuple[str | None, str] | None:
-        compact = re.sub(r"\s+", "", query.strip())
-        poi_keyword_pattern = r"(咖啡店|咖啡|酒店|宾馆|餐厅|饭店|商场|医院|银行|地铁站|停车场|景点|超市|便利店|药店|公园|充电站|加油站)"
-        nearby_match = re.search(r"(.+?)(?:附近|周边)(?:的|有|有没有|有什么)?(.+)?", compact)
-        if nearby_match:
-            anchor = AmapToolProvider._clean_place_text(nearby_match.group(1))
-            raw_keyword = nearby_match.group(2) or ""
-            keyword_match = re.search(poi_keyword_pattern, raw_keyword)
-            keyword = keyword_match.group(1) if keyword_match else AmapToolProvider._clean_place_text(raw_keyword)
+    @classmethod
+    def _extract_poi_query(cls, query: str) -> tuple[str | None, str] | None:
+        compact = "".join(query.split())
+        anchor, nearby, raw = compact.replace("周边", "附近").partition("附近")
+        text = raw if nearby else compact
+        prefix = cls._before(text, cls.POI)
+        keyword = next((word for word in cls.POI if text.startswith(word, len(prefix))), "")
+        if nearby:
             if not keyword:
-                keyword = "兴趣点"
-            return anchor or None, keyword
-
-        keyword_match = re.search(poi_keyword_pattern, compact)
-        if keyword_match:
-            city = AmapToolProvider._extract_city_for_map(compact)
-            return None, f"{city or ''}{keyword_match.group(1)}"
+                for term in ("有没有", "有什么", "有", "的"):
+                    raw = raw.removeprefix(term)
+                keyword = cls._clean_place_text(raw) or "兴趣点"
+            return cls._clean_place_text(anchor) or None, keyword
+        if keyword:
+            return None, (cls._extract_city_for_map(compact) or "") + keyword
         return None
 
-    @staticmethod
-    def _extract_city_for_map(query: str) -> str | None:
-        match = re.search(r"([\u4e00-\u9fa5]{2,8}?)(?:市|省)?(?:附近|周边|咖啡|酒店|餐厅|饭店|商场|医院|银行|地铁|景点|超市|行政区|路线|地址)", query)
-        if match:
-            city = match.group(1)
-            if city not in {"附近", "周边", "路线", "地址", "查询", "请问", "帮我"}:
-                return city
-        return None
+    @classmethod
+    def _extract_city_for_map(cls, query: str) -> str | None:
+        city = cls._before(query, (*cls.POI, "附近", "周边", "地铁", "行政区", "路线", "地址"))
+        if city == query or city in cls._FILLERS:
+            return None
+        city = city.removesuffix("市").removesuffix("省")
+        return city if 2 <= len(city) <= 8 else None
 
     @staticmethod
     def _looks_like_place_lookup(query: str) -> bool:
-        return bool(re.search(r"(在哪里|在哪|哪里|位置|地址|地图)", query))
+        return any(term in query for term in ("在哪", "哪里", "位置", "地址", "地图"))
 
-    @staticmethod
-    def _clean_place_text(value: str) -> str:
-        cleaned = re.sub(r"[？?。！!，,；;：:]", "", value or "")
-        cleaned = re.sub(r"(请问|帮我|查询|查一下|一下|从|到)$", "", cleaned)
-        cleaned = re.sub(r"(坐|乘坐|搭乘|地铁|公交|公共交通|开车|驾车|步行|走路)$", "", cleaned)
-        cleaned = re.sub(r"(路上|沿途|途中|有哪些|有什么|服务区|预计耗时|耗时|天气|顺便看).*$", "", cleaned)
-        return cleaned.strip()
+    @classmethod
+    def _clean_place_text(cls, value: str) -> str:
+        cleaned = (value or "").translate(str.maketrans("", "", "？?。！!，,；;：:"))
+        for term in (*cls._FILLERS, "从", "到", "乘坐", "搭乘", "坐", "地铁", "公交", "公共交通", "开车", "驾车", "步行", "走路"):
+            cleaned = cleaned.removesuffix(term)
+        return cls._before(cleaned, ("路上", "沿途", "途中", "有哪些", "有什么", "服务区", "预计耗时", "耗时", "天气", "顺便看")).strip()
 
-    @staticmethod
-    def _extract_city_name_from_place(value: str) -> str:
-        cleaned = AmapToolProvider._clean_place_text(value)
-        if not cleaned:
-            return ""
-        match = re.search(r"([\u4e00-\u9fa5]{2,8}?市)", cleaned)
-        if match:
-            return match.group(1)
-        match = re.search(r"([\u4e00-\u9fa5]{2,6})(?:区|县|镇|街道|站|村|机场|港口|服务区)", cleaned)
-        if match:
-            return match.group(1)
-        if len(cleaned) <= 6 and re.fullmatch(r"[\u4e00-\u9fa5]+", cleaned):
-            return cleaned
-        return cleaned[:8]
+    @classmethod
+    def _extract_city_name_from_place(cls, value: str) -> str:
+        cleaned = cls._clean_place_text(value)
+        city, marker, _ = cleaned.partition("市")
+        if marker and 2 <= len(city) <= 8:
+            return city + marker
+        prefix = cls._before(cleaned, ("区", "县", "镇", "街道", "站", "村", "机场", "港口", "服务区"))
+        return prefix if 2 <= len(prefix) <= 6 else cleaned[:8]
 
     @staticmethod
     def _clean_amap_scalar(value: Any) -> str:

@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import re
 from dataclasses import replace
 from math import isqrt
 from uuid import uuid4
@@ -16,7 +15,7 @@ from app.services.chat_provider_service import InvalidNativeCall, NativeToolsUna
 from app.services.structured_output import StructuredOutputError, parse_json_object, request_structured_text
 from app.services.tokenizer_service import TokenizerEstimator
 from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
-from app.services.tools.action_guard import ARTIFACT_OUTPUT
+from app.services.tools.action_guard import artifact_requested
 from app.services.tools.agent_goals import FILE_LOOKUP_SCOPE, FILE_LOOKUP_TOOLS, planner_goals
 from app.services.tools.agent_requirements import merge_requirements
 from app.services.tools.db_boundary import release_read_transaction
@@ -25,6 +24,7 @@ from app.services.tools.file_intent import parse_file_intent
 from app.services.tools.observation_projection import PlannerObservationProjection
 from app.services.tools.plan_input import AgentDecisionInput, safe_validation_error
 from app.services.tools.schemas import ToolPlan
+from app.services.tools.search_index import search_terms
 from app.services.tools.validation import ToolSchemaValidationError
 
 _TOP_SOURCES = 4
@@ -32,7 +32,7 @@ _FEEDBACK = ("task_completion_feedback", "tool_quality_feedback", "tool_error_fe
 
 _REPLAN = {
     "missing_evidence": "只补尚未核实的目标，不要重复已有完整证据的读取。",
-    "tool_failed": "核对工具定义与已知条件，改正失败原因或换用获准的替代路径。",
+    "tool_failed": "保留成功结果。retryable=false 时不要原样重试，核对参数或换用获准的路径，信息不足则澄清。",
     "duplicate": "上一步重复了已有结果，换用能补足缺口的不同范围或方法。",
     "no_evidence": "上一步没有取得有效证据，先核对目标与定位条件，信息不足时澄清。",
 }
@@ -50,7 +50,7 @@ def _ranked_sources(state, context):
     entries = [(index, source) for index, source in enumerate(state["sources"], 1)
                if not source.metadata.get("agent_evidence_stale")]
     focus = state["agent_state"].get("focus") or context.query
-    terms = set(re.findall(r"[a-z0-9_-]{3,}|[\u4e00-\u9fff]{2,8}", focus.lower()))
+    terms = set(search_terms(focus))
 
     def score(entry):
         index, source = entry
@@ -72,6 +72,22 @@ def _ranked_sources(state, context):
     # 在审核投影的摘录份数限制生效前，先给 inspect 和最近调用分配位置。
     bounded.sort(key=lambda entry: (entry[0] not in requested, entry[1].metadata.get("call_id") not in recent))
     return entries, bounded
+
+
+_FAILURE_CATEGORIES = frozenset({
+    "tool_execution_failed", "executor_exception", "quality_result_not_usable", "duplicate_across_run",
+    "duplicate_within_plan", "result_binding_invalid", "dependency_quality_not_usable", "dependency_not_succeeded",
+    "duplicate_call_id", "unresolved_or_cyclic_dependencies", "schema_or_scope_blocked",
+})
+
+
+def failure_feedback(step):
+    """逐步结算，只保留平台枚举。原始错误、调用标识及质量原因不进入下一次规划。"""
+    category = step.error_category
+    return {"source_type": "tool_quality_feedback", "tool_key": step.tool_key,
+            "outcome": step.execution_status, "quality_status": step.quality_status,
+            "error_category": category if category in _FAILURE_CATEGORIES else "other",
+            "next_action": step.next_action, "retryable": step.retryable is True}
 
 
 def prepare_observations(state, context, goals=()):
@@ -109,8 +125,18 @@ def prepare_observations(state, context, goals=()):
     for item in state["observations"]:
         kind = item.get("source_type")
         if kind == "tool_error_feedback":
-            feedback.append({"source_type": kind, "display_text": "工具执行失败，未取得可核验结果。"})
-        elif kind in {"agent_wait_result", "tool_quality_feedback"}:
+            feedback.append({"source_type": kind, "display_text": "部分工具执行失败，成功结果仍可使用。"})
+        elif kind == "tool_quality_feedback":
+            # 旧检查点可能包含未经筛选的原因、调用标识和展示文案。
+            from app.services.tools.workflow import EXECUTION_STATUSES, OUTCOME_ACTIONS, OUTCOME_QUALITY_STATUSES
+            if (item.get("outcome") in EXECUTION_STATUSES and item.get("quality_status") in OUTCOME_QUALITY_STATUSES
+                    and item.get("next_action") in OUTCOME_ACTIONS and isinstance(item.get("tool_key"), str)):
+                category = item.get("error_category")
+                feedback.append({"source_type": kind, "tool_key": item["tool_key"], "outcome": item["outcome"],
+                    "quality_status": item["quality_status"], "next_action": item["next_action"],
+                    "error_category": category if category in _FAILURE_CATEGORIES else "other",
+                    "retryable": item.get("retryable") is True})
+        elif kind == "agent_wait_result":
             feedback.append(item)
     # 反馈窗口不足时仍保留最近一批审批与沙箱业务回执，防止模型把旧的等待误当作新授权。
     waits = [item for item in feedback if item.get("source_type") == "agent_wait_result"]
@@ -119,18 +145,19 @@ def prepare_observations(state, context, goals=()):
             "recent_feedback": [item for item in feedback[-6:] if item not in latest] + latest, "focus": state["agent_state"].get("focus", "")}
 
 
-def _file_goal_hint(spec, goals, candidates, sources):
-    if not spec or not spec.required_files:
+def _file_goal_hint(spec, goals, candidates, sources, *, query, requirements):
+    if not (spec and spec.required_files) and not any(
+            item["kind"] == "resource" and item.get("workspace_target") for item in requirements):
         return ""
     states = {row["status"] for row in goals if row["kind"] == "resource"}
     hint = ""
     if "unverified" in states and any(item["tool_key"] == "workspace.files.read" for item in candidates):
-        hint = ("已知 ID 时，常规首读只需 file_id。指定范围或版本时按需传参；"
+        hint = ("定位结果不等于正文。仅对待验目标，按定位返回的准确 ID 继续读取，常规首读只需 file_id。指定范围或版本时按需传参；"
                 "续页按 next_line、next_char 和 revision_id 填 start_line、start_char 和 expected_revision_id。")
     if "verified" in states:
         hint += "resource 的 verified 表示文件已核验，规划视图可省略正文，不要因此重读。"
         if (all(row["status"] == "verified" for row in goals)
-                and not edit_requested(spec.goal) and not ARTIFACT_OUTPUT.search(spec.goal)
+                and not edit_requested(query) and not artifact_requested(query)
                 and not any(s.source_type == "workspace_file_edit_approval" for s in sources)):
             hint += ('若指定版本、交付、修改、审批等要求均已满足，只剩比较或回答时，直接返回 {"action":"finish"}，'
                      '由回答阶段使用保留的证据。')
@@ -180,7 +207,7 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
         system += ("\n根据原任务判断 file_candidates 中哪些文件需要正文。仅讨论命名或概念时可直接 finish，"
                    "含义不清时 clarify。仅对需要正文的候选，首次定位或读取时必须在同一决策顶层 requirements "
                    "逐个声明 resource。target 是准确文件名或 ID，anchor 是包含它的原文片段。"
-                   "未知 ID 可在 list 或 search 步先声明，再根据返回的准确 ID 调用 read，勿猜 ID。"
+                   "未知 ID 时必须在首次 list 或 search 步声明全部需要正文的候选，再按返回的准确 ID 调用 read，勿猜 ID。"
                    "原生调用需声明时仅调用一次 agent_control，同时提交 requirements 和 calls。"
                    "discover 无需声明。排除项、示例、引文和输出名不是输入文件。")
     if context.skill_context:
@@ -213,6 +240,14 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             "stagnant_rounds": state["agent_state"].get("stagnant_rounds", 0),
         }
 
+    # 预算收缩后也仅向模型披露本轮仍可见的失败工具。
+    if observation.get("recent_feedback"):
+        visible = {item["tool_key"] for item in candidates}
+        observation = {**observation, "recent_feedback": [
+            item for item in observation["recent_feedback"]
+            if item.get("source_type") != "tool_quality_feedback" or "tool_key" not in item
+            or item["tool_key"] in visible]}
+
     def render(execution, history, file_hint=""):
         # 在每次试算时去重。若某条观察被预算裁掉，其原始索引仍能用于 inspect。
         if execution.get("index"):
@@ -226,7 +261,8 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             data["history"] = history
         return [{"role": "system", "content": system}, {"role": "user", "content": _json(data)}]
 
-    hint = _file_goal_hint(getattr(context, "task_spec", None), goals or [], candidates, state.get("sources", []))
+    hint = _file_goal_hint(getattr(context, "task_spec", None), goals or [], candidates, state.get("sources", []),
+                           query=context.query, requirements=agent.get("requirements", []))
 
     recent = set(agent.get("recent_call_ids", []))
     recent_refs = {i for i, source in enumerate(state.get("sources", []), 1)
@@ -566,17 +602,35 @@ def _plan_correction(invalid, candidates):
         if error.startswith(prefix):
             fields = error[len(prefix):].split(" 或 ")
             properties = schemas[tool].get("properties", {})
-            if all(name in properties and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}", name) for name in fields):
+            if all(name in properties and len(name) <= 64 and name.isascii() and name.isidentifier() for name in fields):
                 failures.append(prefix + " 或 ".join(fields))
     return "；".join(failures) or "请按本轮工具 Schema 修正 arguments 和调用依赖，重发完整决策。"
 
 
-def independent_file_read_ids(calls):
+def _independent_ids(calls):
     """排除依赖链两端，保留绑定所需的原始读取范围与回执。"""
     depended = {key for call in calls for key in call.depends_on}
     depended.update(binding.source_call_id for call in calls for binding in call.result_bindings)
-    return {call.call_id for call in calls if call.tool_key == "workspace.files.read"
-            and not call.depends_on and not call.result_bindings and call.call_id not in depended}
+    return {call.call_id for call in calls if not call.depends_on and not call.result_bindings and call.call_id not in depended}
+
+
+def independent_file_read_ids(calls):
+    independent = _independent_ids(calls)
+    return {call.call_id for call in calls if call.tool_key == "workspace.files.read" and call.call_id in independent}
+
+
+def _check_failed_retries(calls, planner, ledger):
+    """仅纠正已知失败的独立只读调用。依赖解析、写入和最终去重仍由工作流负责。"""
+    if not ledger or not calls:
+        return
+    from app.services.tools.workflow import ToolWorkflowService
+    independent = _independent_ids(calls)
+    for call in calls:
+        if call.call_id not in independent or not planner.catalog.get(call.tool_key).read_only:
+            continue
+        prior = ledger.blocking_outcome_for(fingerprint=ToolWorkflowService.call_fingerprint_for(call))
+        if prior and prior.execution_status == "failed" and not prior.retryable and not prior.depends_on:
+            raise ToolSchemaValidationError("calls 中有不可原样重试的失败调用。请核对参数、改用获准的其他方法或澄清。")
 
 
 class MissingFileDeclaration(ToolSchemaValidationError):
@@ -641,6 +695,7 @@ def _checked_plan(planner, data, allowed, candidates, state, context):
             props = definition.input_schema["properties"]
             if all(type(args[k]) is int and args[k] == props[k].get("default") for k in fields):
                 call.arguments = {"file_id": args["file_id"]}
+    _check_failed_retries(plan.calls, planner, state.get("call_ledger"))
     # Auto 由后续模型决策选择其他路径，禁止执行器据旧默认值自行切换服务。
     plan.fallback_tool_key = None
     plan.agent_action, plan.agent_focus, plan.agent_refs = data.action, data.focus, data.refs

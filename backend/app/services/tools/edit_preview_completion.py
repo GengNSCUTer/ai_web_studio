@@ -1,7 +1,8 @@
 """文件编辑预览的业务完成判断，只有同文件同版本的真实预览才算完成。"""
 
-import re
 from typing import Any
+
+from app.services.tools.literal_file_edit import edit_names
 
 from app.services.tools.file_edit_intent import preview_requested, approval_requested
 
@@ -50,8 +51,7 @@ def missing_approval_tools(observations: list[dict]) -> tuple[str, ...]:
 def missing_preview_tools(query: str, observations: list[dict]) -> tuple[str, ...]:
     """来源必须是执行器规范化结果；文字草稿与错误反馈均不能满足合同。"""
 
-    names = set(re.findall(r"[A-Za-z0-9_.-]+\.(?:md|txt|py|json|ya?ml|docx?)(?=$|[^A-Za-z0-9_])", query, re.I))
-    names.update(re.findall(r"[\"'`“]([^\"'`”]+\.(?:md|txt|py|json|ya?ml|docx?))[\"'`”]", query, re.I))
+    names = edit_names(query)
     reads: dict[tuple[str, str], dict] = {}
     for item in observations:
         meta = item.get("metadata") or {}

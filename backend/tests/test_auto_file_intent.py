@@ -170,6 +170,7 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
         result = await self.run_agent(resumed, model, query)
         self.assertEqual(model.requests[0]["requirements"][0]["status"], "verified")
         self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+        self.assertIn('{"action":"finish"}', model.requests[0]["file_goal_hint"])
         self.assertEqual(resumed.attempts_used(), 1)
 
     async def test_discovery_without_declaration_preserves_next_round_file_tools(self):
@@ -180,6 +181,18 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
         result = await self.run_agent(store, model, "提炼 notes.txt 的取舍")
         self.assertIn(READ, {tool["tool_key"] for tool in model.requests[1]["tools"]})
         self.assertEqual(store.attempts_used(), 1)
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
+    async def test_only_finish_after_all_declared_files_have_evidence(self):
+        _, _, store = self.fixture()
+        self.add_second("next.txt")
+        first = auto.plan_call(READ, {"file_id": "f"})
+        first["requirements"] = [resource("notes.txt"), resource("next.txt")]
+        model = auto.ScriptedModel(first, auto.plan_call(READ, {"file_id": "b"}, "second"), FINISH)
+        result = await self.run_agent(store, model, "提炼 notes.txt 与 next.txt 的取舍。")
+        self.assertEqual([row["status"] for row in model.requests[1]["requirements"]], ["verified", "unverified"])
+        self.assertNotIn("finish", model.requests[1]["file_goal_hint"])
+        self.assertIn("finish", model.requests[2]["file_goal_hint"])
         self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
 
     async def test_additional_declaration_uses_original_candidates_across_rounds(self):
@@ -234,6 +247,9 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
         model = auto.ScriptedModel(first, repair, auto.plan_call(READ, {"file_id": "f"}, "read"), FINISH)
         result = await self.run_agent(store, model, "Key tradeoffs in notes.txt?")
         self.assertEqual((store.attempts_used(), len(model.calls)), (2, 4))
+        self.assertIn("按定位返回的准确 ID", model.requests[2]["file_goal_hint"])
+        self.assertNotIn("finish", model.requests[2]["file_goal_hint"])
+        self.assertIn('{"action":"finish"}', model.requests[3]["file_goal_hint"])
         self.assertEqual(result.details["tool_task_completion"]["reason"], "completed")
         self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
         system = model.calls[0]["messages"][0]["content"]

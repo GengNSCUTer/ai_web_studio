@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 import math
-import re
 from typing import Any
 
 from app.services.tools.schemas import (
@@ -27,8 +26,6 @@ class ToolResultBindingResolver:
     output is untrusted model context rather than executable instructions.
     """
 
-    TARGET_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
-    SOURCE_PATH_PATTERN = re.compile(r"^/sources/\d+/metadata/raw(?:/.*)?$")
     MAX_BINDINGS = 8
     MAX_PATH_CHARS = 256
     MAX_STRING_CHARS = 1024
@@ -39,13 +36,17 @@ class ToolResultBindingResolver:
 
     @classmethod
     def validate_declaration(cls, binding: ToolResultBinding) -> None:
-        if not cls.TARGET_PATTERN.fullmatch(binding.target_argument):
+        target = binding.target_argument
+        if not (isinstance(target, str) and 1 <= len(target) <= 64 and target.isascii()
+                and (target[0].isalpha() or target[0] == "_")
+                and all(c.isalnum() or c in "_-" for c in target)):
             raise ToolResultBindingError("绑定目标参数名不合法。")
         if not binding.source_call_id or len(binding.source_call_id) > 64:
             raise ToolResultBindingError("绑定来源 call_id 为空或过长。")
-        if len(binding.source_path) > cls.MAX_PATH_CHARS or not cls.SOURCE_PATH_PATTERN.fullmatch(
-            binding.source_path
-        ):
+        path = binding.source_path
+        parts = path.split("/", 5) if isinstance(path, str) and len(path) <= cls.MAX_PATH_CHARS else []
+        if (len(parts) < 5 or parts[:2] != ["", "sources"] or not parts[2].isdecimal()
+                or parts[3:5] != ["metadata", "raw"] or "\n" in path):
             raise ToolResultBindingError("绑定只能读取上游结构化 metadata.raw。")
 
     def resolve(

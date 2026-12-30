@@ -4,27 +4,17 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
-import re
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.services.evidence_context import EvidenceSection
 
 
-SENSITIVE_ARGUMENT_PATTERN = re.compile(
-    r"(^|[_\-.])(api[_-]?key|token|password|passwd|secret|credential|authorization|auth)([_\-.]|$)",
-    flags=re.IGNORECASE,
-)
-SENSITIVE_TEXT_PATTERNS = (
-    re.compile(
-        r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|key|password|passwd|secret|authorization)\b\s*[:=]\s*[^\s,;&]+"
-    ),
-    re.compile(r"(?i)\b(?:sk-[a-z0-9_-]{16,}|ghp_[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b"),
-)
+from app.services.tools.sensitive_text import redact_sensitive_text
 
 
 def _is_sensitive_argument_key(key: Any) -> bool:
-    normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    normalized = "".join(c for c in str(key).lower() if c.isascii() and c.isalnum())
     exact = {
         "auth",
         "apikey",
@@ -56,20 +46,6 @@ def _is_sensitive_argument_key(key: Any) -> bool:
         or normalized.startswith(prefixes)
         or normalized.endswith(suffixes)
     )
-
-
-def redact_sensitive_text(value: Any) -> str:
-    """Redact common secret-shaped values from display text and URLs."""
-    text = str(value or "")
-    for pattern in SENSITIVE_TEXT_PATTERNS:
-        def replace(match: re.Match[str]) -> str:
-            matched = match.group(0)
-            separator = "=" if "=" in matched else ":"
-            prefix, _, _ = matched.partition(separator)
-            return f"{prefix}{separator}***"
-
-        text = pattern.sub(replace, text)
-    return text
 
 
 class ToolExecutionFeedbackError(RuntimeError):

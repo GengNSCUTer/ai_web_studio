@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import difflib
 import hashlib
-import re
 import threading
 from typing import Any
 
@@ -12,6 +11,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.project_file import ProjectFile
 from app.services.tools.file_scope import current_file_scope
+from app.services.tools.file_intent import words
+from app.services.tools.sensitive_text import redact_sensitive_text
 from app.services.workspace_file_provenance import current_file_provenance
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolExecutionFeedbackError
 from app.services.tools.providers.workspace_file_paging import WorkspaceFileCursor
@@ -29,17 +30,6 @@ class WorkspaceFileToolProvider:
     MAX_SEARCH_FILES = 120
     MAX_READ_LINES = 200
     MAX_SOURCE_CHARS = 12_000
-    # 有权访问的文件仍可能包含凭据，不能因为通过项目隔离就把秘密送给模型。
-    SENSITIVE_FILE_NAME_PATTERN = re.compile(
-        r"(^|/)(\.env(?:\..*)?|.*(?:credentials?|secrets?|id_rsa|\.pem|\.key))$",
-        flags=re.IGNORECASE,
-    )
-    SENSITIVE_CONTENT_PATTERNS = (
-        re.compile(
-            r"(?i)\b(api[_-]?key|access[_-]?token|password|passwd|secret|authorization)\b\s*[:=]\s*[^\s,;]+"
-        ),
-        re.compile(r"(?i)\b(?:sk-[a-z0-9_-]{16,}|ghp_[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b"),
-    )
 
     def __init__(self, *, db: Session | None, user_id: str | None, project_id: str | None,
                  session_factory=None) -> None:
@@ -508,7 +498,9 @@ class WorkspaceFileToolProvider:
 
     @classmethod
     def is_sensitive_file_name(cls, file_name: str | None) -> bool:
-        return bool(cls.SENSITIVE_FILE_NAME_PATTERN.search((file_name or "").strip()))
+        name = (file_name or "").strip().lower().rsplit("/", 1)[-1]
+        return name == ".env" or name.startswith(".env.") or name.endswith(
+            ("credentials", "credential", "secret", "secrets", "id_rsa", ".pem", ".key"))
 
     @classmethod
     def _ensure_agent_file_allowed(cls, file_name: str | None) -> None:
@@ -517,20 +509,12 @@ class WorkspaceFileToolProvider:
 
     @classmethod
     def _redact_text(cls, text: str) -> str:
-        redacted = text
-        for pattern in cls.SENSITIVE_CONTENT_PATTERNS:
-            redacted = pattern.sub(
-                lambda match: f"{match.group(1) if match.lastindex else '敏感值'}=***",
-                redacted,
-            )
-        return redacted
+        return redact_sensitive_text(text)
 
     @staticmethod
     def _search_terms(value: str) -> set[str]:
-        normalized = value.lower()
-        terms = set(re.findall(r"[a-z0-9_]{2,}", normalized))
-        for run in re.findall(r"[\u4e00-\u9fff]+", normalized):
-            terms.update(run[index : index + 2] for index in range(max(0, len(run) - 1)))
+        terms = {word for word in words(value) if len(word) >= 2}
+        terms.update(a+b for a, b in zip(value, value[1:]) if "一" <= a <= "鿿" and "一" <= b <= "鿿")
         return terms
 
     @staticmethod

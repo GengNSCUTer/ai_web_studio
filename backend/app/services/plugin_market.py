@@ -12,7 +12,7 @@ from app.models.user import User
 from app.services.runtime_lease import utcnow
 from app.services.skill_bundle import load_skill_bundle
 from app.services.skill_catalog import SkillCatalog
-from app.services.tools.action_guard import SECRET
+from app.services.tools.action_guard import contains_secret
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
 
@@ -63,7 +63,7 @@ class PluginMarket:
 
     def submit(self, user_id, payload, *, followup_sources=None):
         keys = list(dict.fromkeys(payload.tool_keys))
-        if any(len(key) > 220 for key in keys) or any(SECRET.search(value) for value in (
+        if any(len(key) > 220 for key in keys) or any(contains_secret(value) for value in (
                 payload.name, payload.description, payload.instructions, payload.output_contract)):
             raise PluginMarketError("工具标识过长或清单含凭据，请修改后提交。")
         reviews = {}
@@ -88,7 +88,7 @@ class PluginMarket:
             raise PluginMarketError("Skill 声明了当前市场不允许的工具。")
         if len(instructions) > 48_000 or any(len(entries[path].encode("utf-8")) > 65_536 for path in entries if path.startswith("scripts/")):
             raise PluginMarketError("Skill 说明或单个 Python 脚本超过可用预算，请拆分资源。")
-        if any(SECRET.search(value) for value in (description, instructions, json.dumps(metadata), *entries.values()) if isinstance(value, str)):
+        if any(contains_secret(value) for value in (description, instructions, json.dumps(metadata), *entries.values()) if isinstance(value, str)):
             raise PluginMarketError("Skill 内容可能含有凭据，请先移除。")
         if len(instructions) > SkillCatalog.MAX_IMPORTED_INSTRUCTION_CHARS - 1_024:
             entries["SKILL.md"] = instructions
@@ -128,7 +128,7 @@ class PluginMarket:
         return self.public(row, include_manifest=True)
 
     def review(self, user_id, release_id, payload):
-        if SECRET.search(payload.reason):
+        if contains_secret(payload.reason):
             raise PluginMarketError("审核说明不能包含凭据。")
         row = self.db.scalar(select(PluginPublication).where(PluginPublication.id == release_id).with_for_update())
         if not row or row.followup_project_id != self.followup_project:

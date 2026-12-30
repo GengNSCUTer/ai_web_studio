@@ -21,7 +21,7 @@ from app.services.memory_extraction_policy import REDACTED
 from app.services.personal_threads import safe_summary
 from app.services.setting_service import SettingService
 from app.services.structured_output import complete_structured
-from app.services.tools.action_guard import PERSONAL, SECRET
+from app.services.tools.action_guard import contains_personal, contains_secret
 
 
 _MAX_TOKENS = 1024
@@ -53,7 +53,7 @@ class _Suggestion(BaseModel):
 def _safe(text: str) -> bool:
     text = unicodedata.normalize("NFKC", text)
     return (bool(text.strip()) and REDACTED not in text and "***" not in text and safe_summary(text) == text
-            and not CONDITION_LINK.search(text) and not SECRET.search(text) and not PERSONAL.search(text))
+            and not CONDITION_LINK.search(text) and not contains_secret(text) and not contains_personal(text))
 
 
 async def suggest_condition(provider, *, criteria: list[str], provider_type: str, base_url: str,

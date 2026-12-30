@@ -7,7 +7,7 @@ import httpx
 from app.services.research_scope import safe_link
 from app.services.tools.pinned_http import PinnedMcpTransport
 from app.services.tools.public_research import MAX_SOURCE_CHARS
-from app.services.tools.action_guard import SECRET, PERSONAL
+from app.services.tools.action_guard import contains_secret, contains_personal
 from app.services.tools.schemas import ExternalSource, ToolExecutionFeedbackError
 
 
@@ -34,7 +34,7 @@ async def read_document(url):
                     buffer.extend(block)
                 content = buffer.decode('utf-8')
                 if (len(buffer) != length or not content.strip() or len(content) > MAX_SOURCE_CHARS
-                        or SECRET.search(content) or PERSONAL.search(content) or '\x00' in content):
+                        or contains_secret(content) or contains_personal(content) or '\x00' in content):
                     raise ValueError()
                 if mime == 'application/json':
                     json.loads(content)

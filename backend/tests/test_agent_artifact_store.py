@@ -182,14 +182,25 @@ class AgentArtifactStoreTest(unittest.TestCase):
         from app.services.tools.executor import ToolExecutor
         from app.services.tools.catalog import ToolCatalog
         self.artifact()
-        executor = ToolExecutor(db=self.db, user_id=self.user_id, project_id=self.project_id,
-            catalog=ToolCatalog(db=self.db, user_id=self.user_id, project_id=self.project_id),
-            original_task="只在本地查找以前的报告，不要联网")
+
+        def lookup(task):
+            executor = ToolExecutor(db=self.db, user_id=self.user_id, project_id=self.project_id,
+                catalog=ToolCatalog(db=self.db, user_id=self.user_id, project_id=self.project_id),
+                original_task=task)
+            call = PlannedToolCall("test", "agent.artifacts.list", "agent_runtime", "agent_artifact",
+                                   "test", 1, "test", arguments={"query": "报告", "semantic": True})
+            return asyncio.run(executor.execute(call))[0]
+
         with patch("app.services.artifact_semantic_ranker.ArtifactSemanticRanker.rank", new_callable=AsyncMock) as rank:
-            result, _ = asyncio.run(executor.execute(PlannedToolCall("test", "agent.artifacts.list", "agent_runtime",
-                "agent_artifact", "test", 1, "test", arguments={"query":"报告", "semantic":True})))
-        self.assertEqual(result.status, "skipped")
-        rank.assert_not_called()
+            for task in ("只在本地查找以前的报告，不要联网", "不要使用在线语义查找", "别用在线向量查找",
+                         "请勿使用在线 embedding", "禁止使用 online semantic", "Do not use online semantic search",
+                         "Don't use online semantic search", "Don’t use online embedding", "Don＇t use online embedding"):
+                with self.subTest(task=task):
+                    self.assertEqual(lookup(task).status, "skipped")
+                    rank.assert_not_called()
+            rank.return_value = ({}, "mock")
+            lookup("请使用在线语义查找以前的报告")
+            rank.assert_awaited_once()
 
     def test_cross_user_project_and_missing_knowledge_source_are_rejected(self):
         from app.models.user import User

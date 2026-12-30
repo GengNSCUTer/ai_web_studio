@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
@@ -12,6 +11,7 @@ from pydantic import ValidationError
 from app.core.config import settings
 from app.services.chat_provider_service import ChatProviderService
 from app.services.skill_catalog import SkillExecutionContext
+from app.services.structured_output import StructuredOutputError, parse_json_object
 from app.services.tokenizer_service import TokenizerEstimator
 from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, fit_planner_context
 from app.services.tools.bindings import ToolResultBindingError, ToolResultBindingResolver
@@ -252,7 +252,7 @@ class LLMToolPlanner:
             # 只记录固定分类，不把 Provider 异常正文或原始模型输出带入 Trace。
             fallback_reason = "LLM 工具规划失败，已回退到规则规划。"
             failure_category = (
-                "invalid_json" if isinstance(exc, json.JSONDecodeError)
+                "invalid_json" if isinstance(exc, (json.JSONDecodeError, StructuredOutputError))
                 else "invalid_schema" if isinstance(exc, (ToolSchemaValidationError, ValidationError))
                 else "invalid_plan" if failure_stage == "parse_and_validate"
                 else "provider_error"
@@ -479,10 +479,18 @@ class LLMToolPlanner:
             if len(set(candidates)) == 1 and key not in observed:
                 arguments = {"libraryId": candidates[0], "query": query}
             elif key not in observed:
-                match = re.search(r"context7\s*(?:查询|查|检索|查证|搜索)\s*([A-Za-z][A-Za-z0-9_.-]*)", query,re.I)
-                if match and "docs.context7.resolve" not in observed:
-                    key = "docs.context7.resolve"
-                    arguments = {"libraryName": match.group(1), "query": query}
+                index = query.lower().find("context7")
+                if index >= 0 and "docs.context7.resolve" not in observed:
+                    request = query[index + len("context7"):].lstrip()
+                    for verb in ("查询", "查证", "检索", "搜索", "查"):
+                        if request.startswith(verb):
+                            name = request[len(verb):].lstrip()
+                            end = next((i for i, c in enumerate(name) if not (
+                                c.isascii() and (c.isalnum() or c in "_.-"))), len(name))
+                            if end and name[0].isalpha():
+                                key = "docs.context7.resolve"
+                                arguments = {"libraryName": name[:end], "query": query}
+                            break
             # 指定提供方失败时禁止静默回退网页；空计划交给最终回答说明资料不足。
             if arguments is None or key not in candidate_keys:
                 return ToolPlan(plan_id=str(uuid4()),router="verified_read_fallback_v1",
@@ -892,26 +900,12 @@ class LLMToolPlanner:
     @staticmethod
     def _loads_json_object(text: str) -> dict[str, Any]:
         stripped = (text or "").strip()
-        if stripped.startswith("```"):
-            stripped = re.sub(r"^```(?:json)?", "", stripped).strip()
-            stripped = re.sub(r"```$", "", stripped).strip()
-        if not stripped.startswith("{"):
-            match = re.search(r"\{.*\}", stripped, flags=re.S)
-            if match:
-                stripped = match.group(0)
-        data = json.loads(stripped)
-        if not isinstance(data, dict):
-            raise ValueError("LLM planner output must be a JSON object.")
-        return data
+        if stripped.startswith("```") and stripped.endswith("```"):
+            stripped = stripped[3:-3].removeprefix("json").strip()
+        return parse_json_object(stripped)
 
 
 class DeterministicToolPlanner:
-    WEATHER_PATTERN = re.compile(r"(天气|气温|温度|下雨|降雨|台风|空气质量|冷不冷|热不热)")
-    MAP_PATTERN = re.compile(
-        r"(附近|路线|怎么去|怎么走|地址|导航|公交|驾车|开车|步行|地铁|周边|位置|在哪|哪里|地图|距离|行政区|"
-        r"多远|相距|离.+远|几公里|多少公里|开车多久|步行多久|要多久|多久到)"
-    )
-
     def __init__(self, catalog: ToolCatalog | None = None) -> None:
         self.catalog = catalog or ToolCatalog()
 
@@ -925,16 +919,15 @@ class DeterministicToolPlanner:
                 calls=[],
             )
 
-        multi_plan = self._build_multi_intent_plan(query)
+        route = AmapToolProvider._extract_route_query(query)
+        multi_plan = self._build_multi_intent_plan(query, route)
         if multi_plan:
             return multi_plan
 
-        route = AmapToolProvider._extract_route_query(query)
         if route:
             origin, destination, mode = route
-            is_distance = bool(re.search(r"(多远|相距|距离|几公里|多少公里|哪个近|更近)", query)) and not bool(
-                re.search(r"(开车多久|步行多久|要多久|多久到|怎么走|怎么去|路线|导航)", query)
-            )
+            is_distance = any(term in query for term in AmapToolProvider.DISTANCE) and not any(
+                term in query for term in ("多久", "怎么走", "怎么去", "路线", "导航"))
             if is_distance:
                 definition = self.catalog.get("amap.maps.distance")
             elif mode == "walking":
@@ -945,7 +938,7 @@ class DeterministicToolPlanner:
                 definition = self.catalog.get("amap.maps.direction.driving")
             arguments: dict[str, Any]
             if definition.tool_key == "amap.maps.distance":
-                origins = self._split_origin_candidates(origin)
+                origins = AmapToolProvider.split_places(origin)
                 distance_type = {"straight": "0", "driving": "1", "walking": "3"}.get(mode, "1")
                 arguments = {"origins": origins or [origin], "destination": destination, "type": distance_type, "query": query}
             else:
@@ -958,7 +951,7 @@ class DeterministicToolPlanner:
                 arguments=arguments,
             )
 
-        if self.WEATHER_PATTERN.search(query):
+        if any(term in query for term in AmapToolProvider.WEATHER):
             definition = self.catalog.get("amap.maps.weather")
             return self._single_call_plan(
                 query=query,
@@ -968,7 +961,8 @@ class DeterministicToolPlanner:
                 arguments={"city": AmapToolProvider._extract_city(query), "query": query},
             )
 
-        if self.MAP_PATTERN.search(query):
+        if any(term in query for term in (*AmapToolProvider.ROUTE, *AmapToolProvider.DISTANCE,
+                "附近", "地址", "公交", "步行", "地铁", "周边", "位置", "在哪", "哪里", "地图", "行政区", "要多久")):
             definition = self.catalog.get("amap.maps.text_search")
             keyword = AmapToolProvider._extract_map_keyword(query) or query
             return self._single_call_plan(
@@ -988,14 +982,10 @@ class DeterministicToolPlanner:
             arguments={"query": query},
         )
 
-    def _build_multi_intent_plan(self, query: str) -> ToolPlan | None:
-        compact = re.sub(r"\s+", "", query.strip())
+    def _build_multi_intent_plan(self, query: str, route: tuple[str, str, str] | None) -> ToolPlan | None:
+        compact = "".join(query.split())
         calls: list[PlannedToolCall] = []
-
-        route = AmapToolProvider._extract_route_query(query)
-        has_route_intent = bool(
-            re.search(r"(路线|导航|怎么走|怎么去|开车|驾车|预计耗时|耗时|多久到|开车多久|路上|沿途|途中)", compact)
-        )
+        has_route_intent = any(term in compact for term in AmapToolProvider.ROUTE)
         if route and has_route_intent:
             origin, destination, mode = route
             route_tool_key = {
@@ -1013,7 +1003,7 @@ class DeterministicToolPlanner:
                 )
             )
 
-            if self.WEATHER_PATTERN.search(query):
+            if any(term in query for term in AmapToolProvider.WEATHER):
                 for city in self._route_weather_cities(origin=origin, destination=destination):
                     definition = self.catalog.get("amap.maps.weather")
                     calls.append(
@@ -1025,7 +1015,7 @@ class DeterministicToolPlanner:
                         )
                     )
 
-            if re.search(r"(服务区|加油站|充电站|休息区|路上|沿途|途中)", compact):
+            if any(term in compact for term in ("服务区", "加油站", "充电站", "休息区", "路上", "沿途", "途中")):
                 definition = self.catalog.get("amap.maps.text_search")
                 calls.append(
                     self._build_call(
@@ -1049,8 +1039,8 @@ class DeterministicToolPlanner:
                     )
                 )
 
-        elif self.WEATHER_PATTERN.search(query):
-            cities = self._extract_weather_cities(query)
+        elif any(term in query for term in AmapToolProvider.WEATHER):
+            cities = AmapToolProvider.weather_cities(query)
             if len(cities) >= 2:
                 definition = self.catalog.get("amap.maps.weather")
                 for city in cities[:3]:
@@ -1102,31 +1092,6 @@ class DeterministicToolPlanner:
             if city and city not in cities:
                 cities.append(city)
         return cities
-
-    @staticmethod
-    def _extract_weather_cities(query: str) -> list[str]:
-        compact = re.sub(r"\s+", "", query.strip())
-        prefix = re.split(r"(?:天气|气温|温度|下雨|降雨|空气质量)", compact, maxsplit=1)[0]
-        prefix = re.sub(r"(今天|明天|后天|现在|当前|最近|请问|帮我|查一下|查询|分别|各自|怎么样|如何)", "", prefix)
-        parts = re.split(r"(?:以及|和|与|跟|及|、|,|，|/|\\|\|)", prefix)
-        cities: list[str] = []
-        for part in parts:
-            city = AmapToolProvider._extract_city_name_from_place(part)
-            if city and city not in cities:
-                cities.append(city)
-        return cities
-
-    @staticmethod
-    def _split_origin_candidates(origin: str) -> list[str]:
-        normalized = re.sub(r"(分别|各自|两者|二者)$", "", origin.strip())
-        parts = re.split(r"(?:和|与|跟|及|以及|、|,|，|\|)", normalized)
-        candidates: list[str] = []
-        for part in parts:
-            cleaned = AmapToolProvider._clean_place_text(part)
-            cleaned = re.sub(r"(分别|各自|两者|二者)$", "", cleaned).strip()
-            if cleaned and cleaned not in candidates:
-                candidates.append(cleaned)
-        return candidates
 
     @staticmethod
     def _single_call_plan(

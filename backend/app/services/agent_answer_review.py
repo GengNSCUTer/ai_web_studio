@@ -1,7 +1,6 @@
 """基于最终可用证据审核候选回答，工具正文只作为资料处理。"""
 
 import json
-import re
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -11,34 +10,75 @@ from app.services.structured_output import REQUEST_ERRORS, complete_structured
 from app.services.tokenizer_service import TokenizerEstimator
 
 
-_COMPARE = re.compile(r"比较|对比|差额|相差|领先|落后|多[少几]|更多|更少|计算|核算|[最更][高低大小贵]|\b(?:compare|difference|calculate|more|less)\b", re.I)
-_SHORT = re.compile(r"(?:只|仅)(?:需|要|用|允许)?(?:回答|回复|输出|返回|给出|答|写)|"
-                    r"\b(?:only (?:answer|return|output)|(?:answer|return|output) only)\b", re.I)
-_PREVIOUS = re.compile(
-    r"(?:按(?:照)?|依照|沿用|照|遵循|根据|依据)(?:我(?:在)?)?(?:上(?:一)?轮|上次|上一条)"
-    r"[^，。；\n]{0,12}(?:要求|限制|条件|偏好|标准|规则|约束)|"
-    r"\b(?:use|follow|apply) (?:my |the )?(?:last|previous) (?:requirements|criteria|constraints)\b", re.I)
-_NO_HISTORY = re.compile(r"不要|不许|禁止|不用|无需|不得|忽略|不再|不按|别用|别按|别把|别发|不向|勿|不将|不传|不发|"
-                         r"\b(?:ignore|never|not|without|don't)\b", re.I)
+_COMPARE = ("比较", "对比", "差额", "相差", "领先", "落后", "多少", "多几", "更多", "更少", "计算", "核算",
+            "最高", "最低", "最大", "最小", "最贵", "更高", "更低", "更大", "更小", "更贵")
+_NO_HISTORY = ("不要", "不许", "禁止", "不用", "无需", "不得", "忽略", "不再", "不按", "别用", "别按",
+               "别把", "别发", "不向", "勿", "不将", "不传", "不发")
+
+
+def _english_words(query):
+    query = query.replace("’", "'").replace("＇", "'")
+    return "".join(c if c.isalnum() or c in "_'" else " " for c in query.casefold()).split()
+
+
+def _requests_previous(query):
+    words = _english_words(query)
+    if any(term in query for term in _NO_HISTORY) or set(words).intersection({"ignore", "never", "not", "without", "don't"}):
+        return False
+    for i, word in enumerate(words):
+        if word in ("use", "follow", "apply"):
+            rest = words[i + 1:i + 4]
+            if rest and rest[0] in ("my", "the"):
+                rest = rest[1:]
+            if len(rest) >= 2 and rest[0] in ("last", "previous") and rest[1] in ("requirements", "criteria", "constraints"):
+                return True
+    for i, char in enumerate(query):
+        if char != "上" or not query.startswith(("上轮", "上一轮", "上次", "上一条"), i):
+            continue
+        before = query[max(0, i - 4):i].removesuffix("我在").removesuffix("我")
+        if not before.endswith(("按", "照", "遵循", "根据", "依据")):
+            continue
+        start = i + (3 if query.startswith("上一", i) else 2)
+        for pos in range(start, min(start + 13, len(query))):
+            if query[pos] in "，。；\n":
+                break
+            if query.startswith(("要求", "限制", "条件", "偏好", "标准", "规则", "约束"), pos):
+                return True
+    return False
+
+
+def _requests_short(query, words):
+    if any((a == "only" and b in ("answer", "return", "output")) or
+           (b == "only" and a in ("answer", "return", "output")) for a, b in zip(words, words[1:])):
+        return True
+    for i, char in enumerate(query):
+        if char in "只仅":
+            rest = query[i + 1:i + 5]
+            if rest.startswith(("需", "要", "用")):
+                rest = rest[1:]
+            if rest.removeprefix("允许").startswith(("回答", "回复", "输出", "返回", "给出", "答", "写")):
+                return True
+    return False
 
 
 def auto_answer_guidance(query):
     """只用于已取得文件证据的 Auto 请求。生成与复核各自按来源核对。"""
     parts = []
-    if _COMPARE.search(query):
+    words = _english_words(query)
+    if any(term in query for term in _COMPARE) or set(words).intersection({"compare", "difference", "calculate", "more", "less"}):
         parts.append("涉及数值比较时，按来源独立重算各对象的结果，再比较大小；"
                      "复核所选对象确为对应数值的一方，差值方向、正负号、单位及引用归属均须正确。")
-    if _SHORT.search(query):
+    if _requests_short(query, words):
         parts.append("核对短答格式。证据充分时只给指定字段，严格遵循用户要求的格式和分隔符。"
                      "必要引用按指定格式展示；未指定样式且格式允许时直接附标签，不额外加括号、解释或加粗。")
-    if _PREVIOUS.search(query) and not _NO_HISTORY.search(query):
+    if _requests_previous(query):
         parts.append("先按上轮用户明确的限制筛选，再比较符合条件的选项。缺少必要限制时应澄清。")
     return "".join(parts)
 
 
 def review_previous_turn(query, rows, messages):
     """只允许复核实际保留且序号连续的上轮纯文字条件。不能跨过缺失、失败或裁剪的问答。"""
-    if not _PREVIOUS.search(query) or _NO_HISTORY.search(query) or len(rows) < 3 or len(messages) < 3:
+    if not _requests_previous(query) or len(rows) < 3 or len(messages) < 3:
         return False
     previous, reply, current = rows[-3:]
     if ([row.role for row in (previous, reply, current)] != ["user", "assistant", "user"]

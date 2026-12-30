@@ -22,6 +22,7 @@ from app.services.tools import runtime_codec as codec
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.db_boundary import release_read_transaction
 from app.services.tools.quality import is_usable_tool_result
+from app.services.tools.query_rewriter import QueryRewriteResult
 from app.services.tools.schemas import (PlannedToolCall, ToolTraceEvent,
     tool_execution_snapshot)
 from app.services.tools.task_spec import build_task_spec
@@ -160,7 +161,8 @@ async def _reserve(state, runtime: Runtime[AgentGraphContext]):
 @task
 async def _request_tool_plan(state):
     context = get_runtime(AgentGraphContext).context
-    values = {key: state[key] for key in ("routed_query", "observations", "sources", "budget", "round_index", "planning_elapsed_ms")}
+    values = {key: state[key] for key in ("routed_query", "observations", "sources", "budget", "call_ledger",
+                                               "round_index", "planning_elapsed_ms")}
     values["agent_state"] = deepcopy(state["agent_state"])
     reply = await tool_rounds.request_plan(values, context)
     if plan := reply.get("plan"):
@@ -585,10 +587,14 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
     from app.services.chat_tool_runtime import CHECKPOINT_SCHEMA, current_tool_persistence
 
     persistence = current_tool_persistence.get()
+    # Auto 用原文和历史规划，旧模式才将地图追问补成独立查询。
+    auto = service.run_policy.mode == "auto"
+    rewrite = (QueryRewriteResult(query, query, False) if auto else
+               service.query_rewriter.rewrite(query=query, recent_messages=recent_messages))
     context = AgentGraphContext(service=service, query=query, enabled=enabled, max_chars=max_chars,
         recent_messages=recent_messages, planner_runtime=planner_runtime, skill_context=skill_context,
-        task_spec=build_task_spec(query=query, skill_context=skill_context, auto=service.run_policy.mode == "auto"), persistence=persistence,
-        rewrite=service.query_rewriter.rewrite(query=query, recent_messages=recent_messages), workflow=service.workflow)
+        task_spec=build_task_spec(query=query, skill_context=skill_context, auto=auto), persistence=persistence,
+        rewrite=rewrite, workflow=service.workflow)
     explicit = skill_context and getattr(skill_context, "activation_mode", "explicit") == "explicit"
     selected = (frozenset(skill_context.allowed_tool_keys) if explicit and
         (context.adaptive or skill_context.source_kind.startswith("market_")) else frozenset())

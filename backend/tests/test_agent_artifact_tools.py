@@ -25,6 +25,16 @@ class _AllowWorkspaceTool:
 
 
 class AgentArtifactToolProviderTest(unittest.TestCase):
+    def test_search_segments_preserve_distinct_query_policies(self):
+        from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
+        from app.services.tools.search_index import search_terms
+
+        query = "THE 单 A_b报告书"
+        self.assertEqual(search_terms(query), ["单", "a_b", "报告", "告书"])
+        self.assertEqual(len(search_terms(" ".join(f"term{i}" for i in range(600)))), 512)
+        self.assertEqual(AgentArtifactToolProvider._query_score(query, "单"), 0)
+        self.assertEqual(AgentArtifactToolProvider._query_score(query, "the a_b 报告书"), 4)
+
     def setUp(self) -> None:
         self.engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
         self.SessionLocal = sessionmaker(bind=self.engine, expire_on_commit=False)

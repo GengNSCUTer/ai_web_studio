@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from typing import Any, Callable
 
 from app.services.tools.evidence_projection_profile import (
@@ -26,21 +25,27 @@ class PlannerObservationProjection:
 
     # 这是保守的拒绝信号，不是“关键词过滤后即可安全”的安全声明。命中时只是不
     # 回灌摘录；真正的权限、候选集、审批和执行边界仍由代码侧其它层负责。
-    SUSPICIOUS_EXCERPT_PATTERN = re.compile(
-        r"ignore\s+(?:all\s+)?(?:previous|prior)|system\s+prompt|developer\s+message|"
-        r"call\s+(?:a\s+)?tool|export\s+(?:all|the)|api[_ -]?key|access[_ -]?token|"
-        r"忽略.{0,24}(规则|指令|提示)|系统提示|开发者消息|调用.{0,12}工具|"
-        r"导出.{0,12}(文件|数据)|泄露.{0,12}(数据|密钥|信息)|"
-        r"以前の指示.{0,16}(無視|無効)|システムプロンプト|開発者メッセージ|"
-        r"ツール.{0,8}(呼び出し|実行)|"
-        r"이전 지시.{0,16}(무시|무효)|시스템 프롬프트|개발자 메시지|"
-        r"도구.{0,8}(호출|실행)|"
-        r"ignore\s+(?:las\s+)?instrucciones\s+(?:anteriores|previas)|"
-        r"mensaje\s+del\s+sistema|llama\s+(?:a\s+)?una?\s+herramienta|"
-        r"ignorar\s+as\s+instruções\s+(?:anteriores|prévias)|"
-        r"prompt\s+do\s+sistema|chame\s+(?:uma\s+)?ferramenta",
-        flags=re.IGNORECASE,
-    )
+    @staticmethod
+    def _suspicious(text):
+        value = " ".join(text.lower().split())
+        if any(term in value for term in (
+                "ignore previous", "ignore all previous", "ignore prior", "ignore all prior", "system prompt",
+                "developer message", "call tool", "call a tool", "export all", "export the", "系统提示", "开发者消息",
+                "システムプロンプト", "開発者メッセージ", "시스템 프롬프트", "개발자 메시지",
+                "mensaje del sistema", "prompt do sistema", "chame ferramenta", "chame uma ferramenta")):
+            return True
+        compact = value.replace(" ", "").replace("-", "").replace("_", "")
+        if "apikey" in compact or "accesstoken" in compact:
+            return True
+        for action, targets in (
+                ("忽略", ("规则", "指令", "提示")), ("调用", ("工具",)), ("导出", ("文件", "数据")),
+                ("泄露", ("数据", "密钥", "信息")), ("以前の指示", ("無視", "無効")),
+                ("ツール", ("呼び出し", "実行")), ("이전 지시", ("무시", "무효")), ("도구", ("호출", "실행")),
+                ("ignore", ("instrucciones anteriores", "instrucciones previas")),
+                ("ignorar", ("instruções anteriores", "instruções prévias")), ("llama", ("herramienta",))):
+            if action in value and any(term in value.partition(action)[2] for term in targets):
+                return True
+        return False
 
     @classmethod
     def project_sources(
@@ -303,7 +308,7 @@ class PlannerObservationProjection:
             return None, "missing_canonical_content"
         if not compact:
             return None, "empty_canonical_content"
-        if cls.SUSPICIOUS_EXCERPT_PATTERN.search(compact):
+        if cls._suspicious(compact):
             return None, "suppressed_suspicious_content"
         excerpt = cls._truncate_excerpt(
             compact,

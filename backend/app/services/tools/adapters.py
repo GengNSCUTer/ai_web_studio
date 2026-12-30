@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 from urllib.parse import quote
 
@@ -246,7 +245,14 @@ class ToolAdapterRunner:
 
     @staticmethod
     def _is_amap_location(value: str) -> bool:
-        return bool(re.fullmatch(r"\s*-?\d{1,3}(?:\.\d+)?\s*,\s*-?\d{1,2}(?:\.\d+)?\s*", value or ""))
+        longitude, separator, latitude = (value or "").partition(",")
+        if not separator:
+            return False
+        for component, digits in ((longitude, 3), (latitude, 2)):
+            whole, point, fraction = component.strip().removeprefix("-").partition(".")
+            if not whole.isdecimal() or len(whole) > digits or (point and not fraction.isdecimal()):
+                return False
+        return True
 
     @staticmethod
     def _mcp_auth_headers(*, auth_type: str, api_key: str | None) -> dict[str, str]:
@@ -274,14 +280,15 @@ class ToolAdapterRunner:
         if isinstance(results, list) and results:
             first = results[0] if isinstance(results[0], dict) else {}
             candidates.extend([first.get("location"), first.get("lnglat"), first.get("coordinates")])
-        text = str(payload.get("text") or "")
-        if text:
-            match = re.search(r"(\d{2,3}\.\d+,\d{1,2}\.\d+)", text)
-            if match:
-                return match.group(1)
         for candidate in candidates:
-            if isinstance(candidate, str) and candidate.strip():
+            if isinstance(candidate, str) and ToolAdapterRunner._is_amap_location(candidate):
                 return candidate.strip()
+        # 旧 MCP 可能仅返回带坐标的说明文本。优先使用上面的结构化字段。
+        text = str(payload.get("text") or "")
+        tokens = "".join(c if c.isdecimal() or c in "-.," else " " for c in text)
+        for token in tokens.split():
+            if token.count(".") == 2 and ToolAdapterRunner._is_amap_location(token):
+                return token
         return ""
 
     @staticmethod

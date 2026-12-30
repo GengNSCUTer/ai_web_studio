@@ -116,13 +116,13 @@ class SandboxBrowserPlan(BaseModel):
 
     @model_validator(mode="after")
     def check_submission(self):
-        from app.services.tools.action_guard import SECRET
+        from app.services.tools.action_guard import contains_secret
 
         if (self.submit_fields and not self.submit_url or self.submit_url and not self.actions
                 or self.download and (self.screenshot or self.actions or self.submit_url)
-                or SECRET.search(self.url) or (self.submit_url and SECRET.search(self.submit_url))
-                or any(len(key) > 120 or len(value) > 4000 or SECRET.search(f"{key}={value}") for key, value in self.submit_fields.items())
-                or any(SECRET.search(action.value) for action in self.actions)):
+                or contains_secret(self.url) or (self.submit_url and contains_secret(self.submit_url))
+                or any(len(key) > 120 or len(value) > 4000 or contains_secret(f"{key}={value}") for key, value in self.submit_fields.items())
+                or any(contains_secret(action.value) for action in self.actions)):
             raise ValueError("下载、页面交互和表单提交请求的参数不匹配，或含有凭据。")
         return self
 
@@ -174,9 +174,9 @@ class SandboxScriptExecution(BaseModel):
     @field_validator("script_arguments")
     @classmethod
     def check_arguments(cls, arguments):
-        from app.services.tools.action_guard import SECRET
+        from app.services.tools.action_guard import contains_secret
 
-        if any(len(arg) > 2048 or "\x00" in arg or SECRET.search(arg) for arg in arguments):
+        if any(len(arg) > 2048 or "\x00" in arg or contains_secret(arg) for arg in arguments):
             raise ValueError("脚本参数长度不符合要求或包含凭据。")
         return arguments
 

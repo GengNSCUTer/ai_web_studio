@@ -4,6 +4,7 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 
+from app.services.tools.file_intent import files_forbidden
 from app.services.tools.schemas import ToolDefinition
 from app.services.tools.selector import ToolCandidateSelector
 
@@ -23,7 +24,7 @@ class SelectorScopeWordingTest(unittest.TestCase):
 
     def test_local_read_with_no_web_remains_available_sync_and_async(self):
         query = "请搜索并读取 stage46a-readme.md，报告文件第一行及用途，只读文件，不联网不修改。"
-        self.assertIsNone(self.selector.FILE_EXCLUSION_PATTERN.search(query))
+        self.assertFalse(files_forbidden(query))
         for tools, _ in [self.selector.select(query=query, enabled=True),
                          asyncio.run(self.selector.select_async(query=query, enabled=True))]:
             keys = {tool.tool_key for tool in tools}

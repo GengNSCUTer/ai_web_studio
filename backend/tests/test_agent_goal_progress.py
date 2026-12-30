@@ -165,6 +165,86 @@ class AgentGoalProgressTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(item.get("source_type") == "tool_quality_feedback"
             and item["tool_key"] == "workspace.files.list" and item["outcome"] == "failed" for item in feedback))
 
+    async def test_mixed_failures_only_project_enums_and_keep_success(self):
+        _, _, store = self.fixture()
+        batch = auto.plan_call("workspace.files.list", call_id="privateId")
+        batch["calls"].extend(auto.plan_call(READ, {"file_id": "f"}, "success")["calls"])
+        model = auto.ScriptedModel(batch, FINISH)
+        execute = ToolExecutor._execute
+
+        async def mixed(executor, call):
+            if call.tool_key == "workspace.files.list":
+                return ToolCallResult(call, "success", [], 1, quality_status="invalid",
+                    quality_reasons=["privateReason"], retryable=False, error_message="privateError"), []
+            return await execute(executor, call)
+
+        with patch.object(ToolExecutor, "_execute", mixed):
+            result = await self.run_agent(store, model, TASK)
+        last = model.requests[1]
+        self.assertEqual(last["requirements"][0]["status"], "verified")
+        self.assertEqual(last["execution"]["total_sources"], 1)
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+        self.assertNotIn("private", str(last))
+        feedback = last["execution"]["recent_feedback"]
+        self.assertIn({"source_type": "tool_quality_feedback", "tool_key": "workspace.files.list",
+                       "outcome": "failed", "quality_status": "invalid", "next_action": "block",
+                       "error_category": "quality_result_not_usable", "retryable": False}, feedback)
+        self.assertTrue(any(row["source_type"] == "tool_error_feedback" for row in feedback))
+
+    async def test_recovered_failure_uses_one_repair_before_dispatch(self):
+        rid, _, store = self.fixture()
+        original = tool_rounds.request_plan
+
+        async def stop(state, context):
+            if state["round_index"] == 2:
+                raise asyncio.CancelledError
+            return await original(state, context)
+
+        issued = []
+        execute = ToolExecutor._execute
+        lookup = "workspace.files.list"
+
+        async def failed(executor, call):
+            issued.append(call.tool_key)
+            if call.tool_key == lookup:
+                return ToolCallResult(call, "failed", [], 1, retryable=False, error_message="privateError"), []
+            return await execute(executor, call)
+
+        with self.assertRaises(asyncio.CancelledError), patch.object(tool_rounds, "request_plan", stop), \
+                patch.object(ToolExecutor, "_execute", failed):
+            await self.run_agent(store, auto.ScriptedModel(auto.plan_call(lookup)), TASK)
+        resumed = self.expire_and_claim(rid)
+        model = auto.ScriptedModel(auto.plan_call(lookup, call_id="changed"),
+            auto.plan_call(READ, {"file_id": "f"}, "recover"), FINISH)
+        with patch.object(ToolExecutor, "_execute", failed):
+            result = await self.run_agent(resumed, model, TASK)
+        self.assertEqual(issued, [lookup, READ])
+        self.assertIn("不可原样重试", model.requests[1]["correction"])
+        self.assertEqual(resumed.attempts_used(), 2)
+        self.assertNotIn("privateError", str(model.requests))
+        self.assertFalse(model.requests[2]["execution"]["recent_feedback"])
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
+    async def test_transient_lookup_failure_allows_same_read_only_retry(self):
+        _, _, store = self.fixture()
+        execute = ToolExecutor._execute
+        attempts = []
+
+        async def transient(executor, call):
+            attempts.append(call.tool_key)
+            if len(attempts) == 1:
+                return ToolCallResult(call, "failed", [], 1, retryable=True), []
+            return await execute(executor, call)
+
+        model = auto.ScriptedModel(auto.plan_call(READ, {"file_id": "f"}),
+            auto.plan_call(READ, {"file_id": "f"}, "again"), FINISH)
+        with patch.object(ToolExecutor, "_execute", transient):
+            result = await self.run_agent(store, model, TASK)
+        self.assertEqual(attempts, [READ, READ])
+        self.assertTrue(model.requests[1]["execution"]["recent_feedback"][0]["retryable"])
+        self.assertNotIn("correction", model.requests[1])
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
     async def test_resume_second_file_without_repeating_first_then_lose_one_in_final_prompt(self):
         query = "读取 notes.txt 和 next.txt。"
         rid, _, first = self.fixture()

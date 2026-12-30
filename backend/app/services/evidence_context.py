@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import re
 import json
 from dataclasses import dataclass, replace
 from typing import Callable
 
+from app.services.evidence_markup import backtick_runs, fenced_lines, is_citation_label
 from app.services.tools.schemas import ExternalSource
 
 
@@ -25,26 +25,20 @@ def complete_excerpt(text: str, limit: int) -> str:
             # JSON整体是一个结构化单元，不能截成语法无效的半份数据。
             return ""
     prefix = text[:limit]
-    boundaries = [match.end() for match in re.finditer(r"\n|[。！？!?]|\.(?:\s|$)|\s+", prefix)]
-    if not boundaries:
-        return ""
-    prefix = prefix[:boundaries[-1]].rstrip()
-    fence, opened_at, cursor = None, None, 0
-    for line in prefix.splitlines(keepends=True):
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if marker:
-            token = marker.group(1)
-            if fence is None:
-                fence, opened_at = token, cursor
-            elif token[0] == fence[0] and len(token) >= len(fence) and not line[marker.end():].strip():
-                fence, opened_at = None, None
-        cursor += len(line)
+    if not prefix.endswith("."):
+        end = next((i + 1 for i in reversed(range(len(prefix)))
+                    if prefix[i].isspace() or prefix[i] in "。！？!?"), 0)
+        prefix = prefix[:end]
+    prefix = prefix.rstrip()
+    opened_at = None
+    for _, start, closed in fenced_lines(prefix):
+        opened_at = None if closed else start
     if opened_at is not None:
         prefix = prefix[:opened_at].rstrip()
-    # 避免行内代码和Markdown链接被截成半个标记。
-    ticks = list(re.finditer(r"(?<!\\)(`+)", prefix))
+    # 避免行内代码和 Markdown 链接被截成半个标记。
+    ticks = [start for start, _ in backtick_runs(prefix) if not start or prefix[start - 1] != "\\"]
     if len(ticks) % 2:
-        prefix = prefix[:ticks[-1].start()].rstrip()
+        prefix = prefix[:ticks[-1]].rstrip()
     if prefix.count("[") > prefix.count("]"):
         prefix = prefix[:prefix.rfind("[")].rstrip()
     if prefix.count("](") > prefix.count(")"):
@@ -174,7 +168,7 @@ def build_evidence_section(layer: str, sources: list[ExternalSource], *, intro: 
     for source in sources:
         public = source.to_public_dict()
         label = public.get("citation_label") or ""
-        if not re.fullmatch(r"\[(?:KB|T)\d+\]", label) or label in labels:
+        if not is_citation_label(label) or label in labels:
             raise ValueError("证据标签必须唯一且由服务端分配")
         labels.add(label)
         body = public["display_text"].strip()

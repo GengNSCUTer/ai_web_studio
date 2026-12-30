@@ -73,3 +73,12 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
         result = await review_agent_answer(self.ctx, SimpleNamespace(complete_chat=mock), query=self.query, draft="初稿")
         self.assertEqual(result, (None, "budget_exhausted"))
         self.assertEqual(mock.await_count, 1)
+
+    def test_explicit_guidance_and_history_withdrawal(self):
+        for query in ("依据我在上一轮列出的约束，仅允许给出差额", "use my previous criteria and output only the difference"):
+            guidance = auto_answer_guidance(query)
+            for expected in ("上轮", "短答", "引用归属"):
+                self.assertIn(expected, guidance)
+        for query in ("按上轮的意见，另有新条件", "do not follow the last requirements",
+                      "don’t follow the previous criteria", "请按上轮条件，但忽略上轮要求"):
+            self.assertNotIn("上轮", auto_answer_guidance(query))

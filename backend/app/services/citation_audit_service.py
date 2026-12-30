@@ -1,47 +1,72 @@
 """线上引用标签审计；不判断证据是否在语义上支持结论。"""
 
-import re
-
-
-_CITATION = re.compile(r"(?<!\\)\[(KB|T)\s*(\d{1,9})\]", re.IGNORECASE)
-_REFUSAL = re.compile(r"(?:抱歉[，,。\s]*)?(?:现有|当前|提供的|所给)?(?:资料|证据|信息)(?:不足|不充分|缺失|未提供)(?:[，,]\s*(?:无法|不能)(?:据此)?(?:回答|确定|核实)(?:该|这个|上述)?(?:问题|结论|事实)?)?[。.!！]?")
+from app.services.evidence_markup import backtick_runs, citation_spans, fenced_lines
 
 
 def is_smalltalk_query(query):
-    return bool(re.fullmatch(r"\s*(?:你好|您好|谢谢|多谢|再见|hi|hello|thanks|thank you)[！!。.,，\s]*", query or "", re.IGNORECASE))
+    greeting = (query or "").lstrip().casefold()
+    end = len(greeting)
+    while end and (greeting[end - 1].isspace() or greeting[end - 1] in "！!。.,，"):
+        end -= 1
+    return greeting[:end] in {"你好", "您好", "谢谢", "多谢", "再见", "hi", "hello", "thanks", "thank you"}
+
+
+def _is_refusal(text):
+    """只有完整的资料不足声明才能豁免引用，额外结论仍需接受审计。"""
+    if text.endswith(("。", ".", "!", "！")):
+        text = text[:-1]
+    if text.startswith("抱歉"):
+        text = text[2:].lstrip("，,。 \t\r\n")
+    for prefix in ("现有", "当前", "提供的", "所给"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    if not text.startswith(("资料", "证据", "信息")):
+        return False
+    statement, comma, detail = text[2:].replace("，", ",").partition(",")
+    if statement not in ("不足", "不充分", "缺失", "未提供"):
+        return False
+    if not comma:
+        return True
+    detail = detail.lstrip()
+    if not detail.startswith(("无法", "不能")):
+        return False
+    action = detail[2:].removeprefix("据此")
+    if not action.startswith(("回答", "确定", "核实")):
+        return False
+    subject = action[2:]
+    for prefix in ("该", "这个", "上述"):
+        if subject.startswith(prefix):
+            subject = subject[len(prefix):]
+            break
+    return subject in ("", "问题", "结论", "事实")
 
 
 def without_markdown_code(text):
-    """忽略代码示例；行内代码只在同一段落内用等长反引号闭合。"""
-    lines, fence = [], None
-    for line in text.splitlines():
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if marker:
-            token = marker.group(1)
-            if fence is None:
-                fence = token
-            elif token[0] == fence[0] and len(token) >= len(fence) and not line[marker.end():].strip():
-                fence = None
-            lines.append("")
-        elif fence is None:
-            lines.append(line)
+    """忽略代码示例，行内代码只在同一段落内用等长反引号闭合。"""
+    parts, paragraph = [], []
+    for line, opened_at, _ in fenced_lines(text):
+        if opened_at is None and line.strip(" \t\r\n"):
+            paragraph.append(line)
         else:
-            lines.append("")
-    return "".join(part if re.fullmatch(r"\n[ \t]*\n", part) else _without_inline_code(part)
-                   for part in re.split(r"(\n[ \t]*\n)", "\n".join(lines)))
+            parts.append(_without_inline_code("".join(paragraph)))
+            paragraph.clear()
+            parts.append(line if opened_at is None else "\n")
+    parts.append(_without_inline_code("".join(paragraph)))
+    return "".join(parts).rstrip("\n")
 
 
 def _without_inline_code(paragraph):
     """按完整反引号串匹配，不能把双反引号的一部分当作单反引号。"""
-    runs = list(re.finditer(r"`+", paragraph))
+    runs = list(backtick_runs(paragraph))
     following, latest = {}, {}
     for index in range(len(runs) - 1, -1, -1):
-        size = len(runs[index].group())
+        size = runs[index][1] - runs[index][0]
         following[index] = latest.get(size)
         latest[size] = index
     kept, cursor, index = [], 0, 0
     while index < len(runs):
-        start = runs[index].start()
+        start = runs[index][0]
         backslashes, position = 0, start - 1
         while position >= 0 and paragraph[position] == "\\":
             backslashes += 1
@@ -51,14 +76,14 @@ def _without_inline_code(paragraph):
             index += 1
             continue
         kept.append(paragraph[cursor:start])
-        cursor = runs[closing].end()
+        cursor = runs[closing][1]
         index = closing + 1
     kept.append(paragraph[cursor:])
     return "".join(kept)
 
 
 def citation_labels(text):
-    return list(dict.fromkeys(f"[{kind.upper()}{int(number)}]" for kind, number in _CITATION.findall(without_markdown_code(text))))
+    return list(dict.fromkeys(label for _, _, label in citation_spans(without_markdown_code(text), answer=True)))
 
 
 def audit_answer_citations(answer, *, sources, generation_status="done", smalltalk=False, known_labels=()):
@@ -71,7 +96,7 @@ def audit_answer_citations(answer, *, sources, generation_status="done", smallta
     unknown = [label for label in labels if label not in known]
     excluded = [label for label in labels if label in known and label not in available]
     prose = without_markdown_code(answer).strip()
-    refusal = bool(_REFUSAL.fullmatch(prose))
+    refusal = _is_refusal(prose)
     missing = bool(available and prose and not labels and not refusal and not smalltalk)
     reasons = (["unknown_citation"] if unknown else []) + (["source_not_in_final_prompt"] if excluded else [])
     if missing:

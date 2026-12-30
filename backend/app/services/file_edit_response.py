@@ -1,6 +1,6 @@
 """编辑模式的状态答复由规范执行记录生成，模型不再替审批系统报告结果。"""
 
-import re
+from app.services.evidence_markup import backtick_runs
 from app.services.tools.file_edit_intent import preview_requested, approval_requested
 
 
@@ -23,7 +23,7 @@ def build_file_edit_response(*, query, mode, sources, final_source_map, events):
         elif kind == 'workspace_file_edit_preview' and meta.get('tool_key') == 'workspace.files.propose_edit':
             if final and (final.get('metadata') or {}).get('citation_body_chars', 0) > 0:
                 text = final['display_text']
-                fence = '`' * max(3, max((len(run) + 1 for run in re.findall(r'`+', text)), default=0))
+                fence = "`" * max(3, max((end - start + 1 for start, end in backtick_runs(text)), default=0))
                 statements.append('已生成经服务端校验的 Diff 预览；本轮未修改文件，预览也不代表批准写入。' + citation
                                   + f'\n\n{fence}diff\n{text}\n{fence}')
             else:

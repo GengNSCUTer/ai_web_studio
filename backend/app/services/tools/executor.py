@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-import re
 from copy import deepcopy
 
 from sqlalchemy.orm import Session
@@ -129,10 +128,19 @@ class ToolExecutor:
             result, skipped_events = self._skipped(call, "工具动作或外发数据未通过原始任务范围检查。")
             return result, [*events, *skipped_events]
         if call.tool_key == "agent.artifacts.list" and call.arguments.get("semantic"):
-            from app.services.tools.action_guard import NO_EXTERNAL_TOOLS, NO_WEB
-            task = self.action_guard.scope.original_task if self.action_guard.scope else ""
-            explicit = re.search(r"在线.{0,8}(?:语义|embedding|向量)|online.{0,12}(?:semantic|embedding)", task, re.I)
-            if not explicit or (self.action_guard.scope and not self.action_guard.scope.allow_external) or NO_EXTERNAL_TOOLS.search(task) or NO_WEB.search(task):
+            from app.services.tools.action_guard import external_tools_forbidden, web_forbidden
+            scope = self.action_guard.scope
+            task = scope.original_task.casefold() if scope else ""
+            # 只在同一行的短语中接受在线语义检索授权，不能跨段拼接用户措辞。
+            explicit = any(
+                0 <= tail.find(word) <= distance
+                for line in task.splitlines()
+                for marker, distance, terms in (("在线", 8, ("语义", "embedding", "向量")),
+                                               ("online", 12, ("semantic", "embedding")))
+                for tail in line.split(marker)[1:]
+                for word in terms
+            )
+            if not scope or not scope.allow_external or not explicit or external_tools_forbidden(task) or web_forbidden(task):
                 # 本地能力不能借内部Embedding偷偷把私有预览发往外部模型。
                 result, skipped_events = self._skipped(call, "在线语义查找会发送授权预览，需用户明确允许；也可关闭semantic仅本地查找。")
                 return result, [*events, *skipped_events]

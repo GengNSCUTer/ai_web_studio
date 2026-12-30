@@ -9,25 +9,25 @@ Planner 可以自由选择候选工具，但不能用一个看似合理的短路
 
 from typing import Any
 from uuid import uuid4
-import re
 
 from app.services.skill_catalog import SkillExecutionContext
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.schemas import PlannedToolCall, ToolPlan
 from app.services.tools.edit_preview_completion import preview_requirement, approval_requirement, missing_preview_tools, missing_approval_tools
-from app.services.tools.action_guard import NO_TOOLS
-from app.services.tools.file_intent import parse_file_intent
+from app.services.tools.action_guard import tools_forbidden
+from app.services.tools.file_intent import parse_file_intent, words
+from app.services.tools.literal_file_edit import literal_replacement
 
 
 def infer_read_completion(query: str, *, auto=False) -> dict[str, Any] | None:
     """普通 Chat 的明确只读查证意图也需要正文；不因此安装 Skill 或扩大工具权限。"""
-    if NO_TOOLS.search(query):
+    if tools_forbidden(query):
         return None
     if preview_requirement(query):
         return preview_requirement(query)
     if approval_requirement(query):
         return approval_requirement(query)
-    if re.search(r"\bcontext7\b", query, re.I):
+    if "context7" in words(query):
         return {"completion_strategy": "required_tools", "required_tool_keys": ["docs.context7.query"],
                 "prerequisite_tool_keys": ["docs.context7.resolve"]}
     intent = parse_file_intent(query)
@@ -39,8 +39,12 @@ def infer_read_completion(query: str, *, auto=False) -> dict[str, Any] | None:
     # Auto 的非显式请求由当轮模型结合工具与原文声明，旧模式保留未指名的查证意图。
     if auto or (intent.references and not intent.candidates):
         return None
-    file_hint = re.search(r"文件|工作区|笔记|上传|\.(?:md|txt|pdf|docx)(?![A-Za-z0-9_])|\b(?:uploaded|files?|notes?)\b", query, re.I)
-    content_intent = re.search(r"读|比较|对比|审阅|核对|内容|规定|多久|周期|项目名|代号|保留|查找|找一下|什么|\b(?:read|inspect|compare|report|retention|code|days|content)\b", query, re.I)
+    vocabulary = set(words(query))
+    file_hint = (intent.candidates or any(term in query for term in ("文件", "工作区", "笔记", "上传"))
+                 or vocabulary.intersection(("uploaded", "file", "files", "note", "notes")))
+    content_intent = (any(term in query for term in ("读", "比较", "对比", "审阅", "核对", "内容", "规定", "多久", "周期",
+                                                     "项目名", "代号", "保留", "查找", "找一下", "什么"))
+                      or vocabulary.intersection(("read", "inspect", "compare", "report", "retention", "code", "days", "content")))
     if file_hint and content_intent:
         return {"completion_strategy": "required_tools", "required_tool_keys": ["workspace.files.read"],
                 "prerequisite_tool_keys": ["workspace.files.list", "workspace.files.search"]}
@@ -83,19 +87,8 @@ def required_tool_keys(contract: dict[str, Any] | None) -> tuple[str, ...]:
 def _explicit_replacement(query: str) -> tuple[str, str] | None:
     """仅识别用户直接给出的带引号的精确替换，不猜测自然语言编辑意图。"""
 
-    normalized = str(query or "").strip()
-    patterns = (
-        r"(?:把|将)\s*[\"“'](.+?)[\"”']\s*(?:替换为|改为|修改为|更新为)\s*[\"“'](.+?)[\"”']",
-        r"(?:replace)\s+[\"'](.+?)[\"']\s+(?:with)\s+[\"'](.+?)[\"']",
-    )
-    for pattern in patterns:
-        match = re.search(pattern, normalized, flags=re.IGNORECASE | re.DOTALL)
-        if not match:
-            continue
-        old_string, new_string = match.groups()
-        if old_string and old_string != new_string and len(old_string) <= 12_000 and len(new_string) <= 12_000:
-            return old_string, new_string
-    return None
+    pair = literal_replacement(query)
+    return pair[:2] if pair else None
 
 
 def _effective_required_tool_keys(*, query: str, contract: dict[str, Any] | None) -> tuple[str, ...]:

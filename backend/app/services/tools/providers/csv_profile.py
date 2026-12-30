@@ -8,7 +8,7 @@ from io import StringIO
 
 from app.models.project_file import ProjectFile
 
-from app.services.tools.action_guard import PERSONAL, SECRET
+from app.services.tools.action_guard import contains_personal, contains_secret
 from app.services.tools.schemas import ExternalSource, ToolExecutionFeedbackError
 from app.services.workspace_file_provenance import current_file_provenance
 
@@ -34,7 +34,7 @@ def inspect_csv(provider, call):
         if not headers or len(headers) != len(set(headers)) or len(headers) > 128:
             raise ToolExecutionFeedbackError("CSV 需要有效且唯一的列名，最多支持 128 列。")
         if any(column and column not in headers for column in (group_column, date_column)):
-            available = [name[:60] for name in headers[:20] if not (SECRET.search(name) or PERSONAL.search(name))]
+            available = [name[:60] for name in headers[:20] if not (contains_secret(name) or contains_personal(name))]
             raise ToolExecutionFeedbackError("请求的列不存在。可用列包括：" + "、".join(available))
         groups, first_records = Counter(), {}
         start_date = end_date = None
@@ -50,7 +50,7 @@ def inspect_csv(provider, call):
             records += 1
             if group_column:
                 label = row[group_column].strip()
-                if label and len(label) <= 80 and not (SECRET.search(label) or PERSONAL.search(label)):
+                if label and len(label) <= 80 and not (contains_secret(label) or contains_personal(label)):
                     groups[label] += 1
                     first_records.setdefault(label, reader.line_num)
             if date_column:

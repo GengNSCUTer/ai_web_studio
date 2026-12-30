@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import re
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -16,6 +15,7 @@ from app.services.workspace_artifact_delivery import (
 )
 from app.services.artifact_projection import authorized_body, read_page
 from app.services.artifact_rendering import render_text_artifact
+from app.services.tools.search_text import search_segments
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolExecutionFeedbackError
 from app.services.agent_artifact_store import AgentArtifactStore, POLICIES
 
@@ -223,9 +223,12 @@ class AgentArtifactToolProvider:
         if not query:
             return 1
         query, preview = query.casefold(), preview.casefold()[:3000]
-        terms = re.findall(r"[a-z0-9_]{2,}|[\u4e00-\u9fff]{2,}", query)
-        terms = {piece for term in terms for piece in
-            ([term] if term.isascii() else [term[i:i+2] for i in range(len(term)-1)])}
+        terms = set()
+        for kind, term in search_segments(query):
+            if kind == "word" and len(term) >= 2:
+                terms.add(term)
+            elif kind == "han":
+                terms.update(term[i:i + 2] for i in range(len(term) - 1))
         return sum(1 for term in terms if term in preview)
 
     def _read(self, call: PlannedToolCall) -> tuple[list[ExternalSource], dict[str, Any]]:

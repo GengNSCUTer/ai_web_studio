@@ -5,11 +5,11 @@ import html
 import io
 import json
 import math
-import re
 import zipfile
 from xml.etree import ElementTree
 
 from app.services.citation_audit_service import citation_labels
+from app.services.evidence_markup import citation_spans
 
 
 def ratio(numerator, denominator):
@@ -19,14 +19,29 @@ def ratio(numerator, denominator):
 
 def facts_present(answer, groups):
     """等价词组逐组判定，仅用于预设有限事实，不等于整篇答案语义正确。"""
-    plain = re.sub(r"[`*]", "", answer).casefold()
-    return [any(re.search(r"(?<!\d)" + re.escape(term) + r"(?!\d)", plain) if term.isdigit()
-                else term.casefold() in plain for term in group) for group in groups]
+    plain = answer.replace("`", "").replace("*", "").casefold()
+
+    def present(term):
+        if not term.isdigit():
+            return term.casefold() in plain
+        start = plain.find(term)
+        while start >= 0:
+            end = start + len(term)
+            if (not start or not plain[start - 1].isdecimal()) and not plain[end:end + 1].isdecimal():
+                return True
+            start = plain.find(term, start + 1)
+        return False
+
+    return [any(present(term) for term in group) for group in groups]
 
 
 def check_answer(answer, expected):
     """预先标注的有限事实；不拿关键词核对冒充整篇语义评审。"""
-    body = re.sub(r'\[(?:KB|T)\d+\]', '', answer)
+    parts, cursor = [], 0
+    for start, end, _ in citation_spans(answer):
+        parts.append(answer[cursor:start])
+        cursor = end
+    body = "".join(parts) + answer[cursor:]
     checks = {f"fact_{index + 1}": hit for index, hit in enumerate(facts_present(body, expected.get('facts', [])))}
     checks['forbidden_claims_absent'] = not any(term.casefold() in answer.casefold()
                                                for term in expected.get('forbidden_answer_terms', []))
@@ -81,8 +96,11 @@ def inspect_download(data, file_format):
         raise ValueError('导出文件为空或超过产品限额')
     if file_format == 'markdown':
         text = data.decode('utf-8', errors='strict')
-        lines = [(line, len(match[1]) if (match := re.match(r'^([#]{1,6})[ \t]+', line)) else None)
-                 for line in text.splitlines()]
+        lines = []
+        for line in text.splitlines():
+            tail = line.lstrip("#")
+            level = len(line) - len(tail)
+            lines.append((line, level if 1 <= level <= 6 and tail.startswith((" ", "\t")) else None))
     elif file_format == 'docx':
         with zipfile.ZipFile(io.BytesIO(data)) as package:
             if sum(info.file_size for info in package.infolist()) > 10_000_000:
@@ -96,9 +114,9 @@ def inspect_download(data, file_format):
             line = ''.join(node.text or '' for node in paragraph.findall('.//w:t', ns))
             style = paragraph.find('w:pPr/w:pStyle', ns)
             kind = style.get(f'{{{ns["w"]}}}val', '') if style is not None else ''
-            heading = re.fullmatch(r'Heading([1-9])', kind)
+            heading = len(kind) == 8 and kind.startswith("Heading") and kind[-1] in "123456789"
             # 早期导出或手工编辑可能把来源标题保存为无样式段落。
-            level = int(heading[1]) if heading else 2 if line.strip() == '来源' else None
+            level = int(kind[-1]) if heading else 2 if line.strip() == '来源' else None
             lines.append((line, level))
         text = '\n'.join(line for line, _ in lines)
     else:
@@ -207,6 +225,14 @@ def report(dataset, rows):
     }
 
 
+def _artifact_path(path):
+    if not isinstance(path, str) or not path.startswith("artifacts/"):
+        return False
+    name, _, extension = path[10:].rpartition(".")
+    return (extension in ("md", "docx") and bool(name) and name.isascii()
+            and all(c.isalnum() or c in "_-" for c in name))
+
+
 def render_html(payload):
     """离线只读视图；所有题目、模型文本和错误字段必须转义。"""
     body = []
@@ -215,7 +241,7 @@ def render_html(payload):
                          'task_snapshot', 'downloads', 'result_messages')}, ensure_ascii=False, indent=2)
         links = ''.join('<p><a href="' + html.escape(item['path'], quote=True) + '">打开下载产物</a></p>'
                         for item in row.get('downloads', [])
-                        if re.fullmatch(r'artifacts/[A-Za-z0-9_-]+\.(?:md|docx)', item.get('path', '')))
+                        if _artifact_path(item.get('path', '')))
         body.append("<tr>" + "".join(f"<td>{html.escape(str(row.get(key, '')))}</td>" for key in ("id", "category", "business", "runner", "status", "elapsed_ms"))
                     + "<td><details><summary>结果与Trace</summary><pre>" + html.escape(text) + "</pre></details>" + links + "</td></tr>")
     groups = ''.join('<tr>' + ''.join('<td>' + html.escape(str(value)) + '</td>' for value in

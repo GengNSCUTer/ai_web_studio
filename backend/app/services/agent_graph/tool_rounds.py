@@ -8,7 +8,7 @@ import time
 from app.services.evidence_validation import usable_evidence
 from app.services.runtime_lease import utcnow
 from app.services.tools.agent_planning import (AgentPlanningBudgetExhausted, decide_agent_step,
-                                               independent_file_read_ids, needs_file_declaration)
+                                               failure_feedback, independent_file_read_ids, needs_file_declaration)
 from app.services.tools.agent_requirements import apply_requirement_report, check_requirements, merge_requirements
 from app.services.tools.agent_goals import current_goals, goal_steps, FILE_LOOKUP_SCOPE
 from app.services.tools.file_edit_intent import edit_requested
@@ -419,7 +419,8 @@ def observe_round(state, context, workflow_result) -> bool:
     state["duplicate_sources_total"] += duplicate_count
     state["notices"].extend(workflow_result.notices)
     state["selected_tool"] = workflow_result.selected_tool
-    state["error_message"] = workflow_result.error_message or state["error_message"]
+    if workflow_result.error_message:
+        state["error_message"] = "工具执行失败" if context.adaptive else workflow_result.error_message
     state["workflow_aggregate"] = workflow_result.aggregate
     state["observations"].extend(
         context.service._build_observations(
@@ -430,24 +431,23 @@ def observe_round(state, context, workflow_result) -> bool:
             projection_reports=state["projection_reports"],
         )
     )
+    steps = getattr(workflow_result, "step_outcomes", ())
     quality_feedback = list(getattr(workflow_result, "feedback", []) or [])
-    quality_observations = [
-        feedback.to_planner_observation(round_index=state["round_index"])
-        for feedback in quality_feedback
-    ]
-    state["observations"].extend(quality_observations)
-    if workflow_result.error_message:
-        # 预期的工具失败作为观察反馈，允许在预算内修正歧义或过期文件ID。
-        state["observations"].append(
-            {
-                "round": state["round_index"],
-                "source_type": "tool_error_feedback",
-                "provider": "tool_runtime",
-                "title": "工具执行反馈",
-                "display_text": workflow_result.error_message[:500],
-                "metadata": {},
-            }
-        )
+    if context.adaptive:
+        # 只保留最近一次执行的失败。后续定位成功时，旧失败不能挤占新证据。
+        state["observations"] = [item for item in state["observations"]
+                                 if item.get("source_type") not in {"tool_error_feedback", "tool_quality_feedback"}]
+        failures = [failure_feedback(step) for step in steps if step.execution_status in {"failed", "blocked"}]
+        state["observations"].extend(failures[-5:])
+        if workflow_result.error_message or failures:
+            state["observations"].append({"source_type": "tool_error_feedback", "round": state["round_index"]})
+    else:
+        state["observations"].extend(feedback.to_planner_observation(round_index=state["round_index"])
+                                     for feedback in quality_feedback)
+        if workflow_result.error_message:
+            state["observations"].append({"round": state["round_index"], "source_type": "tool_error_feedback",
+                "provider": "tool_runtime", "title": "工具执行反馈",
+                "display_text": workflow_result.error_message[:500], "metadata": {}})
     verified, missing_targets = _targets(state, context)
     if getattr(workflow_result, "deadline_exhausted", False) or time.perf_counter() >= state["budget"].deadline:
         # 先合并有效证据、计数和终态，再停止；不因超时重新执行已完成步骤。
@@ -465,10 +465,7 @@ def observe_round(state, context, workflow_result) -> bool:
             )
         )
         return False
-    quality_replan_required = any(
-        observation.get("next_action") == "replan"
-        for observation in quality_observations
-    )
+    quality_replan_required = any(item.next_action == "replan" for item in quality_feedback)
     if context.adaptive:
         # Auto 只给可核实的目标缺口。调用顺序与是否换路由模型决定。
         completion_replan_required = bool(missing_targets)
@@ -511,11 +508,8 @@ def observe_round(state, context, workflow_result) -> bool:
                 payload={
                     "round": state["round_index"],
                     "reason": "tool_result_quality",
-                    "failed_call_ids": [
-                        observation["call_id"]
-                        for observation in quality_observations
-                        if observation.get("next_action") == "replan"
-                    ],
+                    **({} if context.adaptive else {"failed_call_ids": [
+                        item.call_id for item in quality_feedback if item.next_action == "replan"]}),
                 },
             )
         )
@@ -532,7 +526,6 @@ def observe_round(state, context, workflow_result) -> bool:
             return True
     if context.adaptive:
         state["agent_state"]["recent_call_ids"] = [call.call_id for call in state["plan"].calls]
-    steps = getattr(workflow_result, "step_outcomes", ())
     repeated = bool(steps) and all(step.error_category == "duplicate_across_run" for step in steps)
     workflow_action = decide_workflow_action(
         aggregate=workflow_result.aggregate,
@@ -551,6 +544,13 @@ def observe_round(state, context, workflow_result) -> bool:
     elif any(step.execution_status == "cancelled" for step in steps):
         workflow_action = ToolWorkflowAction("finalize_partial" if _usable(state["sources"]) else "stop",
                                              "tool_cancelled", "工具执行已取消。")
+    elif context.adaptive and any(step.error_category == "tool_call_budget_exceeded" for step in steps):
+        workflow_action = context.service._budget_terminal_action(
+            reason="tool_call_budget_exhausted", has_sources=bool(_usable(state["sources"])))
+    elif context.adaptive and any(step.error_category in {"schema_or_scope_blocked", "policy_blocked", "side_effect_unknown"}
+                                  or step.next_action == "stop" or step.execution_status == "timed_out" for step in steps):
+        workflow_action = ToolWorkflowAction("finalize_partial" if _usable(state["sources"]) else "stop",
+                                             "tool_execution_blocked", "工具执行受阻，已停止后续规划。")
     elif context.adaptive and workflow_action.reason not in {"waiting_approval", "dependency_blocked"}:
         complete = bool(verified and not missing_targets and workflow_result.aggregate.status == "succeeded"
                         and not state["plan"].need_more_rounds and not quality_replan_required and not completion_replan_required)

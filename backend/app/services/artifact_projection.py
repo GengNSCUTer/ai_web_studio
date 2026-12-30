@@ -1,20 +1,12 @@
 """大结果只投影工具公开正文，检查点本身永不作为可读正文。"""
 
 from datetime import timedelta
-import re
 
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.project import Project
 from app.services.runtime_lease import aware, utcnow
-from app.services.tools.action_guard import SECRET
-from app.services.tools.schemas import SENSITIVE_TEXT_PATTERNS
-
-
-# 先脱敏再分页，避免敏感值跨页时被拆开。兼容工具快照里已被局部脱敏的认证头。
-_SECRET = re.compile(r'''(?ix)(?:\b(?:bearer|basic)\s+|["']?(?:access[_-]?token|refresh[_-]?token|
-    api[_-]?key|credential|authorization|password|passwd|secret|token|cookie)["']?\s*[:=]\s*["']?
-    (?:(?:bearer|basic|\*\*\*)\s+)?)[^\s,;"']+''')
+from app.services.tools.sensitive_text import redact_sensitive_text
 
 
 def projected_body(response):
@@ -26,9 +18,7 @@ def projected_body(response):
 
 
 def redact_body(content):
-    for pattern in (_SECRET, SECRET, *SENSITIVE_TEXT_PATTERNS):
-        content = pattern.sub("***", content)
-    return content
+    return redact_sensitive_text(content)
 
 
 def public_source(source):

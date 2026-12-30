@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from app.services.tools.quality import validate_json_pointer
@@ -22,8 +21,15 @@ _PROFILE_KEYS = {
     "max_total_chars",
     "preserve_whitespace",
 }
-_SOURCE_TYPE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
-_FACT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def valid_projection_name(value: str, *, field=False, tool=False) -> bool:
+    """规范字段名仅允许下划线，来源类型和工具键还允许点和连字符。"""
+    minimum, maximum = (2, 220) if tool else (1, 64)
+    separators = "_" if field else "_.-"
+    return (isinstance(value, str) and minimum <= len(value) <= maximum
+            and "a" <= value[0] <= "z" and value.isascii()
+            and all("a" <= c <= "z" or c.isdigit() or c in separators for c in value))
 
 
 def default_evidence_projection_profile() -> dict[str, Any]:
@@ -163,7 +169,7 @@ def _validate_source_types(value: Any) -> list[str]:
     normalized: list[str] = []
     for item in value:
         candidate = str(item or "").strip().lower()
-        if not _SOURCE_TYPE.fullmatch(candidate):
+        if not valid_projection_name(candidate):
             raise ValueError(
                 "evidence_projection.allowed_source_types contains an invalid value."
             )
@@ -205,7 +211,7 @@ def _validate_fact_paths(value: Any) -> dict[str, str]:
         )
     normalized: dict[str, str] = {}
     for fact_name, pointer in value.items():
-        if not isinstance(fact_name, str) or not _FACT_NAME.fullmatch(fact_name):
+        if not valid_projection_name(fact_name, field=True):
             raise ValueError("evidence_projection.fact_paths contains an invalid fact name.")
         if fact_name in {"call_id", "tool_key"}:
             raise ValueError(

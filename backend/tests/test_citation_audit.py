@@ -120,3 +120,10 @@ class CitationAuditTest(unittest.TestCase):
         final = governed.final_source_map["[KB1]"]
         self.assertTrue(final["metadata"]["citation_body_truncated"])
         self.assertIn(final["display_text"], "\n".join(item["content"] for item in governed.messages))
+
+    def test_label_boundaries_and_fence_length(self):
+        answer = "[[T01]][KB1234567890][KB 12 ][T²]\n   ~~~~\n~~~\n[T99]\n~~~~~\n[kb 02]"
+        self.assertEqual(citation_labels(answer), ["[T1]", "[KB2]"])
+        for suffix, status in (("", "not_applicable"), ("另有结论。", "needs_review")):
+            self.assertEqual(audit_answer_citations("抱歉，当前资料缺失，无法据此核实该事实。" + suffix,
+                                                    sources=[source()])["status"], status)

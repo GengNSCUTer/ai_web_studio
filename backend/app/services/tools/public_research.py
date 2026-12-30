@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import ipaddress
-import re
 from typing import Any
 from urllib.parse import urldefrag, urlsplit
 
@@ -17,17 +16,48 @@ from app.services.tools.schemas import ExternalSource, ToolExecutionFeedbackErro
 MAX_SOURCE_CHARS = 8_000
 MAX_TOTAL_CHARS = 24_000
 MAX_SOURCES = 5
-_SOURCE_MARKER = re.compile(r"^(?:URL|Source):[ \t]+(https?://\S+)[ \t]*$", re.MULTILINE)
-_HEADING = re.compile(r"^(?:Title:[ \t]*|#{1,3}[ \t]+)(.+)$", re.MULTILINE)
-_NEXT_SOURCE_HEADING = re.compile(r"^(?:Title:[ \t]*|#{1,3}[ \t]+).+\n[ \t]*\n?\Z", re.MULTILINE)
-_LIBRARY_ID = re.compile(r"^[ \t]*-[ \t]+Context7-compatible library ID:[ \t]*(/[^\s]+)[ \t]*$", re.MULTILINE)
-_ERROR_BODY = re.compile(r"^(?:error:|failed to (?:fetch|retrieve)|unable to (?:fetch|retrieve)|rate limit|no (?:results|content|documents) found)", re.IGNORECASE)
+_ERROR_PREFIXES = (
+    "error:", "failed to fetch", "failed to retrieve", "unable to fetch", "unable to retrieve",
+    "rate limit", "no results found", "no content found", "no documents found",
+)
+
+
+def _heading(line: str) -> str:
+    if line.startswith("Title:"):
+        return line[6:].strip()
+    parts = line.split(maxsplit=1)
+    if line.startswith("#") and len(parts) == 2 and parts[0] in {"#", "##", "###"}:
+        return parts[1].strip()
+    return ""
+
+
+def _page_blocks(text: str):
+    """逐行识别来源。即使地址无效也分段，避免正文混入上一个有效来源。"""
+    lines = text.splitlines()
+    start, url, title = 0, "", ""
+    for index, line in enumerate(lines):
+        if not line.startswith(("URL:", "Source:")):
+            continue
+        end = index
+        while end > start and not lines[end - 1].strip():
+            end -= 1
+        heading = _heading(lines[end - 1]) if end > start else ""
+        if heading:
+            end -= 1
+        if url:
+            yield url, title, "\n".join(lines[start:end]).strip()
+        field = line.partition(":")[2]
+        url = field.strip() if field.startswith((" ", "\t")) else ""
+        title = heading or next((value for line in reversed(lines[start:index]) if (value := _heading(line))), "")
+        start = index + 1
+    if url:
+        yield url, title, "\n".join(lines[start:]).strip()
 
 
 def public_url(value: Any) -> str | None:
     """校验公开 HTTP(S) URL 的语法与字面地址，不在解析结果时访问网络。"""
 
-    if not isinstance(value, str) or len(value) > 2_048 or any(ord(char) <= 32 for char in value):
+    if not isinstance(value, str) or len(value) > 2_048 or any(ord(char) <= 32 or char.isspace() for char in value):
         return None
     if redact_sensitive_text(value) != value:
         return None
@@ -92,29 +122,18 @@ def map_public_research_text(
         return _library_sources(text=text, provider=provider)
     if profile not in {"web_pages", "fetched_pages", "documentation"}:
         return []
-    markers = list(_SOURCE_MARKER.finditer(text))
     sources: list[ExternalSource] = []
     seen: set[tuple[str, str]] = set()
     total = 0
     expected_urls = {
         urldefrag(url)[0] for url in (arguments or {}).get("urls", []) if isinstance(url, str)
     }
-    for index, marker in enumerate(markers):
-        url = public_url(marker.group(1))
+    for address, heading, body in _page_blocks(text):
+        url = public_url(address)
         if not url or profile == "fetched_pages" and urldefrag(url)[0] not in expected_urls:
             continue
-        previous_end = markers[index - 1].end() if index else 0
-        headings = list(_HEADING.finditer(text, previous_end, marker.start()))
-        title = redact_sensitive_text(headings[-1].group(1).strip() if headings else urlsplit(url).hostname or "公共资料")[:240]
-        end = markers[index + 1].start() if index + 1 < len(markers) else len(text)
-        # 已知格式把下一条标题紧挨着 URL/Source 放置。它属于下一条来源，
-        # 不能夹进当前正文；其他未知布局不猜测边界，避免误删有效段落。
-        if index + 1 < len(markers):
-            next_heading = _NEXT_SOURCE_HEADING.search(text, marker.end(), end)
-            if next_heading:
-                end = next_heading.start()
-        body = text[marker.end():end].strip()
-        if len(body) < 40 or _ERROR_BODY.match(body):
+        title = redact_sensitive_text(heading or urlsplit(url).hostname or "公共资料")[:240]
+        if len(body) < 40 or body.casefold().startswith(_ERROR_PREFIXES):
             continue
         display = redact_sensitive_text(body)[:min(MAX_SOURCE_CHARS, MAX_TOTAL_CHARS - total)]
         identity = (url, display)
@@ -145,19 +164,18 @@ def _library_sources(*, text: str, provider: str) -> list[ExternalSource]:
 
     sources: list[ExternalSource] = []
     seen: set[str] = set()
-    for block in re.split(r"\n-{5,}\s*\n", text):
-        match = _LIBRARY_ID.search(block)
-        if not match:
+    for fields in _library_blocks(text):
+        library_id = fields.get("Context7-compatible library ID", "")
+        parts = library_id.split("/")
+        if len(parts) not in (3, 4) or parts[0] or library_id in seen:
             continue
-        library_id = match.group(1)
-        if not re.fullmatch(r"/[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)?", library_id) or library_id in seen:
+        if any(not part or not part.isascii() or part.startswith(("-", ".")) or
+               any(not c.isalnum() and c not in "_.-" for c in part) for part in parts[1:]):
             continue
-        title_match = re.search(r"^-[ \t]+Title:[ \t]*(.+)$", block, re.MULTILINE)
-        description_match = re.search(r"^-[ \t]+Description:[ \t]*(.+)$", block, re.MULTILINE)
-        if not title_match or not description_match:
+        if not fields.get("Title") or not fields.get("Description"):
             continue
-        title = redact_sensitive_text(title_match.group(1))[:240]
-        description = redact_sensitive_text(description_match.group(1))[:1_200]
+        title = redact_sensitive_text(fields["Title"])[:240]
+        description = redact_sensitive_text(fields["Description"])[:1_200]
         url = "https://context7.com" + library_id
         sources.append(ExternalSource(
             source_type="documentation_library", provider=provider, title=title,
@@ -169,3 +187,16 @@ def _library_sources(*, text: str, provider: str) -> list[ExternalSource]:
         if len(sources) >= MAX_SOURCES:
             break
     return sources
+
+
+def _library_blocks(text: str):
+    fields = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("-----") and not line.strip("-"):
+            yield fields
+            fields = {}
+        elif line.startswith(("- ", "-\t")):
+            key, _, value = line[2:].partition(":")
+            fields.setdefault(key.strip(), value.strip())
+    yield fields
