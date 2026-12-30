@@ -515,6 +515,125 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.snapshot(run)["content"].endswith("最终完整内容"))
         self.assertIn("最终完整内容", "".join(events))
 
+    async def knowledge_run(self, draft, *, strict=False, partial=False, legacy=False, during=None):
+        """只替换检索排名与模型响应，实际组装、预算裁剪、授权核验和终态提交。"""
+        from app.models.knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeChunk
+        from app.services.knowledge_index_service import RetrievalResult
+        from app.services.knowledge_retrieval_pipeline import KnowledgeRetrievalPipeline
+
+        with self.sessions.begin() as db:
+            self.offline_settings(db, 8192, 768)
+            base = KnowledgeBase(user_id="u", name="测试资料", strict_knowledge_answer=strict)
+            db.add(base)
+            db.flush()
+            doc = KnowledgeDocument(user_id="u", knowledge_base_id=base.id, file_name="测试.md",
+                                    storage_key="test", index_status="indexed")
+            db.add(doc)
+            db.flush()
+            chunk = KnowledgeChunk(user_id="u", knowledge_base_id=base.id, document_id=doc.id, chunk_index=0,
+                                   vector_id=0, content="测试用私有片段", content_hash="test", char_count=7, token_estimate=7)
+            db.add(chunk)
+        result = RetrievalResult(chunk, 0.9, {} if legacy else {"document_version": 1, "evidence_pretruncated": partial})
+        rid = self.create(base.id, knowledge_base_id=base.id)
+        calls = []
+
+        class Provider:
+            async def stream_chat_events(self, **kwargs):
+                calls.append("draft")
+                yield ChatStreamEvent("reasoning_delta", "私密推理")
+                yield ChatStreamEvent("answer_delta", draft[:-2])
+                if during:
+                    during(rid, chunk.id)
+                yield ChatStreamEvent("answer_delta", draft[-2:])
+
+            async def complete_chat(self, **kwargs):
+                payload = json.loads(kwargs["messages"][1]["content"])
+                calls.append(payload.get("citation_issues", "review"))
+                if "citation_issues" in payload:
+                    return '{"supported":false,"revision":"已纠正[KB1]"}'
+                return '{"supported":true}'
+
+        with patch.object(KnowledgeRetrievalPipeline, "retrieve_async", return_value=[result]):
+            await ChatRunWorker(session_factory=self.sessions, provider_factory=Provider).run_once()
+        snap = self.snapshot(rid)
+        with self.sessions() as db:
+            message = db.get(Message, snap["assistant_message_id"])
+            self.assertEqual(message.content, snap["content"])
+            self.assertFalse(message.reasoning_content)
+            self.assertEqual(json.loads(message.external_sources or "[]"), snap["external_sources"])
+            events = [json.loads(item) for item in db.scalars(select(ChatRunEvent.event_json)
+                      .where(ChatRunEvent.run_id == rid).order_by(ChatRunEvent.sequence))]
+            self.assertNotIn("私密推理", str(events))
+            self.assertEqual([e["text"] for e in events if e["type"] == "answer_delta"],
+                             [snap["content"]] if snap["status"] == "succeeded" else [])
+        return snap, events, calls
+
+    async def test_complete_knowledge_checks_labels_before_publication_without_second_model(self):
+        snap, events, calls = await self.knowledge_run("回答[KB1]")
+        self.assertEqual(calls, ["draft"])
+        self.assertEqual(snap["content"], "回答[KB1]")
+        audit = snap["citation_audit"]
+        self.assertEqual((audit["status"], audit["answer_review_status"], audit["support_checked"]),
+                         ("passed", "citation_only", False))
+        self.assertEqual(len([e for e in events if e["type"] == "tool_sources"]), 1)
+        self.assertEqual([e["audit"] for e in events if e["type"] == "citation_audit"], [audit])
+
+    async def test_wrong_and_missing_labels_are_repaired_then_semantically_reviewed(self):
+        for draft, reason in (("错误[KB99]", "unknown_citation"), ("无标签", "missing_citation")):
+            snap, events, calls = await self.knowledge_run(draft)
+            self.assertEqual((snap["content"], snap["citation_audit"]["answer_review_status"]), ("已纠正[KB1]", "revised"))
+            self.assertIn(reason, calls[1]["reasons"])
+            self.assertEqual(calls[1]["available_labels"], ["[KB1]"])
+            self.assertEqual(calls[2:], ["review"])
+            self.assertNotIn(draft, str(events))
+
+    async def test_knowledge_article_changed_just_before_commit_rolls_back_every_event(self):
+        from app.models.knowledge import KnowledgeDocument
+        original = ChatRunService.finish
+
+        def replace_article(service, claim, **options):
+            if options.get("knowledge_review"):
+                with self.sessions.begin() as db:
+                    db.scalar(select(KnowledgeDocument)).document_version += 1
+            return original(service, claim, **options)
+
+        with patch.object(ChatRunService, "finish", replace_article):
+            snap, events, calls = await self.knowledge_run("禁止发布的回答[KB1]")
+        self.assertEqual(calls, ["draft"])
+        self.assertEqual(snap["error_code"], "knowledge_scope_changed")
+        self.assertFalse(snap["external_sources"] or snap["content"] or snap["citation_audit"])
+        self.assertNotIn("测试用私有片段", str(events))
+
+    async def test_partial_and_strict_knowledge_require_model_review(self):
+        for options in ({"strict": True}, {"partial": True}, {"legacy": True}):
+            snap, _, calls = await self.knowledge_run("回答[KB1]", **options)
+            self.assertEqual(calls, ["draft", "review"])
+            self.assertTrue(snap["citation_audit"]["support_checked"])
+
+    async def test_knowledge_revoked_changed_or_cancelled_cannot_publish_answer_or_sources(self):
+        from app.models.knowledge import KnowledgeChunk
+        for action in ("revoke", "edit", "delete", "cancel"):
+            def interrupt(rid, chunk_id):
+                if action == "cancel":
+                    self.call("cancel", rid, "u")
+                    return
+                with self.sessions.begin() as db:
+                    row = db.get(KnowledgeChunk, chunk_id)
+                    if action == "revoke":
+                        row.user_id = "v"
+                    elif action == "delete":
+                        db.delete(row)
+                    else:
+                        row.content = "更新后的片段"
+            snap, events, calls = await self.knowledge_run("私有回答[KB1]", during=interrupt)
+            self.assertEqual(calls, ["draft"])
+            self.assertEqual(snap["status"], "cancelled" if action == "cancel" else "failed")
+            if action != "cancel":
+                self.assertEqual(snap["error_code"], "knowledge_scope_changed")
+            self.assertFalse(snap["content"] or snap["external_sources"])
+            for text in ("测试用私有片段", "私有回答"):
+                self.assertNotIn(text, str([snap, events]))
+
     async def test_answer_review_persists_only_final_text_after_review(self):
         run_id = self.create()
         reviewing, release = asyncio.Event(), asyncio.Event()

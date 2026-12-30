@@ -19,6 +19,7 @@ from app.services.chat_execution_service import (
 )
 from app.services.chat_provider_service import ChatProviderService, ChatStreamEvent
 from app.services.chat_run_service import ChatLeaseLost
+from app.services.knowledge_read_runtime import KnowledgeScopeChanged
 from app.services.chat_tool_runtime import ChatToolStateUnavailable
 from app.services.chat_persistence_service import ChatPersistenceSnapshot, persist_stream_result
 from app.services.citation_audit_service import audit_answer_citations
@@ -47,6 +48,8 @@ def _public_stream_error(exc: Exception) -> tuple[str, str]:
         return "memory_scope_changed", "长期记忆已变化，请重试本轮回答。"
     if isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "计划资料或范围已变化":
         return "schedule_scope_changed", "计划资料或范围已变化，请重新核对计划。"
+    if isinstance(exc, KnowledgeScopeChanged):
+        return "knowledge_scope_changed", "知识库权限或片段已变化，请重新核对资料后重试。"
     if isinstance(exc, ChatOutputLimitError):
         if exc.args == ("storage",):
             return "output_budget_exhausted", "回答超过本次任务的保存上限。已保存的正文仍可查看。"
@@ -297,7 +300,7 @@ def _stream_citation_audit(context, *, content: str, status_value: str) -> dict:
     if review_status := context.context_stats.get("answer_review_status"):
         audit["answer_review_status"] = review_status
         audit["support_checked"] = review_status in {"passed", "revised"}
-        if not audit["support_checked"] and status_value == "done":
+        if not audit["support_checked"] and review_status != "citation_only" and status_value == "done":
             audit["status"] = "needs_review"
     context.context_details["citation_audit"] = audit
     context.context_stats.update({"citation_audit_status": audit["status"],
@@ -439,6 +442,7 @@ def generate_chat_events(
     verify_memory = getattr(context, "verify_memory", None)
     verify_tool_evidence = getattr(context, "verify_tool_evidence", None)
     review_required = getattr(context, "review_required", False) and not getattr(context, "verified_file_edit_answer", None)
+    knowledge = getattr(context, "knowledge_review", None) if review_required else None
     query = str(getattr(context.user_message, "content", "") or "") if review_required else ""
     if getattr(context, 'verified_file_edit_answer', None) is not None:
         context.context_stats['answer_origin'] = 'verified_file_edit_status'
@@ -451,6 +455,11 @@ def generate_chat_events(
         async def save(status_value):
             if persist_callback is not None:
                 return await persist_callback(status_value, content_parts, reasoning_parts, error)
+            if knowledge and status_value != "done":
+                # 诊断脚本没有 Worker 的终态事务，失败时同样不得保存候选与旧片段。
+                content_parts.clear()
+                reasoning_parts.clear()
+                context.external_sources = []
             return await _persist_stream_result_nonblocking(
                 context, status_value=status_value, content_parts=content_parts,
                 reasoning_parts=reasoning_parts, assistant_message_id=assistant_message_id,
@@ -458,11 +467,13 @@ def generate_chat_events(
         try:
             if verify_tool_evidence:
                 await verify_tool_evidence()
+            # 纯知识库来源与回答一同发布，避免失效或取消后仍能重放片段。
+            details = context.context_details if not knowledge else {**context.context_details, "external_sources": []}
             # 诊断通过业务事件发送，最终由订阅边界编码为SSE。
             yield _stream_event("context_info", conversation_id=conversation_id, info={
                 "notices": context.context_notices,
                 "stats": {key: str(value) for key, value in context.context_stats.items() if key != "memory_retrieval"},
-                "details": _summarize_context_details(context.context_details),
+                "details": _summarize_context_details(details),
             })
             # 工具事件先发给前端，让用户看到“为什么调用工具、调用了什么、是否成功”。
             for tool_event in context.tool_events:
@@ -470,7 +481,7 @@ def generate_chat_events(
                 payload = {key: value for key, value in tool_event.items() if key != "type"}
                 if event_type:
                     yield _stream_event(event_type, **payload)
-            if context.tool_events or context.external_sources:
+            if not knowledge and (context.tool_events or context.external_sources):
                 if verify_tool_evidence:
                     await verify_tool_evidence()
                 yield _stream_event(
@@ -488,6 +499,8 @@ def generate_chat_events(
                     await verify_tool_evidence()
                 if verify_memory:
                     await verify_memory()
+                if knowledge:
+                    await knowledge.verify()
                 provider_events = _provider_events(context, provider_service)
             provider_events = _timed_events(provider_events)
             draft_parts = []
@@ -574,6 +587,9 @@ def generate_chat_events(
                         message += "可以补充可核实的材料，或缩小问题范围后重试。"
                     content_parts.append(message)
                 # 审核后的正文仅随正式结果写入，避免取消时保存未核实的草稿。
+            if knowledge and persist_callback is None:
+                if not await knowledge.verify() and context.context_stats.get("answer_review_status") == "citation_only":
+                    raise KnowledgeScopeChanged()
             persisted = await save("done")
             if not persisted:
                 yield _stream_event(
@@ -583,6 +599,8 @@ def generate_chat_events(
                     assistant_message_id=assistant_message_id,
                 )
                 return
+            if knowledge and persist_callback is None:
+                yield _stream_event("tool_sources", sources=context.external_sources)
             if review_required:
                 yield _stream_event("answer_delta", text="".join(content_parts))
             yield _stream_event("citation_audit", audit=context.context_details["citation_audit"])
@@ -602,6 +620,8 @@ def generate_chat_events(
                 logger.warning("Timed out while persisting cancelled chat stream")
             raise
         except Exception as exc:
+            if isinstance(exc, KnowledgeScopeChanged) and persist_callback is not None:
+                raise
             # 模型错误也要保存 partial content/reasoning/sources，否则刷新后会丢失已生成片段和诊断线索。
             # 不记录原始异常文本：第三方 SDK 可能把 URL、响应正文或凭据片段放进异常消息。
             if isinstance(exc, ChatStreamTimeoutError):

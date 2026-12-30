@@ -332,6 +332,31 @@ class ChatExecutionServiceTest(unittest.TestCase):
 
         asyncio.run(run_test())
 
+    def test_direct_knowledge_stream_error_does_not_save_candidate_or_sources(self):
+        from app.services.knowledge_read_runtime import KnowledgeScopeChanged
+
+        class Provider:
+            async def stream_chat_events(self, **kwargs):
+                yield SimpleNamespace(type="answer_delta", text="内部草稿[KB1]")
+
+        async def run():
+            context = self._create_stream_context()
+            context.review_required = True
+            source = {"citation_label": "[KB1]", "used_in_prompt": True, "display_text": "失效原文",
+                      "metadata": {"citation_scope": "final_prompt", "citation_body_chars": 4}}
+            context.external_sources = [source]
+            context.context_details["external_sources"] = [source]
+            context.knowledge_review = SimpleNamespace(verify=AsyncMock(side_effect=[True, True, KnowledgeScopeChanged()]))
+            events = [event async for event in generate_chat_events(context, Provider())]
+            self.db.refresh(context.assistant_message)
+            self.assertEqual(context.assistant_message.status, "failed")
+            self.assertFalse(context.assistant_message.content or context.assistant_message.external_sources)
+            self.assertNotIn("内部草稿", str(events))
+            self.assertNotIn("失效原文", str(events))
+            self.assertEqual(events[-1]["error_code"], "knowledge_scope_changed")
+
+        asyncio.run(run())
+
     def test_final_generation_does_not_send_revoked_tool_evidence(self) -> None:
         from app.services.chat_tool_runtime import ChatToolStateUnavailable
 

@@ -115,6 +115,14 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 
 设计参考了 [Anthropic 的上下文工程实践](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)中按需选择资料和压缩旧历史的做法，以及 [LangChain 摘要中间件](https://github.com/langchain-ai/langchain/blob/master/libs/langchain_v1/langchain/agents/middleware/summarization.py)将触发条件与保留目标分开的实现。本项目的分配算法和默认余量见[分配测试](../backend/tests/test_context_allocation.py)及[窗口边界测试](../backend/tests/test_context_budget_boundaries.py)。
 
+## 知识库回答如何核验
+
+普通快速聊天只选知识库时，若本轮没有工具、附件、技能、已注入的长期记忆等其他证据，且所选库都提供了完整可核对的片段，[审核器](../backend/app/services/agent_answer_review.py)先核对引用。标签全部来自最终提示才可免去额外的模型审核。严格模式、旧索引缺文档版本、父子块扩展、证据裁剪或标签有误时仍需模型审核。修订后的回答会再次审核。
+
+查看 Run 快照或 SSE 的 `citation_audit`。其中 `status=passed` 表示引用标签可用。`answer_review_status=citation_only`、`support_checked=false` 表示没有另请模型检查结论是否得到原文支持。重要结论请打开引用对照原文。已由模型审核的回答标为 `passed` 或 `revised`。
+
+可免审的知识片段在调用前和提交时[重新核对](../backend/app/services/knowledge_read_runtime.py)归属、索引代次、文档版本及正文，来源随正式回答一同发布。取消后不会展示草稿。若看到 `knowledge_scope_changed`，请重新确认所选资料再提问。
+
 ## 跟进判断的请求与用量
 
 [持续跟进](architecture.md#持续跟进如何结算)使用单独的结构化判断。支持的端点使用 JSON 输出，例如 [DeepSeek 的 JSON 模式](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)。未知兼容端与 Anthropic 仍由提示约定输出格式。首答需修复时可能多一次计费请求。

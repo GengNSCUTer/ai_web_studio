@@ -47,8 +47,18 @@ async def review_agent_answer(context, provider, *, query, draft):
     candidate = draft
     try:
         for attempt in range(2):
+            citation = audit_answer_citations(candidate, sources=context.external_sources,
+                known_labels=context.context_details.get("known_source_labels", ()),
+                smalltalk=context.context_details.get("citation_smalltalk", False))
+            knowledge = getattr(context, "knowledge_review", None)
+            if knowledge and await knowledge.verify() and not attempt and citation["status"] == "passed":
+                return candidate, "citation_only"
+            issues = {}
+            if citation["status"] == "needs_review":
+                issues["citation_issues"] = {key: citation[key] for key in (
+                    "reasons", "unknown_labels", "excluded_labels", "available_labels")}
             messages = [{"role": "system", "content": system}, {"role": "user", "content": json.dumps({
-                "request": query, "answer": candidate, "evidence": evidence,
+                "request": query, "answer": candidate, "evidence": evidence, **issues,
                 "completion": context.context_details.get("tool_task_completion"),
                 "attachment_evidence": context.context_details.get("review_attachment_context"),
             }, ensure_ascii=False)}]
@@ -66,9 +76,6 @@ async def review_agent_answer(context, provider, *, query, draft):
                 base_url=context.base_url, api_key=context.api_key, model_name=context.resolved_model,
                 messages=messages, temperature=0.0, top_p=0.1, max_tokens=reserve), timeout=45)
             review = AnswerReview.model_validate_json(raw.strip())
-            citation = audit_answer_citations(candidate, sources=context.external_sources,
-                known_labels=context.context_details.get("known_source_labels", ()),
-                smalltalk=context.context_details.get("citation_smalltalk", False))
             if review.supported and not (review.edits or review.revision) and candidate.strip() and citation["status"] != "needs_review":
                 return candidate, "revised" if attempt else "passed"
             revised = review.revision if not review.edits else candidate

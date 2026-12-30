@@ -6,6 +6,7 @@ from typing import Any
 
 from app.repositories.conversation_repo import ConversationRepository
 from app.services.context_governance_service import ContextGovernanceService
+from app.services.knowledge_read_runtime import KnowledgeReview
 from app.services.message_service import MessageService
 from app.services.tokenizer_service import TokenizerEstimator
 
@@ -48,6 +49,7 @@ class ChatExecutionContext:
     # 专门编辑模式直接展示真实执行状态，避免最终模型虚构审批或写入成功。
     verified_file_edit_answer: str | None = None
     review_required: bool = False
+    knowledge_review: KnowledgeReview | None = None
     schedule_evidence: dict | None = None
     followup: dict | None = None
     fit_followup: Callable[[list[dict[str, Any]]], tuple[int, int]] | None = None

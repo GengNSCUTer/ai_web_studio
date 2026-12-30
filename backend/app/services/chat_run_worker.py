@@ -24,6 +24,7 @@ from app.services.chat_run_guard import current_chat_guard
 from app.services.chat_run_service import ChatLeaseLost, ChatRunOutputBudgetExceeded, ChatRunService
 from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable, current_tool_persistence
 from app.services.runtime_lease import aware, utcnow, watch_lease
+from app.services.knowledge_read_runtime import KnowledgeScopeChanged
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,8 @@ class ChatRunWorker:
                 code = "schedule_scope_changed"
             elif isinstance(exc, ChatRunOutputBudgetExceeded):
                 code = "output_budget_exhausted"
+            elif isinstance(exc, KnowledgeScopeChanged):
+                code = "knowledge_scope_changed"
             elif isinstance(exc, ChatToolStateUnavailable):
                 code = "tool_state_unavailable"
             else:
@@ -237,16 +240,19 @@ class ChatRunWorker:
                         last_flush = time.monotonic()
 
                 async def persist(status_value, content_parts, reasoning_parts, error):
-                    partial["content"], partial["reasoning"] = "".join(content_parts), "".join(reasoning_parts)
+                    content, reasoning = "".join(content_parts), "".join(reasoning_parts)
+                    knowledge = getattr(context, "knowledge_review", None)
+                    if not knowledge:
+                        partial["content"], partial["reasoning"] = content, reasoning
                     if status_value == "cancelled":
                         # 由外层按取消/超时/停机原因统一收口；此处只保留尚未批量提交的片段。
                         return False
                     await flush()
-                    audit = _stream_citation_audit(context, content=partial["content"], status_value=status_value)
+                    audit = _stream_citation_audit(context, content=content, status_value=status_value)
                     code = _public_stream_error(error)[0] if error else None
                     return await asyncio.to_thread(self._call, "finish", claim,
                         status="succeeded" if status_value == "done" else "failed",
-                        content=partial["content"], reasoning=partial["reasoning"], sources=context.external_sources,
+                        content=content, reasoning=reasoning, sources=context.external_sources, knowledge_review=knowledge,
                         audit=audit, error_code=code, schedule_evidence=getattr(context, "schedule_evidence", None),
                         metric={"provider_type": context.provider_type,
                             "model_name": context.resolved_model, "stats": context.context_stats})

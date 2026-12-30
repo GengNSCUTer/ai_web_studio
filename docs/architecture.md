@@ -8,6 +8,8 @@
 
 设计参考 [DeepSeek Harness 的 dsh-v0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.4)，本项目的执行主干采用 [LangGraph](../backend/app/services/agent_graph/agent_graph.py)。部署时无需安装 DSH。模型供应商在[适配服务](../backend/app/services/chat_provider_service.py)中接入。
 
+本次参考 DSH 固定版本的[主循环](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/README.md)、[工具调用](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/README.md)和[实验性自动审核](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/experimental/auto-review/README.md)。DSH 在执行前审核一组工具调用，整组均安全时默认可跳过审核。本项目借鉴按风险分配额外审核的做法，用于[只读知识库回答](chat.md#知识库回答如何核验)。工具的执行权限和审批照旧。未复制 DSH 源码或引入其运行时。
+
 | 参考机制 | 云端实现和约束 |
 | --- | --- |
 | Agent Loop、Scope、Tools、Skills | 按账号和工作区筛选[可用工具](tools.md)，按需加载定义与技能。模型可以调整步骤。服务端独立核对范围、版本、预算和审批。 |

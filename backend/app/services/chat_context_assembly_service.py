@@ -26,8 +26,9 @@ from app.services.chat_assembly_runtime import ChatAssemblyRuntime
 from app.services.chat_summary_coverage import ChatSummaryCoverage
 from app.services.external_context_service import ExternalContextService
 from app.services.evidence_sufficiency import assess_evidence_sufficiency
+from app.services.evidence_validation import usable_evidence
 from app.services.file_edit_response import build_file_edit_response
-from app.services.knowledge_read_runtime import run_knowledge_db
+from app.services.knowledge_read_runtime import KnowledgeReview, run_knowledge_db
 from app.services.knowledge_context_service import KnowledgeContextResult, KnowledgeContextService
 from app.services.message_service import MessageService
 from app.services.memory_retrieval_service import MemoryRetrievalResult, MemoryRetrievalService, memory_guard
@@ -82,6 +83,40 @@ def published_chat_sources(final_source_map, tool_sources):
         sources.append({**source.to_public_dict(), "citation_label": None, "used_in_prompt": False})
         included.add(artifact_id)
     return sources
+
+
+def _knowledge_only(assembly, details):
+    """快速聊天中仅使用知识库检索，保留工具、附件、审批和混合上下文的审核。"""
+    external = assembly.external_context_result
+    return (assembly.tool_run_mode == "quick_chat" and assembly.evidence_sufficiency.status == "not_required"
+            and not any((assembly.web_search_enabled, assembly.skill_context, assembly.resource_selections,
+                         assembly.attachments, assembly.had_attachment_context, details["review_attachment_context"],
+                         assembly.memory_diagnostics.get("injected_count"), external.sources, external.tool_events,
+                         external.context_text, external.diagnostics.get("external_context_enabled"),
+                         details["tool_task_completion"], details["active_skill"])))
+
+
+def _complete_knowledge(assembly, details):
+    """仅使用能对回当前文档版本和片段的完整引用，旧索引缺少版本时保留模型审核。"""
+    knowledge = assembly.knowledge_context_result
+    final = details["final_source_map"]
+    if (not final or set(details["known_source_labels"]) != set(final) or knowledge.notices
+            or knowledge.diagnostics.get("knowledge_retrieval_error")):
+        return False
+    sources = sources_from_final_map(final)
+    if len(sources) != len(final) or len(sources) != len(details["knowledge_sources"]):
+        return False
+    selected = {item for item in [assembly.knowledge_base_id, *(assembly.knowledge_base_ids or [])] if item}
+    if selected != {source.metadata.get("knowledge_base_id") for source in sources}:
+        return False
+    for source in sources:
+        meta = source.metadata
+        if (source.provider != "knowledge_base" or not source.citation_label.startswith("[KB")
+                or not usable_evidence(source, complete=True) or meta.get("citation_scope") != "final_prompt"
+                or meta.get("citation_body_chars") != len(source.display_text) or meta.get("chunk_mode") == "parent_child"
+                or type(meta.get("document_version")) is not int or not meta.get("chunk_id") or not meta.get("document_id")):
+            return False
+    return True
 
 
 def clean_optional_str(value: str | None) -> str | None:
@@ -788,6 +823,9 @@ class ChatContextAssemblyService:
             context_details=context_details,
             verified_file_edit_answer=verified_file_edit_answer,
             review_required=review_required,
+            knowledge_review=(KnowledgeReview(self.db.get_bind(), self.user_id, combined_public_sources)
+                              if review_required and _knowledge_only(assembly, context_details)
+                              and _complete_knowledge(assembly, context_details) else None),
             verify_memory=memory_guard(self.db, user_id=self.user_id, conversation_id=assembly.conversation.id,
                 project_id=assembly.project_id, injected=assembly.memory_diagnostics.get("injected", [])),
             verify_tool_evidence=getattr(assembly.external_context_result, "verify_tool_evidence", None),

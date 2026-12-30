@@ -512,7 +512,7 @@ class ChatRunService:
         return True
 
     def finish(self, claim, *, status, content=None, reasoning=None, sources=None, audit=None,
-               error_code=None, metric=None, schedule_evidence=None, followup=None):
+               error_code=None, metric=None, schedule_evidence=None, followup=None, knowledge_review=None):
         run = self._locked_claim(claim, allow_cancel=True)
         if not run:
             return False
@@ -533,20 +533,34 @@ class ChatRunService:
             if status == "succeeded":
                 from app.services.followup_service import settle
                 content = settle(self.db, run, followup)
+        source_event = None
+        if knowledge_review:
+            if status == "succeeded":
+                from app.services.knowledge_read_runtime import KnowledgeScopeChanged
+                optional = knowledge_review.check(self.db, lock=True)
+                if not optional and audit.get("answer_review_status") == "citation_only":
+                    raise KnowledgeScopeChanged()
+                source_event = {"type": "tool_sources", "sources": sources}
+            else:
+                content = reasoning = sources = audit = None
         answer_event = ({"type": "answer_delta", "text": content}
                         if (run.phase == "review" or followup is not None) and status == "succeeded" and content else None)
         final_chars = len(run.content if content is None else content) + len(
             run.reasoning_content if reasoning is None else reasoning)
         answer_bytes = len(json.dumps(answer_event, ensure_ascii=False).encode("utf-8")) if answer_event else 0
+        if source_event:
+            answer_bytes += len(json.dumps(source_event, ensure_ascii=False).encode("utf-8"))
         if (final_chars > settings.chat_run_max_chars
                 or run.event_bytes + answer_bytes > settings.chat_run_event_max_bytes):
-            if followup is not None and status == "succeeded":
+            if (followup is not None or knowledge_review) and status == "succeeded":
                 self.db.rollback()
                 raise ChatRunOutputBudgetExceeded()
             # 保留已提交片段，超限的正式正文和对应审核结果都不进入快照或 SSE。
             if status not in {"expired", "cancelled"}:
                 status, error_code = "failed", "output_budget_exhausted"
             content = reasoning = audit = answer_event = None
+        if source_event:
+            self._event(run, source_event)
         if answer_event:
             self._event(run, answer_event)
         if content is not None:
@@ -572,7 +586,7 @@ class ChatRunService:
             artifact_id, stage = finish_report(self.db, run, schedule_evidence)
             self.progress(run, step=stage, artifact_id=artifact_id)
         self._terminal(run, status, error_code)
-        if followup is not None and status == "succeeded" and run.event_bytes > settings.chat_run_event_max_bytes:
+        if (followup is not None or knowledge_review) and status == "succeeded" and run.event_bytes > settings.chat_run_event_max_bytes:
             # 进度和终态也占事件预算。回滚本轮建议后由 Worker 单独结算为失败。
             self.db.rollback()
             raise ChatRunOutputBudgetExceeded()
@@ -634,6 +648,7 @@ class ChatRunService:
             public_errors = {**summary_errors,
                 "branch_budget_exhausted": "本次并行分析已达到请求、工具或时间上限。",
                 "memory_scope_changed": "长期记忆已变化，请重试本轮回答。",
+                "knowledge_scope_changed": "知识库权限或片段已变化，请重新核对资料后重试。",
                 "schedule_scope_changed": "计划资料或范围已变化，请重新核对计划。",
                 ContextBudgetExceeded.code: ContextBudgetExceeded.public_message,
                 "tool_runtime_changed": "工具运行版本已变更，旧执行已中断，请核对原有成果后重新发起。",
