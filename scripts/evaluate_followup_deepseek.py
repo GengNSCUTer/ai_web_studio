@@ -52,7 +52,7 @@ class OfficialFlash(ChatProviderService):
         self._key = key
         self.limit = limit
         self.calls, self.checks, self.recorded = [], [], 0
-        self.failure = None
+        self.failure = self.selected_criteria = None
 
     def verify(self, options):
         if (options["provider_type"] != "openai-compatible" or options["base_url"] != self.endpoint
@@ -69,24 +69,54 @@ class OfficialFlash(ChatProviderService):
             body.update(thinking={"type": "disabled"}, stream_options={"include_usage": True})
         return body
 
+    def begin_suggestion(self, criteria):
+        self.selected_criteria = list(criteria)
+
+    def end_suggestion(self):
+        self.selected_criteria = None
+        if self.failure:
+            raise RuntimeError(self.failure)
+        if len(self.calls) != self.recorded + 1:
+            raise RuntimeError("每次提炼应且只应产生一个请求")
+        self.recorded += 1
+        return dict(requests=1, **self.calls[-1])
+
+    def _valid_parameters(self, body):
+        if self.selected_criteria is None:
+            return (body.get("stream") is True and body.get("temperature") == 0.7
+                    and body.get("stream_options") == {"include_usage": True})
+        messages = body.get("messages", [])
+        return (body.get("stream") is False and body.get("temperature") == 0
+                and body.get("response_format") == {"type": "json_object"}
+                and [m.get("role") for m in messages] == ["system", "user"]
+                and json.loads(messages[1]["content"]) == self.selected_criteria)
+
     async def _authorize(self, request):
         body = json.loads(request.content)
         if (self.failure or len(self.calls) >= self.limit
                 or request.method != "POST" or str(request.url) != self.endpoint + "/chat/completions"
                 or body.get("model") != self.model or body.get("thinking") != {"type": "disabled"}
-                or body.get("max_tokens") != self.output_limit or body.get("temperature") != 0.7
-                or body.get("top_p") != 1.0 or body.get("tools") or not body.get("stream")
-                or body.get("stream_options") != {"include_usage": True}):
+                or body.get("max_tokens") != self.output_limit or body.get("top_p") != 1.0
+                or body.get("tools") or not self._valid_parameters(body)):
             self.failure = "请求超出官方合成评测的限定范围或用量上限"
             raise RuntimeError(self.failure)
         self.calls.append(dict(json_mode=body.get("response_format") == {"type": "json_object"}))
         request.headers["Authorization"] = "Bearer " + self._key
 
+    async def _measure_suggestion(self, response):
+        # 非流式接口只返回完成文本，在传输边界记下用量，不保留响应正文。
+        if self.selected_criteria is not None and response.is_success:
+            await response.aread()
+            usage = response.json().get("usage") or {}
+            self.calls[-1].update(input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"),
+                                  cached_input_tokens=usage.get("prompt_cache_hit_tokens"))
+
     @asynccontextmanager
     async def _openai_client(self, **_):
         # SDK 只持有占位值。核对实际请求参数和完整地址之后才加授权头。
         async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=90,
-                                     event_hooks={"request": [self._authorize]}) as transport:
+                                     event_hooks={"request": [self._authorize],
+                                                  "response": [self._measure_suggestion]}) as transport:
             async with AsyncOpenAI(base_url=self.endpoint, api_key=self.placeholder, http_client=transport,
                                    max_retries=0) as client:
                 try:
@@ -113,7 +143,9 @@ def run(provider, suite, rounds, answers=None, first_round=1):
     if answers:
         answers.parent.mkdir(parents=True, exist_ok=True)
         answers.touch(mode=0o600, exist_ok=False)
-    if suite in ("learning", "preferences"):
+    if suite == "suggested":
+        report = evaluate(live=True, provider=provider, suggested=True)
+    elif suite in ("learning", "preferences"):
         report = evaluate(live=True, provider=provider, preferences=suite == "preferences")
     else:
         rows, counts = [], []
@@ -127,7 +159,8 @@ def run(provider, suite, rounds, answers=None, first_round=1):
                 rows.extend(batch)
                 counts.append(score(batch))
         report = dict(dataset=dataset["name"], rounds=rounds, rows=rows, counts={"C": counts})
-    for row, replies in zip(report["rows"], provider.checks, strict=True):
+    checked = (row for row in report["rows"] if row["run_status"] != "skipped")
+    for row, replies in zip(checked, provider.checks, strict=True):
         cached = [a.get("cached_input_tokens") for a in row["attempts"]]
         row["cached_input_tokens"] = sum(cached) if None not in cached else None
         row.pop("criteria", None)
@@ -136,6 +169,12 @@ def run(provider, suite, rounds, answers=None, first_round=1):
             with answers.open("a", encoding="utf-8") as stream:
                 metadata = {k: row[k] for k in ("round", "case_id", "case", "enabled") if k in row}
                 print(json.dumps(dict(**metadata, answers=replies), ensure_ascii=False), file=stream)
+    if suite == "suggested":
+        drafts = report["suggestions"]
+        attempts = [attempt for row in report["rows"] for attempt in row["attempts"]]
+        report.update(suggestion_temperature=0.0, suggestion_requests=len(drafts),
+                      followup_requests=len(attempts), suggestion_cny=cost_range(drafts),
+                      followup_cny=cost_range(attempts))
     report.update(mode="live", suite=suite, model=provider.model, max_tokens=provider.output_limit,
                   context_window=CONTEXT, thinking=False, sampling=dict(temperature=0.7, top_p=1.0),
                   warmup_requests=0, requests=len(provider.calls), estimated_cny=cost_range(provider.calls))
@@ -145,13 +184,13 @@ def run(provider, suite, rounds, answers=None, first_round=1):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deepseek", action="store_true", required=True, help="显式确认调用官方付费接口")
-    parser.add_argument("--suite", required=True, choices=("followup", "learning", "transfer", "preferences"))
+    parser.add_argument("--suite", required=True, choices=("followup", "learning", "transfer", "preferences", "suggested"))
     parser.add_argument("--rounds", type=int, choices=(1, 2, 3))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--answers", type=Path, help="仅本地留存合成答复，不含推理")
     args = parser.parse_args()
-    args.rounds = args.rounds or (1 if args.suite in ("transfer", "preferences") else 3)
-    if args.suite in ("transfer", "preferences") and args.rounds != 1:
+    args.rounds = args.rounds or (1 if args.suite in ("transfer", "preferences", "suggested") else 3)
+    if args.suite in ("transfer", "preferences", "suggested") and args.rounds != 1:
         parser.error("独立留出题本只跑一轮")
     if args.suite == "learning" and args.rounds != 3:
         parser.error("个人方法固定各三轮")

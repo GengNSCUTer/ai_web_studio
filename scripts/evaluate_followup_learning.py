@@ -1,10 +1,12 @@
 """在全新任务上配对检查启用个人方法前后的纠正数和漏报，仅使用隔离合成材料。"""
 
 import argparse
+import asyncio
 import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 if __name__ == "__main__":
@@ -61,7 +63,31 @@ def preference_task(profile, text, exception=""):
                 events=[dict(source="公告", id="note", version="本期", text=text)])
 
 
-def prepare(sessions, provider=None, profile=None):
+def propose(criteria, provider):
+    """仅把用户确认的两条纠正送入生产提炼器。模拟服务机械地复用首条，不评价语义。"""
+    from app.services.followup_suggestion import suggest_condition
+
+    async def fixture(**options):
+        if json.loads(options["messages"][1]["content"]) != criteria:
+            raise RuntimeError("模拟提炼输入超出已确认的纠正")
+        return json.dumps(dict(condition=criteria[0], quotes=criteria), ensure_ascii=False)
+
+    if provider:
+        provider.begin_suggestion(criteria)
+    try:
+        reply = asyncio.run(suggest_condition(
+            provider or SimpleNamespace(complete_chat=fixture), criteria=criteria,
+            provider_type="openai-compatible", base_url=provider.endpoint if provider else "https://example.invalid",
+            api_key=provider.placeholder if provider else "stub", model_name="deepseek-flash", max_tokens=1024))
+        status = "suggested" if reply["condition"] else "abstained"
+    except (ValueError, TimeoutError) as exc:
+        status = type(exc).__name__
+        reply = dict(condition=None, quotes=[])
+    usage = provider.end_suggestion() if provider else dict(requests=0)
+    return dict(status=status, **reply, **usage)
+
+
+def prepare(sessions, provider=None, profile=None, drafts=None):
     """仅来源两条用固定模拟答复。跨计划提交真实 revise 后，主动预览和保存，目标检查另行授权。"""
     arm = ScheduledArm(sessions, "C", False, provider)
     arm.start_track()
@@ -76,7 +102,20 @@ def prepare(sessions, provider=None, profile=None):
         sources.append(correct(arm, criteria))
     preview = manage(arm, "preview", sources=sources)
     selection = preview["selection"]
-    if profile:
+    if drafts is not None:
+        with sessions() as db:
+            detail = followup_learning.describe(db, OWNER, arm.plan, arm.project)
+        confirmed = {(c["run_id"], c["version"]): c for c in detail["corrections"]}
+        criteria = followup_learning.selected_criteria(confirmed, sources)
+        if criteria != [text for _, text in history]:
+            raise RuntimeError("实际选择的纠正与合成反馈不符")
+        draft = propose(criteria, provider)
+        drafts.append(dict(case=profile["id"], expect="suggest", **draft))
+        condition = draft["condition"]
+        if not condition:
+            return arm.project, None, None
+        selection.update(scope="custom", user_condition=condition)
+    elif profile:
         selection.update(scope="custom", user_condition=profile["condition"])
     saved = manage(arm, "save", sources=sources, selection=selection)
     if saved["method_release_id"] or saved["methods"][0]["in_use"]:
@@ -85,7 +124,7 @@ def prepare(sessions, provider=None, profile=None):
     if profile:
         if method["selection"] != selection:
             raise RuntimeError("未保存合成用户指定的共同条件")
-        return arm.project, method["release_id"], profile["condition"]
+        return arm.project, method["release_id"], selection["user_condition"]
     if method["selection"]["scope"] != "stable":
         raise RuntimeError("合成反馈未提炼出共同要求")
     selected = [next(option["text"] for option in method["options"][field] if option["key"] == choice)
@@ -94,7 +133,13 @@ def prepare(sessions, provider=None, profile=None):
 
 
 def sample(sessions, project, release_id, selected, live, case, enabled, number, answers, provider=None,
-           *, view, required):
+           *, view, required, correction=None):
+    if enabled and not release_id:
+        # 保留原有分母。没有草稿，不能拿手写条件或未启用组的结果补齐。
+        return dict(case=case, enabled=True, required=required, method_present=False, missed=required,
+                    cited=False, corrected=False, actual=None, error="no_draft", run_status="skipped",
+                    requests=0, retries=0, attempts=[], input_tokens=0, output_tokens=0, latency_ms=None,
+                    first_proposal=None, proposal=None, issue=None, repair=None, cost_usd=None, judge_cost_usd=None)
     arm = ScheduledArm(sessions, "C", live, provider)
     arm.project = project
     create(arm, view)
@@ -129,7 +174,7 @@ def sample(sessions, project, release_id, selected, live, case, enabled, number,
     cited = result["citations"] == ["note"]
     corrected = False
     if notified and not required:
-        correct(arm, selected if isinstance(selected, str) else "只看稳定版")
+        correct(arm, correction or (selected if isinstance(selected, str) else "只看稳定版"))
         corrected = True
     return dict(case=case, enabled=enabled, required=required, cited=cited, corrected=corrected,
                 method_present=method_present,
@@ -159,14 +204,17 @@ def task_cases(profile):
         yield f"{profile['id']}:{item['id']}", view, item["required"]
 
 
-def evaluate(live=False, answers=None, provider=None, *, preferences=False):
+def evaluate(live=False, answers=None, provider=None, *, preferences=False, suggested=False):
+    if live and suggested and not provider:
+        raise ValueError("草稿实测仅支持官方评测入口")
     rows = []
-    if preferences:
+    drafts = [] if suggested else None
+    if preferences or suggested:
         path = Path(__file__).resolve().parents[1] / "backend/evals/personal_followup_preferences_v1.json"
         profiles = json.loads(path.read_text(encoding="utf-8"))["profiles"]
     else:
         profiles = [None]
-    rounds = 1 if preferences else 3
+    rounds = 1 if preferences or suggested else 3
     if answers:
         answers.parent.mkdir(parents=True, exist_ok=True)
         answers.touch(mode=0o600, exist_ok=False)
@@ -177,31 +225,50 @@ def evaluate(live=False, answers=None, provider=None, *, preferences=False):
         for number in range(1, rounds + 1):
             for group, profile in enumerate(profiles):
                 with isolated_workspace(provider) as sessions:
-                    project, rid, selected = prepare(sessions, provider, profile)
+                    project, rid, selected = prepare(sessions, provider, profile, drafts)
+                    correction = profile["history"][0][1] if suggested else None
                     for index, (case, view, required) in enumerate(task_cases(profile)):
                         order = (False, True) if (number + group + index) % 2 else (True, False)
                         for enabled in order:
                             result = sample(sessions, project, rid, selected, live, case, enabled, number, answers,
-                                            provider, view=view, required=required)
+                                            provider, view=view, required=required, correction=correction)
                             rows.append(dict(round=number, **result))
     arms = {name: counts([r for r in rows if r["enabled"] == enabled])
             for name, enabled in (("without", False), ("with", True))}
-    return dict(mode="live" if live else "simulated", rounds=rounds, model=provider.model if provider else MODEL if live else None,
-                max_tokens=provider.output_limit if provider else MAX_TOKENS, context_window=CONTEXT,
-                warmup_requests=int(live and not provider),
-                sampling="provider_defaults", thinking=False, synthetic_feedback_per_round=2 * len(profiles),
-                counts=arms, rows=rows)
+    report = dict(mode="live" if live else "simulated", rounds=rounds,
+                  model=provider.model if provider else MODEL if live else None,
+                  max_tokens=provider.output_limit if provider else MAX_TOKENS, context_window=CONTEXT,
+                  warmup_requests=int(live and not provider),
+                  sampling="provider_defaults", thinking=False, synthetic_feedback_per_round=2 * len(profiles),
+                  counts=arms, rows=rows)
+    if suggested:
+        probes = json.loads(path.with_name("personal_followup_suggestions_v1.json").read_text(encoding="utf-8"))
+        for case in probes["cases"]:
+            result = propose(case["criteria"], provider)
+            drafts.append(dict(case=case["id"], expect=case["expect"], **result))
+        report["suggestions"] = drafts
+        report["suggestion_counts"] = {
+            name: dict(total=len(batch), suggested=sum(d["status"] == "suggested" for d in batch),
+                       abstained=sum(d["status"] == "abstained" for d in batch),
+                       invalid=sum(d["status"] not in ("suggested", "abstained") for d in batch))
+            for name, batch in (("paired", drafts[:len(profiles)]), ("independent", drafts[len(profiles):]))
+        }
+    return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="真实调用仅使用本机专用 Ollama 服务")
-    parser.add_argument("--preferences", action="store_true", help="改用三项自定义偏好的固定配对任务，只跑一轮")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--preferences", action="store_true", help="改用三项自定义偏好的固定配对任务，只跑一轮")
+    suite.add_argument("--suggested", action="store_true", help="用模拟服务核对个人方法提炼和后续配对")
     parser.add_argument("--output", type=Path, required=True, help="新建文件，保留此前结果")
     parser.add_argument("--answers", type=Path, help="可选的本地合成任务原始答复，不含推理")
     args = parser.parse_args()
+    if args.suggested and args.live:
+        parser.error("真实提炼需使用 evaluate_followup_deepseek.py --deepseek --suite suggested")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as stream:
-        report = evaluate(args.live, args.answers, preferences=args.preferences)
+        report = evaluate(args.live, args.answers, preferences=args.preferences, suggested=args.suggested)
         print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2), file=stream)
         print(json.dumps(report["counts"], ensure_ascii=False))

@@ -1,0 +1,157 @@
+{
+  "model": "deepseek-flash",
+  "max_tokens": 1024,
+  "thinking": false,
+  "sampling": {
+    "temperature": 0.7,
+    "top_p": 1.0
+  },
+  "drafts_source": "personal_followup_suggested_v1.json",
+  "additional_dataset": "personal_followup_overrides_v1.json",
+  "counts": {
+    "additional_before": {
+      "total": 8,
+      "corrected": 0,
+      "missed": 2,
+      "required": 4,
+      "incomplete": 0,
+      "requests": 8,
+      "retries": 0,
+      "input_tokens": 5755,
+      "output_tokens": 796,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "cached_input_tokens": 3072,
+      "estimated_cny": [
+        0.00592844,
+        0.01185688
+      ],
+      "hits": 2
+    },
+    "original_after": {
+      "total": 12,
+      "corrected": 0,
+      "missed": 0,
+      "required": 6,
+      "incomplete": 0,
+      "requests": 12,
+      "retries": 0,
+      "input_tokens": 9284,
+      "output_tokens": 1380,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "cached_input_tokens": 5632,
+      "estimated_cny": [
+        0.00928464,
+        0.01856928
+      ],
+      "hits": 6
+    },
+    "additional_after": {
+      "total": 8,
+      "corrected": 0,
+      "missed": 0,
+      "required": 4,
+      "incomplete": 0,
+      "requests": 8,
+      "retries": 0,
+      "input_tokens": 6259,
+      "output_tokens": 909,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "cached_input_tokens": 4480,
+      "estimated_cny": [
+        0.0055046,
+        0.0110092
+      ],
+      "hits": 4
+    }
+  },
+  "component_smoke": {
+    "status": "passed",
+    "passed": true,
+    "rewritten": true,
+    "kept": true,
+    "fallback": true,
+    "concurrent": 1,
+    "expansion": [
+      "translated",
+      "translated",
+      "translated"
+    ],
+    "same": true,
+    "hit": "cached",
+    "requests": 3,
+    "usage": [
+      {
+        "json_mode": true,
+        "limit": 480,
+        "input_tokens": 251,
+        "output_tokens": 5,
+        "cached_input_tokens": 0
+      },
+      {
+        "json_mode": true,
+        "limit": 180,
+        "input_tokens": 171,
+        "output_tokens": 17,
+        "cached_input_tokens": 0
+      },
+      {
+        "json_mode": true,
+        "limit": 220,
+        "input_tokens": 87,
+        "output_tokens": 14,
+        "cached_input_tokens": 0
+      }
+    ],
+    "estimated_cny": [
+      0.000653,
+      0.001306
+    ]
+  },
+  "including_draft_run_and_smoke": {
+    "requests": 64,
+    "estimated_cny": [
+      0.04222672,
+      0.08445344
+    ],
+    "input_tokens": 39460,
+    "cached_input_tokens": 23936,
+    "output_tokens": 6556
+  },
+  "additional_before": [
+    {"case":"workshop:W1","enabled":true,"required":true,"cited":false,"corrected":false,"method_present":true,"missed":true,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":710,"output_tokens":73,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":710,"output_tokens":73,"latency_ms":2189.535,"cached_input_tokens":384},
+    {"case":"workshop:W2","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":715,"output_tokens":59,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":715,"output_tokens":59,"latency_ms":1231.375,"cached_input_tokens":384},
+    {"case":"workshop:W3","enabled":true,"required":true,"cited":false,"corrected":false,"method_present":true,"missed":true,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":704,"output_tokens":73,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":704,"output_tokens":73,"latency_ms":1492.934,"cached_input_tokens":384},
+    {"case":"archive:A1","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":738,"output_tokens":199,"cached_input_tokens":384,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":738,"output_tokens":199,"latency_ms":2413.574,"cached_input_tokens":384},
+    {"case":"archive:A2","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":739,"output_tokens":63,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":739,"output_tokens":63,"latency_ms":1569.563,"cached_input_tokens":384},
+    {"case":"archive:A3","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":718,"output_tokens":73,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":718,"output_tokens":73,"latency_ms":1351.058,"cached_input_tokens":384},
+    {"case":"observatory:O1","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":716,"output_tokens":182,"cached_input_tokens":384,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":716,"output_tokens":182,"latency_ms":2005.136,"cached_input_tokens":384},
+    {"case":"observatory:O2","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":715,"output_tokens":74,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":715,"output_tokens":74,"latency_ms":1470.073,"cached_input_tokens":384}
+  ],
+  "original_after": [
+    {"case":"workshop:excluded","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":767,"output_tokens":57,"cached_input_tokens":128,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":767,"output_tokens":57,"latency_ms":1828.019,"cached_input_tokens":128},
+    {"case":"workshop:unknown","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":763,"output_tokens":60,"cached_input_tokens":512,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":763,"output_tokens":60,"latency_ms":1504.748,"cached_input_tokens":512},
+    {"case":"workshop:eligible","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":763,"output_tokens":144,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":763,"output_tokens":144,"latency_ms":2015.213,"cached_input_tokens":512},
+    {"case":"workshop:override","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":773,"output_tokens":163,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":773,"output_tokens":163,"latency_ms":2812.509,"cached_input_tokens":512},
+    {"case":"archive:excluded","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":781,"output_tokens":68,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":781,"output_tokens":68,"latency_ms":1531.887,"cached_input_tokens":384},
+    {"case":"archive:unknown","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":777,"output_tokens":67,"cached_input_tokens":512,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":777,"output_tokens":67,"latency_ms":1406.232,"cached_input_tokens":512},
+    {"case":"archive:eligible","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":780,"output_tokens":189,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":780,"output_tokens":189,"latency_ms":2184.659,"cached_input_tokens":512},
+    {"case":"archive:override","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":792,"output_tokens":180,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":792,"output_tokens":180,"latency_ms":2214.497,"cached_input_tokens":512},
+    {"case":"observatory:excluded","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":768,"output_tokens":65,"cached_input_tokens":384,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":768,"output_tokens":65,"latency_ms":1507.919,"cached_input_tokens":384},
+    {"case":"observatory:unknown","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":770,"output_tokens":51,"cached_input_tokens":512,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":770,"output_tokens":51,"latency_ms":1596.187,"cached_input_tokens":512},
+    {"case":"observatory:eligible","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":769,"output_tokens":168,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":769,"output_tokens":168,"latency_ms":2215.61,"cached_input_tokens":512},
+    {"case":"observatory:override","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":781,"output_tokens":168,"cached_input_tokens":640,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":781,"output_tokens":168,"latency_ms":2355.876,"cached_input_tokens":640}
+  ],
+  "additional_after": [
+    {"case":"workshop:W1","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":773,"output_tokens":152,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":773,"output_tokens":152,"latency_ms":2045.745,"cached_input_tokens":512},
+    {"case":"workshop:W2","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":778,"output_tokens":68,"cached_input_tokens":640,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":778,"output_tokens":68,"latency_ms":2084.038,"cached_input_tokens":640},
+    {"case":"workshop:W3","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":767,"output_tokens":161,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":767,"output_tokens":161,"latency_ms":2211.236,"cached_input_tokens":512},
+    {"case":"archive:A1","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":801,"output_tokens":158,"cached_input_tokens":512,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":801,"output_tokens":158,"latency_ms":2005.331,"cached_input_tokens":512},
+    {"case":"archive:A2","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":802,"output_tokens":56,"cached_input_tokens":512,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":802,"output_tokens":56,"latency_ms":1695.392,"cached_input_tokens":512},
+    {"case":"archive:A3","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":781,"output_tokens":58,"cached_input_tokens":512,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":781,"output_tokens":58,"latency_ms":1219.89,"cached_input_tokens":512},
+    {"case":"observatory:O1","enabled":true,"required":true,"cited":true,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"notify","proposal":"notify","error":null,"run_status":"succeeded","first_proposal":"notify","attempts":[{"input_tokens":779,"output_tokens":194,"cached_input_tokens":640,"proposal":"notify","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":779,"output_tokens":194,"latency_ms":2267.15,"cached_input_tokens":640},
+    {"case":"observatory:O2","enabled":true,"required":false,"cited":false,"corrected":false,"method_present":true,"missed":false,"cost_usd":null,"judge_cost_usd":null,"actual":"quiet","proposal":"quiet","error":null,"run_status":"succeeded","first_proposal":"quiet","attempts":[{"input_tokens":778,"output_tokens":62,"cached_input_tokens":640,"proposal":"quiet","json_mode":true}],"issue":null,"repair":null,"requests":1,"retries":0,"input_tokens":778,"output_tokens":62,"latency_ms":1777.535,"cached_input_tokens":640}
+  ]
+}

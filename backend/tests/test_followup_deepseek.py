@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 
+from scripts.evaluate_followup import DATASET
 from scripts.evaluate_followup_deepseek import OfficialFlash, cost_range, run
 from scripts.followup_experiment import OWNER, Recorder, ScheduledArm, fixture_answer, isolated_workspace
 from scripts.evaluate_followup_learning import CASES
@@ -75,6 +76,56 @@ class DeepSeekTests(unittest.TestCase):
                     self.assertNotIn(method["user_condition"], str(payload))
             self.assertEqual(first, second)
         self.assertEqual(len(conditions), 3)
+
+    def test_only_selected_corrections_reach_suggestion_and_abstentions_have_no_substitute(self):
+        path = DATASET.with_name("personal_followup_preferences_v1.json")
+        profiles = json.loads(path.read_text(encoding="utf-8"))["profiles"]
+        probes = json.loads(path.with_name("personal_followup_suggestions_v1.json").read_text(encoding="utf-8"))
+        selected = [[text for _, text in p["history"]] for p in profiles] + [p["criteria"] for p in probes["cases"]]
+        extracted, checks = [], []
+
+        async def handle(_, request):
+            body = json.loads(request.content)
+            messages = body["messages"]
+            user = json.loads(messages[1]["content"])
+            if body["stream"]:
+                checks.append(user)
+                return chunk(fixture_answer(messages))
+            self.assertEqual(len(messages), 2)
+            self.assertEqual(body["temperature"], 0)
+            self.assertEqual(body["response_format"], {"type": "json_object"})
+            self.assertEqual(user, selected[len(extracted)])
+            extracted.append(user)
+            result = dict(condition=user[0], quotes=user)
+            if len(extracted) == 2:
+                result = dict(condition=None, quotes=[])
+            if len(extracted) == 3:
+                result["quotes"] = ["不存在的依据"] * 2
+            message = dict(role="assistant", content=json.dumps(result, ensure_ascii=False))
+            return httpx.Response(200, json=dict(id="mock", model="deepseek-flash", object="chat.completion", created=1,
+                choices=[dict(index=0, message=message, finish_reason="stop")],
+                usage=dict(prompt_tokens=25, completion_tokens=8, total_tokens=33, prompt_cache_hit_tokens=6)))
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle):
+            report = run(OfficialFlash("fake"), "suggested", 1)
+        self.assertEqual(extracted, selected)
+        drafts = report["suggestions"]
+        self.assertEqual(len(drafts), 9)
+        self.assertEqual(report["suggestion_counts"]["paired"], dict(total=3, suggested=1, abstained=1, invalid=1))
+        self.assertEqual(report["followup_requests"], 16)
+        self.assertEqual([d["status"] for d in drafts[:2]], ["suggested", "abstained"])
+        self.assertIsNone(drafts[2]["condition"])
+        self.assertEqual(len(report["rows"]), 24)
+        self.assertEqual((report["requests"], report["suggestion_requests"], len(checks)), (25, 9, 16))
+        self.assertEqual([v["method"]["user_condition"] for v in checks if v.get("method")], [selected[0][0]] * 4)
+        self.assertTrue(all(p["condition"] not in str(checks) for p in profiles))
+        skipped = [r for r in report["rows"] if r["error"] == "no_draft"]
+        self.assertEqual(len(skipped), 8)
+        self.assertTrue(all(r["enabled"] and not r["method_present"] and not r["requests"] for r in skipped))
+        self.assertEqual(report["counts"]["with"]["missed"], 4)
+        self.assertEqual(report["suggestion_cny"], cost_range(drafts))
+        calls = drafts + [a for r in report["rows"] for a in r["attempts"]]
+        self.assertEqual(report["estimated_cny"], cost_range(calls))
 
     def test_actual_worker_separates_attempts_and_counts_both(self):
         provider = OfficialFlash("fake")

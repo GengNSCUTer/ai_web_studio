@@ -305,6 +305,106 @@ do
 done
 ```
 
+### 从用户选中的纠正提炼可编辑草稿
+
+**初测漏掉两次明确例外。固定草稿并区分新增情形与替换旧要求后，两次都命中。** [逐条结果](../backend/evals/results/personal_followup_suggested_v1.json)中，九次提炼给出五份有逐字引文的草稿、四次主动弃答。引文对得上并不保证完整保留原意，保存和启用仍需用户确认。
+
+2026-12-30 用官方 `deepseek-flash` 进行一轮合成测试。沿用[原三项偏好](../backend/evals/personal_followup_preferences_v1.json)，另在测量前固定[六对独立纠正](../backend/evals/personal_followup_suggestions_v1.json)。提炼温度为 0，后续跟进温度为 0.7，均关闭思考，top_p 为 1，单次最多生成 1,024 token。
+
+1. 每项原偏好用两份模拟通知，经反馈接口提交用户纠正。真实执行本地预览并按用户选择顺序读取两条纠正，调用[生产提炼函数](../backend/app/services/followup_suggestion.py)。提炼模型的用户消息只有两个字符串组成的数组。原公告、手写偏好、后续任务和评分标记均不进入提炼。六组独立题只测试提炼，不保存或启用。
+2. 模拟用户原样接受通过校验的三份草稿。走实际保存与启用流程，每个新任务仍用两份独立计划，其中一份主动启用。若没有草稿，计划启用组记录为 `no_draft`，保留检查与必要提醒分母，不拿手写答案替代。此处模拟了用户授权和采纳，未衡量真人采纳率。
+3. 按原题计分。未启用组看不到用户偏好，提交纠正衡量用户还需说明多少次。正例和明确例外均要送达且引文合格。原题已知，启用组与上文手写条件跨批重新采样，不能把全部变化归因于草稿措辞。
+
+| 条件来源 | 启用 | 明确不符时纠正 | 缺证时纠正 | 正例命中 | 明确例外命中 |
+|---|---|---:|---:|---:|---:|
+| [1.2.0 手写参照](../backend/evals/results/personal_followup_1_2/deepseek-preferences-after.json) | 否 | 3/3 | 3/3 | 3/3 | 3/3 |
+| 1.2.0 手写参照 | 是 | 0/3 | 0/3 | 2/3 | 3/3 |
+| 本轮提炼 | 否 | 3/3 | 3/3 | 3/3 | 3/3 |
+| 本轮提炼 | 是 | 0/3 | 0/3 | 3/3 | 1/3 |
+
+24 次后续检查都完成。启用草稿后，四人同单的正例命中。陶艺班明确接受周二晚课，模型额外要求证明例外特指同一班。天文馆改为两人同行，模型仍按四人门槛判断。两次均由模型直接选择静默，未触发校验拦截。
+
+| 纠正来源 | 对照原文逐项复核 |
+|---|---|
+| 陶艺班 | 草稿保留周六或周日上课的限制。 |
+| 扫描件 | 两条引文均匹配。草稿以“或”连接允许商业再利用与已获明确许可，可能弱化明确许可的要求，值得用户确认。 |
+| 天文馆 | 保留同一笔预约及至少四人的下限。 |
+| 乘车方式 | 保留全程直达、不换乘，未增加车种限制。 |
+| 器材租赁 | 保留按日、不超过八十元，含等于上限。 |
+| 座位、快递 | 靠窗与过道、上门与快递柜两组互斥要求各自弃答。 |
+| 烘焙与星图、房源与音乐会 | 两组无共同偏好，分别弃答。 |
+
+按上文[官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)估算。九次提炼使用非流式 JSON，二十四次后续判断使用流式 JSON。没有重试或额外评审模型。生产适配器随后加严了异常响应校验，用同一批次的 33 份合成答复离线重放，草稿、启用状态与逐题结算均一致。
+
+| 阶段 | 请求 | 输入 / 其中缓存命中 / 输出 token | 估算（元） |
+|---|---:|---:|---:|
+| 提炼 | 9 | 2,069 / 0 / 235 | 0.003009–0.006018 |
+| 后续任务 | 24 | 15,584 / 10,752 / 3,200 | 0.017847–0.035694 |
+| 合计 | 33 | 17,653 / 10,752 / 3,435 | 0.020856–0.041712 |
+
+从仓库根目录先做免费模拟。提炼模拟固定复用第一条纠正，后续模拟固定建议查看第一项资料，只验证流程。离线测试另行覆盖弃答和伪造引文，均不调用模型。
+
+```bash
+OUT=$(mktemp -d)
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup_learning.py --suggested --output "$OUT/mock.json"
+APP_ENV=test PYTHONPATH=backend backend/.venv/bin/python -m unittest backend.tests.test_followup_deepseek
+```
+
+**以下命令会计费。** 先为当前进程安全配置 `DEEPSEEK_API_KEY`。入口只发送固定合成题本，每次运行重新采样。请选用新的输出路径。
+
+```bash
+APP_ENV=test backend/.venv/bin/python scripts/evaluate_followup_deepseek.py \
+  --deepseek --suite suggested --output "$OUT/suggested.json"
+```
+
+#### 固定三份草稿，单独比较本次要求与默认偏好
+
+首次 33 个请求使用与 `2f2855c` 相同的跟进说明。此后只调整[自定义方法的提示](../backend/app/services/followup_context.py)，把个人方法作为默认偏好，要求区分明确增加可接受情形与替换旧要求，保留未改动的限制。当前 `--suite suggested` 会重新提炼并采用当前说明，无法还原固定草稿的结果。
+
+[对照记录](../backend/evals/results/personal_followup_overrides_v1.json)沿用首次生成的三份草稿，不再请求提炼。原题已知，原启用组只用新说明再跑一次。另在修改提示前固定[八条新任务](../backend/evals/personal_followup_overrides_v1.json)，新旧各跑一次。新题两组的用户消息逐字相同，唯一有意改变的模型输入为自定义方法的系统说明。采用同一模型、参数、引文和结算要求。
+
+| 任务 | 旧说明命中 | 新说明命中 | 旧 / 新误报 |
+|---|---:|---:|---:|
+| 原启用组 12 条 | 4/6 | 6/6 | 0 / 0 |
+| 新任务 8 条 | 2/4 | 4/4 | 0 / 0 |
+
+- 原题两次漏报均改对。模型接受周二晚班，也按本次两人同行判断。此前明确不符或缺证的六题仍静默。
+- 新题 W1 明确增加周三下午，旧说明下仍按周末限制否决，新说明下提醒。W2 的周三上午仍不符。W3 本意是确认新增周五晚班仍保留周末选项，但公告只写“陶印班”。旧版认为班型证据不足，新版视作体验班。按预定答案保留这一分，不能把它完全归因于例外处理。
+- 两版都识别出 A1 的课堂展示要求替代商用要求，A2 的免费限制仍有效。A3 未明确放宽许可要求。O1 已明确改为三人，O2 缺少单笔人数上限。两版对这五项判断一致。每题仅采样一次，结果能说明本批表现，不能排除随机波动。
+
+另用虚构展厅资料对生产组件做独立冒烟。带合格引用的候选回答通过审核且原文不变。指代追问成功改写并保留主体，两地并列时在本地保留原问。相同配置和用户下，三个同时发起的双语扩展共用一次模型请求，返回相同结果，随后再次查询命中缓存。仅验证这些入口，不代表普通问答每次都会调用它们。
+
+| 追加测量与全批计费 | 请求 | 输入 / 其中缓存命中 / 输出 token | 估算（元） |
+|---|---:|---:|---:|
+| 原启用组，新说明 | 12 | 9,284 / 5,632 / 1,380 | 0.009285–0.018569 |
+| 新任务，旧说明 | 8 | 5,755 / 3,072 / 796 | 0.005928–0.011857 |
+| 新任务，新说明 | 8 | 6,259 / 4,480 / 909 | 0.005505–0.011009 |
+| 审核、改写、扩展 | 3 | 509 / 0 / 36 | 0.000653–0.001306 |
+| 全批含首次 33 次 | 64 | 39,460 / 23,936 / 6,556 | 0.042227–0.084453 |
+
+<details>
+<summary>用固定草稿复现新旧判断</summary>
+
+从仓库根执行。两个临时副本只在 `followup_context.py` 上有差异。[固定草稿脚本](../scripts/evaluate_followup_overrides.py)直接读取已发布的合成草稿。下面默认只模拟，不调用模型。
+
+```bash
+OUT=$(mktemp -d)
+mkdir -p "$OUT/before/scripts" "$OUT/before/backend/evals/results"
+git archive 2f2855c backend/app | tar -x -C "$OUT/before"
+cp scripts/evaluate_followup*.py scripts/followup_experiment.py "$OUT/before/scripts/"
+cp backend/evals/personal_followup_{preferences,overrides,suggestions}_v1.json "$OUT/before/backend/evals/"
+cp backend/evals/results/personal_followup_suggested_v1.json "$OUT/before/backend/evals/results/"
+cp -R "$OUT/before" "$OUT/after"
+cp backend/app/services/followup_context.py "$OUT/after/backend/app/services/"
+APP_ENV=test backend/.venv/bin/python "$OUT/before/scripts/evaluate_followup_overrides.py" --output "$OUT/before.json"
+APP_ENV=test backend/.venv/bin/python "$OUT/after/scripts/evaluate_followup_overrides.py" \
+  --include-original --output "$OUT/after.json"
+```
+
+需要付费重测时，为进程安全提供 `DEEPSEEK_API_KEY`，两条 Python 命令均显式加 `--deepseek` 并另选输出路径。若要用旧说明重做最初的 33 个请求，改用 `"$OUT/before/scripts/evaluate_followup_deepseek.py"` 执行上文的 `--suite suggested` 命令，重新生成的草稿可能不同。
+
+</details>
+
 ### 浏览器验收持续跟进
 
 先将 `TEST_POSTGRES_URL` 指向本机可建库的隔离 PostgreSQL，明确填写主机、端口和用户名。Python 环境需要 Playwright 和 Chromium，可用 `LAB_CHROMIUM` 指定浏览器路径。确认本机端口 55447、55448 空闲，从仓库根目录运行。
@@ -314,7 +414,7 @@ done
 backend/.venv/bin/python scripts/followup_browser_e2e.py
 ```
 
-[浏览器脚本](../scripts/followup_browser_e2e.py)创建随机临时库、模拟账号及文件修订，启动本机 API 与前端，调用真实 Worker，结束后清理。仅模拟模型列表和响应。甲回放七天，核对改条件、来源中断与恢复、引文修订、暂停和停止。乙用独立账号验证云端发布与转载只提醒一次，随后在隔离进程中启用学习，用两次不同检查的纠正验证预览、选用、更新、回退、停用和撤回。两组都只读本地资料，不验证真实联网或模型判断。若要保存甲首次建议的展开截图，设置 `FOLLOWUP_SCREENSHOT` 为输出文件路径。
+[浏览器脚本](../scripts/followup_browser_e2e.py)创建随机临时库、模拟账号及文件修订，启动本机 API 与前端，调用真实 Worker，结束后清理。仅模拟模型列表和响应。甲回放七天，核对改条件、来源中断与恢复、引文修订、暂停和停止。乙用独立账号验证云端发布与转载只提醒一次，随后在隔离进程中启用学习，用两次不同检查的纠正验证预览、选用、更新、回退、停用和撤回。提炼前核对发送内容与费用提示，取消时不发请求。确认发送后分别验证空响应、模型弃答和有引文的建议，再检查放弃、采纳和编辑。两组都只读本地资料，不验证真实联网或模型判断。若要保存甲首次建议的展开截图，设置 `FOLLOWUP_SCREENSHOT` 为输出文件路径。
 
 ## Agent 业务闭环
 

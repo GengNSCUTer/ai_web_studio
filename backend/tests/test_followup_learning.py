@@ -131,6 +131,8 @@ class LearningTests(MethodFixture):
         self.apply("enable", release_id=new_id)
         self.issue("2.2")
         self.assertNotIn(condition, str(self.prompts[-1]))
+        self.assertNotIn("method.user_condition", self.prompts[-1][0]["content"])
+        self.assertIn("共同条件也必须满足", self.prompts[-1][0]["content"])
         restored = self.apply("rollback", release_id=new_id, affected_task_ids=[self.key])
         self.assertIsNone(restored["method_release_id"])
         self.assertEqual(restored["methods"][0]["selection"]["user_condition"], condition)
@@ -157,6 +159,10 @@ class LearningTests(MethodFixture):
         self.assertEqual(list(payload)[-3:], ["sources", "method", "criteria"])
         self.assertNotIn(condition, system["content"])
         self.assertNotIn(latest, system["content"])
+        self.assertNotIn("共同条件也必须满足", system["content"])
+        for rule in ("method.user_condition 是默认偏好", "原有和新增情形满足其一",
+                     "不再用已替换的旧条件否决", "未改动的限制仍有效", "原文证明事实"):
+            self.assertIn(rule, system["content"])
 
     def test_custom_release_rejects_changed_or_downgraded_selection(self):
         row = self.custom()

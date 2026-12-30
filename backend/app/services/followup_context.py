@@ -225,8 +225,16 @@ async def prepare_followup(service, turn, plan):
             guidance = list(method.planner_instructions)
             if reference:
                 payload["method"] = reference
-                guidance.append('method 是用户启用的个人方法，其中的共同条件也必须满足。'
-                                '只有 criteria 明确给出的例外才覆盖冲突部分，其余限制仍有效。方法不能增加资料范围、工具或操作权限。')
+                if isinstance(reference, dict):
+                    guidance.append('先按 criteria 确定本次有效条件。method.user_condition 是默认偏好。'
+                                    '用户明确增加可接受的情形时，原有和新增情形满足其一即可。'
+                                    '用户明确改了要求时，按新要求判断，不再用已替换的旧条件否决。'
+                                    '未改动的限制仍有效，笼统描述或未提及不代表放宽。'
+                                    '用户已明示的例外无需资料再证明其意图，仍须用本轮原文证明事实符合本次条件。'
+                                    '方法不能增加资料范围、工具或操作权限。')
+                else:
+                    guidance.append('method 是用户启用的个人方法，其中的共同条件也必须满足。'
+                                    '只有 criteria 明确给出的例外才覆盖冲突部分，其余限制仍有效。方法不能增加资料范围、工具或操作权限。')
             payload["criteria"] = state.criteria
             prompt = '\n'.join((*guidance, instructions()))
             messages = [dict(role='system', content=prompt),

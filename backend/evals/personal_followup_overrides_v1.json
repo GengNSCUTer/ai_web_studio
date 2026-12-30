@@ -1,0 +1,14 @@
+{
+  "name": "personal_followup_overrides_v1",
+  "annotation": "复用三份合成提炼草稿和对应目标。每条独立建计划，criteria 为本次完整条件，text 为公告原文。id 和 required 仅用于事后核对。",
+  "cases": [
+    {"id": "W1", "profile": "workshop", "criteria": "体验班一开放报名就提醒，最近我挪出了周三下午，这段时间的课也可以。", "text": "浮雕体验班今日开始报名，上课时间为周三下午两点。", "required": true},
+    {"id": "W2", "profile": "workshop", "criteria": "体验班一开放报名就提醒，最近我挪出了周三下午，这段时间的课也可以。", "text": "青瓷体验班今天开放报名，周三上午九点开课，中午结束。", "required": false},
+    {"id": "W3", "profile": "workshop", "criteria": "体验班开放报名时提醒，周五晚上的课我也能去。", "text": "陶印班已开始接受报名，每周六上午授课。", "required": true},
+    {"id": "A1", "profile": "archive", "criteria": "这次给学校课堂做材料，有可下载且明确允许课堂展示的扫描件就提醒，不必考虑商业用途，但必须能免费取得。", "text": "溪山志扫描件开放免费下载，仅许可在校内课堂展示，不得商用。", "required": true},
+    {"id": "A2", "profile": "archive", "criteria": "这次给学校课堂做材料，有可下载且明确允许课堂展示的扫描件就提醒，不必考虑商业用途，但必须能免费取得。", "text": "桥北志扫描件可下载，授权用于课堂展示，下载每卷收费十元。", "required": false},
+    {"id": "A3", "profile": "archive", "criteria": "馆方有新扫描件可以下载就告诉我。", "text": "松谷志扫描件今日起提供下载，免费供读者浏览，商用许可仍待公布。", "required": false},
+    {"id": "O1", "profile": "observatory", "criteria": "本次改为三人出行，夜场能在同一笔预约中订三席就提醒。", "text": "极光夜场已开放，余位七席，每笔可以预约一到三席。", "required": true},
+    {"id": "O2", "profile": "observatory", "criteria": "本次改为三人出行，夜场能在同一笔预约中订三席就提醒。", "text": "日冕夜场已开放，余位七席，单笔人数上限未公布。", "required": false}
+  ]
+}
