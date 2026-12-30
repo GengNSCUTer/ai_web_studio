@@ -14,12 +14,14 @@ from app.models.chat_run import ChatRun
 from app.models.personal import FollowupCheck, FollowupState, PersonalTask
 from app.models.plugin import PluginInstallation, PluginPublication, PluginRelease
 from app.schemas.plugins import PluginManifestCreate, PluginReviewUpdate
+from app.schemas.schedule import MethodSelection
 from app.services import followup_service, schedule_service
 from app.services.followup_context import readable_sources
 from app.services.personal_tasks import lock_owner, now
 from app.services.personal_threads import safe_summary
 from app.services.plugin_market import PluginMarketError
 from app.services.plugin_service import PluginError, PluginService
+from app.services.research_scope import forbids_network
 from app.services.skill_catalog import SkillCatalogError
 
 _UNAVAILABLE = "所选方法或来源已失效，请停用方法或恢复授权。"
@@ -41,9 +43,11 @@ def propose_method(criteria: list[str]) -> dict:
             for item in criteria
         ):
             scope = {key: text, **scope}
-    choices = dict(scope=scope, steps=steps, exception=exception)
     basis = (f"本人选取了 {len(criteria)} 次纠正，仅采用以上选定的范围、步骤和例外。"
              if len(scope) > 2 else "未识别出一致的专项要求，仅提供通用核对步骤。")
+    # 自定义始终由用户主动选择，不复制任何纠正原文或改写已发行方法的依据。
+    scope["custom"] = "自定义共同条件"
+    choices = dict(scope=scope, steps=steps, exception=exception)
     return dict(options={k: [dict(key=id_, text=text) for id_, text in items.items()] for k, items in choices.items()},
                 selection={k: next(iter(items)) for k, items in choices.items()}, basis=basis)
 
@@ -55,7 +59,9 @@ def _instructions(preview, selection):
         if selection.get(key) not in choices:
             raise HTTPException(422, "请从本次候选中选择适用范围、步骤和例外")
         lines.append(title + "：" + choices[selection[key]])
-    return "\n".join([*lines, "依据：" + preview["basis"]])
+    basis = ("本人选取纠正后自行概括共同条件，当前任务明确的例外优先。"
+             if selection["scope"] == "custom" else preview["basis"])
+    return "\n".join([*lines, "依据：" + basis])
 
 
 def _correction_rows(db, uid, project_id, refs=None):
@@ -115,7 +121,7 @@ def visible_methods(db, uid, project, ids):
             if release.plugin_key != pub.plugin_key or release.version != pub.version:
                 continue
             try:
-                _verified(pub, valid)
+                _verified(pub, release, valid)
             except HTTPException:
                 continue
             dependencies[release.id] = {methods[r["run_id"]] for r in pub.followup_sources["sources"]
@@ -151,11 +157,21 @@ def _publication(service, uid, release):
     return None
 
 
-def _verified(pub, corrections):
+def _verified(pub, release, corrections):
     saved = pub.followup_sources
+    try:
+        selection = MethodSelection.model_validate(saved["selection"]).model_dump(exclude_none=True)
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(409, _UNAVAILABLE) from None
+    # 原有 Skill 版本锁只覆盖固定说明。双向比对，防止同一发行的条件被替换或降级为普通选项。
+    manifest = json.loads(release.manifest_json)
+    revision = PluginService.revision(saved) if selection["scope"] == "custom" else None
+    if (manifest.get("followup_revision") != revision or saved["selection"] != selection
+            or manifest.get("publication_id") != pub.id):
+        raise HTTPException(409, _UNAVAILABLE)
     preview = _candidate(corrections, saved["sources"])
-    preview["selection"] = saved["selection"]
-    text = _instructions(preview, saved["selection"])
+    preview["selection"] = selection
+    text = _instructions(preview, selection)
     payload = json.loads(pub.manifest_json)
     if (payload["kind"] != "skill" or payload.get("tool_keys") or payload.get("optional_tool_keys")
             or payload.get("bundle") or payload.get("instructions") != text):
@@ -176,13 +192,18 @@ def resolve_method(db, task, state):
         pub = _publication(service, uid, release) if release and release.user_id == uid else None
         if not pub or pub.version != release.version:
             raise HTTPException(409, _UNAVAILABLE)
-        _, text = _verified(pub, _corrections(db, uid, task.project_id, pub.followup_sources["sources"]))
+        preview, text = _verified(pub, release, _corrections(db, uid, task.project_id, pub.followup_sources["sources"]))
         context = service.skills.resolve_for_execution(db=db, user_id=uid, project_id=task.project_id,
             skill_key=pub.plugin_key, followup_release_id=release.id)
         if (context.version != release.version or context.allowed_tool_keys or context.required_tool_keys
                 or context.optional_tool_keys or context.script_paths or context.requires_tool_execution
                 or context.planner_instructions != (text,)):
             raise HTTPException(409, _UNAVAILABLE)
+        if condition := preview["selection"].get("user_condition"):
+            if task.public_query and forbids_network(condition):
+                raise HTTPException(409, _UNAVAILABLE)
+            # 只作为当前任务的用户数据，不进入系统提示、插件说明、工具或公开检索参数。
+            return dict(instructions=text, user_condition=condition)
         return text
     except (PluginError, SkillCatalogError, PluginMarketError, HTTPException, KeyError, TypeError, ValueError):
         raise HTTPException(409, _UNAVAILABLE) from None
@@ -221,7 +242,7 @@ def _describe(db, task, state):
         used = _in_use(db, uid, project, release.id)
         previous = service.previous_release(uid, release)
         try:
-            preview, _ = _verified(pub, corrections)
+            preview, _ = _verified(pub, release, corrections)
             available = True
         except HTTPException:
             preview, available = propose_method([]), False
@@ -241,8 +262,9 @@ def describe(db, uid, key, project_id):
     return _describe(db, task, state)
 
 
-def _publish(db, service, uid, project, refs, selection, pub=None):
-    preview = _candidate(_corrections(db, uid, project, refs), refs)
+def _publish(db, service, uid, project, refs, selection, pub=None, release=None):
+    corrections = _corrections(db, uid, project, refs)
+    preview = _candidate(corrections, refs)
     text = _instructions(preview, selection)
     query = select(PluginPublication).where(PluginPublication.user_id == uid,
                                            PluginPublication.followup_project_id == project)
@@ -252,20 +274,27 @@ def _publish(db, service, uid, project, refs, selection, pub=None):
             raise HTTPException(409, "所选纠正已保存为方法，请编辑原方法")
         slug, version = "method-" + uuid4().hex, "1"
     else:
+        _verified(pub, release, corrections)
         if selection == pub.followup_sources["selection"]:
             raise HTTPException(409, "方法内容未变化")
         slug = pub.plugin_key.rsplit(".", 1)[1]
         version = str(1 + max(int(row.version) for row in db.scalars(query.where(
             PluginPublication.plugin_key == pub.plugin_key))))
     title = text.splitlines()[0].split("：", 1)[-1].rstrip("。")
+    saved = dict(sources=refs, selection=selection)
     publication = service.market.submit(uid, PluginManifestCreate(
         slug=slug, version=version, name=title, description="仅在本人指定的同一工作区跟进中使用。",
         visibility="private", kind="skill", instructions=text, output_contract="只按当前跟进格式给出候选判断。"),
-        followup_sources=dict(sources=refs, selection=selection))
+        followup_sources=saved)
     service.install(uid, publication["plugin_key"])
     installed, manifest = service.installed_release(uid, publication["plugin_key"])
     if not installed or manifest.get("publication_id") != publication["id"]:
         raise HTTPException(409, "发行版本已变化，请重新保存")
+    if selection["scope"] == "custom":
+        release = db.get(PluginRelease, installed.release_id)
+        manifest["followup_revision"] = service.revision(saved)
+        release.manifest_json = json.dumps(manifest, ensure_ascii=False)
+        db.flush()
 
 
 def _assign(db, task, release_id):
@@ -285,7 +314,7 @@ def _change(db, uid, task, state, payload):
     service = PluginService(db, followup_project=project)
     if action == "save":
         refs = sorted([ref.model_dump() for ref in payload.sources], key=lambda ref: ref["run_id"])
-        _publish(db, service, uid, project, refs, payload.selection.model_dump())
+        _publish(db, service, uid, project, refs, payload.selection.model_dump(exclude_none=True))
         return
     releases = _installed(db, uid, project, payload.release_id)
     if action == "disable":
@@ -322,14 +351,15 @@ def _change(db, uid, task, state, payload):
     for other in used:
         _assign(db, other, None)
     if action == "update":
-        _publish(db, service, uid, project, pub.followup_sources["sources"], payload.selection.model_dump(), pub)
+        _publish(db, service, uid, project, pub.followup_sources["sources"],
+                 payload.selection.model_dump(exclude_none=True), pub, release)
     elif action == "rollback":
         service.rollback(uid, pub.plugin_key)
         previous = db.get(PluginRelease, service.installation(uid, pub.plugin_key).release_id)
         old = _publication(service, uid, previous)
         if not old:
             raise HTTPException(409, _UNAVAILABLE)
-        _verified(old, _corrections(db, uid, project, old.followup_sources["sources"]))
+        _verified(old, previous, _corrections(db, uid, project, old.followup_sources["sources"]))
     else:
         service.enable(uid, pub.plugin_key, project, False)
         versions = db.scalars(select(PluginPublication).where(PluginPublication.plugin_key == pub.plugin_key,

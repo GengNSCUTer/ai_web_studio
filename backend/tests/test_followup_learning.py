@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from threading import Barrier
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -22,6 +23,7 @@ from backend.tests import test_workspace_schedules as schedules
 from backend.tests.test_followup import FOLLOWUP
 from backend.tests.test_followup_feedback import FeedbackFixture
 from backend.tests.test_plugin_market import manifest
+from backend.tests.test_schedule_research import NETWORK, POLICY
 
 
 class MethodFixture(FeedbackFixture):
@@ -71,9 +73,117 @@ class MethodFixture(FeedbackFixture):
         self.apply("enable", release_id=row["release_id"])
         return row
 
+    def custom(self, condition="仅提醒已公开复现步骤的实验结果"):
+        sources = self.sources("只看能复现的结果，内部编号 ZX983")
+        preview = self.apply("preview", sources=sources)
+        self.assertNotIn("ZX983", str(preview))
+        self.assertNotIn("user_condition", preview["selection"])
+        selection = dict(preview["selection"], scope="custom", user_condition=condition)
+        return self.apply("save", sources=sources, selection=selection)["methods"][0]
+
 
 class LearningTests(MethodFixture):
     database = schedules.ScheduleTests.database
+
+    def test_private_condition_supports_natural_language_and_rejects_links_and_secrets(self):
+        from app.schemas.schedule import MethodSelection
+        fields = dict(scope="custom", steps="compare", exception="repeat")
+        for condition in ("每百万 token 价格下降 30% 时提醒", "提醒 C/C++ 支持的变化", "R&D 支持 v1.2.3？",
+                          "公開データだけを対象にする", "Διάρκεια ≥ 12 ώρες", "تراجع السعر 10%"):
+            self.assertEqual(MethodSelection(**fields, user_condition=condition).user_condition, condition)
+        for condition in ("", " ", "\n一行", "多\n行", "a\u200db", "a\u202eb", "x" * 161, "https://example.invalid",
+                          "参考 docs.example.org", "www.example.invalid", "user@example.invalid", "密码=example-value",
+                          "api_key: test-private-example", "authorization: example", "token: abcdef1234567890"):
+            with self.assertRaises(ValueError):
+                MethodSelection(**fields, user_condition=condition)
+        with self.assertRaises(ValueError):
+            MethodSelection(**fields)
+        with self.assertRaises(ValueError):
+            MethodSelection(**{**fields, "scope": "current"}, user_condition="残留的条件")
+
+    def test_custom_is_user_data_only_and_update_requires_explicit_reselection(self):
+        condition = "每百万 token 价格下降 30% 时提醒"
+        method = self.custom(condition)
+        rid = method["release_id"]
+        self.assertFalse(method["in_use"])
+        with self.sessions() as db:
+            pub = db.scalar(select(PluginPublication))
+            self.assertEqual(pub.followup_sources["selection"]["user_condition"], condition)
+            self.assertNotIn(condition, pub.manifest_json)
+            self.assertNotIn(condition, db.get(PluginRelease, rid).manifest_json)
+        self.another()
+        self.issue("2.0")
+        self.assertNotIn(condition, str(self.prompts[-1]))
+        self.apply("enable", release_id=rid)
+        self.issue("2.1")
+        system, user = self.prompts[-1]
+        payload = json.loads(user["content"])
+        self.assertEqual(payload.pop("method")["user_condition"], condition)
+        self.assertNotIn(condition, str((system, payload)))
+        self.assertNotIn("ZX983", user["content"])
+        selection = dict(method["selection"], scope="current")
+        selection.pop("user_condition")
+        newer = self.apply("update", release_id=rid, selection=selection, affected_task_ids=[self.key])
+        self.assertIsNone(newer["method_release_id"])
+        self.assertNotIn(condition, str(newer))
+        new_id = newer["methods"][0]["release_id"]
+        self.assertEqual(self.post("enable", release_id=rid).status_code, 409)
+        self.apply("enable", release_id=new_id)
+        self.issue("2.2")
+        self.assertNotIn(condition, str(self.prompts[-1]))
+        restored = self.apply("rollback", release_id=new_id, affected_task_ids=[self.key])
+        self.assertIsNone(restored["method_release_id"])
+        self.assertEqual(restored["methods"][0]["selection"]["user_condition"], condition)
+        self.assertEqual(restored["methods"][0]["release_id"], rid)
+
+    def test_custom_release_rejects_changed_or_downgraded_selection(self):
+        row = self.custom()
+        rid = row["release_id"]
+        self.apply("enable", release_id=rid)
+        self.issue("2.1")
+        for replacement in (dict(row["selection"], user_condition="改为所有结果"),
+                            dict(scope="current", steps="compare", exception="repeat")):
+            with self.sessions.begin() as db:
+                pub = db.scalar(select(PluginPublication))
+                pub.followup_sources = dict(pub.followup_sources, selection=replacement)
+            self.assertFalse(self.methods()["methods"][0]["available"])
+            self.assertFalse(self.read().json()["checks"][0]["events"])
+            self.assertEqual(self.manual(str(uuid4())).status_code, 409)
+        self.apply("disable", release_id=rid)
+        self.assertEqual(self.post("enable", release_id=rid).status_code, 409)
+
+    def test_custom_cannot_relax_network_or_source_authorization(self):
+        rid = self.custom("禁止联网，只看所选文件")["release_id"]
+        self.assertEqual(self.client.patch(POLICY, json=dict(public_research_enabled=True)).status_code, 200)
+        self.another(**NETWORK, file_ids=[])
+        self.assertEqual(self.post("enable", release_id=rid).status_code, 409)
+        self.assertIsNone(self.methods()["method_release_id"])
+        self.another(file_ids=["unselected"])
+        self.apply("enable", release_id=rid)
+        with self.sessions.begin() as db:
+            db.delete(db.get(ProjectFile, "selected"))
+        result = self.methods()
+        self.assertFalse(result["methods"][0]["available"])
+        self.assertNotIn("禁止联网", str(result))
+        self.assertEqual(self.manual().status_code, 409)
+
+    def test_selected_condition_does_not_enter_public_research(self):
+        condition = "只提醒公开了复现步骤的实验"
+        rid = self.custom(condition)["release_id"]
+        self.assertEqual(self.client.patch(POLICY, json=dict(public_research_enabled=True)).status_code, 200)
+        self.another(**NETWORK, file_ids=[])
+        self.apply("enable", release_id=rid)
+        run = self.manual().json()["run_id"]
+        external = SimpleNamespace(diagnostics={}, verify_tool_evidence=None)
+        with patch("app.services.followup_context.gather_research", return_value=(external, [])) as gather, \
+                patch("app.services.followup_context.collect_evidence", return_value={"gaps": ["未取到原文"]}):
+            self.execute()
+        gather.assert_awaited_once()
+        _, _, _, scope, query, _ = gather.await_args.args
+        self.assertEqual(query, NETWORK["public_query"])
+        self.assertNotIn(condition, scope.planner_hint)
+        with self.sessions() as db:
+            self.assertEqual(db.get(FollowupCheck, run).outcome, "incomplete")
 
     def test_preview_can_be_discarded_and_save_is_not_consent_to_use(self):
         sources = self.sources()

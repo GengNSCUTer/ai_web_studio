@@ -1,7 +1,9 @@
 """计划只采用明确选择的资料和公开主题，日历确认不授予工具权限。"""
 
 from datetime import datetime
+import re
 from typing import Annotated, Literal
+import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -62,6 +64,28 @@ class MethodSelection(Input):
     scope: Id
     steps: Id
     exception: Id
+    user_condition: str | None = Field(None, min_length=1, max_length=160, strict=True)
+
+    @field_validator('user_condition', mode='before')
+    @classmethod
+    def plain_condition(cls, value):
+        from app.services.personal_threads import safe_summary
+        from app.services.tools.action_guard import PERSONAL, SECRET
+        if not isinstance(value, str) or not value.isprintable() or len(value) > 160:
+            raise ValueError('请用一行简短文字概括共同条件')
+        text = unicodedata.normalize('NFKC', value.strip())
+        # 这是私有条件，不限制语言或单位。检查凭据值和链接，避免把普通技术名词当作密钥。
+        link = re.search(r'://|www\.|(?:mailto|data|javascript|file):|(?:[\w-]+\.)+[a-z]{2,}(?![a-z0-9])', text, re.I)
+        if (not text or not any(c.isalnum() for c in text) or link or SECRET.search(text)
+                or PERSONAL.search(text) or safe_summary(text) != text):
+            raise ValueError('共同条件仅接受简短文字，不要填写凭据、个人信息或链接')
+        return value.strip()
+
+    @model_validator(mode='after')
+    def check_scope(self):
+        if (self.scope == 'custom') != bool(self.user_condition):
+            raise ValueError('仅自定义共同条件需要填写本人概括的内容')
+        return self
 
 
 class FollowupMethodRequest(Input):

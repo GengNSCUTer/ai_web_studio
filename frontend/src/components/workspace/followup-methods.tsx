@@ -12,7 +12,7 @@ type Correction = Source & {
   task_title: string;
   created_at: string;
 };
-type Selection = Record<Field, string>;
+type Selection = Record<Field, string> & { user_condition?: string };
 type Draft = {
   options: Record<Field, { key: string; text: string }[]>;
   selection: Selection;
@@ -33,6 +33,7 @@ type Methods = {
   methods: Method[];
 };
 const changes = "旧建议将退出待看，待查问题会清空，在途检查不会发布新建议。";
+const sharing = "启用后，这段文字将作为你的补充条件随计划目标发给模型。";
 
 function MethodText({
   draft,
@@ -43,6 +44,7 @@ function MethodText({
   version?: string;
   edit?: (s: Selection) => void;
 }) {
+  const custom = draft.selection.scope === "custom";
   return (
     <div className="grid min-w-0 gap-2">
       {(Object.keys(fields) as Field[]).map((field) => {
@@ -54,7 +56,11 @@ function MethodText({
             <select
               name={field}
               value={key}
-              onChange={(e) => edit({ ...draft.selection, [field]: e.target.value })}
+              onChange={(e) => {
+                const next = { ...draft.selection, [field]: e.target.value };
+                if (next.scope !== "custom") delete next.user_condition;
+                edit(next);
+              }}
             >
               {values.map((item) => (
                 <option key={item.key} value={item.key}>
@@ -73,7 +79,27 @@ function MethodText({
           </p>
         );
       })}
-      <small>依据 · {draft.basis}</small>
+      {custom && (
+        <div className="grid min-w-0 gap-1 rounded-lg border p-3">
+          {edit ? (
+            <label className="grid min-w-0 gap-1">
+              共同条件
+              <input
+                className="w-full min-w-0"
+                placeholder="用一句话概括所选纠正的共同要求"
+                maxLength={160}
+                value={draft.selection.user_condition ?? ""}
+                onChange={(e) => edit({ ...draft.selection, user_condition: e.target.value })}
+              />
+              <small>限一行，最多 160 字。请勿填写凭据、链接或个人信息。</small>
+            </label>
+          ) : (
+            <p className="break-words">{draft.selection.user_condition}</p>
+          )}
+          <strong className="text-sm">{sharing}</strong>
+        </div>
+      )}
+      <small>依据 · {custom ? "你根据所选纠正自行概括，当前任务明确的例外优先。" : draft.basis}</small>
     </div>
   );
 }
@@ -256,10 +282,12 @@ export function FollowupMethods({
                 <button
                   className="primary"
                   disabled={
-                    editing &&
-                    (Object.keys(fields) as Field[]).every(
-                      (field) => editing.selection[field] === draft.selection[field],
-                    )
+                    (draft.selection.scope === "custom" && !draft.selection.user_condition?.trim()) ||
+                    (editing &&
+                      editing.selection.user_condition === draft.selection.user_condition?.trim() &&
+                      (Object.keys(fields) as Field[]).every(
+                        (field) => editing.selection[field] === draft.selection[field],
+                      ))
                   }
                   onClick={() =>
                     editing
@@ -317,6 +345,9 @@ export function FollowupMethods({
                                     "」版本 " +
                                     method.version +
                                     "？" +
+                                    (method.selection.user_condition
+                                      ? "\n共同条件 · " + method.selection.user_condition + "\n" + sharing + "\n"
+                                      : "") +
                                     changes,
                                 )
                               )
@@ -349,7 +380,7 @@ export function FollowupMethods({
                   <strong>从我的纠正中提炼方法</strong>
                   <small>
                     选择 2 至 8 次不同检查，每次选一条。预览不会自动保存。
-                    目前可提炼共同的稳定版或离线要求，无法识别时只提供通用选项。
+                    可选用稳定版或离线要求等快捷建议，也能亲自概括共同条件。
                   </small>
                   <div className="grid max-h-64 gap-2 overflow-y-auto">
                     {data.corrections.map((correction) => {

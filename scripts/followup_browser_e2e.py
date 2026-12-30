@@ -311,12 +311,26 @@ def exercise_learning(page, second):
     choices.first.check()
     click_post(page, '预览方法', '/methods')
     expect(panel).to_contain_text('候选方法 · 尚未保存')
+    scope = panel.locator('select[name=scope]')
+    condition = panel.get_by_role('textbox', name='共同条件')
+    scope.select_option('custom')
+    expect(button(page, '保存方法')).to_be_disabled()
+    detail = '只提醒发布了公开复现步骤的变化。'
+    condition.fill(detail)
+    expect(panel).to_contain_text('随计划目标发给模型')
+    scope.select_option('current')
+    expect(condition).to_have_count(0)
+    scope.select_option('custom')
+    expect(condition).to_have_value('')
+    condition.fill(detail)
     for width in (390, 1440):
         page.set_viewport_size({'width': width, 'height': 960})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
     button(page, '放弃候选').click()
     expect(button(page, '用于本计划')).to_have_count(0)
     click_post(page, '预览方法', '/methods')
+    expect(scope).to_have_value('stable')
+    expect(condition).to_have_count(0)
     steps = panel.locator('select[name=steps]')
     original = steps.input_value()
     alternate = next(option.get_attribute('value') for option in steps.locator('option').all()
@@ -325,15 +339,20 @@ def exercise_learning(page, second):
     button(page, '恢复原选项').click()
     expect(steps).to_have_value(original)
     steps.select_option(alternate)
+    scope.select_option('custom')
+    condition.fill(detail)
     saved = click_post(page, '保存方法', '/methods')
     method = saved['methods'][0]
     assert not saved['method_release_id'] and not method['in_use']
     assert method['selection']['steps'] == alternate
+    assert method['selection']['user_condition'] == detail
+    expect(panel).to_contain_text(detail)
     panel.get_by_text('来源 · 2 次检查', exact=True).click()
     expect(panel.locator('details details')).to_contain_text('只看稳定版的识别改进。')
     messages = []
     page.on('dialog', lambda dialog: messages.append(dialog.message))
     selected = click_post(page, '用于本计划', '/methods')
+    assert detail in messages[-1] and '随计划目标发给模型' in messages[-1]
     assert selected['method_release_id'] == method['release_id']
     plan = selected['methods'][0]['in_use'][0]['title']
     expect(panel).to_contain_text('使用中的计划 · ' + plan)
@@ -351,15 +370,23 @@ def exercise_learning(page, second):
     expect(panel).to_contain_text(other_title)
     button(page, '编辑方法').click()
     expect(button(page, '保存新版本')).to_be_disabled()
+    expect(condition).to_have_value(detail)
+    condition.fill('只看兼容性复测结果。')
+    expect(button(page, '保存新版本')).to_be_enabled()
+    scope.select_option('stable')
+    expect(condition).to_have_count(0)
     steps.select_option(original)
     updated = click_post(page, '保存新版本', '/methods')
     assert plan in messages[-1] and other_title in messages[-1] and '恢复常规跟进' in messages[-1]
     assert not updated['methods'][0]['in_use']
+    assert 'user_condition' not in updated['methods'][0]['selection']
+    expect(panel).not_to_contain_text(detail)
     assert not updated['method_release_id'] and updated['methods'][0]['release_id'] != method['release_id']
     click_post(page, '用于本计划', '/methods')
     rolled = click_post(page, '回退至 ' + method['version'], '/methods')
     assert plan in messages[-1] and not rolled['method_release_id']
     assert rolled['methods'][0]['release_id'] == method['release_id']
+    expect(panel).to_contain_text(detail)
     click_post(page, '用于本计划', '/methods')
     assert not click_post(page, '停用此方法', '/methods')['method_release_id']
     click_post(page, '用于本计划', '/methods')
@@ -378,7 +405,7 @@ def exercise_learning(page, second):
     expect(button(page, '预览方法')).to_be_visible()
     page.reload(wait_until='networkidle')
     expect(button(page, '用于本计划')).to_have_count(0)
-    print('个人方法已验证不同检查、预览和放弃、编辑保存、按计划启用、更新、回退、停用及撤回。', flush=True)
+    print('个人方法已验证不同检查、自定义条件预览和放弃、编辑保存、按计划启用、切换清空、回退、停用及撤回。', flush=True)
 
 
 def exercise(browser, tokens, errors):

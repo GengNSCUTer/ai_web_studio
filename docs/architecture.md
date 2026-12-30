@@ -77,7 +77,9 @@ flowchart LR
 
 ### 个人方法的授权范围
 
-[个人方法](assistant.md#从纠正中提炼个人方法)默认关闭。[方法服务](../backend/app/services/followup_learning.py)只接受同一工作区本人在不同检查中提交的有效纠正。预览采用本地规则，用户只能编辑服务端提供的选项。保存时复查来源，调用[私有发行](../backend/app/services/plugin_market.py)与[安装服务](../backend/app/services/plugin_service.py)，不启用方法。来源标识与项目范围单独保存在发行记录中，不进入模型。普通插件、会话自动匹配和其他项目均排除这些发行。
+[个人方法](assistant.md#从纠正中提炼个人方法)默认关闭。[方法服务](../backend/app/services/followup_learning.py)只接受同一工作区本人在不同检查中提交的有效纠正。预览在本地生成选项，用户也可自行概括共同条件。保存时复查来源，调用[私有发行](../backend/app/services/plugin_market.py)与[安装服务](../backend/app/services/plugin_service.py)，不启用方法。普通插件、会话自动匹配和其他项目均排除这些发行。
+
+自定义条件只存入发行记录的 `followup_sources.selection.user_condition`。固定的技能说明不包含用户输入，安装时另用现有版本校验机制锁定所选条件和来源。启用后，跟进模型在用户消息的 `method.user_condition` 中收到这段条件。方法不会附带历史纠正原文或来源标识，不会修改系统提示、工具权限和公开检索参数。禁止联网的条件与联网计划冲突时，服务拒绝启用或继续检查。
 
 用户为某个计划确认使用后，计划和后续每次检查绑定安装版本。入队、生成和结算复查权限与来源，经[技能目录](../backend/app/services/skill_catalog.py)读取不带工具的说明，作为参考输入，当前要求优先。更新、回退或整项撤回时，服务核对受影响列表，按计划 ID 顺序加锁，在同一事务中解除选择并递增状态版本。关停学习或来源失效时，系统阻止旧方法继续生成，用户可主动停用。历史检查按当时版本逐层复查关联来源，停用后仍可回看已获授权内容，撤回或失权后隐藏派生建议。
 
