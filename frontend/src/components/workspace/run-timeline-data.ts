@@ -1,0 +1,113 @@
+const labels: Record<string, string> = {
+  queued: "进入队列",
+  running: "开始执行",
+  waiting_tool: "等待工具结果",
+  resumed: "等待结束，重新排队",
+  requeued: "中断后重新排队",
+  background: "转入后台",
+  cancel_requested: "收到停止请求",
+  cancelled: "已停止",
+  interrupted: "运行中断",
+  expired: "运行超时",
+  failed: "运行失败",
+  succeeded: "运行完成",
+  generate: "开始生成回答",
+  review: "开始复核回答",
+  decided: "确定下一步",
+  observed: "核对工具结果",
+  repair_scheduled: "准备修正工具计划",
+  repair_repaired: "已修正工具计划",
+  repair_exhausted: "工具计划修正未成功",
+  tool_call_start: "开始调用工具",
+  tool_succeeded: "工具调用成功",
+  tool_call_error: "工具调用失败",
+  tool_call_timeout: "工具调用超时",
+  tool_result_reused: "复用已保存的工具结果",
+  retry_empty: "模型未输出，已预留补试",
+  retry_busy: "模型服务繁忙，已预留补试",
+  provider_usage: "本次请求用量",
+};
+
+const reasons: Record<string, string> = {
+  invalid_arguments: "参数不符合要求",
+  invalid_json: "返回格式错误",
+  invalid_plan: "计划无效",
+  output_limit: "达到输出上限",
+  native_unsupported: "模型不支持原生工具调用",
+};
+
+const actions: Record<string, string> = {
+  call: "调用工具",
+  inspect: "检查资料",
+  discover: "查找工具",
+  finish: "结束规划",
+  clarify: "需要澄清",
+};
+
+const interruptions: Record<string, string> = {
+  worker_lease_expired: "执行租约失效",
+  run_total_timeout: "超过总时限",
+  queue_timeout: "排队超时",
+};
+
+const counts = {
+  elapsed_ms: "耗时",
+  sources_count: "来源",
+  tool_calls: "累计调用",
+  observed_sources: "来源",
+  compactions: "累计压缩",
+  input_tokens: "输入 Token",
+  output_tokens: "输出 Token",
+  cached_input_tokens: "缓存命中 Token",
+  cache_creation_input_tokens: "缓存写入 Token",
+};
+
+type Item = {
+  sequence: number;
+  created_at: string;
+  type: string;
+  reason?: string;
+  action?: string;
+  error_code?: string;
+  round?: number;
+} & Partial<Record<keyof typeof counts, number>>;
+
+export type TimelinePage = {
+  items: Item[];
+  next_after: number | null;
+  pruned_through: number;
+  last_event_id: number;
+};
+
+export function describe(item: Item) {
+  const parts = [Object.hasOwn(labels, item.type) ? labels[item.type] : "运行事件"];
+  if (Number.isInteger(item.round)) parts.unshift(`第 ${item.round} 轮`);
+  if (item.action && Object.hasOwn(actions, item.action))
+    parts.push(actions[item.action]);
+  if (item.error_code && Object.hasOwn(interruptions, item.error_code))
+    parts.push(interruptions[item.error_code]);
+  if (item.reason && Object.hasOwn(reasons, item.reason))
+    parts.push(reasons[item.reason]);
+  for (const key of Object.keys(counts) as (keyof typeof counts)[]) {
+    if ((key === "tool_calls" || key === "compactions") && item[key] === 0) continue;
+    if (Number.isInteger(item[key]))
+      parts.push(`${counts[key]} ${item[key]}${key === "elapsed_ms" ? " 毫秒" : ""}`);
+  }
+  return parts.join(" · ");
+}
+
+export function mergePage(previous: TimelinePage | undefined, page: TimelinePage, after: number): TimelinePage {
+  if (page.next_after !== null && !(page.next_after > after && page.next_after <= page.last_event_id))
+    throw Error("无效的轨迹游标");
+  const items = after && previous
+    ? previous.items.filter((item) => item.sequence > page.pruned_through)
+    : [];
+  let cursor = Math.max(after, page.pruned_through);
+  for (const item of page.items) {
+    if (item.sequence > cursor && item.sequence <= page.last_event_id) {
+      items.push(item);
+      cursor = item.sequence;
+    }
+  }
+  return { ...page, items };
+}

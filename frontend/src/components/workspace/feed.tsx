@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { fetchBackendJsonOrNull } from "@/lib/server-backend";
+import { chatRunFailureMessage } from "@/lib/chat-run-events";
 import { statuses, time, type ProjectChoice } from "@/lib/assistant";
 import {
   taskLink,
@@ -100,7 +101,10 @@ export async function WorkspaceFeed({
               )}
             </div>
             {row.reason && row.reason !== row.status && (
-              <p className="meta">{labels[row.reason] || row.reason}</p>
+              <p className="meta">
+                {(row.kind === "chat" && chatRunFailureMessage(row.reason)) ||
+                  labels[row.reason] || row.reason}
+              </p>
             )}
             {pending ? (
               <Review row={row} />

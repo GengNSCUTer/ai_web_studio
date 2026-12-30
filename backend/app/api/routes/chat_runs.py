@@ -18,6 +18,7 @@ from app.models.conversation import Conversation
 from app.models.project import Project
 from app.schemas.message import BackgroundConfirmation, ChatStreamRequest, ChatRegenerateRequest, ChatEditLastUserRequest
 from app.services.chat_run_service import ChatRunService, TERMINAL
+from app.services.chat_run_timeline import timeline
 from app.api.resource_limits import chat_subscription_capacity
 from app.services.chat_sse import encode_chat_sse
 
@@ -57,6 +58,13 @@ def conversation_runs(conversation_id: str, db=Depends(get_db), user=Depends(get
 @router.get("/{run_id}")
 def get_chat_run(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     return ChatRunService.snapshot(ChatRunService(db).owned(run_id, user.id))
+
+
+@router.get("/{run_id}/timeline")
+def chat_run_timeline(run_id: str, after: int = Query(default=0, ge=0, le=2**31 - 1),
+                      limit: int = Query(default=30, ge=1, le=50),
+                      db=Depends(get_db), user=Depends(get_current_user)):
+    return timeline(db, run_id, user.id, after, limit)
 
 
 @router.get("/{run_id}/branches")

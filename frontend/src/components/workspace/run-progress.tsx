@@ -11,6 +11,7 @@ import {
   type ProgressView,
 } from "@/lib/chat-run-events";
 import { Branches } from "./branches";
+import { RunTimeline } from "./run-timeline";
 import { Deliveries } from "../deliveries/deliveries";
 import { contextReport } from "@/lib/run-context";
 import { taskLink } from "@/lib/workspace";
@@ -200,6 +201,7 @@ export function RunProgressPanel({
           {warning}
         </p>
       ))}
+      {!inline && <RunTimeline key={run.id} run={run.id} latest={run.last_event_id} />}
       {!inline && run.parallel_analysis && (
         <Branches
           key={run.id}
