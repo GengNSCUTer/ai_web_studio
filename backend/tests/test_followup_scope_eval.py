@@ -34,7 +34,7 @@ class ScopeEvalTests(unittest.TestCase):
     def test_official_mock_only_sends_criteria_and_counts_invalid_replies(self):
         self.verify_requests(multi=False)
 
-    def test_multi_uses_three_to_eight_corrections_and_separate_review(self):
+    def test_multi_missing_quote_and_null_with_quotes_are_not_abstentions(self):
         items = list(cases(multi=True))
         self.assertEqual([len(criteria) for _, criteria in items], list(range(3, 9)))
         self.assertTrue(set(k for k, _ in items).isdisjoint(k for k, _ in cases()))
@@ -57,7 +57,12 @@ class ScopeEvalTests(unittest.TestCase):
             self.assertEqual(criteria, selected[len(sent)][1])
             sent.append(criteria)
             answer = dict(condition=None, quotes=[])
-            if len(sent) == 1:
+            if len(criteria) == 3:
+                answer = dict(condition=None, quotes=criteria)
+            elif len(criteria) == 5:
+                # 四个短引各自逐字匹配，却缺少第五条。仍须按失败计量，不能当作弃答。
+                answer = dict(condition=criteria[0], quotes=criteria[:-1])
+            elif not multi and len(sent) == 1:
                 answer = dict(condition=criteria[0], quotes=["原文没有这句"] * 2)
             message = dict(role="assistant", content=json.dumps(answer))
             return httpx.Response(200, json=dict(id="mock", model="deepseek-flash", object="chat.completion",
@@ -67,9 +72,9 @@ class ScopeEvalTests(unittest.TestCase):
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle):
             report = evaluate(OfficialFlash("fake", limit=len(selected)), multi=multi)
         self.assertEqual((len(sent), report["requests"]), (len(selected), len(selected)))
-        invalid, *abstained = report["rows"]
-        self.assertEqual(invalid["status"], "ValueError")
-        self.assertTrue(all(row["status"] == "abstained" for row in abstained))
+        invalid = {0, 2} if multi else {0}
+        for index, row in enumerate(report["rows"]):
+            self.assertEqual(row["status"], "ValueError" if index in invalid else "abstained")
         self.assertTrue(all(row["condition"] is None and row["quotes"] == [] for row in report["rows"]))
         usage = dict(input_tokens=20, output_tokens=8, cached_input_tokens=5)
         self.assertEqual(report["estimated_cny"], cost_range([usage] * len(selected)))

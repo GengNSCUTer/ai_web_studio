@@ -560,7 +560,10 @@ def exercise_learning(page, second, model):
     os.environ['AIWS_PERSONAL_FOLLOWUP_LEARNING'] = '0'
     page.reload(wait_until='networkidle')
     expect(panel).to_have_count(0)
-    assert not click_post(page, '停用此方法', '/methods')['method_release_id']
+    # 写入后页面会复读跟进状态，等它读完再切换开关或关闭浏览器。
+    with page.expect_response('**/followup?*') as refreshed:
+        assert not click_post(page, '停用此方法', '/methods')['method_release_id']
+    assert refreshed.value.ok and not refreshed.value.json()['learning_enabled']
     expect(button(page, '停用此方法')).to_have_count(0)
     os.environ['AIWS_PERSONAL_FOLLOWUP_LEARNING'] = '1'
     page.reload(wait_until='networkidle')
@@ -599,8 +602,11 @@ def exercise_learning(page, second, model):
     choices.first.check()
     choices.nth(1).check()
     click_post(page, '预览方法', '/methods')
-    fresh = click_post(page, '保存方法', '/methods')
+    with page.expect_response('**/followup?*') as refreshed:
+        fresh = click_post(page, '保存方法', '/methods')
+    assert refreshed.value.ok and refreshed.value.json()['version'] == fresh['version']
     assert sum(m['available'] for m in fresh['methods']) == 1 and not fresh['method_release_id']
+    expect(button(page, '用于本计划')).to_be_visible()
     print('仅本计划的纠正已验证范围切换、历史保留、旧来源失效和重新提炼。', flush=True)
     print('个人方法已验证不同检查、自定义条件预览和放弃、编辑保存、按计划启用、切换清空、回退、停用及撤回。', flush=True)
 
