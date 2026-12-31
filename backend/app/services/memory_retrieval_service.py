@@ -33,7 +33,8 @@ from app.services.memory_policy import contains_credential, lifetime
 from app.services.setting_service import SettingService
 from app.services.memory_read_cache import MemoryReadCache
 from app.services.memory_injection_policy import (
-    BEHAVIOR_HEADER, BEHAVIOR_REFERENCE_TITLE, BEHAVIOR_VALUES, MEMORY_REFERENCE_TITLE, MemoryReadDecision, PREFERENCE_TYPES, QUERY_LIMIT, RECALL_LIMIT, SEMANTIC_MIN,
+    BEHAVIOR_HEADER, BEHAVIOR_REFERENCE_TITLE, BEHAVIOR_VALUES, MEMORY_REFERENCE_TITLE, MemoryReadDecision,
+    MULTI_FACT_LIMIT, PREFERENCE_TYPES, QUERY_LIMIT, RECALL_LIMIT, SEMANTIC_MIN,
     applicable_behavior_keys, behavior_preference, decide_memory_read, lexical_evidence, memory_query_terms,
 )
 
@@ -183,7 +184,7 @@ class MemoryRetrievalService:
                              and not requests_no_persistence(turn_query)
                              and redact_source(query) == query and redact_source(turn_query) == turn_query)
             key = self.read_cache.key(db, user_id, project_id) if cache_allowed else None
-            field = json.dumps(["on_demand_v2", query, turn_query, max_chars, setting.memory_max_chars,
+            field = json.dumps(["on_demand_v3", query, turn_query, max_chars, setting.memory_max_chars,
                                 self.signature(config)], ensure_ascii=False) if key else None
             indexed = db.get_bind().dialect.name == "postgresql"
             metadata = repo.retrieval_metadata(user_id, project_id) if key or indexed else None
@@ -291,13 +292,21 @@ class MemoryRetrievalService:
             query_array /= np.max(np.abs(query_array))
             query_array /= np.linalg.norm(query_array)
             semantic.update(zip(ids, np.clip(np.einsum("ij,j->i", matrix, query_array), -1, 1).tolist()))
-        terms = memory_query_terms(query, MemoryService._search_terms)
-        lexical = {row.id: lexical_evidence(row, query, MemoryService._search_terms, terms) for row in rows}
-        ranking = {}
-        for scores, minimum in ((lexical, .000001), (semantic, SEMANTIC_MIN)):
-            ordered = sorted((key for key, value in scores.items() if value >= minimum), key=lambda key: (-scores[key], key))
-            for rank, key in enumerate(ordered, 1):
-                ranking[key] = ranking.get(key, 0) + .5 * 61 / (60 + rank)
+        lexical = cls._lexical_scores(rows, query, semantic)
+        if semantic:
+            # 连续余弦保留强弱差距，词法覆盖按正文词数折减，避免冗长记忆仅靠偶然重叠排在前面。
+            ranking = {}
+            for row in rows:
+                score = lexical[row.id]
+                if score:
+                    score /= 1 + len(MemoryService._search_terms(row.content)) / 40
+                if row.id in semantic:
+                    score = .85 * max(0., semantic[row.id]) + .15 * score
+                ranking[row.id] = score
+        else:
+            # 向量不可用时沿用原词法排名与分值尺度。
+            ordered = sorted((key for key, value in lexical.items() if value > 0), key=lambda key: (-lexical[key], key))
+            ranking = {key: .5 * 61 / (60 + rank) for rank, key in enumerate(ordered, 1)}
         candidates = [row for row in rows if not behavior_preference(row)]
         selector = MemoryService(None)
         selected = selector.select_memories_for_query(user_id, query=query, project_id=project_id,
@@ -342,20 +351,23 @@ class MemoryRetrievalService:
                 diagnostics["read_cache"] = "stale"
             semantic = {key: value for key, value in semantic.items() if key in valid_ids}
             ranking = {key: value for key, value in ranking.items() if key in valid_ids}
+            lexical = self._lexical_scores(current_rows, query, semantic)
             selection = service.select_memories_for_query(user_id, query=query, project_id=project_id,
-                semantic_scores=semantic, ranking_scores=ranking, candidate_memories=[row for row in current_rows
+                semantic_scores=semantic, ranking_scores=ranking, lexical_scores=lexical,
+                candidate_memories=[row for row in current_rows
                     if not behavior_preference(row)], turn_query=turn_query, max_memories=RECALL_LIMIT)
             limit = max(0, min(max_chars, setting.memory_max_chars, 20000))
             keys = applicable_behavior_keys(turn_query or query)
             behavior, _ = self._select_behavior(service, user_id, project_id, keys) if limit and keys else ([], 0)
-            context, records, behavior_text, applied_behavior = self._render_for_chat(service, selection.memories, behavior, limit)
+            supported = self._supported_facts(selection.memories, lexical, semantic)
+            context, records, behavior_text, applied_behavior = self._render_for_chat(
+                service, selection.memories, behavior, limit, supported=supported)
             for record in records:
                 row = next(item for item in selection.memories if item.id == record["id"])
                 record["project_id"] = service._memory_scope(row, user_id)
-                lexical = lexical_evidence(row, query, service._search_terms)
-                record.update(reason="hybrid" if lexical > 0 and semantic.get(row.id, 0) >= SEMANTIC_MIN else
+                record.update(reason="hybrid" if lexical[row.id] > 0 and semantic.get(row.id, 0) >= SEMANTIC_MIN else
                     "semantic" if semantic.get(row.id, 0) >= SEMANTIC_MIN else "lexical",
-                    lexical_score=lexical, semantic_score=round(semantic.get(row.id, 0), 4))
+                    lexical_score=lexical[row.id], semantic_score=round(semantic.get(row.id, 0), 4))
             if (cache_state and not hit and cache_state.get("key") and not diagnostics.get("fallback_reason")
                     and not diagnostics.get("embedding_deferred")
                     and not cache_state.get("index_backlog_may_remain")):
@@ -396,7 +408,20 @@ class MemoryRetrievalService:
         return [by_key[key][1] for key in keys if key in by_key], len(candidates)
 
     @staticmethod
-    def _render_for_chat(service, facts, behavior, limit):
+    def _lexical_scores(rows, query, semantic):
+        terms = memory_query_terms(query, MemoryService._search_terms, hybrid=bool(semantic))
+        return {row.id: lexical_evidence(row, query, MemoryService._search_terms, terms) for row in rows}
+
+    @staticmethod
+    def _supported_facts(rows, lexical, semantic):
+        """只给词法、语义均支持且与最强匹配接近的不同事实增加名额。"""
+        best = max((semantic.get(row.id, 0.) for row in rows), default=0.)
+        threshold = max(SEMANTIC_MIN, best - .10)
+        return {row.id for row in rows if row.memory_type not in PREFERENCE_TYPES
+                and lexical[row.id] > 0 and semantic.get(row.id, 0.) >= threshold}
+
+    @staticmethod
+    def _render_for_chat(service, facts, behavior, limit, *, supported=()):
         # 先预留一条能完整放下的相关事实，再选择偏好和剩余候选。
         factual = [row for row in facts if row.memory_type not in PREFERENCE_TYPES]
         fact_overhead = len(MEMORY_REFERENCE_TITLE) + len("【】\n")
@@ -414,7 +439,11 @@ class MemoryRetrievalService:
                 preference_text = candidate
                 applied.append(record)
         rest = limit - fact_overhead - (len(preference_text) + behavior_overhead + 2 if preference_text else 0)
-        text, records = service.render_selection(facts, max_chars=rest, max_records=QUERY_LIMIT - len(applied))
+        count = max(QUERY_LIMIT, min(MULTI_FACT_LIMIT, len(supported)))
+        if count > QUERY_LIMIT:
+            # 即使强证据因字符预算被跳过，也不拿弱匹配补足扩展名额。
+            facts = [row for i, row in enumerate(facts) if i < QUERY_LIMIT - len(applied) or row.id in supported]
+        text, records = service.render_selection(facts, max_chars=rest, max_records=count - len(applied))
         return text, records, preference_text, applied
 
     def _behavior_only(self, user_id, project_id, turn_query, max_chars, diagnostics):

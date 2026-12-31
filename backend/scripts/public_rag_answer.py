@@ -51,6 +51,22 @@ def scores(answer, references):
     return em, f1
 
 
+def answer_match(answer, references, em, f1):
+    """评分后区分答案边界和内容错误；不把参考答案传入请求。"""
+    if not answer:
+        return "empty"
+    if em:
+        return "exact"
+    if not f1:
+        return "no_overlap"
+    predicted = tokens(answer)
+    for reference in references:
+        gold = tokens(reference)
+        if gold and any(predicted[i:i + len(gold)] == gold for i in range(len(predicted) - len(gold) + 1)):
+            return "extra_context"
+    return "partial_overlap"
+
+
 def prepare(dataset, retrieval, evidence):
     libraries = json.loads(rag.MANIFEST.read_bytes())["libraries"]
     docs, cases = rag.prepare(libraries, dataset)
@@ -73,7 +89,7 @@ def prepare(dataset, retrieval, evidence):
                                 chunk_index=int(index), content=texts[ref]))
         if evidence is not None and evidence[qid] != [dict(s, text=texts[s["ref"]]) for s in row["top5"]]:
             raise ValueError("原始证据与上游段落不符")
-        messages = build_answer_messages(query=question, sources=sources)
+        messages = build_answer_messages(query=question, sources=sources, extractive=True)
         messages[0]["content"] += INSTRUCTION
         prepared.append((domain, qid, target, messages, sources, answers[qid]))
     if len(prepared) != LIMIT:
@@ -95,7 +111,9 @@ def score(raw, target, sources, references):
                             ground_truth_chunk_ids=[target])
     em, f1 = scores(answer, references) if answer else (0, 0.)
     hit = bool(audit["ground_truth_citation_count"])
+    in_cited = bool(answer) and any(s["label"] in citations and answer in s.get("content", "") for s in sources)
     return dict(em=em, f1=f1, gold_cited=hit, exact_and_cited=bool(em and hit),
+                answer_match=answer_match(answer, references, em, f1), verbatim_in_cited=in_cited,
                 citations=audit["citation_count"], invalid=len(audit["invalid_citations"]),
                 abstained=not answer, json_parsed=payload is not None)
 
@@ -113,6 +131,10 @@ def summary(rows):
     result = {k: statistics.mean(r[k] for r in rows) for k in ("em", "f1", "gold_cited", "exact_and_cited", "strict_success")}
     total = sum(r["citations"] for r in rows)
     invalid = sum(r["invalid"] for r in rows)
+    # 历史报告未保存答案原文，无法补算这两项。
+    if all("answer_match" in r and "verbatim_in_cited" in r for r in rows):
+        result["answer_matches"] = dict(Counter(r["answer_match"] for r in rows))
+        result["verbatim_in_cited"] = sum(r["verbatim_in_cited"] for r in rows)
     return dict(result, questions=len(rows), invalid_citation_rate=invalid / total if total else None,
                 invalid_citations=invalid, total_citations=total,
                 questions_with_invalid=sum(bool(r["invalid"]) for r in rows),

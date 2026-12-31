@@ -17,15 +17,19 @@ from scripts import public_hotpot as h
 def visible(payload, task):
     # 只查真实执行观察里的结构化字段。题面、工具文档和上轮计划可能恰好提到同名文件。
     observations = payload["execution"]["observations"]
-    ids, names = set(), set()
+    pairs = set()
     for item in observations:
         if item.get("source_type") not in ("workspace_file_list", "workspace_file_search"):
             continue
         meta = item["metadata"]
-        ids.update([meta.get("file_id"), meta.get("first_file_id")])
-        names.update([meta.get("file_name"), meta.get("first_file_name")])
-    targets = {name + ".md" for name, _ in task.files if task.file_id(name) in task.facts}
-    return dict(ids=len(ids & task.facts.keys()), names=len(names & targets),
+        prefixes = ["file"] if item["source_type"] == "workspace_file_search" else [
+            "first_file", *(f"file_{i}" for i in range(2, len(task.files) + 1))]
+        pairs.update((meta.get(p + "_id"), meta.get(p + "_name")) for p in prefixes)
+    expected = {(task.file_id(name), name + ".md") for name, _ in task.files}
+    targets = {(doc, name) for doc, name in expected if doc in task.facts}
+    return dict(ids=len({doc for doc, _ in pairs} & task.facts.keys()),
+                names=len({name for _, name in pairs} & {name for _, name in targets}),
+                pairs=len(pairs & targets), all_pairs=len(pairs & expected),
                 read_available=any(t["tool_key"] == "workspace.files.read" for t in payload["tools"]))
 
 
@@ -54,7 +58,7 @@ async def diagnose(task):
         await authorize(probe, request)
         if len(probe.calls) == (3 if task.fault else 2) and probe.calls[-1]["stage"] == "plan":
             payload = json.loads(json.loads(request.content)["messages"][1]["content"])
-            projection.update(visible(payload, task))
+            projection.update(visible(payload, task), request_bytes=len(request.content))
 
     with patch.object(auto.AutoProbe, "_authorize", inspect), patch.object(h, "offline", fixture):
         row = await h.evaluate(replace(task, answer="fixture"), None)

@@ -13,6 +13,7 @@ from app.services.tools.plan_input import RequirementInput
 from app.services.tools.planner import LLMToolPlanner, PlannerRuntime
 from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.tools.schemas import ExternalSource
+from app.services.tools.workflow import ToolRunCallLedger, ToolStepOutcome
 from app.services.tools.task_spec import TaskSpec, build_task_spec
 from backend.tests.test_auto_agent import ScriptedModel
 
@@ -26,10 +27,10 @@ def read(name, **metadata):
 
 
 class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
-    async def request(self, *, query="请读取 a.md 和 b.md。", sources=(), observations=(), agent=None, **limits):
+    async def request(self, *, query="请读取 a.md 和 b.md。", sources=(), observations=(), agent=None, ledger=None, keys=None, **limits):
         planner = LLMToolPlanner()
         planner.chat_provider = model = ScriptedModel({"action": "finish"})
-        definitions = [planner.catalog.get(k) for k in (READ, "workspace.files.list", "agent.artifacts.render")]
+        definitions = [planner.catalog.get(k) for k in keys or (READ, "workspace.files.list", "agent.artifacts.render")]
         planner.candidate_selector = SimpleNamespace(_eligible=lambda *_: definitions,
             select=lambda **_: (definitions, {"type": "tool_candidate_selection"}),
             select_async=AsyncMock(return_value=(definitions, {"type": "tool_candidate_selection"})))
@@ -39,7 +40,7 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
         context = SimpleNamespace(query=query, task_spec=build_task_spec(query=query), enabled=True,
                                   skill_context=None, recent_messages=[], service=service, persistence=None)
         state = dict(agent_state=dict(clock_date="2026-12-16", planning_tokens=0, compactions=0, **(agent or {})),
-                     routed_query=query, sources=list(sources), observations=list(observations), round_index=1)
+                     routed_query=query, call_ledger=ledger, sources=list(sources), observations=list(observations), round_index=1)
         runtime = PlannerRuntime("openai-compatible", "https://api.example.test/v1", None, "test", **limits)
         await decide_agent_step(planner, state, context, runtime)
         if (agent or {}).get("file_read_only"):
@@ -49,6 +50,41 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
         self.payload = model.requests[0]
         self.diagnostics = runtime.diagnostics
         return model.requests[0]
+
+    async def test_open_lookup_tracks_failed_route_and_visible_evidence(self):
+        search, listing = "workspace.files.search", "workspace.files.list"
+        ledger = ToolRunCallLedger()
+        kwargs = dict(query="根据工作区资料说明两地交通差异", keys=[READ, listing, search], ledger=ledger)
+        for i, (key, category, retryable) in enumerate([
+                (listing, "quality_result_not_usable", False), (listing, "executor_exception", True),
+                (search, "tool_execution_failed", False)]):
+            ledger.record(ToolStepOutcome(str(i), key, "私有名称", "failed", "not_applicable", ("私有原因",),
+                                          category, "block", (), False, str(i), 1, retryable))
+        first = await self.request(**kwargs)
+        self.assertEqual(first["requirements"], [])
+        self.assertIn("优先改用 workspace.files.list", first["file_goal_hint"])
+        self.assertNotIn("私有", str(self.messages))
+        found = ExternalSource("workspace_file_list", "workspace", "目录", "列表", metadata={
+            "tool_key": listing, "raw": {"files": [{"file_id": "id-east", "file_name": "east"}]}})
+        located = await self.request(**kwargs, sources=[found, read("west", agent_evidence_stale=True)])
+        self.assertIn("定位 ref[1]，正文 ref[]", located["file_goal_hint"])
+        self.assertIn("workspace.files.read", located["file_goal_hint"])
+        self.assertIn("workspace.files.search 曾执行失败", located["file_goal_hint"])
+        partial = await self.request(**kwargs, sources=[found, read("east")])
+        self.assertIn("正文 ref[2]", partial["file_goal_hint"])
+        recovered = ExternalSource("workspace_file_search", "workspace", "定位", "命中", metadata={
+            "tool_key": search, "file_id": "id-west"})
+        data = await self.request(**kwargs, sources=[recovered])
+        self.assertNotIn("执行失败", data["file_goal_hint"])
+        limited = await self.request(query=kwargs["query"], keys=[listing], ledger=ledger, sources=[found])
+        self.assertNotIn("file_goal_hint", limited)
+
+    async def test_generic_decision_has_exact_non_call_actions(self):
+        await self.request(query="解释比例的概念", keys=["workspace.files.list"])
+        system = self.messages[0]["content"]
+        self.assertNotIn("workspace.files.read", system)
+        self.assertIn('无匹配能力只返回 {"action":"finish"}', system)
+        self.assertIn('缺必要信息只返回 {"action":"clarify"}', system)
 
     async def test_first_round_lists_each_explicit_target(self):
         initial = await self.request()

@@ -61,7 +61,10 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 ## 从检索结果到引用
 
 [上下文服务](../backend/app/services/knowledge_context_service.py)在单库 Chat 中保留扩展候选，父块去重后继续补足数量。检索测试保留 Child 排名。
-同一轮多库检索中，用户、服务商、端点、凭据、模型、维度和实际送入模型的文本均相同时，[检索管线](../backend/app/services/knowledge_retrieval_pipeline.py)只发一次查询向量请求。各库仍独立按归属和活动代次检索。单库超时不会取消其他库正在等待的向量，整轮结束时回收任务，下一轮重新请求。
+
+多库检索时，各库独立核对归属和活动索引。首个通过检查且有索引片段的库加载用户配置，成功后仅供该用户本次检索共用。加载失败时其他库可重试。统一精排前会重新读取配置。
+
+同一次检索中，用户、服务商、端点、凭据、模型、维度和实际送入模型的文本均相同时，[检索管线](../backend/app/services/knowledge_retrieval_pipeline.py)只发一次查询向量请求。单库超时不会取消其他库正在等待的向量，整轮结束时回收任务，下一轮重新请求。
 多库按局部名次交错取最多 100 个候选。各参与库均开启精排且还有时间时尝试统一精排，失败或关闭时沿用交错顺序。查诊断中的 `knowledge_global_ranking`，`global_rerank` 表示统一精排已采用有效结果，`local_rank_interleave` 表示沿用交错顺序。要核对实际请求次数和重排前后名次，参见[硅基流动三库对照](evaluation.md#硅基流动三库对照)。
 合并后统一分配 KB 编号并关联各库日志。`candidates_json` 保存候选，`selected_json` 保存 RAG 阶段选择。
 
@@ -72,6 +75,10 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 5. [审计器](../backend/app/services/citation_audit_service.py)在终态解析整份回答的 `[KB1]`、`[T1]` 等标签，忽略转义和代码示例，去重后核对本轮映射。
 6. 只要最终提示含知识证据，生成前、每次模型审核前及[正式提交事务](../backend/app/services/chat_run_service.py)内都会[复核](../backend/app/services/knowledge_read_runtime.py)用户归属、文档版本、活动代次和原始片段。节选按裁剪前的片段核对，父块还检查实际使用的锚点及保留的 Child。旧索引缺少文档版本时，召回查询同时读取所属文档的版本。
 7. 来源、正文与审计随终态一起发布。若出现 `knowledge_scope_changed`，先检查文档是否重建、片段是否删除或归属是否变化，再重新提问。核验失败或运行取消时，草稿和该批来源不会进入聊天快照或 SSE。断流后从历史核对 `citation_audit`，旧消息空值表示没有审计记录。
+
+当最终上下文仍有知识库片段时，[知识库片段引导语](../backend/app/services/knowledge_context_service.py)与[原文短答评测](../backend/app/services/knowledge_e2e_evaluation_service.py)都要求按对象、关系和时间核对证据。聊天在事实旁标注 `[KBn]`，仅在要求原文短答时提取最短完整片段。[公开短答评测](../backend/scripts/public_rag_answer.py)先选直接支持答案的段落，将标签单列在 `citations`，再将足以作答的最短连续原文写入 `answer`，无依据时返回空答案和空列表。普通评测仍要求逐项标注，以便核对每条结论。
+
+排查[公开短答](../backend/scripts/public_rag_answer.py)失分时，先看 `gold_cited` 是否引用标注段，再看 `verbatim_in_cited` 是否能在实际引用的任一段中找到非空答案原文。两项都无法单独证明答案正确。汇总 `answer_matches` 按原评分规则归一化后，区分完全匹配（`exact`）、连续包含完整参考答案但多出词（`extra_context`）、部分词重合（`partial_overlap`）、无词重合（`no_overlap`）和空答（`empty`）。仅记录类别、标志和计数，不保存模型回答原文。
 
 引用审计的 `passed` 只确认标签范围。纯知识库快捷聊天在完整、版本明确、无检索缺口且未开启严格回答等条件均满足时可只查标签，此时 `answer_review_status=citation_only` 且 `support_checked=false`。裁剪、旧格式缺版本、父子块、混合来源和 Auto 仍需模型审核。`needs_review` 可以与回答 `done` 同时出现，保留原文复查。
 `unknown_citation` 表示编号未注册，`source_not_in_final_prompt` 表示已注册但被排除。缺标签查 `missing_citation`，全被裁掉查 `no_injected_evidence`。

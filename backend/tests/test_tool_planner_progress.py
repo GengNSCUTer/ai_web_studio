@@ -29,7 +29,7 @@ class PlannerProgressTest(unittest.TestCase):
         self.assertIs(progress["at_target"], True)
         self.assertEqual(progress, {
             "at_target": True, "remaining_tool_calls": policy.max_total_tool_calls - 1,
-            "remaining_planning_rounds": 0, "stagnant_rounds": 2,
+            "max_calls_this_plan": policy.max_calls_per_plan, "remaining_planning_rounds": 0, "stagnant_rounds": 2,
         })
         self.assertNotIn("私有原文", messages[1]["content"])
         with self.assertRaises(AgentPlanningBudgetExhausted):

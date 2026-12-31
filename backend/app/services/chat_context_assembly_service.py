@@ -500,7 +500,16 @@ class ChatContextAssemblyService:
         if (assembly.tool_run_mode == "auto" and any(
                 s.source_type == "workspace_file_read" and usable_evidence(s)
                 for s in assembly.external_context_result.sources)):
-            guidance = auto_answer_guidance(assembly.query)
+            # 文件事实指导仅用于只读回答。审批、混合检索和独立审核沿用原约束。
+            file_facts = (
+                not assembly.knowledge_base_id and not assembly.knowledge_base_ids
+                and not assembly.knowledge_context_result.context_text
+                and (not spec or spec.evidence_mode == "required_tools")
+                and all(s.provider == "workspace" and s.source_type in {
+                    "workspace_file_list", "workspace_file_search", "workspace_file_read"
+                } for s in assembly.external_context_result.sources)
+            )
+            guidance = auto_answer_guidance(assembly.query, file_facts=file_facts)
             if guidance:
                 evidence_guidance += "\n" + guidance
         # 只传服务端归一化的结果，不让回执随大段工具正文一起被裁剪。

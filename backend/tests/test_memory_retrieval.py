@@ -561,6 +561,44 @@ class MemoryRetrievalTest(unittest.TestCase):
         self.assertEqual(result.records[0]["id"], dual)
         self.assertEqual(result.records[0]["reason"], "hybrid")
 
+    def test_extra_slots_require_several_independent_matches_and_share_budget(self):
+        query = "orchard harvest"
+        ids = set()
+        for i in range(6):
+            ids.add(self.memory(title=f"记录{i}", content=f"Orchard harvest day {i}"))
+        self.memory(title="过期", content=query, expires_at=datetime.now(timezone.utc) - timedelta(days=1))
+        self.memory(title="另一项目", content=query, project_id=self.b)
+        self.adapter.embed_texts.return_value = [V] * 7
+        result = self.retrieve(query)
+        self.assertEqual(result.count, 5)
+        self.assertTrue({r["id"] for r in result.records} <= ids)
+        self.adapter.embed_texts.return_value = [V]
+        self.assertEqual(self.retrieve("autumn fruit").count, 3)
+        short = asyncio.run(self.service.retrieve(user_id=self.user, project_id=self.a, query=query, max_chars=140))
+        self.assertLessEqual(short.chars, 140)
+        self.assertTrue(0 < short.count < 4)
+        for record in short.records:
+            self.assertIn(record["line"], short.context_text.splitlines())
+        self.adapter.embed_texts.side_effect = RuntimeError()
+        self.assertEqual(self.retrieve(query).count, 3)
+
+    def test_expansion_does_not_promote_a_distant_match(self):
+        for i in range(5):
+            self.memory(title=f"记录{i}", content=f"Orchard harvest day {i}")
+
+        async def embed(**kwargs):
+            return [V, *[([.6, .8] + [0.] * 126) if "day 4" in text else V for text in kwargs["texts"][1:]]]
+
+        self.adapter.embed_texts.side_effect = embed
+        result = self.retrieve("orchard harvest")
+        self.assertEqual(result.count, 4)
+        self.assertNotIn("day 4", result.context_text)
+
+    def test_english_function_words_do_not_retrieve_unrelated_facts(self):
+        self.memory(content="My car was in the garage")
+        self.adapter.embed_texts.return_value = [V, ORTHOGONAL]
+        self.assertFalse(self.retrieve("Where was my telescope?").records)
+
     def test_embedding_cache_does_not_change_memory_recency_or_version(self):
         memory = self.memory()
         with self.sessions() as db:

@@ -129,7 +129,7 @@ class WorkspaceFileToolProvider:
             return f"本页检查 {page['scanned_files']} 个可访问文件；还有更早文件未检查，可用返回的 cursor 继续查询。" + matches_notice
         return f"本页检查 {page['scanned_files']} 个可访问文件，已到当前查询范围的最后一页。" + matches_notice
 
-    def _refresh_provenance(self, files: list[ProjectFile]) -> dict[str, tuple[ProjectFile, dict]]:
+    def _refresh_provenance(self, files: list[ProjectFile], *, listing: bool = False) -> dict[str, tuple[ProjectFile, dict]]:
         records = {}
         # 统一锁顺序避免不同列表/搜索同时补建基线时互相死锁。
         for item in sorted(files, key=lambda row: row.id):
@@ -138,13 +138,18 @@ class WorkspaceFileToolProvider:
                                       .with_for_update()).first()
             if current is None or self.is_sensitive_file_name(current.file_name):
                 continue
+            # 列表复用时逐项核对完整名称。脱敏会改变名称的条目不能使整页失效。
+            if listing and self._redact_text(current.file_name) != current.file_name:
+                continue
             records[current.id] = (current, current_file_provenance(db=self.db, project_file=current))
         return records
 
     def _list_files(self, call: PlannedToolCall) -> tuple[list[ExternalSource], dict[str, Any]]:
         files, page = self._page(call, size=self.MAX_LIST_RESULTS)
-        refreshed = self._refresh_provenance(files)
+        refreshed = self._refresh_provenance(files, listing=True)
         files = [refreshed[item.id][0] for item in files if item.id in refreshed]
+        # 游标仍按原始页推进，计数仅包含本页可见文件。
+        page["scanned_files"] = len(files)
         if not files:
             return (
                 [

@@ -512,6 +512,12 @@ class ToolRunCallLedger:
     def blocking_outcome_for(self, *, fingerprint: str) -> ToolStepOutcome | None:
         return self._blockers_by_fingerprint.get(fingerprint)
 
+    def failed_execution_tools(self) -> set[str]:
+        """只提示曾有不可重试的执行错误，不把参数错误、策略阻断或空结果视为故障。"""
+        return {step.tool_key for step in self._blockers_by_fingerprint.values()
+                if step.execution_status == "failed" and not step.retryable
+                and step.error_category in {"tool_execution_failed", "executor_exception"}}
+
     def record(self, outcome: ToolStepOutcome) -> None:
         if self._is_reexecution_blocker(outcome):
             self._blockers_by_fingerprint.setdefault(outcome.call_fingerprint, outcome)

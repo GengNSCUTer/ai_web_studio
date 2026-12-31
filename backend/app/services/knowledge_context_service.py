@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import time
+from collections.abc import Awaitable, Callable
 from itertools import zip_longest
 from types import SimpleNamespace
 from dataclasses import dataclass, field, replace
@@ -79,6 +80,9 @@ class KnowledgeContextService:
             return operation(self.db)
         return await run_knowledge_db(self.pg_bind, operation)
 
+    async def _load_settings(self) -> FrozenReadSettings:
+        return await self._db_call(lambda db: FrozenReadSettings(SettingService(UserSettingRepository(db)), self.user_id))
+
     async def build_context(
         self,
         *,
@@ -115,11 +119,23 @@ class KnowledgeContextService:
         # 测试替身仍可通过原来的单库结果接口供给上下文。
         collect_only = self.index_service is None
         embeddings = QueryEmbeddings()
+        settings_lock = asyncio.Lock()
+        snapshot = None
+
+        async def retrieval_settings() -> FrozenReadSettings:
+            # 仅在首个可检索库通过预检后加载，失败时其他库可重试。
+            nonlocal snapshot
+            async with settings_lock:
+                if snapshot is None:
+                    snapshot = await self._load_settings()
+                return snapshot
+
         tasks = [asyncio.create_task(self._build_single_context(
             knowledge_base_id=base_id,
             original_query=rewrite.original_query,
             retrieval_query=rewrite.rewritten_query,
             rewrite=rewrite, collect_only=collect_only, embeddings=embeddings,
+            load_settings=retrieval_settings,
         )) for base_id in resolved_ids]
         try:
             partials = await asyncio.gather(*tasks)
@@ -228,7 +244,7 @@ class KnowledgeContextService:
         rank_mode = "local_rank_interleave"
         if len(pool) > 1 and timeout > 0 and all(part.base.rerank_enabled for part, _ in pool):
             try:
-                config = await self._db_call(lambda db: FrozenReadSettings(SettingService(UserSettingRepository(db)), self.user_id))
+                config = await self._load_settings()
                 model = SimpleNamespace(rerank_provider=config.config.knowledge_rerank_provider,
                                         rerank_model=config.config.knowledge_rerank_model)
                 if config.knowledge_keys["rerank"] and model.rerank_provider != "ollama":
@@ -273,6 +289,7 @@ class KnowledgeContextService:
         rewrite: KnowledgeQueryRewriteResult,
         collect_only: bool = False,
         embeddings: QueryEmbeddings | None = None,
+        load_settings: Callable[[], Awaitable[FrozenReadSettings]] | None = None,
     ) -> KnowledgeContextResult:
         def preflight(db):
             base = KnowledgeBaseRepository(db).get_by_user(knowledge_base_id, self.user_id)
@@ -315,7 +332,7 @@ class KnowledgeContextService:
         try:
             index_service = self.index_service
             if index_service is None:
-                frozen = await self._db_call(lambda db: FrozenReadSettings(SettingService(UserSettingRepository(db)), self.user_id))
+                frozen = await (load_settings or self._load_settings)()
                 index_service = KnowledgeRetrievalPipeline(chunk_repo=self.chunk_repo, setting_service=frozen,
                                                             query_embeddings=embeddings)
             options = {}
@@ -527,7 +544,7 @@ class KnowledgeContextService:
     def _evidence_section(sources: list[ExternalSource], *, query: str = "") -> EvidenceSection:
         multi = len({source.metadata.get("knowledge_base_id") for source in sources}) > 1
         return build_evidence_section("knowledge_context", sources,
-            intro=("多知识库检索。" if multi else "") + "请依据以下知识库证据回答；不足时说明不确定，引用保留的[KBn]来源。",
+            intro=("多知识库检索。" if multi else "") + "核对对象、关系和时间后引[KBn]，短答取最短完整原文，不足时说明。",
             anchors=query_anchors(query) if settings.knowledge_evidence_coverage_enabled else ())
 
     @staticmethod

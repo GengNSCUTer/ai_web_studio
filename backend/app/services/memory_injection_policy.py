@@ -9,6 +9,7 @@ from app.services.memory_policy import lifetime, memory_identity, normalize, req
 
 SEMANTIC_MIN = .55
 QUERY_LIMIT = 3
+MULTI_FACT_LIMIT = 5
 RECALL_LIMIT = 8
 PREFERENCE_TYPES = ("profile", "instruction")
 MEMORY_REFERENCE_TITLE = "长期记忆"
@@ -82,6 +83,9 @@ _LANGUAGE_ONLY = re.compile(
 _LANGUAGE_TOPIC = re.compile(r"(?:回答|回复|输出|默认)(?:用什么|用哪种|的)?语言|什么语言(?:回答|回复)|"
                              r"response language|answer language", re.I)
 _GENERIC_TERMS = frozenset("这个 那个 我的 我们 你的 你们 之前 现在 什么 怎么 如何 一下 是否 项目 使用 采用 回答 回复 介绍 解释 请问 about this that your with from which what please explain the you".split())
+_ENGLISH_FUNCTION_WORDS = frozenset(
+    "my our me we us it its they their them he she his her an and for of in on at to by as or is are was were be been "
+    "do does did have has had can could would should will how when where who why many much".split())
 
 
 @dataclass(frozen=True)
@@ -165,8 +169,9 @@ def lexical_evidence(memory, query: str, terms_for, query_terms=None) -> float:
     return 0.
 
 
-def memory_query_terms(query, terms_for):
-    return terms_for(query) - _GENERIC_TERMS
+def memory_query_terms(query, terms_for, *, hybrid=False):
+    terms = terms_for(query) - _GENERIC_TERMS
+    return terms - _ENGLISH_FUNCTION_WORDS if hybrid else terms
 
 
 def behavior_preference(memory):

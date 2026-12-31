@@ -246,12 +246,13 @@ class MultiLibraryTests(BranchFixture):
     def test_vector_round_sharing_legacy_version_and_library_timeouts(self):
         """真实 pgvector 召回、日志及锁定复核，仅模拟向量模型。"""
         from app.services.knowledge_index_service import KnowledgeEmbeddingService
-        from app.services.knowledge_read_runtime import KnowledgeReview, KnowledgeScopeChanged
+        from app.services.knowledge_read_runtime import FrozenReadSettings, KnowledgeReview, KnowledgeScopeChanged
         from app.services.knowledge_vector_search import CURRENT_EMBEDDING_VERSION
 
         ids = ["a", "b", "c"]
         with self.sessions.begin() as db:
             db.add(UserSetting(user_id=self.uid, knowledge_embedding_base_url="https://mock.invalid/v1"))
+            db.add(KnowledgeBase(id="empty", user_id=self.uid, name="empty"))
             for key in ids:
                 model = dict(embedding_provider="siliconflow", embedding_model="mock", embedding_dimensions=3)
                 base = KnowledgeBase(id=key, user_id=self.uid, name=key, rerank_enabled=False, **model)
@@ -268,12 +269,29 @@ class MultiLibraryTests(BranchFixture):
 
         with patch.object(KnowledgeEmbeddingService, "embed_texts", return_value=[[1., 0., 0.]]) as embed:
             for n in (1, 3, 3):
-                result = retrieve(ids[:n])
+                with patch("app.services.knowledge_context_service.FrozenReadSettings", wraps=FrozenReadSettings) as load:
+                    result = retrieve(ids[:n])
+                    load.assert_called_once()
+                    self.assertEqual(load.call_args.args[1], self.uid)
                 self.assertEqual(len(result.sources), n, result.notices)
                 embed.assert_awaited_once()
                 embed.reset_mock()
                 self.assertTrue(all(binding.version == 4 for binding in result.bindings.values()))
                 self.assertTrue(all("document_version" not in source.metadata for source in result.sources))
+            with patch("app.services.knowledge_context_service.FrozenReadSettings") as load:
+                self.assertFalse(retrieve(["missing", "empty"]).sources)
+                load.assert_not_called()
+
+                def fail_once(service, user_id):
+                    if load.call_count == 1:
+                        raise TimeoutError()
+                    return FrozenReadSettings(service, user_id)
+
+                load.side_effect = fail_once
+                partial = retrieve(ids)
+                self.assertEqual(load.call_count, 2)
+                self.assertEqual(len(partial.sources), 2, partial.notices)
+                self.assertEqual(partial.diagnostics["knowledge_retrieval_error"], 1)
             with self.sessions.begin() as db:
                 review = KnowledgeReview(db.get_bind(), self.uid, [s.to_public_dict() for s in result.sources],
                                          result.bindings, citation_only=False)

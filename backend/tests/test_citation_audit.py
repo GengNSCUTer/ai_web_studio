@@ -117,6 +117,13 @@ class CitationAuditTest(unittest.TestCase):
             max_total_chars=1600, max_total_tokens=100000)
         governed = ContextGovernanceService(budget).govern_messages(built.messages)
         self.assertEqual(list(governed.final_source_map), ["[KB1]"])
+        self.assertIn("短答取最短完整原文", kb_section.intro)
+        self.assertEqual(governed.messages[-1]["content"].count(kb_section.intro), 1)
+        self.assertNotIn(kb_section.intro, built.messages[0]["content"])
+        tiny = replace(budget, max_total_chars=len(built.messages[0]["content"]) + 30)
+        dropped = ContextGovernanceService(tiny).govern_messages(built.messages)
+        self.assertFalse(dropped.final_source_map)
+        self.assertNotIn(kb_section.intro, dropped.messages[-1]["content"])
         final = governed.final_source_map["[KB1]"]
         self.assertTrue(final["metadata"]["citation_body_truncated"])
         self.assertIn(final["display_text"], "\n".join(item["content"] for item in governed.messages))

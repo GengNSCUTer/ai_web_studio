@@ -61,14 +61,18 @@ def _requests_short(query, words):
     return False
 
 
-def auto_answer_guidance(query):
+def auto_answer_guidance(query, *, file_facts=False):
     """只用于已取得文件证据的 Auto 请求。生成与复核各自按来源核对。"""
     parts = []
     words = _english_words(query)
     if any(term in query for term in _COMPARE) or set(words).intersection({"compare", "difference", "calculate", "more", "less"}):
         parts.append("涉及数值比较时，按来源独立重算各对象的结果，再比较大小；"
                      "复核所选对象确为对应数值的一方，差值方向、正负号、单位及引用归属均须正确。")
-    if _requests_short(query, words):
+    if file_facts:
+        parts.append("仅据本轮可见正文核实文件事实。比较时分别核对双方属性和关系，再判断结论。"
+                     "逐一引用支撑各关键前提的正文标签，不能用列表或搜索代替，依据不足须说明。"
+                     "遵守指定语言、长度、格式和分隔符。要求短答时只给指定答案和必要引用，默认直接附标签，不加括号、加粗或解释。")
+    elif _requests_short(query, words):
         parts.append("核对短答格式。证据充分时只给指定字段，严格遵循用户要求的格式和分隔符。"
                      "必要引用按指定格式展示；未指定样式且格式允许时直接附标签，不额外加括号、解释或加粗。")
     if _requests_previous(query):

@@ -1655,8 +1655,7 @@
         "next_cursor": "/metadata/next_cursor",
         "scanned_files": "/metadata/scanned_files",
         "coverage_complete": "/metadata/coverage_complete",
-        "first_file_id": "/metadata/raw/files/0/file_id",
-        "first_file_name": "/metadata/raw/files/0/file_name"
+        "files": "/metadata/raw/files"
       }
     },
     "risk_level": "low",
@@ -1700,6 +1699,7 @@
       "mode": "facts_only",
       "allowed_source_types": ["workspace_file_search"],
       "fact_paths": {
+        "file_name": "/metadata/raw/file_name",
         "file_id": "/metadata/file_id",
         "mime_type": "/metadata/mime_type",
         "revision_id": "/metadata/revision_id",

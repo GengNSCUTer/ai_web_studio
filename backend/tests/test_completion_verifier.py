@@ -117,7 +117,7 @@ class CompletionVerifierTest(unittest.TestCase):
     def test_unknown_terminal_does_not_claim_completion(self):
         self.assertEqual(self.verify([source()], reason="max_rounds_reached").status, "partial")
 
-    def test_incomplete_verdict_constrains_final_prompt_without_new_model_call(self):
+    def _capture_guidance(self, sources=(), *, kb=None, query="", mode="quick_chat"):
         from app.services.chat_assembly_runtime import ChatAssemblyRuntime
         from app.services.chat_context_assembly_service import ChatContextAssemblyService
         from app.services.memory_retrieval_service import MemoryRetrievalResult
@@ -126,8 +126,9 @@ class CompletionVerifierTest(unittest.TestCase):
             user_message=None, assistant_message=None, history_rows=[],
             runtime=SimpleNamespace(provider_type="openai-compatible", resolved_model="test"),
             thinking_enabled=False, thinking_budget=None, web_search_enabled=False,
+            tool_run_mode=mode, knowledge_base_id=kb, query=query,
             external_context_result=SimpleNamespace(details={"tool_task_completion": {"status": "partial"}},
-                context_text=None, evidence_section=None),
+                sources=sources, context_text=None, evidence_section=None),
             evidence_sufficiency=SimpleNamespace(guidance="原有证据约束"),
             memory_bundle=MemoryRetrievalResult(),
             summary_bundle=SimpleNamespace(summary=None, boundary_message_id=None),
@@ -141,7 +142,26 @@ class CompletionVerifierTest(unittest.TestCase):
             builder.return_value.build_chat_messages.side_effect = ValueError("已捕获Prompt输入")
             with self.assertRaisesRegex(ValueError, "已捕获Prompt输入"):
                 asyncio.run(service.govern_prompt(assembly))
-            guidance = builder.return_value.build_chat_messages.call_args.kwargs["evidence_guidance"]
-            self.assertIn("原有证据约束", guidance)
-            self.assertIn("不得声称任务全部完成", guidance)
-            self.assertIn("等待审批不等于文件已写入", guidance)
+            return builder.return_value.build_chat_messages.call_args.kwargs["evidence_guidance"]
+
+    def test_incomplete_verdict_constrains_final_prompt_without_new_model_call(self):
+        guidance = self._capture_guidance()
+        self.assertIn("原有证据约束", guidance)
+        self.assertIn("不得声称任务全部完成", guidance)
+        self.assertIn("等待审批不等于文件已写入", guidance)
+
+    def test_read_only_answer_guidance_excludes_approvals_and_knowledge(self):
+        def guidance(sources, *, kb=None):
+            return self._capture_guidance(sources, kb=kb, query="Which is older?", mode="auto")
+
+        search = source("workspace.files.search", "workspace_file_search")
+        read = source()
+        read.display_text = "不可信正文"
+        result = guidance([search, read])
+        for term in ("双方属性和关系", "关键前提", "指定语言", "要求短答"):
+            self.assertIn(term, result)
+        self.assertNotIn(read.display_text, result)
+        approval = source("workspace.files.apply_edit", "workspace_file_edit_approval")
+        for result in (guidance([search]), guidance([source(empty_reason="empty")]),
+                       guidance([read], kb="kb"), guidance([read, approval])):
+            self.assertNotIn("关键前提", result)

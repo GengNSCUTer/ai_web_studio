@@ -17,6 +17,8 @@ class PlannerObservationProjection:
     事实。最终回答仍可在 reference evidence 边界内引用资料，但不能据此改变权限。
     """
 
+    MAX_LIST_NAME_BYTES = 1200
+    MAX_FILE_NAME_BYTES = 120
     MAX_SOURCES = 8
     MAX_FACT_VALUE_CHARS = 160
 
@@ -257,9 +259,53 @@ class PlannerObservationProjection:
         source_document = {"metadata": raw_metadata}
         for fact_name, pointer in profile.get("fact_paths", {}).items():
             exists, value = resolve_json_pointer(source_document, pointer)
-            if exists and isinstance(value, (str, int, float, bool)):
+            if not exists:
+                continue
+            if (source_type == "workspace_file_list" and facts.get("tool_key") == "workspace.files.list"
+                    and getattr(source, "provider", "") == "workspace"
+                    and fact_name == "files" and pointer == "/metadata/raw/files"):
+                if isinstance(value, list):
+                    facts.update(cls._file_pairs(value))
+            elif (source_type == "workspace_file_search" and facts.get("tool_key") == "workspace.files.search"
+                  and fact_name == "file_name"):
+                cls._add_file_name(facts, fact_name, value, cls.MAX_FILE_NAME_BYTES)
+            elif isinstance(value, (str, int, float, bool)):
                 facts[fact_name] = cls._compact_scalar(value)
         return facts
+
+    @classmethod
+    def _file_pairs(cls, files: list) -> dict[str, str]:
+        """列表只展开白名单标量，保留单文件定位用的首项键，不重新编号。"""
+        from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
+
+        page = files[:WorkspaceFileToolProvider.MAX_LIST_RESULTS]
+        # 平分页内名称预算，避免前几项过长导致后面的文件失去定位线索。
+        name_bytes = min(cls.MAX_FILE_NAME_BYTES, cls.MAX_LIST_NAME_BYTES // max(1, len(page)))
+        facts = {}
+        if len(files) > len(page):
+            facts["files_truncated"] = "True"
+        for index, item in enumerate(page, 1):
+            file_id = item.get("file_id") if isinstance(item, dict) else None
+            if not (isinstance(file_id, str) and 0 < len(file_id) <= 36 and file_id.isascii()
+                    and all(c.isalnum() or c in "-_" for c in file_id)):
+                facts["files_truncated"] = "True"
+                continue
+            prefix = "first_file" if index == 1 else f"file_{index}"
+            facts[prefix + "_id"] = file_id
+            cls._add_file_name(facts, prefix + "_name", item.get("file_name"), name_bytes)
+        return facts
+
+    @classmethod
+    def _add_file_name(cls, facts: dict[str, str], key: str, name: object, budget: int) -> None:
+        # 先检查完整文件名。截短时保留完整 ID，避免把名称前缀当成精确查询条件。
+        if not isinstance(name, str) or not name.strip() or not name.isprintable() or cls._suspicious(name):
+            facts["files_truncated"] = "True"
+            return
+        encoded = name.encode("utf-8")
+        if len(encoded) > budget:
+            name = encoded[:budget - 3].decode("utf-8", errors="ignore") + "…"
+            facts["files_truncated"] = "True"
+        facts[key] = name
 
     @classmethod
     def _compact_scalar(cls, value: str | int | float | bool) -> str:

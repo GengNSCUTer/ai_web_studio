@@ -110,7 +110,12 @@ class ProjectionTests(unittest.TestCase):
                            dict(source_type="workspace_file_list", metadata=dict(
                                first_file_id="doc-9", first_file_name="title 0.md", raw={"file_id": "doc-8"})),
                            dict(source_type="workspace_file_read", metadata=dict(file_id="doc-8"))]))
-        assert visible(payload, fixture()) == dict(ids=1, names=1, read_available=False)
+        assert visible(payload, fixture()) == dict(ids=1, names=1, pairs=1, all_pairs=1, read_available=False)
+        meta = payload["execution"]["observations"][0]["metadata"]
+        meta.update(file_10_id="doc-8", file_10_name="title 1.md")
+        assert visible(payload, fixture())["pairs"] == 2
+        meta.update(file_10_name="title 0.md", first_file_name="title 1.md")
+        assert visible(payload, fixture())["pairs"] == 0
 
     def test_plan_does_not_depend_on_gold(self):
         from dataclasses import replace
