@@ -531,6 +531,8 @@ def generate_chat_events(
     verify_tool_evidence = getattr(context, "verify_tool_evidence", None)
     review_required = getattr(context, "review_required", False) and not getattr(context, "verified_file_edit_answer", None)
     knowledge = getattr(context, "knowledge_review", None)
+    history = getattr(context, "question_history", None)
+    hold_draft = review_required or bool(history)
     query = str(getattr(context.user_message, "content", "") or "") if review_required else ""
     if getattr(context, 'verified_file_edit_answer', None) is not None:
         context.context_stats['answer_origin'] = 'verified_file_edit_status'
@@ -606,20 +608,20 @@ def generate_chat_events(
                         length_stopped |= reason == "length"
                         continue
                     if event.type in {"reasoning_delta", "answer_delta"} and not (
-                        review_required and event.type == "reasoning_delta"
+                        hold_draft and event.type == "reasoning_delta"
                     ):
                         output_chars += len(event.text)
                         if output_chars > settings.chat_run_max_chars:
                             raise ChatOutputLimitError("storage")
                     if event.type == "reasoning_delta":
-                        if review_required:
+                        if hold_draft:
                             continue
                         reasoning_parts.append(event.text)
                         # reasoning_delta 是深度思考过程；单独存储，避免混入最终回答正文。
                         yield _stream_event("reasoning_delta", text=event.text)
                         continue
                     if event.type == "answer_delta":
-                        if review_required:
+                        if hold_draft:
                             draft_parts.append(event.text)
                             continue
                         content_parts.append(event.text)
@@ -649,7 +651,7 @@ def generate_chat_events(
 
             if length_stopped:
                 raise ChatOutputLimitError()
-            if not any(text.strip() for text in (draft_parts if review_required else content_parts)):
+            if not any(text.strip() for text in (draft_parts if hold_draft else content_parts)):
                 raise ChatEmptyResponseError()
             if review_required:
                 yield _stream_event("run_phase", phase="review")
@@ -676,6 +678,10 @@ def generate_chat_events(
                         message += "可以补充可核实的材料，或缩小问题范围后重试。"
                     content_parts.append(message)
                 # 审核后的正文仅随正式结果写入，避免取消时保存未核实的草稿。
+            elif history:
+                # 生成期间可能发生删除或撤权。复核前，正文与思考都不得进入可重放事件。
+                await verify()
+                content_parts.extend(draft_parts)
             persisted = await save("done")
             if not persisted:
                 yield _stream_event(
@@ -687,7 +693,7 @@ def generate_chat_events(
                 return
             if knowledge and persist_callback is None:
                 yield _stream_event("tool_sources", sources=context.external_sources)
-            if review_required or knowledge:
+            if hold_draft or knowledge:
                 yield _stream_event("answer_delta", text="".join(content_parts))
             yield _stream_event("citation_audit", audit=context.context_details["citation_audit"])
             yield _stream_event("done", assistant_message_id=assistant_message_id)

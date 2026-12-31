@@ -44,33 +44,34 @@ class Peer:
     address: dict
     scope: FileScope | None = None
     accepting: bool = True
-    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    # 进入等待后只会结算并关闭，不再成为其他成员的等待目标。
+    unavailable: asyncio.Event = field(default_factory=asyncio.Event)
     waiting: asyncio.Event | None = None
-
-    def advance(self):
-        # 仅由事件循环持父任务写锁调用，订阅者保留旧事件，无需轮询或代数。
-        self.changed.set()
-        self.changed = asyncio.Event()
+    replied_by: set[str] = field(default_factory=set)
 
     def close(self):
         self.accepting = False
         self.waiting = None
-        self.advance()
+        self.unavailable.set()
 
 
 def finish(member, *, settle=False):
     """已经有新收件先处理收件。只暂停一次，不等正在等待的人。"""
     hints = member.hints
     own = member.peers[member.task_id]
+    check = bool(hints.get("rechecks")) or any(
+        item["purpose"] == "verify" and not item["covered"] for item in hints["received"])
     if not own.accepting:
-        return None
-    check = any(item["purpose"] == "verify" and not item["covered"] for item in hints["received"])
+        # 晚到收件会关闭新投递，但该次收件尚未进入模型。确认后仍可纠正一次未读即结束。
+        return "reconsider" if check else None
     if not settle and not hints["inbox"] and not check:
         targets = [member.peers[item["recipient"]["id"]] for item in hints["sent"]
-                   if item["purpose"] == "verify" and not item["delivered"] and item["recipient"] in hints["peers"]]
-        events = {target.changed for target in targets if target.waiting is None}
+                   if item["purpose"] == "verify" and item["recipient"] in hints["peers"]
+                   and item["recipient"]["id"] not in own.replied_by]
+        events = {target.unavailable for target in targets if target.accepting and target.waiting is None}
         if events:
             own.waiting = asyncio.Event()
+            own.unavailable.set()
             return events | {own.waiting}
     own.close()
     if hints["inbox"]:
@@ -80,10 +81,10 @@ def finish(member, *, settle=False):
     return None
 
 
-async def wait_for_change(events):
+async def wait_for_change(events, *, timeout):
     jobs = [asyncio.create_task(event.wait()) for event in events]
     try:
-        await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(jobs, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
     finally:
         for job in jobs:
             job.cancel()
@@ -109,22 +110,30 @@ def prepare(member, tasks, messages, sources=()):
     own = member.peers[member.task_id]
     peers = [p.address for p in member.peers.values() if p is not own and p.accepting and active(p, tasks)]
     member.hints.update(address=own.address, peers=peers, inbox=[], received=[], sent=[])
-    cancelled = {row["id"] for row in tasks if row["status"] == "cancelled"}
+    current = [{k: row[k] for k in ("id", "member", "attempt")} for row in tasks if row["status"] != "cancelled"]
     pages = read_pages(sources)
+    if getattr(member, "rechecks", ()):
+        member.hints["rechecks"] = [item["locator"] for item in member.rechecks
+            if item["recipient"]["id"] == own.address["id"] and item["recipient"]["attempt"] < own.address["attempt"]
+            and item["sender"]["member"] != own.address["member"]
+            and any(row["id"] == item["sender"]["id"] for row in current)
+            and own.scope.permits(item["locator"]) and not covered(pages, item["locator"])]
     for i, msg in enumerate(messages):
         sender, recipient = msg["sender"], msg["recipient"]
-        if sender["id"] in cancelled or recipient["id"] in cancelled:
+        if sender not in current or recipient not in current:
             continue
         if sender == own.address:
             member.hints["sent"].append({k: msg[k] for k in ("recipient", "ref", "purpose", "delivered")})
         if recipient != own.address:
             continue
+        # 已覆盖的回传不再进入提示，但不能因此等待第二次回传。
+        own.replied_by.add(sender["id"])
         read = covered(pages, msg["locator"])
         if msg["delivered"] and read:
             continue
         key = "received" if msg["delivered"] else "inbox"
         member.hints[key].append(dict(sender=sender, purpose=msg["purpose"], locator=msg["locator"], covered=read, id=i))
-    if not any(item["purpose"] == "verify" for item in member.hints["received"]):
+    if not member.hints.get("rechecks") and not any(item["purpose"] == "verify" for item in member.hints["received"]):
         member.hints.pop("reminder", None)
 
 
@@ -157,9 +166,16 @@ def verify_inbox(member, tasks, messages, db, run, catalog, *, confirm):
         msg = messages[item["id"]]
         if (msg["recipient"] != member.peers[member.task_id].address or msg["sender"] != item["sender"]
                 or msg["locator"] != item["locator"] or msg["purpose"] != item["purpose"]
-                or any(row["id"] == msg["sender"]["id"] and row["status"] == "cancelled" for row in tasks)):
+                or not any(row["status"] != "cancelled" and all(row[k] == v for k, v in msg["sender"].items())
+                           for row in tasks)):
             raise Denied()
-    verify_locators(db, run, catalog, [m["locator"] for m in inbox], member.peers[member.task_id].scope)
+    refs = [m["locator"] for m in inbox]
+    for ref in member.hints.get("rechecks", ()):
+        if not any(item["locator"] == ref and any(row["id"] == item["sender"]["id"]
+                   and row["status"] != "cancelled" for row in tasks) for item in member.rechecks):
+            raise Denied()
+        refs.append(ref)
+    verify_locators(db, run, catalog, refs, member.peers[member.task_id].scope)
     if confirm:
         for item in member.hints["inbox"]:
             messages[item["id"]]["delivered"] = True

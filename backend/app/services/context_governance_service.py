@@ -143,6 +143,7 @@ class ContextBudgetPlanner:
 class ContextGovernanceService:
     # 默认先裁剪低优先级参考资料。任务显式选中的资料可在本轮获得更高优先级。
     REFERENCE_DROP_ORDER = (
+        "question_history",
         "conversation_summary",
         "memory_behavior",
         "long_term_memory",
@@ -335,7 +336,7 @@ class ContextGovernanceService:
                             for message in current for section in self._reference_sections(message)
                             if section["layer"] == layer)
             can_shorten = len(layers) == 1 or has_units or layer in {"long_term_memory", "memory_behavior"}
-            if can_shorten and not exceeds(reduced):
+            if layer != "question_history" and can_shorten and not exceeds(reduced):
                 reduced = self._allocate_layers(current, (layer,), measure)
             clipped_chars += self._estimate_messages_chars(current) - self._estimate_messages_chars(reduced)
             current = reduced

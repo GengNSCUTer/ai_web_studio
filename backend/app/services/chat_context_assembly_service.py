@@ -535,7 +535,11 @@ class ChatContextAssemblyService:
             project_id=assembly.conversation.project_id)
         if assembly.reference_methods:
             await method_guard(assembly, self.db, self.user_id, None)()
+        history = assembly.question_history
+        if history and history.matches:
+            await history.verify()
         prompt_kwargs = dict(
+            question_history=history.render() if history else None,
             messages=assembly.history_rows,
             system_prompt=assembly.system_prompt,
             memory_context=assembly.memory_bundle.context_text,
@@ -577,6 +581,8 @@ class ChatContextAssemblyService:
                 break
             partial = True
         assembly.governed_context = governed
+        if history and "question_history" not in governed.retained_reference_texts:
+            history.matches.clear()
         if getattr(attachments, "chunks", None):
             assembly.attachment_context_result = attachments.with_retained_chunks(list(chunks))
         assembly.prompt_result.diagnostics["prompt_attachment_context_injected"] = int(bool(retained))
@@ -747,6 +753,9 @@ class ChatContextAssemblyService:
         review_required = bool(combined_public_sources or assembly.resource_selections or
             assembly.had_attachment_context or retained.get("attachment_context") or completion.get("status") not in (None, "not_assessed"))
 
+        verify_evidence = getattr(assembly.external_context_result, "verify_tool_evidence", None)
+        if assembly.question_history and assembly.question_history.matches:
+            verify_evidence = assembly.question_history.guard(verify_evidence)
         return ChatExecutionContext(
             conversation_repo=self.conversation_repo,
             message_service=self.message_service,
@@ -775,6 +784,8 @@ class ChatContextAssemblyService:
             ),
             context_notices=[
                 *assembly.external_context_result.notices,
+                *([f"已补查本工作区的历史问题，本轮采用 {len(assembly.question_history.matches)} 条摘录。"]
+                  if assembly.question_history and assembly.question_history.used else []),
                 *assembly.knowledge_context_result.notices,
                 *assembly.governed_context.notices,
                 *(["附件原文未能完整读取，本轮仅使用可用片段。"]
@@ -865,14 +876,14 @@ class ChatContextAssemblyService:
             context_details=context_details,
             verified_file_edit_answer=verified_file_edit_answer,
             review_required=review_required,
+            question_history=assembly.question_history if assembly.question_history and assembly.question_history.matches else None,
             knowledge_review=(KnowledgeReview(self.db.get_bind(), self.user_id, context_details["knowledge_sources"],
                 assembly.knowledge_context_result.bindings,
                 citation_only=_knowledge_only(assembly, context_details) and _complete_knowledge(assembly, context_details))
                 if context_details["knowledge_sources"] else None),
             verify_memory=memory_guard(self.db, user_id=self.user_id, conversation_id=assembly.conversation.id,
                 project_id=assembly.project_id, injected=assembly.memory_diagnostics.get("injected", [])),
-            verify_tool_evidence=method_guard(assembly, self.db, self.user_id,
-                getattr(assembly.external_context_result, "verify_tool_evidence", None)),
+            verify_tool_evidence=method_guard(assembly, self.db, self.user_id, verify_evidence),
             context_summary=assembly.summary_bundle.summary,
             thinking_enabled=assembly.thinking_enabled,
             thinking_budget=assembly.thinking_budget,

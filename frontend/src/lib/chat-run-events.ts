@@ -44,6 +44,8 @@ export type TeamBoard = {
     sent_count?: number;
     delivered_count?: number;
     peer_read_count?: number;
+    pending_verify_count?: number;
+    recheck_read_count?: number;
     unconfirmed_count?: number;
   }[];
 };

@@ -374,6 +374,53 @@ class TeamGraph(fixtures.Fixture):
         self.assertFalse(self.seen["parent"][1]["team"]["exchanges"][0]["delivered"])
         self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 3)
 
+    def test_resume_interrupted_verify_without_delivery_credit(self):
+        from app.services.chat_run_service import ChatLeaseLost
+        from app.services.chat_tool_runtime import ChatToolPersistence
+
+        waiting = asyncio.Event()
+
+        async def respond(name, turn, body):
+            if name == "parent":
+                if turn == 1:
+                    return team(delegate("a"), delegate("b"))
+                if turn == 2:
+                    board = body["team"]
+                    return board["continue_option"]
+                if turn == 3:
+                    return plan_call("workspace.files.read", {"file_id": "selected"})
+            elif name == "b":
+                if turn == 1:
+                    waiting.set()
+                    await asyncio.sleep(10)
+                    self.fail("接管不得重启成员")
+                if turn == 2:
+                    return plan_call("workspace.files.read", {"file_id": body["member"]["rechecks"][0]["file_id"]})
+            elif turn == 1:
+                return plan_call("workspace.files.read", {"file_id": "selected"})
+            elif turn == 2:
+                await asyncio.wait_for(waiting.wait(), 5)
+                return dict(action="relay", to="T2", attempt=1, ref=1, purpose="verify")
+            else:
+                raise ChatLeaseLost()
+            return dict(action="finish")
+
+        self.respond = respond
+        with self.assertRaises(asyncio.CancelledError):
+            self.loop.run(self.invoke())
+        self.runtime = ChatToolPersistence(self.sessions, self.runtime.claim)
+        self.runtime.verify()
+        result = self.loop.run(self.invoke())
+        self.assertIn("body-selected", result.context_text)
+        initial = self.seen["parent"][1]["team"]
+        self.assertFalse(initial["pending_verifications"][0]["delivered"])
+        self.assertFalse(self.seen["b"][1]["member"]["inbox"])
+        first, second = self.progress()["team"]["tasks"]
+        self.assertEqual(first["unconfirmed_count"], 1)
+        self.assertEqual(second["recheck_read_count"], 1)
+        self.assertNotIn("delivered_count", second)
+        self.assertNotIn("pending_verify_count", second)
+
     def test_pause_and_resume_after_batch(self):
         from app.services.chat_agent_wait import ChatAgentWait
         from app.services.chat_run_service import ChatRunService

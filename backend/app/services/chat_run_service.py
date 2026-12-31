@@ -46,7 +46,7 @@ def _run_options(run):
 
 def _plain_chat(options, *, mode="quick_chat"):
     return options.get("tool_run_mode", "quick_chat") == mode and not any(options.get(key) for key in (
-        "public_query", "web_search_enabled", "knowledge_base_id", "knowledge_base_ids", "skill_key", "mcp_resources"))
+        "question_history_project_id", "public_query", "web_search_enabled", "knowledge_base_id", "knowledge_base_ids", "skill_key", "mcp_resources"))
 
 
 def _can_answer_current_turn(run):
@@ -116,6 +116,12 @@ class ChatRunService:
             raise HTTPException(422, "请求标识长度不合法")
         request = {"kind": kind, "payload": payload.model_dump(mode="json", exclude={"client_request_id", "background_confirmed"})}
         # 默认值和确认动作不进入旧请求指纹，转后台也不改写原始请求。
+        history_project = request["payload"].get("question_history_project_id")
+        if history_project is None:
+            request["payload"].pop("question_history_project_id", None)
+        elif (kind != "new" or mode != "interactive" or schedule_id or team or parallel
+              or payload.skill_key or payload.tool_run_mode != "auto" or not payload.conversation_id):
+            raise HTTPException(422, "仅支持本工作区普通 Auto 消息补查问题")
         if not team:
             request["payload"].pop("team_mode", None)
         if not parallel:
@@ -140,6 +146,10 @@ class ChatRunService:
             if previous.request_json != encoded:
                 raise HTTPException(409, "相同请求标识不能用于不同任务")
             return previous
+        if history_project:
+            from app.services.question_history import ordinary_conversation
+            if not ordinary_conversation(self.db, user.id, history_project, payload.conversation_id):
+                raise HTTPException(409, "当前会话不在授权范围")
         if parallel or team:
             from app.services.branch_service import enabled as parallel_enabled
             from app.models.project import Project
@@ -330,6 +340,8 @@ class ChatRunService:
         run = self.owned(run_id, user_id, lock=True)
         if run.status not in ("queued", "running", "waiting_tool"):
             raise HTTPException(409, "已取消或已结束的任务需要新建后续请求")
+        if _run_options(run).get("question_history_project_id"):
+            raise HTTPException(409, "本轮已授权补查历史问题，不能转入后台")
         if run.execution_mode != "background":
             backgrounds = self.db.scalar(select(func.count()).select_from(ChatRun).where(ChatRun.user_id == user_id,
                 ChatRun.execution_mode == "background", ChatRun.status.in_(ACTIVE)))
@@ -586,7 +598,7 @@ class ChatRunService:
         return True
 
     def finish(self, claim, *, status, content=None, reasoning=None, sources=None, audit=None,
-               error_code=None, metric=None, schedule_evidence=None, followup=None, knowledge_review=None):
+               error_code=None, metric=None, schedule_evidence=None, followup=None, knowledge_review=None, question_history=None):
         run = self._locked_claim(claim, allow_cancel=True)
         if not run:
             return False
@@ -612,6 +624,11 @@ class ChatRunService:
                 and not (run.content if content is None else content).strip()):
             status, error_code = "failed", "provider_empty_response"
         source_event = None
+        if question_history:
+            if status == "succeeded":
+                question_history.check_publication(self.db)
+            else:
+                content = reasoning = sources = audit = None
         if knowledge_review:
             if status == "succeeded":
                 knowledge_review.check_publication(self.db, audit.get("answer_review_status"))
@@ -619,7 +636,7 @@ class ChatRunService:
             else:
                 content = reasoning = sources = audit = None
         answer_event = ({"type": "answer_delta", "text": content}
-                        if (knowledge_review or run.phase == "review" or followup is not None) and status == "succeeded" and content else None)
+                        if (question_history or knowledge_review or run.phase == "review" or followup is not None) and status == "succeeded" and content else None)
         final_chars = len(run.content if content is None else content) + len(
             run.reasoning_content if reasoning is None else reasoning)
         answer_bytes = len(json.dumps(answer_event, ensure_ascii=False).encode("utf-8")) if answer_event else 0

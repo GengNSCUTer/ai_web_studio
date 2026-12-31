@@ -11,9 +11,16 @@ from app.services.tools.validation import ToolSchemaValidationError
 
 
 @dataclass(frozen=True)
+class BoundRead:
+    """正文暂留请求内，只有原始版本绑定通过复核才能采用。"""
+    bindings: list[list[str]]
+    accept: Callable[[], None]
+
+
+@dataclass(frozen=True)
 class ContextReader:
     description: str
-    read: Callable[[str], Awaitable[int]]
+    read: Callable[[str], Awaitable[int | BoundRead]]
     accepts: Callable[[str], bool] = bool
     preview: Callable[[bool], Awaitable[dict]] | None = None
     version: Callable[[str], str] | None = None
@@ -65,6 +72,12 @@ async def _read(context, state, item):
     except TimeoutError:
         return 0
     await check_chat_execution()
+    if isinstance(count, BoundRead):
+        if "added" in item and item.get("bindings") != count.bindings:
+            return 0
+        item["bindings"] = count.bindings
+        count.accept()
+        return len(count.bindings)
     return count
 
 

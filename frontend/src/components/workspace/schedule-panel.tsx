@@ -271,7 +271,7 @@ function ScheduleDetail({
         )}
         {error && <p role="alert">{error}</p>}
         {allowParallel && !busy && (
-          <ParallelChoice input={parallelChoice} trial />
+          <ParallelChoice input={parallelChoice} />
         )}
         <div className="tools" inert={busy}>
           {draft && (

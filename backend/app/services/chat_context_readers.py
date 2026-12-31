@@ -93,18 +93,26 @@ def knowledge_reader(assembly, sessions, user_id):
 
 def build_readers(assembly, db, user_id):
     query = assembly.query
-    if (assembly.tool_run_mode != "auto" or assembly.history_mode == "current_turn_only" or tools_forbidden(query)
-            or _denies(query, ("检索", "补查", "补充检索", "继续检索", "再次检索", "搜索", "查找"), (["search"],))):
+    if assembly.tool_run_mode != "auto" or assembly.history_mode == "current_turn_only" or tools_forbidden(query):
         return {}
     readers = {}
     sessions = sessionmaker(bind=db.get_bind(), autoflush=False)
+    from app.services.tools.selector import ToolCandidateSelector
+    from app.services.chat_tool_runtime import current_tool_persistence
+    persistence = current_tool_persistence.get()
+    knowledge_only = (ToolCandidateSelector._knowledge_only(query) or getattr(assembly, "skill_context", None)
+                      or getattr(persistence, "team_mode", False))
+    actions = ("检索", "补查", "补充检索", "继续检索", "再次检索", "搜索", "查找")
+    if not knowledge_only and getattr(persistence, "question_history_project_id", None):
+        from app.services.question_history import question_reader
+        if reader := question_reader(assembly, sessions, user_id, persistence, actions):
+            readers["questions"] = reader
+    if _denies(query, actions, (["search"],)):
+        return readers
     if ((assembly.knowledge_base_id or assembly.knowledge_base_ids) and assembly.knowledge_context_result is not None
             and not web_forbidden(query) and not _denies(query, ("知识库", "资料库"), (["knowledge", "base"],))):
         readers["knowledge"] = knowledge_reader(assembly, sessions, user_id)
-    from app.services.tools.selector import ToolCandidateSelector
-    from app.services.chat_tool_runtime import current_tool_persistence
-    if (ToolCandidateSelector._knowledge_only(query) or getattr(assembly, "skill_context", None)
-            or getattr(current_tool_persistence.get(), "team_mode", False)):
+    if knowledge_only:
         return readers
     bundle = getattr(assembly, "memory_bundle", None)
     if (bundle and bundle.diagnostics.get("read_decision") == "relevant"

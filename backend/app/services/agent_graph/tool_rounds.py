@@ -276,6 +276,14 @@ def _usable(sources):
     return [source for source in sources if _is_usable(source)]
 
 
+def update_team_gaps(agent, board, sources):
+    from app.services.agent_team.board import missing_checks
+
+    agent["team_unverified"] = missing_checks(board, _usable(sources))
+    agent["team_pending"] = [f"T{i}" for i, row in enumerate(board["tasks"], 1)
+                             if row.get("pending_verifications")]
+
+
 def _targets(state, context):
     agent = state["agent_state"]
     verdict, report = current_goals(context.task_spec, agent["requirements"], state["sources"])
@@ -285,11 +293,11 @@ def _targets(state, context):
     missing = list(verdict.missing) if verdict else []
     missing.extend(item["anchor"] for item in report if item["status"] == "unverified")
     if "team_state" in agent:
-        from app.services.agent_team.board import missing_checks, unseal
+        from app.services.agent_team.board import unseal
         board = unseal(context.persistence.claim.run_id, agent["team_state"])
-        gaps = missing_checks(board, _usable(state["sources"]))
-        agent["team_unverified"] = gaps
-        missing.extend("待复核成员线索 " + key for key in gaps)
+        update_team_gaps(agent, board, state["sources"])
+        missing.extend("待复核成员线索 " + key for key in agent["team_unverified"])
+        missing.extend("待成员独立补查 " + key for key in agent["team_pending"])
     verified = sum(item["status"] == "verified" for item in report)
     verified += len(verdict.satisfied) if verdict else 0
     return verified, missing
@@ -374,17 +382,23 @@ def _process_agent_decision(state, context):
             or needs_file_declaration(context, state["plan"].calls, agent["requirements"])):
         _agent_stop(state, context, "agent_clarify", "请明确哪些文件需要读取正文。")
         return False
-    if action == "reconsider" and getattr(context, "team_member", None):
-        # 请求核对仍由成员判断，不把收件变成必读授权。与晚到收件共用一次继续机会。
+    reconsider = action == "reconsider" and getattr(context, "team_member", None)
+    if reconsider:
+        # 同时有分工缺项时一起纠正，不让前一步发件掩盖新收到的核对请求。
         action = "finish"
-        if not missing and can_correct_finish(agent, ["待核对的成员定位"], True):
+        if can_correct_finish(agent, [*missing, "待核对的成员定位"], True):
             context.team_member.hints["reminder"] = "仍有未覆盖的 verify。请在剩余额度内决定是否查读，无法核实时可结束。"
             _agent_continue(state, context, "finish_correction", signal="finish_correction")
             return False
     if action in {"relay", "receive"} and getattr(context, "team_member", None):
         if action == "relay":
             state["budget"].record_attempted_tool_calls(1)
-        _agent_continue(state, context, action, signal="none")
+        # 只有首次出现可查读的新核对请求才算找到线索。发件、重复提示、已读区间均不计。
+        fresh = not agent.get("verify_locator_seen") and any(
+            item["purpose"] == "verify" and not item["covered"] for item in context.team_member.hints["inbox"])
+        if fresh:
+            agent["verify_locator_seen"] = True
+        _agent_continue(state, context, action, signal="team_locator" if fresh else "none")
         return False
     if action == "context":
         state["pending_context_read"] = state["plan"].agent_context
@@ -418,8 +432,9 @@ def _process_agent_decision(state, context):
         _agent_stop(state, context, reason, "工具阶段需要补充信息或检查模型配置。")
     elif missing:
         first_gap = _first_file_gap(state, context)
-        if (context.enabled and router in {"agent_json", "agent_native"}
-                and can_correct_finish(agent, missing, first_gap or bool(agent.get("team_unverified")))):
+        team_gap = bool(agent.get("team_unverified") or agent.get("team_pending"))
+        if (not reconsider and context.enabled and router in {"agent_json", "agent_native"}
+                and can_correct_finish(agent, missing, first_gap or team_gap)):
             if first_gap:
                 # 范围随检查点保存，后续再规划或接管也不能扩大。
                 agent["file_read_only"] = True

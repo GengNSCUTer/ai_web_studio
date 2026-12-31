@@ -140,6 +140,8 @@ class TeamWorker(fixtures.Fixture):
         board = self.exercise(respond)
         incoming, after, done = [b["member"] for b in self.seen["b"][1:]]
         self.assertEqual(incoming["inbox"], after["received"])
+        self.assertEqual(self.seen["b"][2]["progress"]["progress_signal"], "team_locator")
+        self.assertEqual(self.seen["a"][2]["progress"]["progress_signal"], "none")
         self.assertFalse(after["inbox"])
         self.assertFalse(done["received"])
         self.assertEqual(list(after["sent"][0]), ["recipient", "ref", "purpose", "delivered"])
@@ -154,9 +156,9 @@ class TeamWorker(fixtures.Fixture):
         planning, waiting = asyncio.Event(), asyncio.Event()
         original = exchange.wait_for_change
 
-        async def park(events):
+        async def park(events, *, timeout):
             waiting.set()
-            await original(events)
+            await original(events, timeout=timeout)
 
         async def respond(name, turn, body):
             if name == "parent":
@@ -191,15 +193,66 @@ class TeamWorker(fixtures.Fixture):
         self.assertEqual([r["peer_read_count"] for r in board["tasks"]], [1, 1])
         self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 8)
 
+    def test_sender_stays_reachable_while_recipient_searches_and_reads(self):
+        from app.services.agent_team import exchange
+
+        searching, waiting = asyncio.Event(), asyncio.Event()
+        original = exchange.wait_for_change
+
+        async def park(events, *, timeout):
+            waiting.set()
+            await original(events, timeout=timeout)
+
+        async def respond(name, turn, body):
+            if name == "parent":
+                if turn == 1:
+                    return team(delegate("a"), delegate("b"))
+                if turn in (2, 3):
+                    return read("selected" if turn == 2 else "unselected")
+                return
+            hints = body["member"]
+            if name == "a":
+                if turn == 1:
+                    return read("selected")
+                if turn == 2:
+                    await asyncio.wait_for(searching.wait(), 5)
+                    return relay("T2")
+                if turn == 4:
+                    return read(hints["inbox"][0]["locator"]["file_id"])
+                return
+            if turn == 1:
+                searching.set()
+                await asyncio.wait_for(waiting.wait(), 5)
+                return plan_call("workspace.files.search", {"query": "selected"})
+            if turn == 2:
+                return plan_call("workspace.files.search", {"query": "unselected"})
+            if turn == 3:
+                return read("unselected")
+            if turn == 4:
+                ref = next(item["ref"] for item in body["execution"]["observations"]
+                           if item["source_type"] == "workspace_file_read")
+                return dict(relay("T1"), ref=ref)
+            if turn == 5:
+                return read(hints["received"][0]["locator"]["file_id"])
+
+        with patch.object(exchange, "wait_for_change", park):
+            board = self.exercise(respond)
+        self.assertEqual([len(self.seen[name]) for name in ("a", "b")], [5, 6])
+        self.assertTrue(self.seen["b"][1]["member"]["inbox"])
+        self.assertTrue(self.seen["b"][3]["member"]["peers"])
+        self.assertEqual([row["peer_read_count"] for row in board["tasks"]], [1, 1])
+        self.assertEqual([row["attempt"] for row in board["tasks"]], [1, 1])
+        self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 10)
+
     def test_wait_ends_when_recipient_cancelled(self):
         from app.services.agent_team import exchange
 
         waiting = asyncio.Event()
         original = exchange.wait_for_change
 
-        async def park(events):
+        async def park(events, *, timeout):
             waiting.set()
-            await original(events)
+            await original(events, timeout=timeout)
 
         async def respond(name, turn, body):
             if name == "parent":
@@ -211,8 +264,15 @@ class TeamWorker(fixtures.Fixture):
             if name == "b":
                 await asyncio.wait_for(waiting.wait(), 5)
                 board = self.progress()["team"]
-                response = self.client.post(f"/chat/runs/{self.rid}/team/cancel",
-                    json={"task_id": "T2", "version": board["version"]})
+                url = f"/chat/runs/{self.rid}/team/cancel"
+                response = self.client.post(url, json={"task_id": "T2", "version": board["version"]})
+                if response.status_code == 409:
+                    # 等候期间，调度器可能刚好提交了发件计数。只允许刷新这次已知的版本变化。
+                    current = self.progress()["team"]
+                    self.assertGreater(current["version"], board["version"])
+                    self.assertEqual(current["tasks"][0]["unconfirmed_count"], 1)
+                    self.assertEqual(current["tasks"][1]["status"], "running")
+                    response = self.client.post(url, json={"task_id": "T2", "version": current["version"]})
                 self.assertEqual(response.status_code, 200)
                 await asyncio.sleep(10)
                 self.fail("取消未唤醒等候成员")
@@ -297,6 +357,103 @@ class TeamWorker(fixtures.Fixture):
         self.assertEqual(board["tasks"][1].get("delivered_count"), 1, board)
         self.assertEqual(board["tasks"][1]["status"], "completed")
         self.assertEqual([len(item["member"]["inbox"]) for item in self.seen["b"]], [0, 1, 0])
+        self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 4)
+
+    def test_late_verify_can_be_reconsidered_after_closing_inbox(self):
+        waiting, sent = asyncio.Event(), asyncio.Event()
+
+        async def respond(name, turn, body):
+            if name == "parent":
+                if turn == 1:
+                    return team(delegate("a"), delegate("b"))
+                if turn == 2:
+                    return read("selected")
+                return
+            if name == "b":
+                if turn == 1:
+                    waiting.set()
+                    await asyncio.wait_for(sent.wait(), 5)
+                if turn == 3:
+                    return read(body["member"]["received"][0]["locator"]["file_id"])
+                return
+            if turn == 1:
+                return read("selected")
+            if turn == 2:
+                await asyncio.wait_for(waiting.wait(), 5)
+                return relay("T2")
+            sent.set()
+
+        board = self.exercise(respond)
+        turns = [item["member"] for item in self.seen["b"]]
+        self.assertEqual([len(item["inbox"]) for item in turns], [0, 1, 0, 0])
+        self.assertIn("reminder", turns[2])
+        self.assertNotIn("reminder", turns[3])
+        self.assertEqual(board["tasks"][1]["peer_read_count"], 1)
+        self.assertNotIn("pending_verifications", self.seen["parent"][1]["team"])
+
+    def test_parent_reassigns_unread_verify_without_replaying_delivery(self):
+        waiting, sent = asyncio.Event(), asyncio.Event()
+
+        async def respond(name, turn, body):
+            if name == "parent":
+                if turn == 1:
+                    return team(delegate("a"), delegate("b"))
+                if turn == 2:
+                    return read("selected")
+                if turn == 4:
+                    board = body["team"]
+                    task = board["pending_verifications"][0]
+                    return team(dict(op="reassign", id=task["task_id"], member="c", goal="补查核对请求"),
+                                version=board["version"])
+                return
+            if name == "c":
+                if turn == 1:
+                    return read(body["member"]["rechecks"][0]["file_id"])
+                return
+            if name == "b":
+                if turn == 1:
+                    waiting.set()
+                    await asyncio.wait_for(sent.wait(), 5)
+                return
+            if turn == 1:
+                return read("selected")
+            if turn == 2:
+                await asyncio.wait_for(waiting.wait(), 5)
+                return relay("T2")
+            sent.set()
+
+        board = self.exercise(respond)
+        self.assertEqual(len(self.seen["b"]), 3)
+        parent = self.seen["parent"]
+        self.assertEqual(len(parent), 5)
+        request = parent[1]["team"]["pending_verifications"][0]
+        self.assertEqual(request["task_id"], "b")
+        self.assertEqual(parent[1]["team"]["tasks"][1]["pending_verify_count"], 1)
+        self.assertEqual(parent[1]["team"]["unverified"], ["T1"])
+        option = parent[1]["team"]["continue_option"]
+        self.assertEqual(option["version"], parent[1]["team"]["version"])
+        self.assertEqual(option["tasks"][0]["id"], "b")
+        self.assertNotIn("continue_option", parent[-1]["team"])
+        self.assertNotIn("unverified", parent[-1]["team"])
+        self.assertEqual(board["verify_history"], [dict(sender="T1", sender_attempt=1,
+            recipient="T2", recipient_attempt=1, recipient_read=False)])
+        with self.sessions() as db:
+            from app.services.agent_team.board import public_board
+            self.assertNotIn("verify_history", public_board(db.get(ChatRun, self.rid)))
+        self.assertEqual(parent[-1]["team"]["tasks"][1]["recheck_read_count"], 1)
+        self.assertTrue(request["delivered"])
+        self.assertEqual(request["recipient"], dict(id="T2", member="M2", attempt=1))
+        self.assertEqual(parent[3]["team"]["pending_verifications"], [request])
+        self.assertNotIn("pending_verifications", parent[-1]["team"])
+        self.assertFalse(self.seen["c"][0]["member"]["inbox"])
+        self.assertFalse(self.seen["c"][1]["member"]["rechecks"])
+        row = board["tasks"][1]
+        self.assertEqual(row["attempt"], 2)
+        self.assertEqual(row["recheck_read_count"], 1)
+        for key in ("peer_read_count", "delivered_count", "pending_verify_count"):
+            self.assertNotIn(key, row)
+        self.assertNotIn("selected", str(board))
+        self.assertEqual(len(self.sources), 1)
         self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 4)
 
     def test_cancel_receiving_attempt_before_confirmation(self):
@@ -430,6 +587,50 @@ class RelayRules(unittest.TestCase):
         self.assertIsNone(finish("T3", "T1", "lead"))
 
 
+    def test_confirmed_delivery_waits_until_reply_or_close_within_budget(self):
+        from time import perf_counter
+        from types import SimpleNamespace
+        from app.services.agent_team import exchange
+        from app.services.agent_team.member import Member
+
+        async def exercise():
+            persistence = SimpleNamespace(write_lock=asyncio.Lock())
+            peers = {key: exchange.Peer(dict(id=key, member=key, attempt=1)) for key in ("T1", "T2")}
+            target = peers["T2"]
+            hints = dict(inbox=[], received=[], peers=[target.address],
+                         sent=[dict(recipient=target.address, delivered=True, purpose="verify")])
+            member = Member(persistence, "T1", 1, None, hints, perf_counter() + 10, peers)
+            args = dict(sources=[], decision=SimpleNamespace(action="finish"))
+            with patch.object(member, "_authorize") as auth:
+                with patch.object(exchange, "wait_for_change", wraps=exchange.wait_for_change) as wait:
+                    await member.authorize(**args, round_cost_ms=11000)
+                    wait.assert_not_awaited()
+                    self.assertFalse(peers["T1"].accepting)
+                    peers["T1"] = exchange.Peer(peers["T1"].address)
+                    peers["T1"].replied_by.add("T2")
+                    await member.authorize(**args)
+                    wait.assert_not_awaited()
+                    peers["T1"] = exchange.Peer(peers["T1"].address)
+                    job = asyncio.create_task(member.authorize(**args, round_cost_ms=1000))
+                    await asyncio.wait_for(peers["T1"].unavailable.wait(), 2)
+                    self.assertFalse(job.done())
+                    target.close()
+                    await asyncio.wait_for(job, 2)
+                    self.assertIsNone(peers["T1"].waiting)
+                    self.assertLessEqual(wait.await_args.kwargs["timeout"], 9)
+                    auth.assert_called_with(sources=[], settle=True)
+            # 内部计时结束或外层取消均不得留下事件订阅。
+            event = asyncio.Event()
+            await exchange.wait_for_change({event}, timeout=0)
+            job = asyncio.create_task(exchange.wait_for_change({event}, timeout=10))
+            await asyncio.sleep(0)
+            job.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await job
+            self.assertEqual(asyncio.all_tasks(), {asyncio.current_task()})
+
+        asyncio.run(exercise())
+
     def test_peer_read_requires_delivery_attempt_revision_and_coverage(self):
         from app.services.agent_team.board import project
         from app.services.agent_team.runner import _exchanges
@@ -459,6 +660,112 @@ class RelayRules(unittest.TestCase):
         board["tasks"][1].update(attempt=1, member="b", status="failed", reason="interrupted")
         self.assertEqual(counts(request), [0, 0])
 
+
+    def test_partial_sender_does_not_repeat_completed_recipients_read(self):
+        from app.services.agent_team.board import project
+        from app.services.agent_team.runner import _exchanges, _settle_verifications
+
+        board = dict(version=1, members=["a", "b", "c"], tasks=[dict(id=key, member=key, attempt=1, locators=[],
+            status="completed", reason="", depends_on=[]) for key in ("a", "b")])
+        first, second = board["tasks"]
+        first.update(status="failed", reason="partial")
+        sender, recipient = [dict(id=f"T{i}", member=f"M{i}", attempt=1) for i in (1, 2)]
+        ref = dict(file_id="f", revision_id="r", line_start=1, start_char=0, kind="workspace_file_read")
+        msg = dict(sender=sender, recipient=recipient, locator=ref, purpose="verify", delivered=True)
+        saved = dict(round=2, messages=[msg, dict(msg, purpose="lead"), dict(msg, delivered=False)],
+                     readers={"T2": recipient}, reads={"T2": [ref]})
+        current = project(board)["tasks"]
+        board["exchanges"] = list(_exchanges(saved, current))
+        _settle_verifications(board, saved, current)
+        self.assertFalse(second["pending_verifications"])
+        self.assertEqual(project(board)["tasks"][1]["peer_read_count"], 0)
+        self.assertNotIn("verify_history", project(board))
+        first.update(status="completed", reason="", member="c", attempt=2)
+        self.assertEqual(project(board)["verify_history"], [dict(sender="T1", sender_attempt=1,
+            recipient="T2", recipient_attempt=1, recipient_read=True)])
+        self.assertNotIn("sent_count", project(board)["tasks"][0])
+        original = board["exchanges"][0]
+        original.pop("recipient_read")
+        self.assertNotIn("verify_history", project(board))
+        original["recipient_read"] = 1
+        self.assertNotIn("verify_history", project(board))
+        original["recipient_read"] = True
+        first.update(status="failed", reason="access_denied")
+        self.assertNotIn("verify_history", project(board))
+        first.update(status="cancelled", reason="cancelled")
+        self.assertNotIn("verify_history", project(board))
+        first.update(status="completed", reason="")
+        second.update(member="c")
+        self.assertNotIn("verify_history", project(board))
+        second.update(member="b")
+        msg["recipient"] = dict(recipient, attempt=3)
+        saved["messages"] = [msg]
+        board["exchanges"] = list(_exchanges(saved, project(board)["tasks"]))
+        _settle_verifications(board, saved, project(board)["tasks"])
+        self.assertNotIn("verify_history", project(board))
+        self.assertFalse(second["pending_verifications"])
+
+    def test_recheck_survives_blocked_and_requires_new_recipient_read(self):
+        from app.services.agent_team.board import project
+        from app.services.agent_team.runner import _settle_verifications
+
+        board = dict(version=1, members=["a", "b", "c"], tasks=[dict(id=key, member=key, attempt=1, locators=[],
+            status="completed", reason="", depends_on=[]) for key in ("a", "b")])
+        sender, recipient = [dict(id=f"T{i}", member=f"M{i}", attempt=1) for i in (1, 2)]
+        ref = dict(file_id="f", revision_id="r", line_start=1, start_char=0, kind="workspace_file_read")
+        msg = dict(sender=sender, recipient=recipient, locator=ref, purpose="verify", delivered=False)
+        first, second = board["tasks"]
+        second.update(status="failed", reason="interrupted")
+        saved = dict(round=2, messages=[msg, dict(msg, purpose="lead")])
+        _settle_verifications(board, saved, project(board)["tasks"])
+        self.assertEqual(len(second["pending_verifications"]), 1)
+        first.update(status="blocked", attempt=2)
+        second.update(status="blocked", attempt=2, member="c")
+        saved = dict(round=3, readers={"T2": recipient}, reads={"T2": [ref]})
+        _settle_verifications(board, saved, project(board)["tasks"])
+        self.assertEqual(len(second["pending_verifications"]), 1)
+        second.update(status="completed", reason="")
+        _settle_verifications(board, saved, project(board)["tasks"])
+        self.assertEqual(len(second["pending_verifications"]), 1)
+        saved["readers"]["T2"] = dict(recipient, member="M3", attempt=2)
+        saved["reads"]["T2"] = [dict(ref, revision_id="other")]
+        _settle_verifications(board, saved, project(board)["tasks"])
+        self.assertEqual(len(second["pending_verifications"]), 1)
+        saved["reads"]["T2"] = [ref]
+        _settle_verifications(board, saved, project(board)["tasks"])
+        self.assertFalse(second["pending_verifications"])
+        public = project(board)["tasks"][1]
+        self.assertEqual(public["recheck_read_count"], 1)
+        self.assertNotIn("peer_read_count", public)
+        self.assertNotIn("delivered_count", public)
+
+    def test_recheck_visibility_binds_recipient_scope_and_independence(self):
+        from types import SimpleNamespace
+        from app.services.agent_team import exchange
+        from app.services.tools.file_scope import FileScope, ToolRestriction
+
+        sender = dict(id="T1", member="M1", attempt=1)
+        recipient = dict(id="T2", member="M2", attempt=1)
+        ref = dict(kind="workspace_file_read", file_id="ok", revision_id="r", line_start=1, start_char=0)
+        request = dict(sender=sender, recipient=recipient, locator=ref, purpose="verify", delivered=True)
+
+        def visible(address, allowed="ok", status="completed"):
+            scope = FileScope(ToolRestriction(frozenset({allowed})), frozenset())
+            peer = exchange.Peer(address, scope)
+            rows = [dict(**sender, status=status), dict(**address, status="running")]
+            member = SimpleNamespace(task_id=address["id"], peers={address["id"]: peer}, hints={}, rechecks=[request])
+            exchange.prepare(member, rows, [request])
+            if address != recipient:
+                self.assertFalse(member.hints["inbox"] or member.hints["received"])
+            return member.hints["rechecks"]
+
+        new = dict(recipient, attempt=2)
+        self.assertEqual(visible(new), [ref])
+        self.assertFalse(visible(recipient))
+        self.assertFalse(visible(dict(new, id="T3")))
+        self.assertFalse(visible(dict(new, member=sender["member"])))
+        self.assertFalse(visible(new, allowed="other"))
+        self.assertFalse(visible(new, status="cancelled"))
 
     def test_only_allow_own_reads_and_distinct_active_recipients(self):
         from types import SimpleNamespace

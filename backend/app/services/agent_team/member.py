@@ -77,6 +77,7 @@ class Member:
     deadline: float
     peers: dict | None = None
     step: int = 0
+    rechecks: tuple = ()
 
     def _authorize(self, *, sources=(), disclosures=(), call=None, planning_scope=None, decision=None, settle=False, **charge):
         with self.persistence.sessions() as db:
@@ -148,24 +149,24 @@ class Member:
             if charge or db.is_modified(run):
                 db.commit()
 
-    async def authorize(self, **kwargs):
+    async def authorize(self, *, round_cost_ms=0, **kwargs):
         decision = kwargs.get("decision")
         async with self.persistence.write_lock:
             await asyncio.to_thread(self._authorize, **kwargs)
             if not decision:
                 return None
-            own = self.peers[self.task_id]
-            own.advance()
             if decision.action == "relay":
                 if waiting := self.peers[decision.to].waiting:
                     waiting.set()
             if decision.action != "finish":
                 return None
-            result = exchange.finish(self)
+            # 留足本成员一轮预计处理时间。收件可以继续，普通规划决策无需唤醒等待者。
+            wait_until = self.deadline - round_cost_ms / 1000
+            result = exchange.finish(self, settle=time.perf_counter() >= wait_until)
             if not isinstance(result, set):
                 return result
         # 只等事件，受外层成员原始 deadline 约束。重新入锁后复核租约、取消和授权，不确认晚到的消息。
-        await exchange.wait_for_change(result)
+        await exchange.wait_for_change(result, timeout=max(0, wait_until - time.perf_counter()))
         async with self.persistence.write_lock:
             await asyncio.to_thread(self._authorize, sources=kwargs["sources"], settle=True)
             return exchange.finish(self, settle=True)
@@ -206,7 +207,8 @@ async def investigate(parent, state, row, task_id, previous):
                  "locators": [ref for ref in previous if scope.permits(ref)]}
         deadline = state["budget"].deadline
         member = Member(parent.persistence, task_id, row["attempt"], guard, hints, deadline,
-                        state["team_peers"], state["round_index"])
+                        state["team_peers"], state["round_index"],
+                        tuple(row.get("pending_verifications", ())))
         context = graph.AgentGraphContext(service=service, query=query, max_chars=parent.max_chars,
             planner_runtime=replace(runtime, history_sequences=(), diagnostics={}, constraints=""),
             task_spec=build_task_spec(query=query, skill_context=None, auto=True),

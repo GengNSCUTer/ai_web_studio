@@ -71,6 +71,8 @@ export function TeamProgress({ run, active, disabled }: {
               {!!task.sent_count && ` · 发出 ${task.sent_count} 条`}
               {!!task.unconfirmed_count && `（未确认 ${task.unconfirmed_count} 条）`}
               {!!task.delivered_count && ` · 收到 ${task.delivered_count} 条`}
+              {!!task.pending_verify_count && ` · 待核对 ${task.pending_verify_count} 条`}
+              {!!task.recheck_read_count && ` · 本次完成补查 ${task.recheck_read_count} 条`}
               {!!task.peer_read_count && ` · 本次另行查读 ${task.peer_read_count} 条`}
               {task.depends_on.length > 0 && " · 依赖 " + task.depends_on.join("、")}
             </span>

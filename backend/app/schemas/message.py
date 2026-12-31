@@ -56,6 +56,7 @@ class BackgroundConfirmation(BaseModel):
 
 
 class ChatStreamRequest(BaseModel):
+    question_history_project_id: str | None = Field(None, min_length=1, max_length=36)
     team_mode: bool = Field(default=False, strict=True)
     parallel_analysis: bool = Field(default=False, strict=True)
     execution_mode: Literal["interactive", "background"] = "interactive"

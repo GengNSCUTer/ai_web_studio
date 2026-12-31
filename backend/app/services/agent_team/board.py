@@ -67,6 +67,27 @@ def unseal(run_id, data):
     raise ChatToolStateUnavailable("协作任务与当前运行不匹配")
 
 
+def _verify_history(board, addresses, tasks):
+    """仅为审核保留旧尝试的实收记录，不把旧定位或成员名称送入公开事件。"""
+    allowed = {row["id"] for row in tasks if row["status"] != "cancelled" and row["reason"] != "access_denied"}
+    for item in board.get("exchanges", ()):
+        sender, recipient = item["sender"], item["recipient"]
+        # 旧检查点没有独立查读回执，保持旧投影，不能补造或改变恢复时的严格比较。
+        if (type(item.get("recipient_read")) is not bool or item["purpose"] != "verify"
+                or not item["delivered"] or sender["id"] == recipient["id"]
+                or sender["member"] == recipient["member"]):
+            continue
+        pair = (sender, recipient)
+        if any(a["id"] not in allowed or type(a["attempt"]) is not int
+               or not 0 < a["attempt"] <= addresses[a["id"]]["attempt"]
+               or a["attempt"] == addresses[a["id"]]["attempt"] and a != addresses[a["id"]] for a in pair):
+            continue
+        if any(a["attempt"] < addresses[a["id"]]["attempt"] for a in pair):
+            yield dict(sender=sender["id"], sender_attempt=sender["attempt"],
+                       recipient=recipient["id"], recipient_attempt=recipient["attempt"],
+                       recipient_read=item["recipient_read"])
+
+
 def project(board):
     # 模型自取的名称也可能含有私密内容，公开界面只显示稳定的顺序编号。
     ids = {row["id"]: f"T{i}" for i, row in enumerate(board["tasks"], 1)}
@@ -78,7 +99,13 @@ def project(board):
         for row in board["tasks"]]}
     addresses = {row["id"]: {key: row[key] for key in ("id", "member", "attempt")} for row in public["tasks"]}
     completed = [addresses[r["id"]] for r in public["tasks"] if r["status"] == "completed"]
-    for row in public["tasks"]:
+    if history := list(_verify_history(board, addresses, public["tasks"])):
+        public["verify_history"] = history
+    for row, private in zip(public["tasks"], board["tasks"], strict=True):
+        if row["status"] != "cancelled" and (pending := private.get("pending_verifications")):
+            row["pending_verify_count"] = len(pending)
+        if count := private.get("recheck_read_count"):
+            row["recheck_read_count"] = count
         address = addresses[row["id"]]
         sent = [m for m in board.get("exchanges", ()) if m["sender"] == address]
         received = [m for m in board.get("exchanges", ()) if m["recipient"] == address and m["delivered"]]
@@ -95,15 +122,27 @@ def public_board(run):
     board = json.loads(run.tool_progress_json or "{}").get("team", {"version": 0, "tasks": []})
     return {"version": board["version"], "tasks": [
         {key: row[key] for key in ("id", "member", "depends_on", "status", "reason", "attempt", "evidence_count",
-                                       "sent_count", "delivered_count", "unconfirmed_count", "peer_read_count") if key in row}
+                                       "sent_count", "delivered_count", "unconfirmed_count", "peer_read_count",
+                                       "pending_verify_count", "recheck_read_count") if key in row}
         for row in board["tasks"]]}
 
 
-def planner_view(board):
-    return {"version": board["version"], **({"exchanges": board["exchanges"]} if board.get("exchanges") else {}),
+def planner_view(board, *, limit=1):
+    pending = [dict(task_id=row["id"], **item) for row in board["tasks"]
+               for item in row.get("pending_verifications", ())]
+    public = project(board)["tasks"]
+    choices = [dict(op="continue", id=row["id"], goal="请独立查读 member.rechecks 中的原文区间，核实后结束，不重复发送。")
+               for row, status in zip(board["tasks"], public, strict=True)
+               if row["status"] in {"completed", "failed"} and any(
+                   item["sender"]["member"] != status["member"] for item in row.get("pending_verifications", ()))]
+    option = dict(action="team", version=board["version"], tasks=choices[:limit])
+    return {"version": board["version"], **({"pending_verifications": pending} if pending else {}),
+            **({"continue_option": option} if option["tasks"] else {}),
+            **({"exchanges": board["exchanges"]} if board.get("exchanges") else {}),
             "tasks": [
-        {key: row[key] for key in ("id", "member", "depends_on", "status", "attempt", "reason", "locators")}
-        for row in board["tasks"]]}
+        {**{key: row[key] for key in ("id", "member", "depends_on", "status", "attempt", "reason", "locators")},
+         **{key: status[key] for key in ("pending_verify_count", "recheck_read_count") if key in status}}
+        for row, status in zip(board["tasks"], public, strict=True)]}
 
 
 def propose(board, decision, policy):
@@ -152,6 +191,7 @@ def propose(board, decision, policy):
         if item.op == "reassign":
             row.setdefault("scope_goals", []).append(row["goal"])
             row["goal"] = item.goal
+        row.pop("recheck_read_count", None)
         row.update(member=member, guidance=item.goal if item.op == "continue" else "", attempt=row["attempt"] + 1,
                    status="queued", reason="")
     if max(len(rows), len(new["members"])) > policy.max_total_tool_calls:
@@ -167,6 +207,16 @@ def propose(board, decision, policy):
     return new
 
 
+def _remove_cancelled_history(board):
+    if not board.get("verify_history"):
+        return
+    cancelled = {row["id"] for row in board["tasks"] if row["status"] == "cancelled"}
+    kept = [item for item in board.pop("verify_history")
+            if item["sender"] not in cancelled and item["recipient"] not in cancelled]
+    if kept:
+        board["verify_history"] = kept
+
+
 def cancel_task(run, version, task_id):
     """由调用方锁定父任务，提交后旧版取消请求失效。"""
     progress = json.loads(run.tool_progress_json or "{}")
@@ -175,9 +225,11 @@ def cancel_task(run, version, task_id):
     if not row or board["version"] != version or row["status"] not in {"running", "queued"}:
         raise ValueError("协作版本或任务状态已变化")
     row.update(status="cancelled", reason="cancelled")
+    row.pop("pending_verify_count", None)
     board["version"] += 1
+    _remove_cancelled_history(board)
     run.tool_progress_json = json.dumps(progress)
-    return board
+    return public_board(run)
 
 
 def close_board(run, status):
@@ -189,12 +241,14 @@ def close_board(run, status):
             changed = True
             if status == "cancelled":
                 row.update(status="cancelled", reason="cancelled")
+                row.pop("pending_verify_count", None)
             else:
                 row.update(status="failed", reason="interrupted")
     if changed:
         board["version"] += 1
+        _remove_cancelled_history(board)
         run.tool_progress_json = json.dumps(progress)
-        return board
+        return public_board(run)
 
 
 def _covers(pages, ref):

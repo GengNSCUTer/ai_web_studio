@@ -50,6 +50,7 @@ class ChatExecutionContext:
     verified_file_edit_answer: str | None = None
     review_required: bool = False
     knowledge_review: KnowledgeReview | None = None
+    question_history: Any = None
     schedule_evidence: dict | None = None
     followup: dict | None = None
     fit_followup: Callable[[list[dict[str, Any]]], tuple[int, int]] | None = None

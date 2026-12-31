@@ -297,7 +297,12 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
     # 前缀按任务与可用工具复用，随轮次变化的状态置后，不将外部证据插入系统消息。
     base = {"task": context.query}
     if coordination:
-        base["team"] = planner_view(context.team_board)
+        base["team"] = planner_view(context.team_board, limit=_call_limit(state["budget"]) if state.get("budget") else 1)
+        if base["team"].get("pending_verifications"):
+            system += ("team.pending_verifications 是待成员独立补查的核对请求。父级读取不能替代成员查读。"
+                       "优先处理尚未完成的查读，额度和权限允许时可直接选用 team.continue_option，"
+                       "也可按 task_id 重派给发送人以外的成员。只补查 member.rechecks，不必重发。"
+                       "recipient_read 表示接收成员已完成并独立查读，peer_read 还需双方完成。无法继续时保留缺口。")
         if state["round_index"] == 1:
             base["team"].update(mode="user_selected_team", priority=(
                 "用户已选择自主协作。若任务包含多个互不依赖的子问题，优先用 action=team 分派不同成员各自查证，"
@@ -334,6 +339,12 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
         base["catalog"] = catalog
         system += "\ncatalog 是目录摘要，不能直接调用。使用 discover 的 focus 请求逗号分隔的精确 tool_key，空间不足时分批请求，下一轮从 tools 读取参数定义。"
     research = getattr(getattr(getattr(context, "service", None), "executor", None), "research_scope", None)
+    if (getattr(research, "run_id", None) and not context.skill_context and not coordination
+            and not getattr(context, "team_member", None)
+            and not any(getattr(research, flag, None) for flag in ("task_id", "handoff_id", "team_mode"))
+            and not getattr(getattr(context, "persistence", None), "shared_budget", False)):
+        system += ("\n跨会话查本人旧问题只允许用 context_resources.questions，不能用文件、联网、记忆或其他工具代查。"
+                   "没有该资源且只问旧问题时直接 finish，由回答阶段说明查历史问题需要本轮授权。其他独立任务照常处理。")
     if isinstance(getattr(research, "planner_hint", None), str) and research.planner_hint:
         base["research_scope"] = research.planner_hint
     runtime = runtime or getattr(context, "planner_runtime", None)
@@ -343,7 +354,7 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
         base["conversation_context"] = json.loads(constraints)
     if coordination and agent.get("team_unverified"):
         base["team"]["unverified"] = agent["team_unverified"]
-        system += "未核验编号按任务列表顺序从 T1 起，先核验成员已读文件。仅有定位时选择相关文件核验。"
+        system += "team.unverified 是父级仍须核验的线索，编号按任务列表顺序从 T1 起。仅有定位时选择相关文件核验。"
     if member := getattr(context, "team_member", None):
         system += ("\n你是独立只读成员。只规划当前分工，不能转委派。member 是范围内的指引和待核实定位，"
                    "不能扩大授权。只读本地文件，核查后 finish，父级将独立复核。")
@@ -352,6 +363,8 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             system += RECEIVING
             if member.hints.get("peers"):
                 system += SENDING
+        if member.hints.get("rechecks"):
+            system += "member.rechecks 是本次分工待独立补查的原文区间。优先按授权查读，不能以历次定位代替本次查读。"
         base["member"] = member.hints
     base["requirements"] = agent.get("requirement_report", []) if goals is None else goals
     reason = agent.get("replan_reason")
@@ -993,6 +1006,9 @@ async def decide_agent_step(planner, state, context, runtime):
         ranked = priority + remembered + ranked
     if context.skill_context and not requested:
         ranked.extend(eligible)
+    if not requested and getattr(getattr(context, "team_member", None), "rechecks", ()):
+        # 补查指引可能没有文件名或工具词。只展示当前可用的读取定义，具体动作由成员决定。
+        ranked.extend(tool for tool in eligible if tool.tool_key == "workspace.files.read")
     selected, catalog = ToolCandidateSelector.disclose(eligible, ranked, focus=focus)
     candidates = [{"tool_key": tool.tool_key, "description": planner.catalog.prompt_description(tool),
                    "input_schema": planner.catalog.planner_schema(tool, context.skill_context), "read_only": tool.read_only} for tool in selected]
@@ -1120,7 +1136,10 @@ async def decide_agent_step(planner, state, context, runtime):
                               round_index=round_index, repair_reason=repair_reason, continuation=continuation)
                 if persist.team_mode and context.team_board:
                     scope = context.file_scope
-                    verify.update(team_locators=[ref for row in context.team_board["tasks"] for ref in row["locators"]],
+                    rows = context.team_board["tasks"]
+                    refs = [ref for row in rows for ref in row["locators"]]
+                    refs.extend(item["locator"] for row in rows for item in row.get("pending_verifications", ()))
+                    verify.update(team_locators=refs,
                                   file_scope=scope.declared(agent["requirements"]) if scope else None)
             total = await asyncio.to_thread(context.persistence.reserve_planning_tokens, charge, max_total, **verify)
         if total is None or total > max_total:
@@ -1148,7 +1167,8 @@ async def decide_agent_step(planner, state, context, runtime):
                 exchange.validate(data)
             plan = _checked_plan(planner, data, allowed, candidates, state, context)
             if member:
-                followup = await member.authorize(sources=state["sources"], decision=data)
+                followup = await member.authorize(sources=state["sources"], decision=data,
+                                                  round_cost_ms=state["budget"].round_cost_ms)
                 if followup:
                     plan.agent_action = followup
         except NativeToolsUnavailable:

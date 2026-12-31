@@ -75,17 +75,24 @@ class ConversationRepository:
         self.db.delete(conversation)
         self.db.flush()
 
-    def question_window(self, user_id, project_id, cursor, limit):
+    @staticmethod
+    def question_scope(user_id, project_id):
         """先限制账户、工作区与来源，再按固定大小分批读取。关键词不进入 SQL 或日志。"""
         # 即使历史消息来源错误地标成 chat，也不能检索计划专属会话或已回退的交接会话。
         scheduled = select(PersonalTask.id).where(PersonalTask.conversation_id == Conversation.id).exists()
         transferred = select(PersonalHandoff.task_id).where(PersonalHandoff.conversation_id == Conversation.id).exists()
-        stmt = (select(Message.id, Message.conversation_id, Message.created_at, Message.content)
+        return (select(Message.id, Message.conversation_id, Message.created_at, Message.content,
+                       Message.generation_id, Message.updated_at)
                 .join(Conversation, Conversation.id == Message.conversation_id)
                 .join(Project, Project.id == Conversation.project_id)
                 .where(Project.id == project_id, Project.user_id == user_id, Conversation.user_id == user_id,
                        ~scheduled, ~transferred, Message.role == "user", Message.origin == "chat",
                        Message.status == "done"))
+
+    def question_window(self, user_id, project_id, cursor, limit, *, exclude_conversation=None):
+        stmt = self.question_scope(user_id, project_id)
+        if exclude_conversation:
+            stmt = stmt.where(Message.conversation_id != exclude_conversation)
         if cursor:
             stmt = stmt.where(tuple_(Message.created_at, Message.id) < (cursor.created_at, cursor.message_id))
         return self.db.execute(stmt.order_by(Message.created_at.desc(), Message.id.desc())

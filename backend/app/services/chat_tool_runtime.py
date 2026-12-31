@@ -72,6 +72,31 @@ def _same_public_state(saved, expected):
     return saved == expected
 
 
+def _review_verify_history(history, rows, limit):
+    """重派前已送达的核对只保留双方任务、当时尝试和接收方的查读结果。"""
+    if type(history) is not list or len(history) > limit:
+        raise ChatToolStateUnavailable("协作核对历史无效")
+    attempts = {row["id"]: row["attempt"] for row in rows
+                if row["status"] != "cancelled" and row.get("reason") != "access_denied"}
+    keys = ("sender", "sender_attempt", "recipient", "recipient_attempt", "recipient_read")
+    verified = []
+    for record in history:
+        if (not isinstance(record, dict) or record.keys() != set(keys)
+                or type(record["recipient_read"]) is not bool or record["sender"] == record["recipient"]):
+            raise ChatToolStateUnavailable("协作核对记录无效")
+        previous = False
+        for side in ("sender", "recipient"):
+            task, attempt = record[side], record[side + "_attempt"]
+            if (not isinstance(task, str) or task not in attempts
+                    or type(attempt) is not int or not 0 < attempt <= attempts[task]):
+                raise ChatToolStateUnavailable("协作核对尝试无效")
+            previous |= attempt < attempts[task]
+        if not previous:
+            raise ChatToolStateUnavailable("当前核对不能重复计入历史")
+        verified.append({key: record[key] for key in keys})
+    return verified
+
+
 class ChatToolPersistence:
     def __init__(self, sessions, claim):
         self.sessions, self.claim = sessions, claim
@@ -123,7 +148,7 @@ class ChatToolPersistence:
                 verify_parent(db, db.get(ChatRun, self.claim.run_id))
             reserve(db, self.claim.run_id, requests=requests, tools=tools)
 
-    def _lock(self, db):
+    def _lock(self, db, *, provider_context=None):
         chat = ChatRunService(db)._locked_claim(self.claim)
         if (chat is None or chat.tool_runtime_version != VERSION
                 or (chat.deadline_at and aware(chat.deadline_at) <= utcnow())):
@@ -145,7 +170,7 @@ class ChatToolPersistence:
             from app.services.branch_analysis import verify_provider
             if not team_budget.enabled(chat):
                 raise ChatToolStateUnavailable("自主协作授权已变化")
-            verify_provider(db, chat)
+            verify_provider(db, chat, context=provider_context)
         elif self.team_mode:
             raise ChatToolStateUnavailable("自主协作授权已变化")
         return chat
@@ -157,8 +182,22 @@ class ChatToolPersistence:
             self.team_mode = json.loads(chat.request_json)["payload"].get("team_mode") is True
             self.handoff = recheck(db, chat)
 
-    def review_team_execution(self, run_id, lease_version, generation_id):
-        """仅在本次审核的有效租约内读取公开任务板，不向审核模型传递成员指令或资料。"""
+    def charge_review_recovery(self, context):
+        from app.services.team_budget import charge_review_recovery
+
+        with self.sessions() as db:
+            run = self._lock(db, provider_context=context)
+            if not self.team_mode or run.phase != "review" or run.generation_id != context.generation_id:
+                raise ChatToolStateUnavailable("审核恢复与当前回答不匹配")
+            request = json.loads(run.request_json)["payload"]
+            if (request.get("knowledge_base_id") or request.get("knowledge_base_ids")
+                    or not charge_review_recovery(run)):
+                return False
+            db.commit()
+            return True
+
+    def review_team_execution(self, run_id, lease_version, generation_id, *, provider_context=None):
+        """仅在本次审核的有效租约内读取任务计数和旧核对记录，不向审核模型传递成员指令或资料。"""
         from app.services.agent_team.board import public_board
         from app.services.tools.run_policy import resolve_tool_run_policy
 
@@ -166,16 +205,19 @@ class ChatToolPersistence:
                 or lease_version != self.claim.version):
             raise ChatToolStateUnavailable("审核上下文与协作运行不匹配")
         with self.sessions() as db:
-            run = self._lock(db)
+            run = self._lock(db, provider_context=provider_context)
             if run.generation_id != generation_id:
                 raise ChatToolStateUnavailable("审核的回答版本已变化")
             rows = public_board(run)["tasks"]
+            history = json.loads(run.tool_progress_json or "{}").get("team", {}).get("verify_history", [])
         # 只允许服务端分配的编号及有限状态，不能直接透传公开板上将来可能增加的字段。
-        members = {f"M{i}" for i in range(1, resolve_tool_run_policy("auto").max_total_tool_calls + 1)}
+        limit = resolve_tool_run_policy("auto").max_total_tool_calls
+        members = {f"M{i}" for i in range(1, limit + 1)}
         tasks = []
         for index, row in enumerate(rows, 1):
             counts = {key: row.get(key, 0) for key in
                       ("sent_count", "delivered_count", "unconfirmed_count", "peer_read_count")}
+            counts.update({key: row[key] for key in ("pending_verify_count", "recheck_read_count") if key in row})
             if (row.get("id") != f"T{index}" or row.get("member") not in members
                     or row.get("status") not in ("queued", "running", "completed", "failed", "blocked", "cancelled")
                     or type(row.get("attempt")) is not int or row["attempt"] < 1
@@ -183,7 +225,8 @@ class ChatToolPersistence:
                 raise ChatToolStateUnavailable("协作任务状态无效")
             tasks.append(dict(id=row["id"], member=row["member"], status=row["status"],
                               attempt=row["attempt"], **counts))
-        return {"tasks": tasks}
+        verified = _review_verify_history(history, rows, limit)
+        return {"tasks": tasks, **({"verify_history": verified} if verified else {})}
 
     def _verify_team_checkpoint(self, progress, state, next_node):
         from app.services.agent_team.board import project, unseal

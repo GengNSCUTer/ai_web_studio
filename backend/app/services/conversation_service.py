@@ -37,12 +37,14 @@ class ConversationService:
             return False
         return self.project_repo.get_by_user(project_id, user_id) is not None
 
-    def search_questions(self, user_id: str, payload: QuestionSearch) -> QuestionPage | None:
+    def search_questions(self, user_id: str, payload: QuestionSearch, *,
+                         exclude_conversation=None, accept=None) -> QuestionPage | None:
         if not self._project_belongs_to_user(payload.project_id, user_id):
             return None
         # 一页最多检查 200 条，命中 10 条就提前返回。游标指向最后检查的行，稀疏结果也能继续。
         window = 200
-        rows = self.repo.question_window(user_id, payload.project_id, payload.cursor, window + 1)
+        rows = self.repo.question_window(user_id, payload.project_id, payload.cursor, window + 1,
+                                         exclude_conversation=exclude_conversation)
         hits = []
         cursor = None
         try:
@@ -51,7 +53,7 @@ class ConversationService:
                     return QuestionPage(items=hits, next_cursor=cursor)
                 cursor = QuestionCursor(created_at=row.created_at, message_id=row.id)
                 offset = row.content.find(payload.keyword)
-                if offset < 0:
+                if offset < 0 or (accept and not accept(row)):
                     continue
                 start = max(offset - 40, 0)
                 end = offset + len(payload.keyword) + 40

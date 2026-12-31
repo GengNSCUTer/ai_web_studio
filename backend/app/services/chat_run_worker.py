@@ -183,7 +183,13 @@ class ChatRunWorker:
                 run = db.get(ChatRun, claim.run_id)
                 if not run:
                     return
-                request = json.loads(run.request_json)["payload"]
+                envelope = json.loads(run.request_json)
+                request = envelope["payload"]
+                if (envelope.get("kind") == "new" and run.source == "chat" and not run.schedule_id
+                        and run.execution_mode == "interactive" and not request.get("team_mode")
+                        and not request.get("parallel_analysis") and not request.get("skill_key")
+                        and request.get("tool_run_mode") == "auto"):
+                    persistence.question_history_project_id = request.get("question_history_project_id")
                 allow_retry = run.source == "chat" and run.execution_mode == "interactive" and not run.model_attempts
                 if run.schedule_id:
                     from app.models.personal import FollowupCheck, PersonalTask
@@ -250,7 +256,8 @@ class ChatRunWorker:
                 async def persist(status_value, content_parts, reasoning_parts, error):
                     content, reasoning = "".join(content_parts), "".join(reasoning_parts)
                     knowledge = getattr(context, "knowledge_review", None)
-                    if not knowledge:
+                    history = getattr(context, "question_history", None)
+                    if not knowledge and not history:
                         partial["content"], partial["reasoning"] = content, reasoning
                     if status_value == "cancelled":
                         # 由外层按取消/超时/停机原因统一收口；此处只保留尚未批量提交的片段。
@@ -261,6 +268,7 @@ class ChatRunWorker:
                     return await asyncio.to_thread(self._call, "finish", claim,
                         status="succeeded" if status_value == "done" else "failed",
                         content=content, reasoning=reasoning, sources=context.external_sources, knowledge_review=knowledge,
+                        question_history=history,
                         audit=audit, error_code=code, schedule_evidence=getattr(context, "schedule_evidence", None),
                         metric={"provider_type": context.provider_type,
                             "model_name": context.resolved_model, "stats": context.context_stats})
@@ -298,6 +306,7 @@ class ChatRunWorker:
                             if event["type"] == "answer_delta" and "first_answer_delta_ms" not in context.context_stats:
                                 context.context_stats["first_answer_delta_ms"] = round((time.monotonic() - started) * 1000, 2)
                             if event["type"] == "answer_delta" and (getattr(context, "knowledge_review", None)
+                                    or getattr(context, "question_history", None)
                                     or (getattr(context, "review_required", False) and not context.verified_file_edit_answer)):
                                 # 正式正文已由 finish 在终态事务内写入 SSE。
                                 continue

@@ -4,7 +4,7 @@ import { showOverviewStat } from "@/lib/context-budget";
 import { toolRunCards } from "@/lib/tool-run-diagnostics";
 import { FormEvent, KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import Link from "next/link";
-import { ParallelChoice } from "./workspace/parallel-choice";
+import { TurnChoices, type TurnChoicesHandle } from "./workspace/turn-choices";
 import { canReviewChat, chatReviewOptions } from "@/lib/parallel-analysis";
 import { taskLink } from "@/lib/workspace";
 import { RunProgressPanel } from "./workspace/run-progress";
@@ -558,8 +558,7 @@ export function ChatThread({
   const schedule = scheduleId || progress?.schedule_id;
   const [scheduleGoal, setScheduleGoal] = useState<string | null>(null);
   const creatingSchedule = scheduleGoal !== null;
-  const parallelChoice = useRef<HTMLInputElement>(null);
-  const teamChoice = useRef<HTMLInputElement>(null);
+  const choices = useRef<TurnChoicesHandle>(null);
   const sending = useRef(false);
   const [topic, setTopic] = useState<{scope: string; query: string}>();
   const [composer, setComposer] = useState("");
@@ -887,6 +886,8 @@ export function ChatThread({
 
   const activeConversationId = localConversationId ?? initialConversationId;
   const topicScope = JSON.stringify([projectId, activeConversationId]);
+  const allowQuestionHistory = Boolean(projectId) && toolRunMode === "auto" && !schedule &&
+    !creatingSchedule && !isGenerating && !editingUserMessageId && !selectedSkillKey;
   const allowParallel = canReviewChat(parallelEnabled, projectId, toolRunMode);
   const allowTeam = canReviewChat(teamEnabled, projectId, toolRunMode) &&
     !isWebSearchEnabled && !selectedSkillKey &&
@@ -1647,10 +1648,10 @@ export function ChatThread({
     didSyncAfterRequestRef.current = false;
     shouldSelectAfterFinishRef.current = false;
 
-    const team = allowTeam && teamChoice.current?.checked;
-    const parallel = !team && allowParallel && parallelChoice.current?.checked;
-    if (teamChoice.current) teamChoice.current.checked = false;
-    if (parallelChoice.current) parallelChoice.current.checked = false;
+    const choice = choices.current?.take();
+    const team = allowTeam && choice === "team_mode";
+    const parallel = allowParallel && choice === "parallel_analysis";
+    const searchQuestions = allowQuestionHistory && !background && choice === "question_history";
     let conversationId = activeConversationIdRef.current;
     if (!conversationId) {
       try {
@@ -1713,6 +1714,7 @@ export function ChatThread({
         body: JSON.stringify({
           client_request_id: crypto.randomUUID(), conversation_id: requestConversationId,
           public_query: projectId && isWebSearchEnabled ? publicQuery.trim() || null : null,
+          ...(searchQuestions && { question_history_project_id: projectId }),
           ...chatReviewOptions(!!team, !!parallel, selectedKnowledgeBaseIds),
           ...(background && {execution_mode:"background",background_confirmed:true}),
           content, model_name: selectedModel, system_prompt: systemPrompt,
@@ -1959,23 +1961,17 @@ export function ChatThread({
                       change={(query) => setTopic({ scope: topicScope, query })}
                     />
                   )}
-                {allowParallel && !creatingSchedule && !isGenerating && !editingUserMessageId && (
-                  <ParallelChoice
-                    key={"review:" + topicScope}
-                    input={parallelChoice}
-                    onSelect={() => { if (teamChoice.current) teamChoice.current.checked = false; }}
-                    english={uiLanguage === "en-US"}
-                  />
-                )}
-                {allowTeam && !creatingSchedule && !isGenerating && !editingUserMessageId && (
-                  <ParallelChoice
-                    key={"team:" + topicScope}
-                    team
-                    input={teamChoice}
-                    onSelect={() => { if (parallelChoice.current) parallelChoice.current.checked = false; }}
-                    english={uiLanguage === "en-US"}
-                  />
-                )}
+                {!creatingSchedule && !isGenerating && !editingUserMessageId &&
+                  (allowQuestionHistory || allowTeam || allowParallel) && (
+                    <TurnChoices
+                      key={JSON.stringify([topicScope, allowQuestionHistory, allowTeam, allowParallel])}
+                      ref={choices}
+                      history={allowQuestionHistory}
+                      team={allowTeam}
+                      parallel={allowParallel}
+                      english={uiLanguage === "en-US"}
+                    />
+                  )}
                 <McpResourcePicker
                   key={projectId || "user"}
                   projectId={projectId}

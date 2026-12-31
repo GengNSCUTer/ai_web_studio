@@ -60,5 +60,6 @@ class ChatAssemblyRuntime:
     prompt_diagnostics: Any = None
     planner_stats: dict[str, int] = field(default_factory=dict)
     method_terms: dict[str, str] = field(default_factory=dict)
+    question_history: Any = None
     reference_methods: list[Any] = field(default_factory=list)
     phases: list[str] = field(default_factory=list)
