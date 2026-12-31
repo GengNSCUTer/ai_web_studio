@@ -1,0 +1,122 @@
+"""公开题评测使用虚构数据回归评分，避免把公开原题写入测试。"""
+
+from collections import Counter
+import json
+import unittest
+from types import SimpleNamespace
+
+from scripts.public_hotpot import MANIFEST, Trace, answer_scores, example, score
+
+
+def fixture():
+    titles = [f"title {i}" for i in range(10)]
+    sentences = [[f'Item  "{i}" appears.'] for i in range(10)]
+    row = dict(question="Which?  ", answer="nine", id="private-id", type="bridge",
+               context=dict(title=titles, sentences=sentences),
+               supporting_facts=dict(title=titles[:2], sent_id=[0, 0]))
+    return example(row, dict(id=row["id"], kind="bridge", order=list(reversed(range(10))), fault=True))
+
+
+class HotpotTests(unittest.TestCase):
+    def test_manifest(self):
+        rows = json.loads(MANIFEST.read_text())["rows"]
+        assert len({r["id"] for r in rows}) == len(rows) == 80
+        assert Counter((r["kind"], r["fault"]) for r in rows) == {
+            (kind, fault): 20 for kind in ("bridge", "comparison") for fault in (True, False)}
+        assert all(sorted(r["order"]) == list(range(10)) for r in rows)
+
+    def test_example(self):
+        task = fixture()
+        assert task.query.endswith("Which?")
+        assert all(s not in task.query for s in ("nine", "private-id", "title", "doc-"))
+        assert len(task.workspace_files) == 10 and set(task.facts) == {"doc-9", "doc-8"}
+
+    def test_answer(self):
+        assert answer_scores("The 3.5 [T1][T2]", "3.5") == (True, 1.0)
+        assert answer_scores("no reply", "no") == (False, 0.0)
+        assert answer_scores("blue blue", "blue") == (False, 2 / 3)
+
+    def test_recovery(self):
+        trace = Trace(fixture())
+        probe = SimpleNamespace(feedback={2}, planned={(2, "list")})
+        events = [dict(type="tool_call_error", tool_key="workspace.files.search")]
+        assert trace.recovery(probe, events) == "untriggered"
+        trace.blocked = "search"
+        trace.rows = [dict(plan=1, op="search", status="injected", hits=[]),
+                      dict(plan=2, op="list", status="ok", hits=["doc-8"]),
+                      dict(plan=3, op="read", status="ok", hits=["doc-9"])]
+        trace.planned_reads.add((3, "doc-9"))
+        assert trace.recovery(probe, events) == "switched"
+        trace.rows[-1]["hits"] = ["doc-8"]
+        assert trace.recovery(probe, events) == "switched"
+        trace.planned_reads.add((3, "doc-8"))
+        assert trace.recovery(probe, events) == "recovered"
+        assert trace.recovery(probe, []) != "recovered"
+
+    def test_evidence(self):
+        task = fixture()
+        trace = Trace(task)
+        trace.rows = [dict(op="read", hits=["doc-9", "doc-8"])]
+        sources = [dict(source_type="workspace_file_read", used_in_prompt=True, citation_label=f"T{i}",
+                        metadata=dict(file_id=f"doc-{9-i}"), display_text=task.files[9-i][1]) for i in range(3)]
+        message = SimpleNamespace(status="done", content="nine [T0][T2]", external_sources=json.dumps(sources),
+                                  citation_audit=json.dumps(dict(status="passed", cited_labels=["T0", "T2"])))
+        job = SimpleNamespace(status="succeeded", content=message.content)
+        events = [dict(type="answer_delta", text=message.content), dict(type="done")]
+        probe = SimpleNamespace(task=task, final='Item  "0" appears. Item  "1" appe')
+        result = score(probe, trace, job, message, events, None, None)
+        assert result["em"] and result["evidence"] == result["cited"] == 1 and not result["passed"]
+
+    def test_summary_keeps_untouched_faults_and_failures(self):
+        from scripts.public_hotpot import summary
+
+        row = dict(delivered=True, em=True, passed=False, limit=False, direct=True, requests=2,
+                   located=0, read=0, evidence=0, cited=0, f1=1.0, fault=True, recovery="untriggered")
+        result = summary([row, dict(row, delivered=False, em=False, f1=0.0, error="request_size")])
+        assert result["recovery"] == {"untriggered": 2}
+        assert result["total"] == 2 and result["em"] == 1 and result["passed"] == 0
+        assert result["mean_f1"] == 0.5 and result["errors"] == {"request_size": 1}
+
+
+class FaultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_lookup_stays_blocked(self):
+        trace = Trace(fixture())
+        probe = SimpleNamespace(calls=[None])
+        auto = SimpleNamespace(PREFIX="workspace.files.", ToolExecutionFeedbackError=ValueError)
+        executed = []
+
+        async def adapter(runner, *, definition, call, api_key):
+            executed.append(call.tool_key)
+            return [], {}
+
+        run = trace.observe(adapter, probe, auto)
+        for op in ("list", "search", "list"):
+            call = SimpleNamespace(tool_key=auto.PREFIX + op)
+            if op == "list":
+                with self.assertRaises(ValueError):
+                    await run(None, definition=None, call=call, api_key=None)
+            else:
+                await run(None, definition=None, call=call, api_key=None)
+        assert executed == ["workspace.files.search"]
+        assert [r["status"] for r in trace.rows] == ["injected", "ok", "injected"]
+
+
+class ProjectionTests(unittest.TestCase):
+    def test_ignore_hints_and_unavailable_catalog(self):
+        from scripts.public_hotpot_projection import visible
+
+        payload = dict(task="doc-8 title 1.md", catalog=[dict(tool_key="workspace.files.read")], tools=[],
+                       execution=dict(observations=[
+                           dict(source_type="workspace_file_list", metadata=dict(
+                               first_file_id="doc-9", first_file_name="title 0.md", raw={"file_id": "doc-8"})),
+                           dict(source_type="workspace_file_read", metadata=dict(file_id="doc-8"))]))
+        assert visible(payload, fixture()) == dict(ids=1, names=1, read_available=False)
+
+    def test_plan_does_not_depend_on_gold(self):
+        from dataclasses import replace
+        from scripts.public_hotpot_projection import fixture as plan
+
+        task = fixture()
+        other = replace(task, answer="other", facts={"doc-1": ["other"]})
+        for step in range(3):
+            assert plan(task, step).json() == plan(other, step).json()

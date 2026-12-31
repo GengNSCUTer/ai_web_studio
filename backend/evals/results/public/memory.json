@@ -1,0 +1,1043 @@
+{
+  "benchmark": "LongMemEval-cleaned",
+  "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+  "scope": "oracle_user_turn_retrieval",
+  "distractors_per_case": 20,
+  "max_chars": 4000,
+  "requests": 58,
+  "lexical": {
+    "summary": {
+      "total": 40,
+      "full": 23,
+      "any_hit": 35,
+      "hits": 47,
+      "evidence": 77,
+      "recall": 0.61039,
+      "injected": 118,
+      "modes": {
+        "lexical": 40
+      },
+      "fallbacks": {
+        "embedding_unavailable": 40
+      }
+    },
+    "by_category": {
+      "knowledge-update": {
+        "total": 10,
+        "full": 7,
+        "any_hit": 10,
+        "hits": 17,
+        "evidence": 20,
+        "recall": 0.85,
+        "injected": 30,
+        "modes": {
+          "lexical": 10
+        },
+        "fallbacks": {
+          "embedding_unavailable": 10
+        }
+      },
+      "multi-session": {
+        "total": 10,
+        "full": 1,
+        "any_hit": 8,
+        "hits": 10,
+        "evidence": 30,
+        "recall": 0.33333,
+        "injected": 30,
+        "modes": {
+          "lexical": 10
+        },
+        "fallbacks": {
+          "embedding_unavailable": 10
+        }
+      },
+      "single-session-user": {
+        "total": 10,
+        "full": 10,
+        "any_hit": 10,
+        "hits": 10,
+        "evidence": 10,
+        "recall": 1.0,
+        "injected": 29,
+        "modes": {
+          "lexical": 10
+        },
+        "fallbacks": {
+          "embedding_unavailable": 10
+        }
+      },
+      "temporal-reasoning": {
+        "total": 10,
+        "full": 5,
+        "any_hit": 7,
+        "hits": 10,
+        "evidence": 17,
+        "recall": 0.58824,
+        "injected": 29,
+        "modes": {
+          "lexical": 10
+        },
+        "fallbacks": {
+          "embedding_unavailable": 10
+        }
+      }
+    },
+    "rows": [
+      {
+        "id": "6a27ffc2",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "07741c45",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "5c40ec5b",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 30,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "6a1eabeb",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "0ddfec37",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 31,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "01493427",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "d7c942c3",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "9bbe84a2",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 31,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "18bc8abd",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "6071bd76",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "157a136e",
+        "category": "multi-session",
+        "evidence": 3,
+        "hits": 0,
+        "injected": 3,
+        "memories": 31,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "ba358f49",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "d682f1a2",
+        "category": "multi-session",
+        "evidence": 3,
+        "hits": 2,
+        "injected": 3,
+        "memories": 38,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "gpt4_15e38248",
+        "category": "multi-session",
+        "evidence": 5,
+        "hits": 1,
+        "injected": 3,
+        "memories": 41,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "6d550036",
+        "category": "multi-session",
+        "evidence": 4,
+        "hits": 0,
+        "injected": 3,
+        "memories": 42,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "9d25d4e0",
+        "category": "multi-session",
+        "evidence": 5,
+        "hits": 1,
+        "injected": 3,
+        "memories": 38,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "c2ac3c61",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "d905b33f",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "51c32626",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 30,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "60036106",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "21436231",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "b86304ba",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 25,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "4fd1909e",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "3b6f954b",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 25,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "c14c00dd",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "94f70d80",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "6f9b354f",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 2,
+        "memories": 25,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "b320f3f8",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "726462e0",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "1faac195",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "2c63a862",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 0,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "gpt4_4929293a",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "dcfa8644",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "5e1b23de",
+        "category": "temporal-reasoning",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 25,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "gpt4_8c8961ae",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "71017276",
+        "category": "temporal-reasoning",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "gpt4_68e94287",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 30,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "gpt4_fe651585",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 0,
+        "injected": 3,
+        "memories": 32,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "gpt4_8279ba03",
+        "category": "temporal-reasoning",
+        "evidence": 1,
+        "hits": 0,
+        "injected": 2,
+        "memories": 26,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      },
+      {
+        "id": "gpt4_7a0daae1",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 31,
+        "mode": "lexical",
+        "fallback": "embedding_unavailable",
+        "embedding_cache_hits": 0
+      }
+    ]
+  },
+  "model": "BAAI/bge-m3",
+  "inputs": 459,
+  "embedding_seconds": 11.322,
+  "hybrid": {
+    "summary": {
+      "total": 40,
+      "full": 24,
+      "any_hit": 34,
+      "hits": 49,
+      "evidence": 77,
+      "recall": 0.63636,
+      "injected": 118,
+      "modes": {
+        "hybrid": 40
+      },
+      "fallbacks": {}
+    },
+    "by_category": {
+      "knowledge-update": {
+        "total": 10,
+        "full": 6,
+        "any_hit": 8,
+        "hits": 14,
+        "evidence": 20,
+        "recall": 0.7,
+        "injected": 30,
+        "modes": {
+          "hybrid": 10
+        },
+        "fallbacks": {}
+      },
+      "multi-session": {
+        "total": 10,
+        "full": 2,
+        "any_hit": 9,
+        "hits": 14,
+        "evidence": 30,
+        "recall": 0.46667,
+        "injected": 30,
+        "modes": {
+          "hybrid": 10
+        },
+        "fallbacks": {}
+      },
+      "single-session-user": {
+        "total": 10,
+        "full": 10,
+        "any_hit": 10,
+        "hits": 10,
+        "evidence": 10,
+        "recall": 1.0,
+        "injected": 29,
+        "modes": {
+          "hybrid": 10
+        },
+        "fallbacks": {}
+      },
+      "temporal-reasoning": {
+        "total": 10,
+        "full": 6,
+        "any_hit": 7,
+        "hits": 11,
+        "evidence": 17,
+        "recall": 0.64706,
+        "injected": 29,
+        "modes": {
+          "hybrid": 10
+        },
+        "fallbacks": {}
+      }
+    },
+    "rows": [
+      {
+        "id": "6a27ffc2",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "07741c45",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 0,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "5c40ec5b",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 30,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 30
+      },
+      {
+        "id": "6a1eabeb",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "0ddfec37",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 31,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 31
+      },
+      {
+        "id": "01493427",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "d7c942c3",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "9bbe84a2",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 0,
+        "injected": 3,
+        "memories": 31,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 31
+      },
+      {
+        "id": "18bc8abd",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "6071bd76",
+        "category": "knowledge-update",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "157a136e",
+        "category": "multi-session",
+        "evidence": 3,
+        "hits": 2,
+        "injected": 3,
+        "memories": 31,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 31
+      },
+      {
+        "id": "ba358f49",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "d682f1a2",
+        "category": "multi-session",
+        "evidence": 3,
+        "hits": 2,
+        "injected": 3,
+        "memories": 38,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 38
+      },
+      {
+        "id": "gpt4_15e38248",
+        "category": "multi-session",
+        "evidence": 5,
+        "hits": 2,
+        "injected": 3,
+        "memories": 41,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 41
+      },
+      {
+        "id": "6d550036",
+        "category": "multi-session",
+        "evidence": 4,
+        "hits": 0,
+        "injected": 3,
+        "memories": 42,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 42
+      },
+      {
+        "id": "9d25d4e0",
+        "category": "multi-session",
+        "evidence": 5,
+        "hits": 1,
+        "injected": 3,
+        "memories": 38,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 38
+      },
+      {
+        "id": "c2ac3c61",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "d905b33f",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "51c32626",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 30,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 30
+      },
+      {
+        "id": "60036106",
+        "category": "multi-session",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "21436231",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "b86304ba",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 25,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 25
+      },
+      {
+        "id": "4fd1909e",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "3b6f954b",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 25,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 25
+      },
+      {
+        "id": "c14c00dd",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "94f70d80",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "6f9b354f",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 2,
+        "memories": 25,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 25
+      },
+      {
+        "id": "b320f3f8",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "726462e0",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "1faac195",
+        "category": "single-session-user",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "2c63a862",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 0,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "gpt4_4929293a",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "dcfa8644",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "5e1b23de",
+        "category": "temporal-reasoning",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 25,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 25
+      },
+      {
+        "id": "gpt4_8c8961ae",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 1,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "71017276",
+        "category": "temporal-reasoning",
+        "evidence": 1,
+        "hits": 1,
+        "injected": 3,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "gpt4_68e94287",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 30,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 30
+      },
+      {
+        "id": "gpt4_fe651585",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 0,
+        "injected": 3,
+        "memories": 32,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 32
+      },
+      {
+        "id": "gpt4_8279ba03",
+        "category": "temporal-reasoning",
+        "evidence": 1,
+        "hits": 0,
+        "injected": 2,
+        "memories": 26,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 26
+      },
+      {
+        "id": "gpt4_7a0daae1",
+        "category": "temporal-reasoning",
+        "evidence": 2,
+        "hits": 2,
+        "injected": 3,
+        "memories": 31,
+        "mode": "hybrid",
+        "fallback": null,
+        "embedding_cache_hits": 31
+      }
+    ]
+  }
+}

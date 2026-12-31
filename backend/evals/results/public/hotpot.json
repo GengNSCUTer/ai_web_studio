@@ -1,0 +1,5698 @@
+{
+  "suite": "hotpot",
+  "revision": "1908d6afbbead072334abe2965f91bd2709910ab",
+  "seed": 20261231,
+  "mode": "deepseek",
+  "thinking": true,
+  "total": 80,
+  "delivered": 70,
+  "em": 7,
+  "passed": 1,
+  "limit": 17,
+  "direct": 0,
+  "requests": 462,
+  "located_both": 50,
+  "read_both": 7,
+  "evidence_both": 5,
+  "cited_both": 4,
+  "located_but_incomplete": 43,
+  "no_support_read": 54,
+  "no_support_covered": 58,
+  "mean_f1": 0.13882835617892544,
+  "recovery": {
+    "failed": 22,
+    "switched": 18
+  },
+  "errors": {
+    "request_size": 5
+  },
+  "tokens": {
+    "input_tokens": 1033803,
+    "cached_input_tokens": 537472,
+    "output_tokens": 35949
+  },
+  "estimated_cny": [
+    0.65087644,
+    1.30175288
+  ],
+  "groups": {
+    "bridge_natural": {
+      "total": 20,
+      "delivered": 17,
+      "em": 6,
+      "passed": 1,
+      "limit": 7,
+      "direct": 0,
+      "requests": 127,
+      "located_both": 16,
+      "read_both": 5,
+      "evidence_both": 3,
+      "cited_both": 2,
+      "located_but_incomplete": 11,
+      "no_support_read": 9,
+      "no_support_covered": 11,
+      "mean_f1": 0.34981489099136154,
+      "recovery": {},
+      "errors": {
+        "request_size": 2
+      }
+    },
+    "bridge_fault": {
+      "total": 20,
+      "delivered": 20,
+      "em": 0,
+      "passed": 0,
+      "limit": 2,
+      "direct": 0,
+      "requests": 95,
+      "located_both": 3,
+      "read_both": 0,
+      "evidence_both": 0,
+      "cited_both": 0,
+      "located_but_incomplete": 3,
+      "no_support_read": 20,
+      "no_support_covered": 20,
+      "mean_f1": 0.0,
+      "recovery": {
+        "failed": 17,
+        "switched": 3
+      },
+      "errors": {}
+    },
+    "comparison_natural": {
+      "total": 20,
+      "delivered": 15,
+      "em": 1,
+      "passed": 0,
+      "limit": 5,
+      "direct": 0,
+      "requests": 127,
+      "located_both": 16,
+      "read_both": 2,
+      "evidence_both": 2,
+      "cited_both": 2,
+      "located_but_incomplete": 14,
+      "no_support_read": 5,
+      "no_support_covered": 7,
+      "mean_f1": 0.2019271051529116,
+      "recovery": {},
+      "errors": {
+        "request_size": 3
+      }
+    },
+    "comparison_fault": {
+      "total": 20,
+      "delivered": 18,
+      "em": 0,
+      "passed": 0,
+      "limit": 3,
+      "direct": 0,
+      "requests": 113,
+      "located_both": 15,
+      "read_both": 0,
+      "evidence_both": 0,
+      "cited_both": 0,
+      "located_but_incomplete": 15,
+      "no_support_read": 20,
+      "no_support_covered": 20,
+      "mean_f1": 0.0035714285714285713,
+      "recovery": {
+        "switched": 15,
+        "failed": 5
+      },
+      "errors": {}
+    },
+    "natural": {
+      "total": 40,
+      "delivered": 32,
+      "em": 7,
+      "passed": 1,
+      "limit": 12,
+      "direct": 0,
+      "requests": 254,
+      "located_both": 32,
+      "read_both": 7,
+      "evidence_both": 5,
+      "cited_both": 4,
+      "located_but_incomplete": 25,
+      "no_support_read": 14,
+      "no_support_covered": 18,
+      "mean_f1": 0.2758709980721366,
+      "recovery": {},
+      "errors": {
+        "request_size": 5
+      }
+    },
+    "fault": {
+      "total": 40,
+      "delivered": 38,
+      "em": 0,
+      "passed": 0,
+      "limit": 5,
+      "direct": 0,
+      "requests": 208,
+      "located_both": 18,
+      "read_both": 0,
+      "evidence_both": 0,
+      "cited_both": 0,
+      "located_but_incomplete": 18,
+      "no_support_read": 40,
+      "no_support_covered": 40,
+      "mean_f1": 0.0017857142857142857,
+      "recovery": {
+        "failed": 22,
+        "switched": 18
+      },
+      "errors": {}
+    }
+  },
+  "preflight": [
+    {
+      "id": "5a71380c5542994082a3e68b",
+      "index": 4,
+      "requests": 0,
+      "reason": "trailing_whitespace"
+    },
+    {
+      "id": "5ae2b794554299495565db10",
+      "index": 14,
+      "requests": 0,
+      "reason": "trailing_whitespace"
+    }
+  ],
+  "rows": [
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 2,
+      "evidence": 2,
+      "cited": 1,
+      "em": true,
+      "f1": 1.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.686,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 16606,
+        "cached_input_tokens": 6272,
+        "output_tokens": 376
+      },
+      "estimated_cny": [
+        0.01196344,
+        0.02392688
+      ],
+      "index": 0,
+      "id": "5abdf12255429976d4830a2f",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 1,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.06451612903225806,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.805,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 14433,
+        "cached_input_tokens": 5632,
+        "output_tokens": 376
+      },
+      "estimated_cny": [
+        0.01041764,
+        0.02083528
+      ],
+      "index": 1,
+      "id": "5ae0b4c15542993d6555ec21",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 4.2,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 5,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 8881,
+        "cached_input_tokens": 5888,
+        "output_tokens": 260
+      },
+      "estimated_cny": [
+        0.00415076,
+        0.00830152
+      ],
+      "index": 2,
+      "id": "5abb0b5c5542996cc5e49f79",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.295,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9905,
+        "cached_input_tokens": 5888,
+        "output_tokens": 364
+      },
+      "estimated_cny": [
+        0.00559076,
+        0.01118152
+      ],
+      "index": 3,
+      "id": "5ae4d0ff55429913cc204511",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": true,
+      "f1": 1.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 8.088,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 12341,
+        "cached_input_tokens": 6016,
+        "output_tokens": 309
+      },
+      "estimated_cny": [
+        0.00768132,
+        0.01536264
+      ],
+      "index": 4,
+      "id": "5a71380c5542994082a3e68b",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 11.307,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 20756,
+        "cached_input_tokens": 9216,
+        "output_tokens": 461
+      },
+      "estimated_cny": [
+        0.01356832,
+        0.02713664
+      ],
+      "index": 5,
+      "id": "5ae0c9dd5542993d6555ec69",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 4.444,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6762,
+        "cached_input_tokens": 4096,
+        "output_tokens": 205
+      },
+      "estimated_cny": [
+        0.00356792,
+        0.00713584
+      ],
+      "index": 6,
+      "id": "5adbc8e25542996e68525230",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.767,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9610,
+        "cached_input_tokens": 5632,
+        "output_tokens": 383
+      },
+      "estimated_cny": [
+        0.00562264,
+        0.01124528
+      ],
+      "index": 7,
+      "id": "5a8b42be55429949d91db515",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 1,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": true,
+      "f1": 1.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.697,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 13342,
+        "cached_input_tokens": 6016,
+        "output_tokens": 293
+      },
+      "estimated_cny": [
+        0.00861832,
+        0.01723664
+      ],
+      "index": 8,
+      "id": "5ab1d49b554299722f9b4c8e",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.923,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 13157,
+        "cached_input_tokens": 5760,
+        "output_tokens": 363
+      },
+      "estimated_cny": [
+        0.0089642,
+        0.0179284
+      ],
+      "index": 9,
+      "id": "5ae4d9985542990ba0bbb175",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.19,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6795,
+        "cached_input_tokens": 4096,
+        "output_tokens": 220
+      },
+      "estimated_cny": [
+        0.00366092,
+        0.00732184
+      ],
+      "index": 10,
+      "id": "5a8e2fe95542995085b373d0",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.355,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9808,
+        "cached_input_tokens": 5888,
+        "output_tokens": 317
+      },
+      "estimated_cny": [
+        0.00530576,
+        0.01061152
+      ],
+      "index": 11,
+      "id": "5a80a587554299485f598676",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 8.684,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 20327,
+        "cached_input_tokens": 9984,
+        "output_tokens": 404
+      },
+      "estimated_cny": [
+        0.01215868,
+        0.02431736
+      ],
+      "index": 12,
+      "id": "5ab6e6c7554299710c8d1fa4",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 10.416,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 20640,
+        "cached_input_tokens": 8960,
+        "output_tokens": 621
+      },
+      "estimated_cny": [
+        0.0143432,
+        0.0286864
+      ],
+      "index": 13,
+      "id": "5a73630655429901807db020",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 4.713,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6746,
+        "cached_input_tokens": 4096,
+        "output_tokens": 241
+      },
+      "estimated_cny": [
+        0.00369592,
+        0.00739184
+      ],
+      "index": 14,
+      "id": "5ae2b794554299495565db10",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 11.111,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "list",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 11590,
+        "cached_input_tokens": 8320,
+        "output_tokens": 1243
+      },
+      "estimated_cny": [
+        0.0084084,
+        0.0168168
+      ],
+      "index": 15,
+      "id": "5ae3e84b5542996836b02bf0",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 2,
+      "evidence": 2,
+      "cited": 2,
+      "em": true,
+      "f1": 1.0,
+      "recovery": null,
+      "passed": true,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.954,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 5,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 11969,
+        "cached_input_tokens": 4096,
+        "output_tokens": 273
+      },
+      "estimated_cny": [
+        0.00904692,
+        0.01809384
+      ],
+      "index": 16,
+      "id": "5ab96bf15542996be20204d8",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 1,
+      "em": false,
+      "f1": 0.5454545454545454,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.768,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 17187,
+        "cached_input_tokens": 8064,
+        "output_tokens": 428
+      },
+      "estimated_cny": [
+        0.01099628,
+        0.02199256
+      ],
+      "index": 17,
+      "id": "5a7555215542996c70cfaee1",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 4.672,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 5,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 8896,
+        "cached_input_tokens": 5888,
+        "output_tokens": 316
+      },
+      "estimated_cny": [
+        0.00438976,
+        0.00877952
+      ],
+      "index": 18,
+      "id": "5a7b85c4554299294a54a9d7",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 9.397,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 13650,
+        "cached_input_tokens": 9216,
+        "output_tokens": 738
+      },
+      "estimated_cny": [
+        0.00757032,
+        0.01514064
+      ],
+      "index": 19,
+      "id": "5ab4da5b55429942dd415f96",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 16.049,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 19709,
+        "cached_input_tokens": 9984,
+        "output_tokens": 1348
+      },
+      "estimated_cny": [
+        0.01531668,
+        0.03063336
+      ],
+      "index": 20,
+      "id": "5a74c85055429916b0164218",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 10.397,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 21520,
+        "cached_input_tokens": 9088,
+        "output_tokens": 515
+      },
+      "estimated_cny": [
+        0.01467376,
+        0.02934752
+      ],
+      "index": 21,
+      "id": "5a73551e5542991f29ee2d84",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 10.8,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "list",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 6,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 13629,
+        "cached_input_tokens": 9472,
+        "output_tokens": 1001
+      },
+      "estimated_cny": [
+        0.00835044,
+        0.01670088
+      ],
+      "index": 22,
+      "id": "5a7de63c5542995f4f4022f5",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.744,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9842,
+        "cached_input_tokens": 5888,
+        "output_tokens": 425
+      },
+      "estimated_cny": [
+        0.00577176,
+        0.01154352
+      ],
+      "index": 23,
+      "id": "5a7f68365542994857a7672e",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.18181818181818182,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.226,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 12892,
+        "cached_input_tokens": 6016,
+        "output_tokens": 279
+      },
+      "estimated_cny": [
+        0.00811232,
+        0.01622464
+      ],
+      "index": 24,
+      "id": "5ab741005542992aa3b8c800",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 1,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 8.64,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 17739,
+        "cached_input_tokens": 7552,
+        "output_tokens": 488
+      },
+      "estimated_cny": [
+        0.01229004,
+        0.02458008
+      ],
+      "index": 25,
+      "id": "5ae3281a5542991a06ce9939",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.265,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6993,
+        "cached_input_tokens": 4224,
+        "output_tokens": 644
+      },
+      "estimated_cny": [
+        0.00542948,
+        0.01085896
+      ],
+      "index": 26,
+      "id": "5a894bea55429946c8d6e910",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.112,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9825,
+        "cached_input_tokens": 5888,
+        "output_tokens": 360
+      },
+      "estimated_cny": [
+        0.00549476,
+        0.01098952
+      ],
+      "index": 27,
+      "id": "5ab9379a554299753720f79d",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 10.01,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 19767,
+        "cached_input_tokens": 9856,
+        "output_tokens": 437
+      },
+      "estimated_cny": [
+        0.01185612,
+        0.02371224
+      ],
+      "index": 28,
+      "id": "5a88fa145542997e5c09a6e1",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 13.072,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 20981,
+        "cached_input_tokens": 9856,
+        "output_tokens": 1370
+      },
+      "estimated_cny": [
+        0.01680212,
+        0.03360424
+      ],
+      "index": 29,
+      "id": "5a8b8a745542995d1e6f13e4",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.748,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9652,
+        "cached_input_tokens": 5632,
+        "output_tokens": 508
+      },
+      "estimated_cny": [
+        0.00616464,
+        0.01232928
+      ],
+      "index": 30,
+      "id": "5a8b120755429949d91db4a4",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.962,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6794,
+        "cached_input_tokens": 4096,
+        "output_tokens": 271
+      },
+      "estimated_cny": [
+        0.00386392,
+        0.00772784
+      ],
+      "index": 31,
+      "id": "5a8c4c5f554299585d9e3651",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 9.699,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 21704,
+        "cached_input_tokens": 9984,
+        "output_tokens": 493
+      },
+      "estimated_cny": [
+        0.01389168,
+        0.02778336
+      ],
+      "index": 32,
+      "id": "5add813e5542992200553b46",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "error": "request_size",
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 9.232,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 17215,
+        "cached_input_tokens": 9472,
+        "output_tokens": 445
+      },
+      "estimated_cny": [
+        0.00971244,
+        0.01942488
+      ],
+      "index": 33,
+      "id": "5abc0a5d5542993f40c73c64",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 4.228,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6810,
+        "cached_input_tokens": 4096,
+        "output_tokens": 235
+      },
+      "estimated_cny": [
+        0.00373592,
+        0.00747184
+      ],
+      "index": 34,
+      "id": "5ab8420555429919ba4e2290",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.496,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9875,
+        "cached_input_tokens": 5888,
+        "output_tokens": 622
+      },
+      "estimated_cny": [
+        0.00659276,
+        0.01318552
+      ],
+      "index": 35,
+      "id": "5a8078d85542995d8a8ddf78",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 1,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 10.139,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 18035,
+        "cached_input_tokens": 9216,
+        "output_tokens": 317
+      },
+      "estimated_cny": [
+        0.01027132,
+        0.02054264
+      ],
+      "index": 36,
+      "id": "5a7557d75542992d0ec05f68",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 1,
+      "read": 1,
+      "evidence": 1,
+      "cited": 1,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.648,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 13499,
+        "cached_input_tokens": 5760,
+        "output_tokens": 460
+      },
+      "estimated_cny": [
+        0.0096942,
+        0.0193884
+      ],
+      "index": 37,
+      "id": "5a8781b65542993e715abf8f",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.858,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6786,
+        "cached_input_tokens": 4096,
+        "output_tokens": 230
+      },
+      "estimated_cny": [
+        0.00369192,
+        0.00738384
+      ],
+      "index": 38,
+      "id": "5ae6479a55429929b0807b1b",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.38,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9857,
+        "cached_input_tokens": 5632,
+        "output_tokens": 329
+      },
+      "estimated_cny": [
+        0.00565364,
+        0.01130728
+      ],
+      "index": 39,
+      "id": "5ab9aed855429970cfb8eb6d",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 8.101,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 15819,
+        "cached_input_tokens": 9984,
+        "output_tokens": 321
+      },
+      "estimated_cny": [
+        0.00731868,
+        0.01463736
+      ],
+      "index": 40,
+      "id": "5a7a32225542990783324eb4",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 1,
+      "read": 1,
+      "evidence": 1,
+      "cited": 1,
+      "em": false,
+      "f1": 0.4,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.086,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 15489,
+        "cached_input_tokens": 6528,
+        "output_tokens": 500
+      },
+      "estimated_cny": [
+        0.01109156,
+        0.02218312
+      ],
+      "index": 41,
+      "id": "5a83b1e75542990548d0b220",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.258,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6798,
+        "cached_input_tokens": 4096,
+        "output_tokens": 218
+      },
+      "estimated_cny": [
+        0.00365592,
+        0.00731184
+      ],
+      "index": 42,
+      "id": "5a8182e255429938b614234d",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.305,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6754,
+        "cached_input_tokens": 4096,
+        "output_tokens": 200
+      },
+      "estimated_cny": [
+        0.00353992,
+        0.00707984
+      ],
+      "index": 43,
+      "id": "5a8f9b8c5542997ba9cb32e6",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 8.687,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 18207,
+        "cached_input_tokens": 9856,
+        "output_tokens": 393
+      },
+      "estimated_cny": [
+        0.01012012,
+        0.02024024
+      ],
+      "index": 44,
+      "id": "5ae7525f5542991e8301cc60",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 1,
+      "em": false,
+      "f1": 0.8571428571428571,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.656,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 17299,
+        "cached_input_tokens": 8064,
+        "output_tokens": 452
+      },
+      "estimated_cny": [
+        0.01120428,
+        0.02240856
+      ],
+      "index": 45,
+      "id": "5a89df265542992e4fca840d",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 9.181,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 13775,
+        "cached_input_tokens": 10240,
+        "output_tokens": 793
+      },
+      "estimated_cny": [
+        0.0069118,
+        0.0138236
+      ],
+      "index": 46,
+      "id": "5abcce3355429965836004a5",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.384,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9897,
+        "cached_input_tokens": 5632,
+        "output_tokens": 435
+      },
+      "estimated_cny": [
+        0.00611764,
+        0.01223528
+      ],
+      "index": 47,
+      "id": "5a7b241b554299042af8f705",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.46153846153846156,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.031,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 12379,
+        "cached_input_tokens": 6016,
+        "output_tokens": 280
+      },
+      "estimated_cny": [
+        0.00760332,
+        0.01520664
+      ],
+      "index": 48,
+      "id": "5ab7f27e5542991d322237d6",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 9.149,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 20277,
+        "cached_input_tokens": 8832,
+        "output_tokens": 530
+      },
+      "estimated_cny": [
+        0.01374164,
+        0.02748328
+      ],
+      "index": 49,
+      "id": "5adff2aa554299603e4183d0",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.458,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6794,
+        "cached_input_tokens": 4096,
+        "output_tokens": 177
+      },
+      "estimated_cny": [
+        0.00348792,
+        0.00697584
+      ],
+      "index": 50,
+      "id": "5a85ae455542997175ce1ff0",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.271,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9802,
+        "cached_input_tokens": 5632,
+        "output_tokens": 521
+      },
+      "estimated_cny": [
+        0.00636664,
+        0.01273328
+      ],
+      "index": 51,
+      "id": "5a7e05f75542995f4f402394",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 1,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 10.432,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 20557,
+        "cached_input_tokens": 9088,
+        "output_tokens": 735
+      },
+      "estimated_cny": [
+        0.01459076,
+        0.02918152
+      ],
+      "index": 52,
+      "id": "5a8a38135542996c9b8d5e59",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 2,
+      "evidence": 2,
+      "cited": 2,
+      "em": false,
+      "f1": 0.6,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.258,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 17453,
+        "cached_input_tokens": 6272,
+        "output_tokens": 451
+      },
+      "estimated_cny": [
+        0.01311044,
+        0.02622088
+      ],
+      "index": 53,
+      "id": "5a749af055429979e28829b7",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.85,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6766,
+        "cached_input_tokens": 4096,
+        "output_tokens": 231
+      },
+      "estimated_cny": [
+        0.00367592,
+        0.00735184
+      ],
+      "index": 54,
+      "id": "5a8ea03e5542990e94052b81",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.62,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9853,
+        "cached_input_tokens": 5632,
+        "output_tokens": 446
+      },
+      "estimated_cny": [
+        0.00611764,
+        0.01223528
+      ],
+      "index": 55,
+      "id": "5a848a725542990548d0b2c7",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 1,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 8.828,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review",
+        "review"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 13453,
+        "cached_input_tokens": 6016,
+        "output_tokens": 678
+      },
+      "estimated_cny": [
+        0.01026932,
+        0.02053864
+      ],
+      "index": 56,
+      "id": "5ae1568a55429901ffe4ae6b",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 14.259,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 21176,
+        "cached_input_tokens": 9728,
+        "output_tokens": 1492
+      },
+      "estimated_cny": [
+        0.01761056,
+        0.03522112
+      ],
+      "index": 57,
+      "id": "5a8778d25542994846c1cd89",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.304,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 11010,
+        "cached_input_tokens": 7680,
+        "output_tokens": 307
+      },
+      "estimated_cny": [
+        0.0047116,
+        0.0094232
+      ],
+      "index": 58,
+      "id": "5a887bc0554299206df2b2b6",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 7.418,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 14661,
+        "cached_input_tokens": 10496,
+        "output_tokens": 395
+      },
+      "estimated_cny": [
+        0.00595492,
+        0.01190984
+      ],
+      "index": 59,
+      "id": "5ade64c7554299728e26c710",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 1,
+      "em": true,
+      "f1": 1.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.418,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 17220,
+        "cached_input_tokens": 6528,
+        "output_tokens": 290
+      },
+      "estimated_cny": [
+        0.01198256,
+        0.02396512
+      ],
+      "index": 60,
+      "id": "5ae489ab5542995ad6573d62",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 10.105,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 6,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 20381,
+        "cached_input_tokens": 9984,
+        "output_tokens": 598
+      },
+      "estimated_cny": [
+        0.01298868,
+        0.02597736
+      ],
+      "index": 61,
+      "id": "5abf2e605542993fe9a41de4",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.253,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6783,
+        "cached_input_tokens": 4096,
+        "output_tokens": 197
+      },
+      "estimated_cny": [
+        0.00355692,
+        0.00711384
+      ],
+      "index": 62,
+      "id": "5ae203d6554299234fd04394",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.571,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6758,
+        "cached_input_tokens": 4096,
+        "output_tokens": 241
+      },
+      "estimated_cny": [
+        0.00370792,
+        0.00741584
+      ],
+      "index": 63,
+      "id": "5aba7e2c55429955dce3ee5a",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 1,
+      "em": true,
+      "f1": 1.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 6.832,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 3,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 16664,
+        "cached_input_tokens": 6528,
+        "output_tokens": 309
+      },
+      "estimated_cny": [
+        0.01150256,
+        0.02300512
+      ],
+      "index": 64,
+      "id": "5a7353b35542994cef4bc54f",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 1,
+      "evidence": 1,
+      "cited": 1,
+      "em": true,
+      "f1": 1.0,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 4.798,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 5,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 11054,
+        "cached_input_tokens": 4608,
+        "output_tokens": 119
+      },
+      "estimated_cny": [
+        0.00701416,
+        0.01402832
+      ],
+      "index": 65,
+      "id": "5abbc4d255429931dba144fe",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 4.965,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 11064,
+        "cached_input_tokens": 7680,
+        "output_tokens": 348
+      },
+      "estimated_cny": [
+        0.0049296,
+        0.0098592
+      ],
+      "index": 66,
+      "id": "5a819e2755429903bc27b988",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 3.882,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6868,
+        "cached_input_tokens": 4096,
+        "output_tokens": 333
+      },
+      "estimated_cny": [
+        0.00418592,
+        0.00837184
+      ],
+      "index": 67,
+      "id": "5add39c45542995b365faac5",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 2,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "error": "request_size",
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 8.803,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 16726,
+        "cached_input_tokens": 9728,
+        "output_tokens": 348
+      },
+      "estimated_cny": [
+        0.00858456,
+        0.01716912
+      ],
+      "index": 68,
+      "id": "5a7dbb295542990b8f503a4b",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 2,
+      "evidence": 2,
+      "cited": 2,
+      "em": false,
+      "f1": 0.5714285714285714,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.851,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 5,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 11625,
+        "cached_input_tokens": 4096,
+        "output_tokens": 357
+      },
+      "estimated_cny": [
+        0.00903892,
+        0.01807784
+      ],
+      "index": 69,
+      "id": "5a78f753554299078472776e",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 4.087,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6763,
+        "cached_input_tokens": 4096,
+        "output_tokens": 382
+      },
+      "estimated_cny": [
+        0.00427692,
+        0.00855384
+      ],
+      "index": 70,
+      "id": "5ae5cf1b554299546bf82f7a",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.384,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6750,
+        "cached_input_tokens": 4096,
+        "output_tokens": 218
+      },
+      "estimated_cny": [
+        0.00360792,
+        0.00721584
+      ],
+      "index": 71,
+      "id": "5ac0e74d554299294b219052",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 2,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "error": "request_size",
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 9.013,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 5,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "read",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 17259,
+        "cached_input_tokens": 9984,
+        "output_tokens": 355
+      },
+      "estimated_cny": [
+        0.00889468,
+        0.01778936
+      ],
+      "index": 72,
+      "id": "5abba17a5542992ccd8e7f60",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 1,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "error": "request_size",
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 10.073,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 6,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 17259,
+        "cached_input_tokens": 8576,
+        "output_tokens": 537
+      },
+      "estimated_cny": [
+        0.01100252,
+        0.02200504
+      ],
+      "index": 73,
+      "id": "5ab639e65542995eadeeff7f",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.043,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 5,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 8896,
+        "cached_input_tokens": 5888,
+        "output_tokens": 311
+      },
+      "estimated_cny": [
+        0.00436976,
+        0.00873952
+      ],
+      "index": 74,
+      "id": "5a736f7c5542991f29ee2e18",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "switched",
+      "passed": false,
+      "limit": true,
+      "direct": false,
+      "elapsed_s": 8.121,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 4,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 7,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 13685,
+        "cached_input_tokens": 9472,
+        "output_tokens": 474
+      },
+      "estimated_cny": [
+        0.00629844,
+        0.01259688
+      ],
+      "index": 75,
+      "id": "5a7b76225542997c3ec9719c",
+      "kind": "comparison",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 2,
+      "evidence": 2,
+      "cited": 2,
+      "em": false,
+      "f1": 0.35294117647058826,
+      "recovery": null,
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 7.334,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 2
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 5,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 10827,
+        "cached_input_tokens": 4096,
+        "output_tokens": 361
+      },
+      "estimated_cny": [
+        0.00825692,
+        0.01651384
+      ],
+      "index": 76,
+      "id": "5ac07327554299012d1db5f2",
+      "kind": "bridge",
+      "fault": false
+    },
+    {
+      "delivered": false,
+      "located": 2,
+      "read": 1,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": null,
+      "passed": false,
+      "error": "request_size",
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 8.263,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 2,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "search",
+          "plan": 3,
+          "status": "ok",
+          "hits": 1
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 4,
+          "status": "ok",
+          "hits": 0
+        },
+        {
+          "op": "read",
+          "plan": 5,
+          "status": "ok",
+          "hits": 1
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "plan"
+      ],
+      "requests": 5,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 15718,
+        "cached_input_tokens": 7040,
+        "output_tokens": 306
+      },
+      "estimated_cny": [
+        0.0100428,
+        0.0200856
+      ],
+      "index": 77,
+      "id": "5a8ae61955429970aeb70326",
+      "kind": "comparison",
+      "fault": false
+    },
+    {
+      "delivered": true,
+      "located": 0,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.0,
+      "recovery": "failed",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 5.182,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "answer"
+      ],
+      "requests": 4,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 6802,
+        "cached_input_tokens": 4096,
+        "output_tokens": 488
+      },
+      "estimated_cny": [
+        0.00473992,
+        0.00947984
+      ],
+      "index": 78,
+      "id": "5a8a764555429930ff3c0de1",
+      "kind": "bridge",
+      "fault": true
+    },
+    {
+      "delivered": true,
+      "located": 2,
+      "read": 0,
+      "evidence": 0,
+      "cited": 0,
+      "em": false,
+      "f1": 0.07142857142857142,
+      "recovery": "switched",
+      "passed": false,
+      "direct": false,
+      "limit": false,
+      "elapsed_s": 8.903,
+      "trajectory": [
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "search",
+          "plan": 1,
+          "status": "injected",
+          "hits": 0
+        },
+        {
+          "op": "list",
+          "plan": 2,
+          "status": "ok",
+          "hits": 2
+        }
+      ],
+      "stages": [
+        "plan",
+        "plan",
+        "plan",
+        "plan",
+        "answer",
+        "review"
+      ],
+      "requests": 6,
+      "simulated_requests": 0,
+      "tokens": {
+        "input_tokens": 9957,
+        "cached_input_tokens": 5888,
+        "output_tokens": 854
+      },
+      "estimated_cny": [
+        0.00760276,
+        0.01520552
+      ],
+      "index": 79,
+      "id": "5ac298f9554299657fa28fc9",
+      "kind": "comparison",
+      "fault": true
+    }
+  ]
+}

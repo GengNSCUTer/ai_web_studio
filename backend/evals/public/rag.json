@@ -1,0 +1,138 @@
+{
+  "dataset": "Stanford Question Answering Dataset v1.1 dev",
+  "authors": "Rajpurkar et al. (2016), Wikipedia contributors",
+  "homepage": "https://rajpurkar.github.io/SQuAD-explorer/",
+  "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "url": "https://raw.githubusercontent.com/rajpurkar/SQuAD-explorer/240e165ab706d95bd4323653bb92421f446208cf/dataset/dev-v1.1.json",
+  "sampling": "每篇纳入全部原始段落。按清单顺序遍历，每篇用同一个 Random(20261231) 实例 sample(range(段落数), 5)，按抽取顺序对各段 qas 调用 choice 一次。",
+  "libraries": {
+    "history": {
+      "Normans": {
+        "paragraphs": 45,
+        "questions": {
+          "56de1563cffd8e1900b4b5c4": 17,
+          "56de51244396321400ee27ef": 42,
+          "56ddde6b9a695914005b962c": 0,
+          "56de3ebc4396321400ee26e7": 28,
+          "56de15104396321400ee25b7": 16
+        }
+      },
+      "Yuan_dynasty": {
+        "paragraphs": 47,
+        "questions": {
+          "572869b84b864d19001649af": 8,
+          "572867d72ca10214002da300": 7,
+          "57285ed5ff5b5019007da1ba": 0,
+          "57286fa83acd2414000df9e6": 16,
+          "572879574b864d1900164a16": 23
+        }
+      },
+      "French_and_Indian_War": {
+        "paragraphs": 46,
+        "questions": {
+          "5733fd66d058e614000b6736": 33,
+          "5733d5704776f4190066130e": 7,
+          "5733d7cbd058e614000b63ab": 9,
+          "5733d249d058e614000b6334": 3,
+          "5733fb7bd058e614000b66ff": 31
+        }
+      }
+    },
+    "science": {
+      "Oxygen": {
+        "paragraphs": 43,
+        "questions": {
+          "571c8eb9dd7acb1400e4c0f8": 13,
+          "571cbe35dd7acb1400e4c13d": 23,
+          "571cac5d5efbb31900334dd1": 20,
+          "571a49de4faf5e1900b8a94a": 1,
+          "571cd88ddd7acb1400e4c18d": 36
+        }
+      },
+      "Geology": {
+        "paragraphs": 25,
+        "questions": {
+          "57268220f1498d1400e8e218": 20,
+          "572671a5f1498d1400e8dfe6": 11,
+          "57266c015951b619008f723a": 8,
+          "57266e72f1498d1400e8df8c": 9,
+          "572667e2f1498d1400e8de90": 6
+        }
+      },
+      "Force": {
+        "paragraphs": 44,
+        "questions": {
+          "57379829c3c5551400e51f3d": 33,
+          "57376828c3c5551400e51ebc": 11,
+          "57376df3c3c5551400e51ed7": 14,
+          "57378e311c456719005744b3": 29,
+          "57373f80c3c5551400e51e90": 3
+        }
+      }
+    },
+    "geography": {
+      "Warsaw": {
+        "paragraphs": 49,
+        "questions": {
+          "573330444776f41900660759": 29,
+          "5733266d4776f41900660716": 23,
+          "57336755d058e614000b5a3c": 1,
+          "57332562d058e614000b5732": 22,
+          "57337f6ad058e614000b5bcf": 40
+        }
+      },
+      "Southern_California": {
+        "paragraphs": 39,
+        "questions": {
+          "5705fd8475f01819005e7844": 17,
+          "5705eee952bb8914006896df": 10,
+          "570611c475f01819005e793e": 33,
+          "5705e99452bb89140068968b": 5,
+          "570610b275f01819005e792a": 31
+        }
+      },
+      "Kenya": {
+        "paragraphs": 54,
+        "questions": {
+          "572906e23f37b31900477f91": 12,
+          "5728de0e2ca10214002da9e0": 1,
+          "5728f9342ca10214002dab55": 4,
+          "572914441d04691400779028": 21,
+          "572918bd3f37b31900478017": 28
+        }
+      }
+    },
+    "technology": {
+      "Steam_engine": {
+        "paragraphs": 46,
+        "questions": {
+          "57115b2850c2381900b54a7f": 26,
+          "571135b8a58dae1900cd6d0f": 3,
+          "57114dfb50c2381900b54a56": 17,
+          "5711623e50c2381900b54abc": 38,
+          "57113c6da58dae1900cd6d32": 8
+        }
+      },
+      "Packet_switching": {
+        "paragraphs": 23,
+        "questions": {
+          "5726398589a1e219009ac588": 6,
+          "572643de5951261400b5195a": 16,
+          "57263b1638643c19005ad334": 7,
+          "5725d34089a1e219009abf52": 0,
+          "572647e2dd62a815002e805c": 21
+        }
+      },
+      "Apollo_program": {
+        "paragraphs": 57,
+        "questions": {
+          "5725b41838643c19005acb7f": 0,
+          "5725c7f5271a42140099d1a3": 17,
+          "5725d01989a1e219009abf29": 24,
+          "5725cda338643c19005acd40": 22,
+          "5725bd4b38643c19005acc31": 8
+        }
+      }
+    }
+  }
+}

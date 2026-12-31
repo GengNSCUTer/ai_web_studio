@@ -1,0 +1,169 @@
+{
+  "source": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+  "revision": "98d7416c24c778c2fee6e6f3006e7a073259d48f",
+  "file": "longmemeval_oracle.json",
+  "license": "MIT",
+  "seed": 20261231,
+  "rows": [
+    {
+      "id": "6a27ffc2",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "07741c45",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "5c40ec5b",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "6a1eabeb",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "0ddfec37",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "01493427",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "d7c942c3",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "9bbe84a2",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "18bc8abd",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "6071bd76",
+      "category": "knowledge-update"
+    },
+    {
+      "id": "157a136e",
+      "category": "multi-session"
+    },
+    {
+      "id": "ba358f49",
+      "category": "multi-session"
+    },
+    {
+      "id": "d682f1a2",
+      "category": "multi-session"
+    },
+    {
+      "id": "gpt4_15e38248",
+      "category": "multi-session"
+    },
+    {
+      "id": "6d550036",
+      "category": "multi-session"
+    },
+    {
+      "id": "9d25d4e0",
+      "category": "multi-session"
+    },
+    {
+      "id": "c2ac3c61",
+      "category": "multi-session"
+    },
+    {
+      "id": "d905b33f",
+      "category": "multi-session"
+    },
+    {
+      "id": "51c32626",
+      "category": "multi-session"
+    },
+    {
+      "id": "60036106",
+      "category": "multi-session"
+    },
+    {
+      "id": "21436231",
+      "category": "single-session-user"
+    },
+    {
+      "id": "b86304ba",
+      "category": "single-session-user"
+    },
+    {
+      "id": "4fd1909e",
+      "category": "single-session-user"
+    },
+    {
+      "id": "3b6f954b",
+      "category": "single-session-user"
+    },
+    {
+      "id": "c14c00dd",
+      "category": "single-session-user"
+    },
+    {
+      "id": "94f70d80",
+      "category": "single-session-user"
+    },
+    {
+      "id": "6f9b354f",
+      "category": "single-session-user"
+    },
+    {
+      "id": "b320f3f8",
+      "category": "single-session-user"
+    },
+    {
+      "id": "726462e0",
+      "category": "single-session-user"
+    },
+    {
+      "id": "1faac195",
+      "category": "single-session-user"
+    },
+    {
+      "id": "2c63a862",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "gpt4_4929293a",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "dcfa8644",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "5e1b23de",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "gpt4_8c8961ae",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "71017276",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "gpt4_68e94287",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "gpt4_fe651585",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "gpt4_8279ba03",
+      "category": "temporal-reasoning"
+    },
+    {
+      "id": "gpt4_7a0daae1",
+      "category": "temporal-reasoning"
+    }
+  ]
+}

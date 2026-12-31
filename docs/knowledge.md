@@ -52,7 +52,7 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 | 精排 | 超时、空响应或无效结果可退回原排序，查 `rerank_fallback_reason`。不能把精排或融合分当作余弦阈值。 |
 
 [额外门槛表](../backend/app/services/knowledge_relevance.py)目前为空。`KNOWLEDGE_EVIDENCE_COVERAGE_ENABLED` 默认关闭，独立于父块取窗。
-变更前比较留出集的正例召回、负例误入和多证据全覆盖，参见[评测指南](evaluation.md)。
+变更前比较留出集的正例召回、负例误入和多证据全覆盖，参见[评测指南](evaluation.md)。跨库统一精排与最终回答的分项结果见 [SQuAD 公开四库检索与回答](evaluation.md#squad-公开四库检索与回答)。
 [读线程](../backend/app/services/knowledge_read_runtime.py)每进程两个，各自使用短 Session，PostgreSQL 单条语句限时 3 秒。
 [配置](../backend/app/core/config.py)中 Chat 检索默认限时 25 秒。超时先区分连接等待、SQL、词法冷读、模型请求和跨库精排。
 多库检索时，某库的归属或活动片段计数查询超时只跳过该库。界面提示资料可能不完整，诊断里 `knowledge_retrieval_error=1`，其他库仍可返回证据。预算、授权、租约失效或取消会终止本轮检索。

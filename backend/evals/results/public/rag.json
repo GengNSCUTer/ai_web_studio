@@ -1,0 +1,3870 @@
+{
+  "mock": false,
+  "models": {
+    "embeddings": "BAAI/bge-m3",
+    "rerank": "BAAI/bge-reranker-v2-m3"
+  },
+  "requests": 190,
+  "index_ms": 27218.4,
+  "index_calls": [
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 810.5
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 448.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 352.7
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 258.7
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 253.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 5,
+      "status": 200,
+      "ms": 294.5
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 340.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 335.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 269.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 439.5
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 284.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 7,
+      "status": 200,
+      "ms": 255.6
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 361.3
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 266.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 265.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 752.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 369.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 6,
+      "status": 200,
+      "ms": 259.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 381.3
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 269.5
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 248.1
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 338.6
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 261.1
+    },
+    {
+      "api": "embeddings",
+      "inputs": 3,
+      "status": 200,
+      "ms": 218.1
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 252.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 249.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 348.7
+    },
+    {
+      "api": "embeddings",
+      "inputs": 1,
+      "status": 200,
+      "ms": 299.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 252.6
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 252.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 261.2
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 249.9
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 378.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 4,
+      "status": 200,
+      "ms": 290.9
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 320.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 281.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 259.5
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 355.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 347.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 309.7
+    },
+    {
+      "api": "embeddings",
+      "inputs": 1,
+      "status": 200,
+      "ms": 190.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 258.5
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 273.3
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 268.2
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 377.1
+    },
+    {
+      "api": "embeddings",
+      "inputs": 7,
+      "status": 200,
+      "ms": 374.7
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 255.9
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 260.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 267.2
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 257.2
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 428.5
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 291.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 6,
+      "status": 200,
+      "ms": 242.9
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 296.1
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 258.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 285.3
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 254.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 366.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 6,
+      "status": 200,
+      "ms": 251.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 295.7
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 394.4
+    },
+    {
+      "api": "embeddings",
+      "inputs": 7,
+      "status": 200,
+      "ms": 260.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 270.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 258.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 272.5
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 263.6
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 264.0
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 318.8
+    },
+    {
+      "api": "embeddings",
+      "inputs": 8,
+      "status": 200,
+      "ms": 274.7
+    },
+    {
+      "api": "embeddings",
+      "inputs": 1,
+      "status": 200,
+      "ms": 216.2
+    }
+  ],
+  "overall": {
+    "questions": 60,
+    "pool_recall": 0.9833333333333333,
+    "before": {
+      "top1": 0.15,
+      "recall_at_5": 0.8833333333333333,
+      "mrr": 0.42106
+    },
+    "after": {
+      "top1": 0.8666666666666667,
+      "recall_at_5": 0.9666666666666667,
+      "mrr": 0.91905
+    },
+    "source_coverage": 0.9833333333333333,
+    "retrieval_errors": 0,
+    "hybrid_fallbacks": 0,
+    "ranking_modes": {
+      "global_rerank": 60
+    },
+    "calls": {
+      "embeddings": 60,
+      "rerank": 60
+    },
+    "http_errors": 0,
+    "median_ms": 1155.1,
+    "p95_ms": 1639.9
+  },
+  "domains": {
+    "history": {
+      "questions": 15,
+      "pool_recall": 0.9333333333333333,
+      "before": {
+        "top1": 0.6,
+        "recall_at_5": 0.7333333333333333,
+        "mrr": 0.64415
+      },
+      "after": {
+        "top1": 0.8,
+        "recall_at_5": 0.9333333333333333,
+        "mrr": 0.86667
+      },
+      "source_coverage": 0.9333333333333333,
+      "retrieval_errors": 0,
+      "hybrid_fallbacks": 0,
+      "ranking_modes": {
+        "global_rerank": 15
+      },
+      "calls": {
+        "embeddings": 15,
+        "rerank": 15
+      },
+      "http_errors": 0,
+      "median_ms": 1150.3,
+      "p95_ms": 2204.5
+    },
+    "science": {
+      "questions": 15,
+      "pool_recall": 1,
+      "before": {
+        "top1": 0.0,
+        "recall_at_5": 0.9333333333333333,
+        "mrr": 0.47778
+      },
+      "after": {
+        "top1": 1.0,
+        "recall_at_5": 1.0,
+        "mrr": 1.0
+      },
+      "source_coverage": 1,
+      "retrieval_errors": 0,
+      "hybrid_fallbacks": 0,
+      "ranking_modes": {
+        "global_rerank": 15
+      },
+      "calls": {
+        "embeddings": 15,
+        "rerank": 15
+      },
+      "http_errors": 0,
+      "median_ms": 1152.0,
+      "p95_ms": 1329.6
+    },
+    "geography": {
+      "questions": 15,
+      "pool_recall": 1,
+      "before": {
+        "top1": 0.0,
+        "recall_at_5": 0.9333333333333333,
+        "mrr": 0.32063
+      },
+      "after": {
+        "top1": 0.8666666666666667,
+        "recall_at_5": 0.9333333333333333,
+        "mrr": 0.90952
+      },
+      "source_coverage": 1,
+      "retrieval_errors": 0,
+      "hybrid_fallbacks": 0,
+      "ranking_modes": {
+        "global_rerank": 15
+      },
+      "calls": {
+        "embeddings": 15,
+        "rerank": 15
+      },
+      "http_errors": 0,
+      "median_ms": 1158.2,
+      "p95_ms": 1685.8
+    },
+    "technology": {
+      "questions": 15,
+      "pool_recall": 1,
+      "before": {
+        "top1": 0.0,
+        "recall_at_5": 0.9333333333333333,
+        "mrr": 0.24167
+      },
+      "after": {
+        "top1": 0.8,
+        "recall_at_5": 1.0,
+        "mrr": 0.9
+      },
+      "source_coverage": 1,
+      "retrieval_errors": 0,
+      "hybrid_fallbacks": 0,
+      "ranking_modes": {
+        "global_rerank": 15
+      },
+      "calls": {
+        "embeddings": 15,
+        "rerank": 15
+      },
+      "http_errors": 0,
+      "median_ms": 1166.2,
+      "p95_ms": 1812.9
+    }
+  },
+  "rows": [
+    {
+      "domain": "history",
+      "id": "56de1563cffd8e1900b4b5c4",
+      "target": "Normans/17",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Normans/17",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/15",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/16",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/27",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/12",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 2204.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 331.3
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 752.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "56de51244396321400ee27ef",
+      "target": "Normans/42",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Normans/42",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/41",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/39",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/1",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/40",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1185.8,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 258.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 702.7
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "56ddde6b9a695914005b962c",
+      "target": "Normans/0",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Normans/0",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/2",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/22",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/39",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/40",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1365.6,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 411.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 721.2
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "56de3ebc4396321400ee26e7",
+      "target": "Normans/28",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Normans/28",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/16",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/1",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/6",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/35",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1232.1,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 215.7
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 772.2
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "56de15104396321400ee25b7",
+      "target": "Normans/16",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Normans/16",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/11",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/6",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/1",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/10",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1215.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 295.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 692.3
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "572869b84b864d19001649af",
+      "target": "Yuan_dynasty/8",
+      "pool": 40,
+      "before": 9,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Yuan_dynasty/8",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/35",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/26",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/13",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/30",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1150.3,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 208.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 687.7
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "572867d72ca10214002da300",
+      "target": "Yuan_dynasty/7",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Yuan_dynasty/7",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/21",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/27",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/26",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/13",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1100.8,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 208.3
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 650.3
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "57285ed5ff5b5019007da1ba",
+      "target": "Yuan_dynasty/0",
+      "pool": 40,
+      "before": 9,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Yuan_dynasty/0",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/26",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/2",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/1",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/16",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1098.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 212.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 661.6
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "57286fa83acd2414000df9e6",
+      "target": "Yuan_dynasty/16",
+      "pool": 40,
+      "before": 5,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Yuan_dynasty/16",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/3",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/29",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/14",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/12",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1177.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 191.9
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 727.0
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "572879574b864d1900164a16",
+      "target": "Yuan_dynasty/23",
+      "pool": 40,
+      "before": 5,
+      "hybrid_fallback": false,
+      "after": 2,
+      "top5": [
+        {
+          "ref": "Yuan_dynasty/32",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/23",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/22",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/35",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/26",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1403.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 215.7
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 925.5
+        }
+      ],
+      "source_rank": 2,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "5733fd66d058e614000b6736",
+      "target": "French_and_Indian_War/33",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "French_and_Indian_War/33",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/36",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/34",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/35",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/31",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1118.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 206.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 647.6
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "5733d5704776f4190066130e",
+      "target": "French_and_Indian_War/7",
+      "pool": 40,
+      "before": 25,
+      "hybrid_fallback": false,
+      "after": 2,
+      "top5": [
+        {
+          "ref": "French_and_Indian_War/0",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/7",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/8",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/43",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/45",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1090.4,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 220.8
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 634.5
+        }
+      ],
+      "source_rank": 2,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "5733d7cbd058e614000b63ab",
+      "target": "French_and_Indian_War/9",
+      "pool": 40,
+      "before": 0,
+      "hybrid_fallback": false,
+      "after": 0,
+      "top5": [
+        {
+          "ref": "French_and_Indian_War/10",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/5",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/0",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/43",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/16",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1112.1,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 224.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 650.3
+        }
+      ],
+      "source_rank": 0,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "5733d249d058e614000b6334",
+      "target": "French_and_Indian_War/3",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "French_and_Indian_War/3",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/40",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/2",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/42",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/9",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1125.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 268.8
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 628.8
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "history",
+      "id": "5733fb7bd058e614000b66ff",
+      "target": "French_and_Indian_War/31",
+      "pool": 40,
+      "before": 1,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "French_and_Indian_War/31",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/33",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/37",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/34",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/30",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1115.3,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 237.4
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 647.0
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "571c8eb9dd7acb1400e4c0f8",
+      "target": "Oxygen/13",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Oxygen/13",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/11",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/9",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/4",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/36",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1183.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 200.7
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 699.3
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "571cbe35dd7acb1400e4c13d",
+      "target": "Oxygen/23",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Oxygen/23",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/20",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/22",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/9",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/25",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1167.6,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 252.8
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 681.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "571cac5d5efbb31900334dd1",
+      "target": "Oxygen/20",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Oxygen/20",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/18",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/7",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/8",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/14",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1215.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 258.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 709.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "571a49de4faf5e1900b8a94a",
+      "target": "Oxygen/1",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Oxygen/1",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/15",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/29",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/30",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/21",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1075.2,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 205.8
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 637.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "571cd88ddd7acb1400e4c18d",
+      "target": "Oxygen/36",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Oxygen/36",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/18",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/6",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/34",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/36",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1152.0,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 192.6
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 732.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "57268220f1498d1400e8e218",
+      "target": "Geology/20",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Geology/20",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/9",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/8",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/19",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/48",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1091.7,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 192.0
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 636.7
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "572671a5f1498d1400e8dfe6",
+      "target": "Geology/11",
+      "pool": 40,
+      "before": 6,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Geology/11",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/13",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/3",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/49",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/0",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1306.1,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 230.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 835.3
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "57266c015951b619008f723a",
+      "target": "Geology/8",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Geology/8",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/9",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/20",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/7",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/48",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1150.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 268.8
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 630.2
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "57266e72f1498d1400e8df8c",
+      "target": "Geology/9",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Geology/9",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/22",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/8",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/48",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/20",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1138.3,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 236.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 661.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "572667e2f1498d1400e8de90",
+      "target": "Geology/6",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Geology/6",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/0",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/16",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/12",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/13",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1078.0,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 198.7
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 637.6
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "57379829c3c5551400e51f3d",
+      "target": "Force/33",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Force/33",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/20",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/1",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/24",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/30",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1065.7,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 198.7
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 636.1
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "57376828c3c5551400e51ebc",
+      "target": "Force/11",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Force/11",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/12",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/8",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/39",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/13",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1192.4,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 294.8
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 643.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "57376df3c3c5551400e51ed7",
+      "target": "Force/14",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Force/14",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/4",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/23",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/34",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/39",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1284.7,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 235.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 782.4
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "57378e311c456719005744b3",
+      "target": "Force/29",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Force/29",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/22",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/25",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/1",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/10",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1329.6,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 330.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 720.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "science",
+      "id": "57373f80c3c5551400e51e90",
+      "target": "Force/3",
+      "pool": 40,
+      "before": 2,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Force/3",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/0",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/16",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/4",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/4",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1141.4,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 229.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 659.3
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "573330444776f41900660759",
+      "target": "Warsaw/29",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Warsaw/29",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/10",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/54",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/0",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/19",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1210.7,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 267.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 711.6
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "5733266d4776f41900660716",
+      "target": "Warsaw/23",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Warsaw/23",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/19",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/15",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/24",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/20",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1118.6,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 215.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 660.8
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "57336755d058e614000b5a3c",
+      "target": "Warsaw/1",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Warsaw/1",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/9",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/38",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/5",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Yuan_dynasty/0",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1127.6,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 229.4
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 659.8
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "57332562d058e614000b5732",
+      "target": "Warsaw/22",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Warsaw/22",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/19",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/23",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/25",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Warsaw/24",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1124.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 198.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 663.8
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "57337f6ad058e614000b5bcf",
+      "target": "Warsaw/40",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Warsaw/40",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Oxygen/32",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/28",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/22",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/45",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1317.1,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 274.9
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 758.6
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "5705fd8475f01819005e7844",
+      "target": "Southern_California/17",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 7,
+      "top5": [
+        {
+          "ref": "Geology/18",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/9",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/21",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/13",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/13",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1158.2,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 261.3
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 635.9
+        }
+      ],
+      "source_rank": 7,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "5705eee952bb8914006896df",
+      "target": "Southern_California/10",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Southern_California/10",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/0",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/4",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/2",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/6",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1066.4,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 212.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 612.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "570611c475f01819005e793e",
+      "target": "Southern_California/33",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Southern_California/33",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/22",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/0",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/13",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/17",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1125.2,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 223.0
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 657.8
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "5705e99452bb89140068968b",
+      "target": "Southern_California/5",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Southern_California/5",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/14",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/7",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/4",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/0",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1602.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 349.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 1014.0
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "570610b275f01819005e792a",
+      "target": "Southern_California/31",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Southern_California/31",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/33",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/4",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/10",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Southern_California/15",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1068.7,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 197.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 647.1
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "572906e23f37b31900477f91",
+      "target": "Kenya/12",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Kenya/12",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/43",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/2",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/3",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/0",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1099.0,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 215.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 659.5
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "5728de0e2ca10214002da9e0",
+      "target": "Kenya/1",
+      "pool": 40,
+      "before": 7,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Kenya/1",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/49",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/31",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/3",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/0",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1255.1,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 288.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 699.6
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "5728f9342ca10214002dab55",
+      "target": "Kenya/4",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Kenya/4",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/0",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/6",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/2",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/3",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1205.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 292.4
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 638.6
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "572914441d04691400779028",
+      "target": "Kenya/21",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 2,
+      "top5": [
+        {
+          "ref": "Southern_California/11",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/21",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "French_and_Indian_War/25",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/20",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/6",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1210.8,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 296.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 656.8
+        }
+      ],
+      "source_rank": 2,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "geography",
+      "id": "572918bd3f37b31900478017",
+      "target": "Kenya/28",
+      "pool": 40,
+      "before": 3,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Kenya/28",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/30",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/27",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/29",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Kenya/37",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1685.8,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 695.3
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 738.4
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "57115b2850c2381900b54a7f",
+      "target": "Steam_engine/26",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Steam_engine/26",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/33",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/8",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/7",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/40",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1190.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 322.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 627.2
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "571135b8a58dae1900cd6d0f",
+      "target": "Steam_engine/3",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Steam_engine/3",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/42",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/0",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/6",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/38",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1530.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 455.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 834.7
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "57114dfb50c2381900b54a56",
+      "target": "Steam_engine/17",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 2,
+      "top5": [
+        {
+          "ref": "Steam_engine/0",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/17",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/23",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/45",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/18",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1089.0,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 236.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 625.9
+        }
+      ],
+      "source_rank": 2,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "5711623e50c2381900b54abc",
+      "target": "Steam_engine/38",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Steam_engine/38",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/5",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/32",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/35",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/6",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1140.0,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 198.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 706.6
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "57113c6da58dae1900cd6d32",
+      "target": "Steam_engine/8",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Steam_engine/8",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/10",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/9",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/25",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Steam_engine/33",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1313.8,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 353.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 719.8
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "5726398589a1e219009ac588",
+      "target": "Packet_switching/6",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Packet_switching/6",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/7",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/5",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/11",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/28",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1812.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 815.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 744.0
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "572643de5951261400b5195a",
+      "target": "Packet_switching/16",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Packet_switching/16",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/8",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/7",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/15",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/14",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1166.2,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 261.6
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 662.7
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "57263b1638643c19005ad334",
+      "target": "Packet_switching/7",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Packet_switching/7",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/15",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/16",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/8",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/14",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1145.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 223.9
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 675.0
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "5725d34089a1e219009abf52",
+      "target": "Packet_switching/0",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Packet_switching/0",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/4",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/16",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Geology/24",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Normans/19",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1084.5,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 192.5
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 646.4
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "572647e2dd62a815002e805c",
+      "target": "Packet_switching/21",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Packet_switching/21",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/13",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/19",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/22",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/7",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1639.9,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 498.9
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 893.9
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "5725b41838643c19005acb7f",
+      "target": "Apollo_program/0",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Apollo_program/0",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/28",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/4",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/7",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/3",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1093.8,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 219.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 636.4
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "5725c7f5271a42140099d1a3",
+      "target": "Apollo_program/17",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 2,
+      "top5": [
+        {
+          "ref": "Apollo_program/19",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/17",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/45",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Packet_switching/7",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/31",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1212.1,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 294.1
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 694.7
+        }
+      ],
+      "source_rank": 2,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "5725d01989a1e219009abf29",
+      "target": "Apollo_program/24",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Apollo_program/24",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/12",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/15",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/10",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/17",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1143.3,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 200.8
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 690.1
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "5725cda338643c19005acd40",
+      "target": "Apollo_program/22",
+      "pool": 40,
+      "before": 8,
+      "hybrid_fallback": false,
+      "after": 2,
+      "top5": [
+        {
+          "ref": "Apollo_program/27",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/22",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/26",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Force/43",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/50",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1333.3,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 361.2
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 726.9
+        }
+      ],
+      "source_rank": 2,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    },
+    {
+      "domain": "technology",
+      "id": "5725bd4b38643c19005acc31",
+      "target": "Apollo_program/8",
+      "pool": 40,
+      "before": 4,
+      "hybrid_fallback": false,
+      "after": 1,
+      "top5": [
+        {
+          "ref": "Apollo_program/8",
+          "label": "[KB1]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/6",
+          "label": "[KB2]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/0",
+          "label": "[KB3]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/17",
+          "label": "[KB4]",
+          "truncated": false
+        },
+        {
+          "ref": "Apollo_program/16",
+          "label": "[KB5]",
+          "truncated": false
+        }
+      ],
+      "ms": 1112.6,
+      "calls": [
+        {
+          "api": "embeddings",
+          "inputs": 1,
+          "status": 200,
+          "ms": 206.8
+        },
+        {
+          "api": "rerank",
+          "inputs": 40,
+          "status": 200,
+          "ms": 673.2
+        }
+      ],
+      "source_rank": 1,
+      "sources": 20,
+      "retrieval_error": false,
+      "mode": "global_rerank"
+    }
+  ]
+}

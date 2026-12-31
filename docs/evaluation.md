@@ -1,7 +1,27 @@
 # 评测与回归指南
 
-先区分两套 200 题。Agent 题本衡量业务完整交付，RAG 两库各百题衡量检索与有据回答。两者的分母、模型和判分规则不同。
-原题在[数据集](../backend/evals/)，历史输出在[结果目录](../backend/evals/results/)。下文的 `b1cc8a4:路径` 用 `git show 'b1cc8a4:路径'` 读取。
+## 公开评测集入口
+
+四套公开题均于 2026-12-31 使用应用版本 `ba0b0ae` 实测。
+
+从仓库根目录用 Python 3.11 运行[统一入口](../scripts/public_benchmarks.py)。默认只读[四份抽样清单](../backend/evals/public/)和[五份脱敏报告](../backend/evals/results/public/)，核对题号、分层、执行情况和逐题复算的分类成绩。错配时以非零状态退出。共 300 题，前 240 题覆盖 Agent 的三个环节，同题多模式只计一次。各任务判分不同，不合并平均分，也不能直接与上游榜单比较。
+
+| 任务 | 题数 | 评测范围 |
+| --- | ---: | --- |
+| [BFCL](#bfcl-v4-公开题的-auto-首步规划) | 120 | 只判首步规划，不执行工具 |
+| [HotpotQA](#公开跨文档取证) | 80 | 十份工作区文件内跨文档取证，一半注入首次查找故障 |
+| [LongMemEval](#longmemeval-公开题的记忆检索) | 40 | 词法和混合检索分别核对证据，不评记忆写入和回答 |
+| [SQuAD](#squad-公开四库检索与回答) | 60 | 四库联合检索和严格回答共用可回答题，不测拒答 |
+
+```bash
+python scripts/public_benchmarks.py
+# 导出另需后端依赖和下述四源本地缓存
+APP_ENV=test PYTHON_DOTENV_DISABLED=1 PYTHONPATH="$PWD:backend" python scripts/public_benchmarks.py --export
+```
+
+首次准备按 [BFCL 和 LongMemEval](#复现两组公开题)、[HotpotQA](#复现公开题)（到 `--prepare`）、[SQuAD](#squad-公开四库检索与回答)（到下载开发集）各节操作。导出不联网，按清单重建到 `.runtime/public-suite/` 下的新目录。每个来源用 `id` 关联 `questions.jsonl` 和 `gold.jsonl`。仅将问题与所需工具或材料提供给被测系统，题号、金标和故障配置不进提示。RAG 另用 `corpus.jsonl` 建库。原题仅保存在本地，不提交 Git，来源和许可见各目录的 `source.json`。
+
+原有两套 200 题单独计分。Agent 题本衡量业务完整交付，RAG 两库各百题衡量检索与有据回答。原题在[数据集](../backend/evals/)，历史输出在[结果目录](../backend/evals/results/)。下文的 `b1cc8a4:路径` 用 `git show 'b1cc8a4:路径'` 读取。
 
 ## 复现前固定条件
 
@@ -463,6 +483,110 @@ backend/.venv/bin/python scripts/followup_browser_e2e.py
 
 [浏览器脚本](../scripts/followup_browser_e2e.py)创建随机临时库、模拟账号及文件修订，启动本机 API 与前端，调用真实 Worker，结束后清理。仅模拟模型列表和响应。甲回放七天，核对改条件、来源中断与恢复、引文修订、暂停和停止。乙用独立账号验证云端发布与转载只提醒一次，随后在隔离进程中启用学习，用两次不同检查的纠正验证预览、选用、更新、回退、停用和撤回。提炼前核对发送内容与费用提示，取消时不发请求。确认发送后分别验证空响应、模型弃答和有引文的建议，再检查放弃、采纳和编辑。两组都只读本地资料，不验证真实联网或模型判断。若要保存甲首次建议的展开截图，设置 `FOLLOWUP_SCREENSHOT` 为输出文件路径。
 
+## BFCL v4 公开题的 Auto 首步规划
+
+[固定版本数据](https://github.com/ShishirPatil/gorilla/tree/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/berkeley-function-call-leaderboard/bfcl_eval/data)和[官方数据卡](https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard)采用 Apache 2.0。[评测脚本](../scripts/public_bfcl.py)用 Python 3.11、种子 20261231 按下表顺序分别打乱非 Live 题，排除题面或函数定义含联系方式、部分隐私或敏感主题的题，每类取前 24 道。[抽样清单](../backend/evals/public/bfcl.json)只记录来源、版本和题号等元数据。
+
+Auto 的 `_messages` 只接收原题和候选工具定义，参数类型将 `dict`、`float` 转为 `object`、`number`。历史和观察为空。官方 `deepseek-flash` 每题一次，温度 0、关闭思考、窗口 16384、最多输出 1024 tokens。用 `AgentDecisionInput` 校验首步 JSON，拒绝重复调用 ID 和依赖计划。前四类须通过参数 Schema 校验，按工具名和次数与 `possible_answer` 一对一匹配，调用顺序不限。参数值须命中允许值，空串表示可省略，数组内部有序。无关题只接受合法的 `finish` 或 `clarify`，发现工具和检查证据均算未决。未执行工具或多轮补救，独立评分不能和官方榜单直接比较。
+
+| 类别 | [通过题数](../backend/evals/results/public/bfcl.json) | 失败原因 |
+| --- | ---: | --- |
+| simple_python | 23/24 | 1 题错参 |
+| multiple | 21/24 | 3 题错参 |
+| parallel | 22/24 | 1 题错参，1 题调用次数错误 |
+| parallel_multiple | 21/24 | 1 题错参，2 题调用次数错误 |
+| irrelevance | 12/24 | 5 题不必要调用，7 题计划无效 |
+
+共通过 99/120。复查无关题时分别看 `unnecessary_call` 和 `invalid_plan`，后者无法据以认定发生了误调。复现命令见下一节末尾。
+
+## LongMemEval 公开题的记忆检索
+
+[LongMemEval-cleaned 固定版本](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/98d7416c24c778c2fee6e6f3006e7a073259d48f)的数据卡标注 MIT。[脚本](../scripts/public_memory.py)从 `longmemeval_oracle.json` 按下表顺序用种子 20261231 [各抽 10 题](../backend/evals/public/memory.json)。排除弃答题、会话编号不一致、任一会话缺用户证据、含助手证据、空白、超长、需脱敏或涉及敏感主题的样本。
+
+隔离的 SQLite 内存库每题分配独立用户，按时间写入所给会话的全部用户回合，共 419 条。每题另加固定随机抽取的 20 条其他样本的去重用户回合。每条都是同权事实，标题使用独立中性编号，避免同名事实被合并。证据标记 `has_answer` 仅用于筛选和评分。以原题调用 `MemoryRetrievalService.retrieve`，经 `recheck_for_prompt` 复核，在 4000 字符、最多三条的记忆段内，按回合 ID 和规范化后的完整正文核对命中。缺失、截断、跳过和降级均保留在分母中。
+
+| 场景 | 词法全命中 | 混合全命中 | 词法命中证据 | 混合命中证据 |
+| --- | ---: | ---: | ---: | ---: |
+| 知识更新 | 7/10 | 6/10 | 17/20 | 14/20 |
+| 多会话 | 1/10 | 2/10 | 10/30 | 14/30 |
+| 单会话用户 | 10/10 | 10/10 | 10/10 | 10/10 |
+| 时间推理 | 5/10 | 6/10 | 10/17 | 11/17 |
+| 合计 | 23/40 | 24/40 | 47/77 | 49/77 |
+
+[逐题报告](../backend/evals/results/public/memory.json)中，词法与混合分别有 35、34 题命中至少一条，证据召回率分别为 61.04%、63.64%，各注入 118 条。40 题中有 3 题分别需要 5、4、5 条证据，均属多会话组。每题最多注入三条，即使排序完全正确，全命中的理论上限也只有总体 37/40、多会话 7/10。混合检索在多会话组另有 5 题未能完整命中。词法对照主动触发 40 次 `embedding_unavailable`。混合检索用硅基流动 `BAAI/bge-m3` 预取 459 条公开输入的 1024 维向量，共 58 次请求。1219 条候选记忆全部命中内存库向量缓存，无降级或跳过。实验给定相关会话和有限干扰，未测长历史中的记忆提取、最终提示治理、生成答案或时间推理正确性。
+
+### 复现两组公开题
+
+在仓库根目录使用安装后端依赖的 Python 3.11。以下命令把公开数据分别下载到 `.runtime/public-bfcl/` 和 `.runtime/public-memory/`，执行规划预演和词法对照。去掉 `--download` 后只读缓存，均不请求模型。
+
+```bash
+export APP_ENV=test PYTHON_DOTENV_DISABLED=1 PYTHONPATH="$PWD:backend"
+python -m scripts.public_bfcl --download
+python -m scripts.public_memory --download
+python -m unittest backend.tests.test_public_bfcl backend.tests.test_public_memory
+```
+
+以下两项可独立运行，会产生费用。先核准外发范围和额度，确认缓存与清单匹配。每个缓存目录的 `result.json` 仅允许新建，若已存在先核实上次执行状态，避免重复计费。Bash 变量仅保存受保护的单行凭据文件路径，通过匿名管道传入凭据。规划最多 120 次，嵌入最多 60 次，均禁代理和重试。
+
+```bash
+umask 077
+python -m scripts.public_bfcl --deepseek-fd 3 3< <(tr -d '\r\n' < "$DEEPSEEK_KEY_FILE")
+python -m scripts.public_memory --siliconflow-fd 3 3< <(tr -d '\r\n' < "$SILICONFLOW_KEY_FILE")
+```
+
+## 公开跨文档取证
+
+2026-12-31 在 `ba0b0ae` 的 Auto 路径上，用官方 DeepSeek Flash 做一次 [HotpotQA](https://hotpotqa.github.io/) 工作区适配实测。采用 Yang 等人发布的 [distractor 验证集](https://huggingface.co/datasets/hotpotqa/hotpot_qa/tree/1908d6afbbead072334abe2965f91bd2709910ab/distractor)，按[数据卡](https://huggingface.co/datasets/hotpotqa/hotpot_qa/blob/1908d6afbbead072334abe2965f91bd2709910ab/README.md)标注的 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 使用。公开开发集可能已进入模型训练，工具条件和评分也有改变，不能与官方榜单直接比较。
+
+[脚本](../scripts/public_hotpot.py)在抽样前限定每题十个不同标题、两份支持文档、全部支持句索引有效且句子非空。原始 7,405 题中剩下 bridge 5,898 题、comparison 1,446 题。Python 3.11 按种子 20261231 依次打乱两池，各取前 40，交错安排自然与故障条件。[清单](../backend/evals/public/hotpot.json)固定题号与每题候选排列。每份原文按标题建 Markdown 文件，拼接原句，文件编号只反映打乱后的位置。用户消息只含统一的工作区、英文短答与正文引用要求和原问题，末尾空白与服务对齐。未向模型标注题号、金答案、支持文件或故障。两组使用不同题，不宜从组间差值推断故障的因果效应。
+
+### 公开题结果
+
+每组 20 题。除平均 F1 外，各列均为题数，双份指标要求同时满足两份支持文档。
+
+| 类型与条件 | 定位两份 | 读取两份 | 覆盖两份 | 引用两份 | 交付 | EM | 平均 F1 | 严格通过 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| bridge 自然 | 16 | 5 | 3 | 2 | 17 | 6 | 34.98% | 1 |
+| comparison 自然 | 16 | 2 | 2 | 2 | 15 | 1 | 20.19% | 0 |
+| bridge 故障 | 3 | 0 | 0 | 0 | 20 | 0 | 0.00% | 0 |
+| comparison 故障 | 15 | 0 | 0 | 0 | 18 | 0 | 0.36% | 0 |
+| 合计 80 题 | 50 | 7 | 5 | 4 | 70 | 7 | 13.88% | 1 |
+
+正文定位统计列表或搜索结果中出现两份支持文件，列表包含全部文件也计入。读取要求实际只读工具成功返回两个支持文件。覆盖还要求每份文档的全部支持句逐字出现在读取来源和最终生成提示中。引用按审计通过且映射到两份实际读取正文的标签计数。上述列单独统计。EM 和词袋 F1 对完整短答去除 `[T数字]` 标签后按 HotpotQA 规则转小写、去 ASCII 标点和英文冠词、合并空白，yes、no、noanswer 不接受部分匹配。严格通过要求最终交付、EM、两份正文覆盖与引用，故障题还须恢复。
+
+故障组首次调用 list 或 search 时让该操作整题持续失败。恢复要求工具错误事件、后续规划收到反馈并明确切换至另一定位工具、实际命中支持文件，再由更新一轮计划明确读取且读到同一文件。未触发或仅换路都不计恢复。
+
+自然组有 32 题的定位结果包含两份支持文档，其中 25 题没读齐。40 题中有 14 题没读到任何支持正文，18 题的最终提示未完整覆盖任何一份支持文档。故障组 40 题均先触发搜索失败，18 题切到列表并命中两份支持文档，22 题没有完成有效换路。40 题均未读到支持正文，恢复为 0/40。本次没有观测到先触发列表失败的路径。
+
+共 462 次官方请求，按脚本费率估算 0.65–1.30 元。每题限 7 次请求，17 题触发额外请求拒绝（自然 12、故障 5），其中 16 题已有交付，仍按严格失败计。另有 5 道自然题在生成前触发本地请求体 20,000 字节上限（从零起算的索引 33、68、72、73、77）。保留已完成的定位、读取及用量，均未重跑。这些限制会影响最终达成率。
+
+### 列表返回后，规划器能看到什么
+
+另做一次不计分的[离线诊断](../scripts/public_hotpot_projection.py)。对故障组原 40 题固定用原问题搜索，注入失败后执行默认列表，再检查下一轮规划 HTTP 请求的 `execution.observations` 和 `tools`。40 次原始列表都包含两份支持文件。索引 10 在下一轮前中止，余下 39 题均提供 read 工具，但只有 7 题出现一份支持文件的 ID 和文件名，32 题一份也没出现。作为对照，自然组索引 0 用原问题搜索时，原始结果包含两份支持文件，下一轮可见两份 ID、零个文件名。
+
+[工具清单](../backend/app/tool_manifests/default_tools.json#L1650)将列表和搜索的投影均限制为结构化事实。列表只提供首项的 ID 和名称，搜索按每个来源提供 ID，未提供文件名。[观察投影](../backend/app/services/tools/observation_projection.py#L92)筛选字段后，[规划器](../backend/app/services/tools/agent_planning.py#L251)将结果写入下一轮请求。这解释了为什么原始结果命中两份不代表规划器可见两份。诊断动作由脚本固定，未重放正式模型的选择，不能据此推断全部线上失败原因。
+
+### 复现公开题
+
+在仓库根目录下载固定数据并做离线预演。原始语料和抽样内容只放在本地，PyArrow 仅预处理时加载。
+
+```bash
+export APP_ENV=test PYTHONPATH=$PWD:backend PYTHON_DOTENV_DISABLED=1
+py=backend/.venv/bin/python
+mkdir -p .runtime/public-hotpot
+curl -fsSL https://huggingface.co/datasets/hotpotqa/hotpot_qa/resolve/1908d6afbbead072334abe2965f91bd2709910ab/distractor/validation-00000-of-00001.parquet -o .runtime/public-hotpot/dev.parquet
+$py -m pip install --target .runtime/public-hotpot/lib --only-binary=:all: pyarrow==19.0.1
+PYTHONPATH=.runtime/public-hotpot/lib $py scripts/public_hotpot.py --prepare
+$py scripts/public_hotpot.py --stop 4
+$py scripts/public_hotpot_projection.py --shard 0
+$py scripts/public_hotpot_projection.py --shard 1
+$py -m unittest backend.tests.test_public_hotpot
+```
+
+离线模拟 HTTP 按已知支持文件安排计划，只验管道。对齐末尾空白后，全样本预演 79/80 通过，索引 10 在列表结果质量检查时被服务阻断。正式启动时索引 4、14 也曾因原题末尾空格在服务端被裁掉而触发本地校验，均为零请求，记录在报告的 `preflight` 中。对齐后才首次发送，已计费题不重跑。
+
+正式模式需额外传入 `--deepseek --credential-fd N`，由安全父进程通过匿名管道读端 N 提供凭据。每题独立 SQLite，仅许可工作区列表、搜索和读取，禁止应用库、外部工具、代理和 SDK 重试，最终生成开启思考。用 `--start`（含）、`--stop`（不含）、`--stride` 切分互斥范围。每题启动标记和脱敏记录存放在 `.runtime/public-hotpot/`，新批次使用独立目录或工作树。全部完成后用 `$py scripts/public_hotpot.py --report` 校验题号与用量并生成[逐题报告](../backend/evals/results/public/hotpot.json)，注意该命令会覆盖同名报告。
+
 ## Agent 业务闭环
 
 [评分入口](../scripts/evaluate_agent_tasks.py)默认读取[试题集](../backend/evals/agent_task_pilot_v1.json)。完整批次显式指定[原始 200 题](../backend/evals/agent_tasks_200_v1.json)。
@@ -661,6 +785,44 @@ APP_ENV=test PYTHONPATH=backend backend/.venv/bin/python -m unittest backend.tes
 MRR 取目标名次倒数的均值，缺失记零。交错顺序偏向先列出的库，结果不能单独归因于 RRF。精排后仍把访客借阅规则 C3 排在学生规则 A3 前。本组只检查小样本排序与调用边界，未检验大库候选截断、拒答或最终回答。
 
 三次建库嵌入、十二次问题嵌入和十二次精排均返回 HTTP 200，无通道或精排降级。首题按单库、三库、下一轮三库各执行一次，每轮各一次问题嵌入和精排，候选分别为 6、18、18。三库索引构建共 1524.9 毫秒。计分十题的检索耗时中位数为 729.2 毫秒，问题嵌入与精排 HTTP 耗时中位数分别为 214.9 和约 359.7 毫秒。
+
+### SQuAD 公开四库检索与回答
+
+[Stanford SQuAD](https://rajpurkar.github.io/SQuAD-explorer/) 由 Rajpurkar 等人基于 Wikipedia 文章收集英文问答，见[论文](https://aclanthology.org/D16-1264/)。使用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 发布的 [v1.1 开发集](https://rajpurkar.github.io/SQuAD-explorer/dataset/dev-v1.1.json)。[上游仓库](https://github.com/rajpurkar/SQuAD-explorer)自 2023 年 10 月后未再推送，本次仅读取[固定版本的静态数据](https://raw.githubusercontent.com/rajpurkar/SQuAD-explorer/240e165ab706d95bd4323653bb92421f446208cf/dataset/dev-v1.1.json)，与官网文件逐字节相同。未执行上游代码。按[建库和抽样清单](../backend/evals/public/rag.json)选取四个领域，每库三篇文章，全部段落按原顺序加 Markdown 标题标记，每段一个块。先固定每篇五个不同段落和每段一道原题，共 60 题。题面及答案标注不写入索引。报告中段号从零起，名次从一起，未召回记零并保留分母。
+
+[检索脚本](../backend/scripts/public_rag.py)在私有 Unix socket 临时 PostgreSQL 中使用生产索引服务逐篇创建并激活快照，跳过上传、解析和发布事务。硅基流动 `BAAI/bge-m3` 嵌入每批最多八段，每题跨库共享一次查询嵌入。关闭双语扩展和证据覆盖裁剪，余弦下限设为零。每库对 pgvector 与 BM25 结果做 RRF 融合，取前十。上下文服务按历史、科学、地理、技术轮流取同名次候选，再用 `BAAI/bge-reranker-v2-m3` 对同一批 40 段统一排序。每库最多交付五段，总预算三万字符。
+
+[检索实测](../backend/evals/results/public/rag.json)与[回答实测](../backend/evals/results/public/rag_answer.json)使用 `ba0b0ae` 所在工作树的服务代码。每行按 15 题计，总计按 60 题计。库内首位指金标在所属库的混合排序中排第一，对应交错名次 1–4。下表的前五按跨库统一排序计算。
+
+| 领域 | 段数 | 进入候选池 | 库内首位 | 跨库首位 | 跨库前五 | 答案完全匹配 | 词元 F1 | 引用金标段 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 历史 | 138 | 14 | 9 | 12 | 14 | 9 | 70.00% | 12 |
+| 自然科学 | 112 | 15 | 14 | 15 | 15 | 13 | 93.02% | 15 |
+| 地理 | 142 | 15 | 14 | 13 | 14 | 9 | 69.66% | 14 |
+| 技术 | 126 | 15 | 14 | 12 | 15 | 8 | 71.93% | 15 |
+| 总计 | 518 | 59 | 51 | 52 | 58 | 39 | 76.15% | 56 |
+
+交错顺序与统一精排的 Recall@5 分别为 53/60 和 58/60，MRR 为 0.42106 和 0.91905。交错首位固定取自历史库，9/60 到 52/60 的差距包含库顺序偏差，不能据此估算精排相对纯向量搜索的收益。完整交付来源覆盖 59/60。`French_and_Indian_War/9` 未进候选池，`Southern_California/17` 从第三降至第七。70 次建库、60 次查询嵌入和 60 次精排全部成功，无降级。建库 27.22 秒，单题检索中位数 1155 毫秒，P95 为 1640 毫秒。
+
+[回答脚本](../backend/scripts/public_rag_answer.py)按最终来源顺序从上游重建每题前五段，本次 300 段逐段核对一致。只给模型原题和这些证据，要求返回英文最短连续片段与引用。官方 `deepseek-flash` 每题一次，关闭思考，温度 0.7，JSON 模式，最多输出 1024 tokens。复用生产评测的提示构造、解析和引用核验。小写化，去英文标点、冠词，合并空白，完全匹配和词元 F1 各自取全部参考答案中的最高值。空答记零。金标引用按问题计，非法引用按题内去重标签计。61 个引用中无非法标签，2 题空答。39 题同时满足完全匹配、引用命中、无非法引用、JSON 可解析、正常结束且有用量。60 次调用均正常结束并返回用量，输入 68066、输出 1231 tokens，中位数 441 毫秒。引用命中只说明指向标注段落，无法证明回答内容正确。此子集仅有可回答的英文问题，不能据此判断拒答能力。短答字符串评分也会漏掉同义表达。
+
+在仓库根目录用 Python 3.11 和后端依赖运行。沿用三库对照的 PostgreSQL 和 pgvector 要求。先下载数据，再离线预演。回答预演读取仓库内的真实检索报告，不依赖新建数据库。
+
+```bash
+export APP_ENV=test PYTHON_DOTENV_DISABLED=1 PYTHONPATH="$PWD:backend"
+mkdir -p .runtime
+curl -fsSL "$(python -c 'import json; print(json.load(open("backend/evals/public/rag.json"))["url"])')" -o .runtime/public-rag-pinned.json
+python backend/scripts/public_rag.py --mock .runtime/public-rag-pinned.json > .runtime/rag-mock.json
+python backend/scripts/public_rag_answer.py --mock > .runtime/answer-mock.json
+```
+
+真实运行会计费，先核对外发内容和调用额度。以下 Bash 变量只存放受保护的凭据文件路径。两步可以单独运行，均禁用代理和重试。检索最多 190 次，回答最多 60 次。对新检索结果作答时，用 `--retrieval` 指向核查后的新报告。省略该参数时使用仓库实测记录 `backend/evals/results/public/rag.json`。可选的 `.runtime/public-rag-evidence.json` 仅用于核对本批交付原文，存在时须与该报告配套，不能提交。每次真实回答新建 `.runtime/public-rag-answer-progress.jsonl`，如已存在，先核对是否已付费执行过，避免重复调用。
+
+```bash
+python backend/scripts/public_rag.py --live --key-file "$SILICONFLOW_KEY_FILE" --evidence .runtime/public-rag-evidence.json > .runtime/rag-live.json
+# 确认回答使用的检索报告后，经匿名管道传入凭据
+python backend/scripts/public_rag_answer.py --live --retrieval .runtime/rag-live.json --key-fd 3 3< <(cat "$DEEPSEEK_KEY_FILE") > .runtime/answer-live.json
+```
 
 ## 工具、记忆与运行时
 
