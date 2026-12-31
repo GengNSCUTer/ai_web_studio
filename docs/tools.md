@@ -65,7 +65,7 @@ Auto 的 `AUTO_TARGET_ROUNDS`、`AUTO_TARGET_CALLS`、`AUTO_CALLS_PER_PLAN`、`A
 
 [文件工具](../backend/app/services/tools/providers/workspace_files.py)按用户、项目和文件 ID 定位，隐藏敏感文件并脱敏。先列举或搜索，再读目标片段，避免凭同名文件猜测对象。「列表失败就改为搜索 a.md」只切换查找方式，「把 a.md 中的‘甲’改为‘乙’」才是[编辑请求](../backend/app/services/tools/file_edit_intent.py)。
 
-[规划器观察](../backend/app/services/tools/observation_projection.py)按[工具清单](../backend/app/tool_manifests/default_tools.json)保留列表和搜索命中的文件 ID 与文件名。列表按每页最多 30 个文件推进游标，仅展示并统计可见文件。若脱敏会改变文件名，列表会略过该文件，避免名称核验失败影响整页。每页名称共享 1,200 字节，每个最多 120 字节。过长名称以省略号结尾，含控制字符或疑似指令的名称会被省略。`files_truncated=True` 表示本页有定位信息未完整显示，读取时用准确 ID。`has_more=True` 表示还有未检查的页面，可用 `next_cursor` 继续。搜索的 `results_truncated=True` 表示本页匹配超过返回上限，可缩小范围重查。文件名只作定位线索，不能授权执行操作。
+[规划器观察](../backend/app/services/tools/observation_projection.py)按[工具清单](../backend/app/tool_manifests/default_tools.json)保留列表和搜索命中的文件 ID 与文件名。列表按每页最多 30 个文件推进游标，仅展示并统计可见文件。若脱敏会改变文件名，列表会略过该文件，避免名称核验失败影响整页。每页名称共享 1,200 字节，每个最多 120 字节。过长名称以省略号结尾，含控制字符或疑似指令的名称会被省略。`files_truncated=True` 表示本页有定位信息未完整显示，读取时用准确 ID。`has_more=True` 表示还有未检查的页面，可用 `next_cursor` 继续。搜索按页排名，每页最多检查 120 个文件、返回前 5 项。同分时依次优先完整文件名、去掉最后一个扩展名后的名称和标题词覆盖，再按原文件名及 ID 排序。搜索的 `results_truncated=True` 表示本页匹配超过返回上限，可缩小范围重查。文件名只作定位线索，不能授权执行操作。
 
 在 Auto 中，用「比较 a.md 和 “Read Me.md”」指定两份必读正文。中文和中英文混合文件名可以直接写，例如「读取 销售plan.md，跳过 plan.md」。带空格、含特殊字符或容易与指令混淆的名字请用成对引号或书名号括起来，例如「读取“阅读笔记.md”」或「读取《季度 plan.md》」。重名时用 `file_id` 指定要读的文件，按文件名排除会排除所有同名文件。若只需第一份，可写「读取 a.md，不要读取工作区文件 file_id=b」。[原文解析](../backend/app/services/tools/file_intent.py)区分必读项、排除项、引文或输出名和候选项。[文件范围](../backend/app/services/tools/file_scope.py)按当前用户和项目核对 ID 与文件名，限制列表、搜索和读取。绑定上游返回的 ID 后仍要复查。明确禁用全部文件时，指定文件不能恢复读取权限。若一个名字既可能是指令的一部分，又可能是完整文件名，请用引号标明边界。无法绑定原文中的完整名称时，不会改读同尾文件。
 

@@ -99,6 +99,41 @@ class WorkspaceFileToolProviderTest(unittest.TestCase):
         self.assertNotIn("file-other-user", sources[0].display_text)
         self.assertNotIn("private-agent-design", str(sources[0].metadata))
 
+    def test_search_tie_breaks_by_title_only_within_visible_page(self):
+        from app.services.tools.file_scope import FileScope, ToolRestriction, current_file_scope
+
+        def add(key, name, body, project="project-current"):
+            self.db.add(ProjectFile(id=key, project_id=project, user_id="user-1", kind="file",
+                file_name=name, mime_type="text/plain", storage_key="tests/" + key, parsed_text=body))
+
+        def search(query):
+            return asyncio.run(self.provider.run(call=build_call("workspace.files.search", {"query": query})))
+
+        for n in range(6):
+            add(str(n), f"A{n}.md", "Silver River Band  星河计划  Delta.v2  Atlas  orbit solar  in  it")
+        for key, name in (("english", "Silver River Band.md"), ("han", "星河计划.md"),
+                          ("dots", "Delta.v2.txt"), ("no_ext", "Atlas"), ("partial", "Orbit Notes.md"),
+                          ("substring", "Orbitals.md"), ("short", "it.txt")):
+            add(key, name, "orbit solar in it")
+        add("outside", "Silver River Band", "", "project-other")
+        add("lower", "Solar.md", "")
+        self.db.commit()
+        for query, title in (("SILVER river Band", "Silver River Band.md"), ("星河计划", "星河计划.md"),
+                             ("delta.V2", "Delta.v2.txt"), ("ATLAS", "Atlas")):
+            sources, page = search(query)
+            self.assertEqual(sources[0].title, title)
+            self.assertEqual(len(sources), 5)
+            self.assertTrue(page["results_truncated"])
+            self.assertTrue(all(row.score == 1 for row in sources))
+        self.assertEqual(search("delta.V2.TXT")[0][0].title, "Delta.v2.txt")
+        self.assertEqual([s.title for s in search("orbit solar")[0]][:2], ["Orbit Notes.md", "A0.md"])
+        self.assertEqual(search("in it")[0][0].title, "A0.md")
+        token = current_file_scope.set(FileScope(ToolRestriction(deny=frozenset({"english"})), frozenset()))
+        try:
+            self.assertEqual(search("Silver River Band")[0][0].title, "A0.md")
+        finally:
+            current_file_scope.reset(token)
+
     def test_long_line_cursor_continues_on_same_revision(self):
         item = self.db.get(ProjectFile, "file-current")
         line = "字" * 13_000 + "TAIL"

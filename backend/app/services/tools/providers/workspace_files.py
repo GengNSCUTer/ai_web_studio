@@ -224,7 +224,18 @@ class WorkspaceFileToolProvider:
                 continue
             ranked.append((score, item))
 
-        ranked.sort(key=lambda entry: (-entry[0], entry[1].file_name, entry[1].id))
+        # 仅打破同页同分的平局，避免正文顺带提及标题的文件挤掉目标文件。
+        requested = query.casefold()
+
+        def ordering(entry):
+            score, item = entry
+            name = item.file_name.casefold()
+            stem = name.rpartition(".")[0] or name
+            title_terms = self._search_terms(stem)
+            hits = sum(not term.isascii() or len(term) >= 3 for term in query_terms & title_terms)
+            return -score, name != requested, stem != requested, -hits, item.file_name, item.id
+
+        ranked.sort(key=ordering)
         page["matched_files_total"] = len(ranked)
         page["results_truncated"] = len(ranked) > self.MAX_SEARCH_RESULTS
         selected = ranked[:self.MAX_SEARCH_RESULTS]
