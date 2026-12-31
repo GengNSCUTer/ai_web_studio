@@ -9,23 +9,32 @@ def usable_evidence(source, *, complete=False):
             and (not complete or not metadata.get("citation_body_truncated")))
 
 
+def workspace_page_range(source):
+    """只接受仍可用、页正文未被再次裁剪的工作区读取，末页以空游标结束。"""
+    metadata = source.metadata
+    if (source.source_type != "workspace_file_read" or source.provider != "workspace"
+            or metadata.get("tool_key") != "workspace.files.read" or metadata.get("agent_evidence_stale")
+            or not usable_evidence(source) or not metadata.get("revision_id") or not metadata.get("file_id")
+            or metadata.get("page_body_chars") != len(source.display_text.strip())):
+        return None
+    start = metadata.get("line_start"), metadata.get("start_char")
+    end = metadata.get("next_line"), metadata.get("next_char")
+    if not all(type(value) is int for value in start):
+        return None
+    if end != (None, None) and (not all(type(value) is int for value in end) or end <= start):
+        return None
+    identity = metadata["file_id"], metadata["revision_id"]
+    return identity, start, end
+
+
 def complete_workspace_pages(sources):
     """同一文件和版本，从第一行连续读至文件末尾时才算完整正文。"""
     groups = {}
     for source in sources:
-        metadata = source.metadata
-        if (source.source_type != "workspace_file_read" or source.provider != "workspace"
-                or metadata.get("tool_key") != "workspace.files.read" or metadata.get("agent_evidence_stale")
-                or not usable_evidence(source) or not metadata.get("revision_id") or not metadata.get("file_id")
-                or metadata.get("page_body_chars") != len(source.display_text.strip())):
+        page = workspace_page_range(source)
+        if page is None:
             continue
-        start = metadata.get("line_start"), metadata.get("start_char")
-        end = metadata.get("next_line"), metadata.get("next_char")
-        if not all(type(value) is int for value in start):
-            continue
-        if end != (None, None) and (not all(type(value) is int for value in end) or end <= start):
-            continue
-        identity = metadata["file_id"], metadata["revision_id"]
+        identity, start, end = page
         groups.setdefault(identity, {}).setdefault(start, []).append((end, id(source)))
     verified = set()
     for pages in groups.values():

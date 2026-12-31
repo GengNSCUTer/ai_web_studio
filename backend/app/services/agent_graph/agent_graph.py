@@ -52,10 +52,14 @@ class AgentGraphContext:
     wait_resolution: tuple | None = None
     goal_pause_seconds: float | None = None
     accounted_planning_tokens: int = 0
+    restored_context_counts: list[int] = field(default_factory=list)
+    restored_attempts: int = 0
     deadline_evidence: list = field(default_factory=list)
     workflow: ToolWorkflowService | None = None
     background: object = None
     deadline: float | None = None
+    team_board: dict | None = None
+    team_member: object = None
 
     @property
     def adaptive(self):
@@ -70,6 +74,10 @@ async def _read_state(state, context, *, sources=False, events=False, arguments=
         return values
     values["agent_state"]["planning_tokens"] = max(values["agent_state"]["planning_tokens"],
         context.accounted_planning_tokens)
+    if context.restored_context_counts:
+        values["budget"].tool_calls_used = max(values["budget"].tool_calls_used, context.restored_attempts)
+        for item, count in zip(values["agent_state"]["context_reads"], context.restored_context_counts):
+            item["added"] = count
     executor = context.workflow.executor
     if events:
         values["events"] = await asyncio.to_thread(persistence.hydrate_events, values["events"], executor,
@@ -193,6 +201,13 @@ async def _request_tool_plan(state):
         if control.get("pending") and revision == control.get("instruction_revision"):
             agent["user_guidance"] = control["instruction"]
             context.workflow.executor.action_guard.protect_guidance([control["instruction"]])
+    from app.services.tools.selector import ToolCandidateSelector
+    if (context.adaptive and getattr(context.persistence, "team_mode", False)
+            and not ToolCandidateSelector._knowledge_only(context.query)
+            and not context.skill_context and context.service.executor.project_id):
+        from app.services.agent_team.board import unseal
+        context.team_board = (unseal(context.persistence.claim.run_id, agent["team_state"])
+                              if "team_state" in agent else {"version": 0, "tasks": [], "members": []})
     reply = await tool_rounds.request_plan(values, context)
     agent.pop("user_guidance", None)
     if plan := reply.get("plan"):
@@ -214,6 +229,10 @@ async def _plan(state, runtime: Runtime[AgentGraphContext]):
     values["agent_state"] = planned["agent_state"]
     values["planning_elapsed_ms"] = planned["elapsed_ms"]
     ready = tool_rounds.apply_plan(values, context, planned)
+    if "pending_context_read" in values:
+        from app.services.agent_graph.context_reads import apply_read
+        added = await apply_read(context, values)
+        tool_rounds._agent_continue(values, context, "context", added)
     _record(values, "plan")
     plan = values["plan"]
     if context.persistence is not None and planned.get("plan") is not None:
@@ -223,8 +242,22 @@ async def _plan(state, runtime: Runtime[AgentGraphContext]):
                                     plan, values["tool_snapshots"])
         if context.adaptive:
             await asyncio.to_thread(context.persistence.record_agent_progress, values, "decided")
+    if values["next_action"] == "team":
+        return Command(goto="team", update=_changes(state, values, context))
     route = "execute" if ready else "reserve" if context.adaptive and values["next_action"] == "replan" else "finalize"
     return Command(goto=route, update=_changes(state, values, context))
+
+
+async def _team(state, runtime: Runtime[AgentGraphContext]):
+    from app.services.agent_team.runner import run_batch
+
+    context = runtime.context
+    values = await _read_state(state, context, sources=True)
+    signal = await run_batch(values, context)
+    again = tool_rounds._agent_continue(values, context, "team", signal=signal)
+    _record(values, "team")
+    await asyncio.to_thread(context.persistence.record_agent_progress, values, "observed")
+    return Command(goto="reserve" if again else "finalize", update=_changes(state, values, context))
 
 
 @task
@@ -247,6 +280,8 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
                 reply = await ToolInvocationRuntime.execute_scoped(call, executor=executor,
                     sessions=context.persistence.sessions, checkpoint=checkpoint)
             else:
+                if context.team_member:
+                    await context.team_member.authorize(call=call, tools=1)
                 response, events = await ToolInvocationRuntime.execute_scoped(call, executor=executor)
                 reply = InvocationReceipt(response=response, events=events)
         return {"key": key, **({"timed_out": True} if budget.expired() else reply)}
@@ -452,7 +487,8 @@ def _build_agent_graph(checkpointer=None):
     graph.add_node("background_wait", _background_wait, destinations=("background_wave",))
     for name, node, targets in (
         ("reserve", _reserve, ("reserve", "plan", "finalize")),
-        ("plan", _plan, ("execute", "reserve", "finalize")),
+        ("plan", _plan, ("execute", "reserve", "finalize", "team")),
+        ("team", _team, ("reserve", "finalize")),
         ("execute", _execute, ("wave",)),
         ("wave", _wave, ("wave", "wait", "reserve", "finalize", END)),
         ("wait", _wait, ("reserve", "finalize")),
@@ -591,6 +627,9 @@ async def _invoke_chat(graph, config, context, initial):
             pending_artifacts=pending_artifacts)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ChatToolStateUnavailable(str(exc)) from exc
+    if values and values.get("agent_state", {}).get("context_reads"):
+        from app.services.agent_graph.context_reads import restore
+        await restore(context, values)
     graph_input = None
     if values is None:
         graph_input = _changes({}, initial, context)

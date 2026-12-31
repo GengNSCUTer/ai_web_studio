@@ -73,7 +73,8 @@ export default async function ChatPage({
 
   return (
     <ChatApp
-      key={requestedId || thread || "default"}
+      key={JSON.stringify([currentUser.id, requestedId || thread || "default"])}
+      teamEnabled={assistant?.enabled === true && assistant.team_mode === true}
       parallelEnabled={parallelAvailable(assistant)}
       personal={!!assistant?.enabled}
       initialThread={typeof thread === "string" ? thread : undefined}

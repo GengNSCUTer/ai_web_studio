@@ -286,6 +286,7 @@ class ToolPlan:
     trace_events: list[dict[str, Any]] = field(default_factory=list)
     agent_action: str = ""
     agent_focus: str = ""
+    agent_context: dict[str, Any] = field(default_factory=dict)
     agent_refs: list[int] = field(default_factory=list)
     agent_requirements: list[dict[str, Any]] = field(default_factory=list)
 

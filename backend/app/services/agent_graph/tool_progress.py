@@ -13,15 +13,21 @@ def control_signal(agent, plan) -> str:
     # 窗口变化、复用和弱相关项也可能带来新定义，只有实际展开的首选命中算发现。
     matches = {key for event in plan.trace_events if event.get("type") == "tool_candidate_selection"
                for key in event.get("focus_schema_keys", ())}
-    after_search = agent.pop("pending_discovery", False) and bool((disclosed & matches) - seen)
+    fresh = (disclosed & matches) - seen
+    after_search = agent.pop("pending_discovery", False) and bool(fresh)
     seen.update(disclosed)
     signal = "none"
+    agent.pop("new_call_keys", None)
     if plan.agent_action == "discover":
         keys = set(agent.pop("discovered_keys", ()))
         if keys - seen or after_search:
             signal = "new_capability"
         seen.update(keys)
         agent["pending_discovery"] = True
+    elif plan.agent_action == "call" and after_search:
+        if used := fresh.intersection(call.tool_key for call in plan.calls):
+            agent["new_call_keys"] = sorted(used)
+            signal = "new_capability"
     elif plan.agent_action == "inspect":
         previous = set(agent.get("inspected_refs", ()))
         refs = set(agent["refs"])

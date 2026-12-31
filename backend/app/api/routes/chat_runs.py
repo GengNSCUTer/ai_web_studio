@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -80,6 +80,41 @@ def get_goal(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
 def control_goal(run_id: str, payload: GoalCommand, db=Depends(get_db), user=Depends(get_current_user)):
     from app.services.goal_control import access
     return access(db, user.id, run_id, payload)
+
+
+class CancelTeamTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(strict=True, ge=0)
+    task_id: str = Field(strict=True, min_length=2, max_length=16)
+
+    @field_validator("task_id")
+    @classmethod
+    def public_task_id(cls, value):
+        if not value.startswith("T") or not value.isascii() or not value[1:].isdecimal() or value[1] == "0":
+            raise ValueError("任务编号无效")
+        return value
+
+
+@router.post("/{run_id}/team/cancel")
+def cancel_team_task(run_id: str, payload: CancelTeamTask, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services import agent_team, goal_control, team_budget
+    from app.services.runtime_lease import aware, utcnow
+
+    service = ChatRunService(db)
+    run = service.owned(run_id, user.id, lock=True)
+    if not team_budget.enabled(run):
+        raise HTTPException(404, "协作任务不可用")
+    goal_control._check_scope(db, run)
+    if (run.status not in ("running", "waiting_tool", "queued") or run.tool_finished_at
+            or run.deadline_at and aware(run.deadline_at) <= utcnow()):
+        raise HTTPException(409, "协作已结束")
+    try:
+        board = agent_team.cancel_task(run, payload.version, payload.task_id)
+    except ValueError as exc:
+        raise HTTPException(409, "任务板已变化，请刷新后重试") from exc
+    service._event(run, {"type": "team_board", "team_board": board})
+    db.commit()
+    return board
 
 
 class HandoffConfirmation(BaseModel):

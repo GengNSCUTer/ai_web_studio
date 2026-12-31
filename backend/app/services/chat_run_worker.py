@@ -90,9 +90,10 @@ class ChatRunWorker:
                 content=partial["content"], reasoning=partial["reasoning"])
         except Exception as exc:
             from app.services.branch_service import BranchBudgetExceeded
+            from app.services.team_budget import TeamBudgetExceeded
             from app.services.conversation_summary_service import SummaryRebuildRequired
             from app.services.context_governance_service import ContextBudgetExceeded
-            if isinstance(exc, (SummaryRebuildRequired, ContextBudgetExceeded, BranchBudgetExceeded)):
+            if isinstance(exc, (SummaryRebuildRequired, ContextBudgetExceeded, BranchBudgetExceeded, TeamBudgetExceeded)):
                 code = exc.code
             elif isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "计划资料或范围已变化":
                 code = "schedule_scope_changed"
@@ -191,9 +192,9 @@ class ChatRunWorker:
                     if (not plan or is_followup != (plan.delivery == 'followup')
                             or is_followup and (request.get("parallel_analysis") or run.agent_wait_json)):
                         raise HTTPException(409, "计划资料或范围已变化")
-                if request.get("parallel_analysis") is True:
+                persistence.parallel = request.get("parallel_analysis") is True
+                if persistence.shared_budget:
                     retry_token = bounded_requests.set(True)
-                    persistence.parallel = True
                     from app.services.branch_analysis import guard_generation, verify_parent
                     verify_parent(db, run)
                 user = db.get(User, run.user_id)
@@ -223,10 +224,10 @@ class ChatRunWorker:
                     retry_token = bounded_requests.set(True)
                     await self._followup(claim, context)
                     return
-                if persistence.parallel:
+                if persistence.shared_budget:
                     from app.services.branch_service import prepare_branches
                     verify_parent(db, run, context=context)
-                    if prepare_branches(db, run, context, claim):
+                    if persistence.parallel and prepare_branches(db, run, context, claim):
                         return
                     guard_generation(self.sessions, claim.run_id, context)
                 if not await asyncio.to_thread(self._call, "start_generation", claim,
@@ -275,7 +276,7 @@ class ChatRunWorker:
                     return await asyncio.to_thread(self._guard, claim) == "interactive"
 
                 events = generate_chat_events(context, self.provider_factory(), persist_callback=persist,
-                    retry_provider=retry_provider if allow_retry and not persistence.parallel else None)
+                    retry_provider=retry_provider if allow_retry and not persistence.shared_budget else None)
                 # 这里只消费生成图的事件迭代器，不创建HTTP响应或等待订阅者。
                 async with aclosing(events) as chunks:
                     next_chunk = None

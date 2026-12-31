@@ -203,6 +203,10 @@ class Settings:
     secret_encryption_key: str = os.getenv("SECRET_ENCRYPTION_KEY", "")
 
     @property
+    def team_mode(self) -> bool:
+        return os.getenv("AIWS_TEAM_MODE") == "1"
+
+    @property
     def personal_followup(self) -> bool:
         return _env_bool("AIWS_PERSONAL_FOLLOWUP")
 

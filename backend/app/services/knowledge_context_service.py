@@ -54,6 +54,7 @@ class KnowledgeContextResult:
     candidates: tuple[RetrievalResult, ...] = ()
     base: object | None = None
     bindings: dict[str, KnowledgeBinding] = field(default_factory=dict, repr=False)
+    context_char_limit: int | None = None
 
 
 class KnowledgeContextService:
@@ -194,6 +195,7 @@ class KnowledgeContextService:
             retrieval_log_id=retrieval_log_ids[0] if retrieval_log_ids else None,
             retrieval_log_ids=retrieval_log_ids,
             bindings={key: value for part in partials for key, value in part.bindings.items()},
+            context_char_limit=max_context_chars,
             evidence_section=evidence_section,
         )
 
@@ -389,6 +391,7 @@ class KnowledgeContextService:
             )
         latency_ms = int((time.monotonic() - started_at) * 1000)
 
+        context_char_limit = knowledge_base.max_context_chars
         unique_results = unique_parent_results(results) if not collect_only else results
         target = max(1, min(knowledge_base.max_context_chunks, knowledge_base.retrieval_top_k))
         if knowledge_base.rerank_enabled and knowledge_base.rerank_top_n and self.index_service is None:
@@ -466,7 +469,7 @@ class KnowledgeContextService:
             },
             retrieval_log_id=retrieval_log.id,
             retrieval_log_ids=[retrieval_log.id],
-            bindings=bindings, base=knowledge_base,
+            bindings=bindings, base=knowledge_base, context_char_limit=context_char_limit,
             evidence_section=evidence_section,
         )
 

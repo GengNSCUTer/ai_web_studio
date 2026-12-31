@@ -49,7 +49,7 @@ class ChatToolStateUnavailable(ValueError):
 async def charge_auxiliary_request():
     """计入同一轮的摘要、知识改写和回答复核，外部请求前结束事务。"""
     runtime = current_tool_persistence.get()
-    if not isinstance(runtime, ChatToolPersistence) or not runtime.parallel:
+    if not isinstance(runtime, ChatToolPersistence) or not runtime.shared_budget:
         return
 
     def charge():
@@ -77,15 +77,19 @@ class ChatToolPersistence:
         self.sessions, self.claim = sessions, claim
         self.policy = self.skill = None
         self.parallel = False
+        self.team_mode = False
         self.handoff = None
         # 同一Run的短写入排队；网络调用仍并行。SQLite测试也不依赖无效的FOR UPDATE。
         self.write_lock = asyncio.Lock()
 
     @property
     def shared_budget(self):
-        return self.parallel
+        return self.parallel or self.team_mode
 
     def _remaining(self, chat):
+        if self.team_mode:
+            from app.services.team_budget import remaining
+            return remaining(chat, child=False)
         from app.services.branch_service import remaining
         return remaining(chat)
 
@@ -106,7 +110,12 @@ class ChatToolPersistence:
             max_calls_per_plan=min(policy.max_calls_per_plan, calls),
             max_parallel_calls=min(policy.max_parallel_calls, calls)))
 
-    def _charge(self, db, *, requests=0, tools=0):
+    def _charge(self, db, *, requests=0, tools=0, tokens=0, progress=None):
+        if self.team_mode:
+            from app.services.team_budget import charge_parent
+            chat = db.get(ChatRun, self.claim.run_id)
+            charge_parent(chat, progress=progress, requests=requests, tools=tools, planning_tokens=tokens,
+                          final=chat.phase in ("generate", "review"))
         if self.parallel:
             from app.services.branch_service import reserve
             if requests:
@@ -131,12 +140,43 @@ class ChatToolPersistence:
         if (not source or source.conversation_id != chat.conversation_id or source.role != "user"
                 or ("content" in request and source.content != request["content"])):
             raise ChatToolStateUnavailable("原始用户问题已变化，不能把旧计划用于新任务")
+        if request.get("team_mode") is True:
+            from app.services import team_budget
+            from app.services.branch_analysis import verify_provider
+            if not team_budget.enabled(chat):
+                raise ChatToolStateUnavailable("自主协作授权已变化")
+            verify_provider(db, chat)
+        elif self.team_mode:
+            raise ChatToolStateUnavailable("自主协作授权已变化")
         return chat
 
     def verify(self):
         from app.services.chat_handoff import recheck
         with self.sessions() as db:
-            self.handoff = recheck(db, self._lock(db))
+            chat = self._lock(db)
+            self.team_mode = json.loads(chat.request_json)["payload"].get("team_mode") is True
+            self.handoff = recheck(db, chat)
+
+    def _verify_team_checkpoint(self, progress, state, next_node):
+        from app.services.agent_team.board import project, unseal
+
+        agent = (state or {}).get("agent_state", {})
+        keys = {"team", "team_round", "team_receipt"}
+        if not keys.intersection(progress) and "team_state" not in agent:
+            return
+        if not self.team_mode or not state or not keys.issubset(progress):
+            raise ChatToolStateUnavailable("协作任务缺少恢复数据，不能重新派发")
+        if next_node == "team" and state["round_index"] == progress["team_round"]:
+            # 本轮的成员回执先于图节点提交，由调度器按原提案与运行内回执逐项恢复。
+            if not agent.get("team_proposal"):
+                raise ChatToolStateUnavailable("协作任务缺少原提案")
+            return
+        # 仅查看状态的轮次不改变任务板版本，不能要求回执轮次等于最新规划轮次。
+        if not agent.get("team_state") or progress["team_round"] > state["round_index"]:
+            raise ChatToolStateUnavailable("协作任务检查点缺少已派发的任务板")
+        board = unseal(self.claim.run_id, agent["team_state"])
+        if not _same_public_state(project(board), progress["team"]):
+            raise ChatToolStateUnavailable("协作任务检查点与已保存的进度不一致")
 
     def validate_state(self, state, context, *, next_node, pending_sources=(), pending_artifacts=()):
         """接管前核对业务事实，模型预算仍以已登记消耗为准。"""
@@ -148,15 +188,19 @@ class ChatToolPersistence:
             chat = self._lock(db)
             progress = json.loads(chat.tool_progress_json or "{}")
             self.goal_enabled = context.adaptive and goal_control.supported(chat)
+            if self.team_mode and (not context.adaptive or self.skill
+                    or not getattr(executor.action_guard.scope.research_scope, "team_mode", False)):
+                raise ChatToolStateUnavailable("自主协作仅允许工作区只读查询")
             if "handoff" in json.loads(chat.request_json):
                 from app.services.research_scope import current_scope
                 scope = current_scope(db, chat.user_id, chat.project_id, chat.assistant_message_id)
                 if (not self.handoff or not scope or not scope.handoff_id or not context.adaptive or self.skill
                         or scope != executor.action_guard.scope.research_scope or context.query != self.handoff.goal):
                     raise ChatToolStateUnavailable("续办只能使用已确认的只读工作区资料")
+            self._verify_team_checkpoint(progress, state, next_node)
             planning_tokens = progress.get("planning_tokens", 0)
             if state is None:
-                if (chat.tool_finished_at is not None or progress.get("read_attempts") or progress.get("operations")):
+                if (chat.tool_finished_at is not None or progress.get("read_attempts") or progress.get("context_attempts") or progress.get("operations")):
                     raise ChatToolStateUnavailable("工具运行缺少恢复数据，不能重新规划旧任务")
                 return planning_tokens, []
             if state.get("checkpoint_schema") != CHECKPOINT_SCHEMA:
@@ -213,9 +257,24 @@ class ChatToolPersistence:
     @staticmethod
     def _attempts(db, chat_id):
         chat = db.get(ChatRun, chat_id)
-        read_attempts = sum(json.loads(chat.tool_progress_json or "{}").get("read_attempts", {}).values())
+        progress = json.loads(chat.tool_progress_json or "{}")
+        read_attempts = sum(progress.get("read_attempts", {}).values()) + progress.get("context_attempts", 0)
         write_attempts = sum(operation.attempts for operation in operations(chat))
         return read_attempts + write_attempts
+
+    def reserve_context_read(self):
+        """额外上下文读取和接管重查都在检索前计入同一运行与共享预算。"""
+        with self.sessions() as db:
+            chat = self._lock(db)
+            if (not self.policy or self._attempts(db, chat.id) >= self.policy["max_total_tool_calls"]
+                    or self.shared_budget and not self._remaining(chat)["tools"]):
+                return False
+            progress = json.loads(chat.tool_progress_json or "{}")
+            self._charge(db, tools=1, progress=progress)
+            progress["context_attempts"] = progress.get("context_attempts", 0) + 1
+            chat.tool_progress_json = json.dumps(progress)
+            db.commit()
+            return True
 
     def attempts_used(self):
         with self.sessions() as db:
@@ -303,13 +362,20 @@ class ChatToolPersistence:
             ChatRunService(db)._event(chat, event)
             db.commit()
 
-    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None, continuation=None):
+    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None,
+                                continuation=None, team_locators=(), file_scope=None):
         from app.services.tools.catalog import ToolCatalog
         with self.sessions() as db:
             chat = self._lock(db)
             self._verify_skill(db, chat)
-            if disclosures:
+            if disclosures or team_locators:
                 catalog = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id)
+                if team_locators:
+                    from app.services.agent_team.access import verify_locators
+                    try:
+                        verify_locators(db, chat, catalog, team_locators, file_scope)
+                    except InvocationRuntimeError as exc:
+                        raise ChatToolStateUnavailable("协作资料或读取权限已变化") from exc
                 for expected in disclosures:
                     current = catalog.get_or_none(expected.tool_key)
                     if (not current or not current.enabled_by_default or not catalog.visible_for_planning(current.tool_key)
@@ -331,7 +397,9 @@ class ChatToolPersistence:
             if self.shared_budget and not self._remaining(chat)["requests"]:
                 from app.services.tools.agent_planning import AgentPlanningBudgetExhausted
                 raise AgentPlanningBudgetExhausted("shared_budget_exhausted")
-            self._charge(db, requests=1)
+            if self.team_mode and tokens > self._remaining(chat)["planning_tokens"]:
+                return None
+            self._charge(db, requests=1, tokens=tokens, progress=state)
             state["planning_tokens"] = total
             if repair_reason and continuation is None:
                 state["plan_repair"] = dict(round=round_index, reason=repair_reason, status="scheduled")
@@ -594,7 +662,7 @@ class ChatToolPersistence:
             if (attempts >= 3 or self.shared_budget and not self._remaining(chat)["tools"]
                     or self.policy and self._attempts(db, chat.id) >= self.policy["max_total_tool_calls"]):
                 return "skip", access
-            self._charge(db, tools=1)
+            self._charge(db, tools=1, progress=progress)
             counts[key] = attempts + 1
             chat.tool_progress_json = json.dumps(progress)
             db.commit()

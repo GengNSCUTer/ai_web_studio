@@ -133,15 +133,19 @@ class ChatExecutionService:
                 raise ContextBudgetExceeded() from exc
         skill = self._resolve_skill_execution_context(skill_key=payload.skill_key, conversation=turn.conversation)
         from app.services.chat_tool_runtime import current_tool_persistence
+        method_terms = {}
         if (not getattr(current_tool_persistence.get(), "handoff", None)
+                and not getattr(current_tool_persistence.get(), "team_mode", False)
                 and not payload.skill_key and payload.tool_run_mode == "auto" and isinstance(self.db, Session)
                 and getattr(turn.user_message, "origin", "chat") == "chat"):
             skill = SkillCatalog().match_installed(db=self.db, user_id=self.current_user.id,
-                project_id=turn.conversation.project_id, query=turn.user_message.content)
+                project_id=turn.conversation.project_id, query=turn.user_message.content,
+                method_terms=method_terms)
         return await self.context_assembly_service.build_execution_context(
             conversation=turn.conversation, history_rows=history_rows if history_rows is not None else [],
             user_message=turn.user_message, assistant_message=turn.assistant_message, runtime=runtime,
             skill_context=skill, generation_id=generation_id, thinking_enabled=payload.thinking_enabled,
+            **({"method_terms": method_terms} if method_terms else {}),
             thinking_budget=thinking_budget, web_search_enabled=payload.web_search_enabled,
             knowledge_base_id=payload.knowledge_base_id, knowledge_base_ids=payload.knowledge_base_ids,
             tool_run_mode=payload.tool_run_mode, history_mode=getattr(payload, "history_mode", "complete"),

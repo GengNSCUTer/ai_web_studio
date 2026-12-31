@@ -596,3 +596,33 @@ def memory_guard(db, *, user_id, conversation_id, project_id, injected):
             verify()
 
     return check
+
+
+def supplement_memory(db, bundle, *, user_id, project_id, query, focus, max_chars):
+    """在原有记忆预算内按子问题补选事实，不触发外部向量服务或重排已有偏好。"""
+    setting = db.scalar(select(UserSetting).where(UserSetting.user_id == user_id))
+    if not setting or not setting.memory_enabled:
+        return 0
+    bundle.recheck_for_prompt(db, user_id=user_id, project_id=project_id)
+    remaining = min(max_chars, setting.memory_max_chars) - bundle.chars - len(MEMORY_REFERENCE_TITLE) - 4
+    if remaining <= 0 or bundle.count >= QUERY_LIMIT:
+        return 0
+    service = MemoryService(UserMemoryRepository(db), ConversationRepository(db))
+    rows = service.repo.list_for_retrieval(user_id, project_id, include_vectors=False)
+    selected = service.select_memories_for_query(user_id, query=focus, project_id=project_id,
+        candidate_memories=[row for row in rows if row.memory_type not in PREFERENCE_TYPES], turn_query=query)
+    known = {item["id"] for item in bundle.records}
+    from app.services.memory_policy import memory_identity
+    identities = {memory_identity(row.memory_type, row.title, row.content).key for row in rows if row.id in known}
+    extra = [row for row in selected.memories if row.id not in known
+             and memory_identity(row.memory_type, row.title, row.content).key not in identities]
+    text, records = service.render_selection(extra, max_chars=remaining, max_records=QUERY_LIMIT - bundle.count)
+    if not records:
+        return 0
+    for item in records:
+        item["reason"] = "context_lexical"
+    bundle.context_text = ("\n".join([bundle.context_text, *[item["line"] for item in records]])
+                           if bundle.context_text else text)
+    bundle.records.extend(records)
+    bundle.diagnostics["supplemental_count"] = bundle.diagnostics.get("supplemental_count", 0) + len(records)
+    return len(records)

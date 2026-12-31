@@ -31,7 +31,26 @@ export function latestGoal(current?: GoalControl, next?: GoalControl) {
   return next;
 }
 
+export type TeamBoard = {
+  version: number;
+  tasks: {
+    id: string;
+    member: string;
+    status: "queued" | "running" | "completed" | "failed" | "blocked" | "cancelled";
+    reason: string;
+    attempt: number;
+    depends_on: string[];
+    evidence_count: number;
+  }[];
+};
+
+export function latestBoard(current?: TeamBoard | null, next?: TeamBoard | null) {
+  return current && (!next || current.version > next.version) ? current : next;
+}
+
 export type ChatRunSnapshot = {
+  team_mode?: boolean;
+  team_board?: TeamBoard | null;
   goal_control?: GoalControl;
   handoff_available?: boolean;
   parallel_analysis?: boolean;
@@ -74,6 +93,8 @@ export function chatRunFailureMessage(code?: string | null): string | null {
     return "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。";
   if (code === "context_budget_exceeded")
     return "系统提示、当前问题或图片超过本轮输入预算。请缩短问题或系统提示、减少图片，或将大段材料作为文件附件上传。";
+  if (code === "team_budget_exhausted")
+    return "自主协作已达到共享请求、工具调用或时间上限。";
   if (code === "branch_budget_exhausted")
     return "本次并行审阅已达到模型请求、工具调用或时间上限。";
   if (code === "tool_runtime_changed")
@@ -111,6 +132,8 @@ export type ProgressView = Pick<
   | "source"
   | "goal_control"
   | "handoff_available"
+  | "team_mode"
+  | "team_board"
   | "parallel_analysis"
   | "execution_mode"
   | "progress"
@@ -139,11 +162,16 @@ export function updateProgress(
     return current;
   if (event.type === "run_snapshot") {
     const snapshot = event.run as ChatRunSnapshot;
-    return current.goal_control
-      ? { ...snapshot, goal_control: latestGoal(current.goal_control, snapshot.goal_control) }
-      : snapshot;
+    if (snapshot.id !== current.id) return current;
+    return {
+      ...snapshot,
+      ...(current.goal_control && { goal_control: latestGoal(current.goal_control, snapshot.goal_control) }),
+      ...(current.team_board && { team_board: latestBoard(current.team_board, snapshot.team_board) }),
+    };
   }
   const next = { ...current, last_event_id: Number(event.event_id) };
+  if (event.type === "team_board" && current.team_mode)
+    next.team_board = latestBoard(current.team_board, event.team_board as TeamBoard);
   if (event.type === "goal_control")
     next.goal_control = latestGoal(current.goal_control, event.goal_control as GoalControl);
   if (event.type === "context_info")

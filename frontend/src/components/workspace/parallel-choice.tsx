@@ -3,10 +3,14 @@ import type { Ref } from "react";
 // 仅当前表单有效，切换范围或卸载后清除勾选。
 export function ParallelChoice({
   input,
+  team = false,
+  onSelect,
   trial = false,
   english = false,
 }: {
   input: Ref<HTMLInputElement>;
+  team?: boolean;
+  onSelect?: () => void;
   trial?: boolean;
   english?: boolean;
 }) {
@@ -15,15 +19,20 @@ export function ParallelChoice({
       <input
         type="checkbox"
         ref={input}
-        name="parallel_analysis"
+        name={team ? "team_mode" : "parallel_analysis"}
+        onChange={(e) => { if (e.currentTarget.checked) onSelect?.(); }}
         autoComplete="off"
         className="mt-0.5 size-4 shrink-0 accent-[var(--accent-strong)]"
       />
       <span>
         <strong className="mr-2 text-[var(--ink-strong)]">
-          {english ? "Review sources in parallel" : "并行审阅资料"}
+          {team ? (english ? "Autonomous team" : "自主协作") :
+            (english ? "Review sources in parallel" : "并行审阅资料")}
         </strong>
-        {english ? (
+        {team ? (english
+          ? "This message only. Only the lead can query selected knowledge bases. Members can only read workspace files. Simple tasks may run solo. All share the Auto budget. Extra requests may increase time and cost."
+          : "仅本条消息。主任务可查已选知识库，成员只读工作区文件。按需分工，简单任务可独立完成。共用自动模式额度，额外请求可能增加耗时和费用。"
+        ) : english ? (
           "This message only. 12 model requests and 12 tool calls in total. Up to 3 extra model requests may increase time and cost. Requires at least two eligible sources."
         ) : (
           <>

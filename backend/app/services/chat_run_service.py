@@ -80,6 +80,18 @@ class ChatRunService:
     def create(self, *, user, payload, request_id=None, kind="new", schedule_id=None, scheduled_at=None, commit=True):
         mode = getattr(payload, "execution_mode", "interactive")
         parallel = getattr(payload, "parallel_analysis", False)
+        team = getattr(payload, "team_mode", False)
+        if team:
+            from app.services import team_budget
+            from app.services.tools.action_guard import artifact_requested
+            from app.services.tools.file_edit_intent import edit_requested
+            if not team_budget.available(user.id):
+                raise HTTPException(403, "自主协作未开放")
+            if (parallel or kind != "new" or schedule_id or not payload.conversation_id
+                    or not _plain_chat(payload.model_dump(exclude={"knowledge_base_id", "knowledge_base_ids"}), mode="auto")
+                    or payload.attachments
+                    or edit_requested(payload.content) or artifact_requested(payload.content)):
+                raise HTTPException(422, "自主协作仅支持已有工作区会话中的 Auto 只读资料核查")
         if getattr(payload, "public_query", None) is not None:
             from app.services.research_scope import safe_topic
             if not payload.web_search_enabled or not safe_topic(payload.public_query):
@@ -104,6 +116,8 @@ class ChatRunService:
             raise HTTPException(422, "请求标识长度不合法")
         request = {"kind": kind, "payload": payload.model_dump(mode="json", exclude={"client_request_id", "background_confirmed"})}
         # 默认值和确认动作不进入旧请求指纹，转后台也不改写原始请求。
+        if not team:
+            request["payload"].pop("team_mode", None)
         if not parallel:
             request["payload"].pop("parallel_analysis", None)
         if request["payload"].get("public_query") is None:
@@ -126,16 +140,21 @@ class ChatRunService:
             if previous.request_json != encoded:
                 raise HTTPException(409, "相同请求标识不能用于不同任务")
             return previous
-        if parallel:
+        if parallel or team:
             from app.services.branch_service import enabled as parallel_enabled
             from app.models.project import Project
-            if not parallel_enabled(user.id):
+            if parallel and not parallel_enabled(user.id):
                 raise HTTPException(403, "并行分析未开放")
             project = self.db.scalar(select(Project.id).join(Conversation, Conversation.project_id == Project.id)
                 .where(Conversation.id == payload.conversation_id, Conversation.user_id == user.id,
                        Project.user_id == user.id))
             if kind != "new" or scheduled_at is not None or not project or payload.tool_run_mode != "auto":
                 raise HTTPException(422, "仅支持工作区自动模式或手动研究计划")
+            if team:
+                from app.services.tools.credentials import ToolCredentialResolver
+                if not ToolCredentialResolver(self.db).is_tool_enabled_for_workspace(
+                        project_id=project, tool_key="workspace.files.read"):
+                    raise HTTPException(403, "工作区未启用文件读取")
         if request["payload"].get("public_query"):
             from app.services.research_scope import enabled, forbids_network
             project = self.db.scalar(select(Conversation.project_id).where(Conversation.id == payload.conversation_id,
@@ -215,7 +234,9 @@ class ChatRunService:
                 queued_expires_at=utcnow() + timedelta(seconds=settings.chat_run_queue_seconds))
             self.db.add(run)
             self.db.flush()
-            if parallel:
+            if team:
+                team_budget.initialize(run)
+            if parallel or team:
                 from app.services.branch_analysis import pin_provider
                 pin_provider(self.db, run)
             self._event(run, {"type": "run_status", "status": "queued", "run_id": run.id})
@@ -247,7 +268,13 @@ class ChatRunService:
     @staticmethod
     def snapshot(run):
         from app.services.chat_handoff import available
-        return {**goal_control.snapshot(run), "handoff_available": available(run), "id": run.id, "conversation_id": run.conversation_id,
+        team = _run_options(run).get("team_mode") is True
+        board = None
+        if team:
+            from app.services import agent_team
+            board = agent_team.public_board(run)
+        return {"team_mode": team, "team_board": board, **goal_control.snapshot(run),
+            "handoff_available": available(run), "id": run.id, "conversation_id": run.conversation_id,
             "execution_mode": run.execution_mode, "source": run.source, "schedule_id": run.schedule_id,
             "scheduled_at": aware(run.scheduled_at).isoformat() if run.scheduled_at else None,
             "parallel_analysis": run.branch_requests is not None,
@@ -487,6 +514,9 @@ class ChatRunService:
             run.model_attempts += 1
             self.db.commit()
             return True
+        if uses_model and _run_options(run).get("team_mode"):
+            from app.services.team_budget import charge_parent
+            charge_parent(run, requests=1, final=True)
         if uses_model and run.branch_requests is not None:
             from app.services.branch_service import _charge
             _charge(run, requests=1, final=True)
@@ -513,7 +543,7 @@ class ChatRunService:
                 or run.source != "chat" or run.schedule_id or run.execution_mode != "interactive"
                 or run.lease_mode != "interactive" or run.phase != "generate"
                 or run.model_attempts != 1 or run.model_attempts >= MAX_GENERATION_ATTEMPTS
-                or run.branch_requests is not None or _run_options(run).get("parallel_analysis")
+                or run.branch_requests is not None or _run_options(run).get("parallel_analysis") or _run_options(run).get("team_mode")
                 or run.content or run.reasoning_content or run.cancel_requested_at
                 or run.lease_version - wait_metadata(run).get("resumes", 0) != 1
                 or not run.deadline_at or aware(run.deadline_at) <= utcnow()):
@@ -681,6 +711,10 @@ class ChatRunService:
         from app.services.chat_tool_runtime import close_tool_run
         close_tool_run(self.db, run, status)
         goal_control.close(self, run)
+        if _run_options(run).get("team_mode"):
+            from app.services.agent_team import close_board
+            if board := close_board(run, status):
+                self._event(run, {"type": "team_board", "team_board": board})
         if run.branch_requests is not None:
             from app.services.branch_service import cancel_children
             cancel_children(self.db, run, status)
@@ -692,6 +726,7 @@ class ChatRunService:
                 "context_summary_rebuild_failed": "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。",
             }
             public_errors = {**summary_errors, **PROVIDER_ERRORS,
+                "team_budget_exhausted": "本次自主协作已达到共享请求、工具或时间上限。",
                 "branch_budget_exhausted": "本次并行分析已达到请求、工具或时间上限。",
                 "memory_scope_changed": "长期记忆已变化，请重试本轮回答。",
                 "knowledge_scope_changed": "知识库权限或片段已变化，请重新核对资料后重试。",

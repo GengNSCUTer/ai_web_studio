@@ -1,0 +1,213 @@
+"""按父运行隔离、带版本和任务归属的只读协作。参考 DeepSeek Harness 的 team 与 subagent。"""
+
+from copy import deepcopy
+import json
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.services.secret_service import SecretService
+from app.services.tools.plan_input import AgentAction, AgentDecisionInput, CallId
+from app.services.tools.validation import ToolSchemaValidationError
+
+
+class Assignment(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    op: Literal["delegate", "continue", "reassign", "cancel", "status"]
+    id: CallId
+    member: CallId | None = None
+    goal: str = Field(default="", max_length=600)
+    depends_on: list[CallId] = Field(default_factory=list)
+    file_ids: list[CallId] = Field(default_factory=list)
+
+
+class TeamDecisionInput(AgentDecisionInput):
+    action: Literal[AgentAction, "team"]
+    version: int | None = Field(default=None, ge=0)
+    tasks: list[Assignment] = Field(default_factory=list)
+
+
+INSTRUCTIONS = (
+    '\n用户已选择自主协作。你负责协调，首轮先判断哪些子问题可以独立完成。'
+    '若有多个独立问题、实体或来源需要分别检索核查，优先用 team 同批分派不同成员，各自追查证据。'
+    '单项查证、强依赖的连续步骤可自行处理。遇到冲突或僵局时可让成员从另一角度核实。避免重复分工。'
+    '例如同时需要查明事件经过和核对另一份报告中的统计口径时，首轮可以输出 '
+    '{"action":"team","version":0,"tasks":['
+    '{"op":"delegate","id":"t1","member":"A","goal":"查明事件经过并定位原文"},'
+    '{"op":"delegate","id":"t2","member":"B","goal":"核对报告中的统计口径并定位原文"}]}。'
+    '按实际任务决定分工数量与目标。原生模式用 agent_control。按 team.version 提交，可同时声明父 requirements。'
+    '任务 ID 唯一，依赖用 depends_on 指定任务 ID，依赖须完成。每个成员独立多轮只读 list/search/read，file_ids 为空时继承原问题许可范围，'
+    '非空只取交集。不要授予额外文件。不要在目标或名称中复制正文或凭据。'
+    '已有任务可按 id 用 continue + goal 传新指引，reassign + 新 member + goal 重派，cancel 中止或 status 查看。'
+    'team 中 locators 是待核实线索，不能作为证据。按 file_id 用父工具读取核验后方可引用，失败或有缺项换路处理。\n'
+)
+
+
+def seal(run_id, board):
+    # 随机密文可能碰巧含有密钥前缀，十六进制使检查点文本脱敏不会误改密文。
+    return SecretService().encrypt(json.dumps([run_id, board], ensure_ascii=False)).encode().hex()
+
+
+def unseal(run_id, data):
+    from app.services.chat_tool_runtime import ChatToolStateUnavailable
+
+    try:
+        data = bytes.fromhex(data).decode("ascii")
+    except (TypeError, ValueError):
+        raise ChatToolStateUnavailable("协作任务无法恢复") from None
+    if data.startswith(SecretService.PREFIX):
+        raw = SecretService().decrypt(data)
+        if raw:
+            owner, board = json.loads(raw)
+            if owner == run_id:
+                return board
+    raise ChatToolStateUnavailable("协作任务与当前运行不匹配")
+
+
+def project(board):
+    # 模型自取的名称也可能含有私密内容，公开界面只显示稳定的顺序编号。
+    ids = {row["id"]: f"T{i}" for i, row in enumerate(board["tasks"], 1)}
+    members = board["members"]
+    return {"version": board["version"], "tasks": [
+        dict(id=ids[row["id"]], member=f"M{members.index(row['member']) + 1}",
+             depends_on=[ids[key] for key in row["depends_on"]], status=row["status"],
+             attempt=row["attempt"], reason=row["reason"], evidence_count=len(row["locators"]))
+        for row in board["tasks"]]}
+
+
+def public_board(run):
+    board = json.loads(run.tool_progress_json or "{}").get("team", {"version": 0, "tasks": []})
+    return {"version": board["version"], "tasks": [
+        {key: row[key] for key in ("id", "member", "depends_on", "status", "reason", "attempt", "evidence_count")}
+        for row in board["tasks"]]}
+
+
+def planner_view(board):
+    return {"version": board["version"], "tasks": [
+        {key: row[key] for key in ("id", "member", "depends_on", "status", "attempt", "reason", "locators")}
+        for row in board["tasks"]]}
+
+
+def propose(board, decision, policy):
+    """整批先校验版本、归属和有向无环依赖。失败时不修改原板。"""
+    if decision.action != "team":
+        if decision.tasks or decision.version is not None:
+            raise ToolSchemaValidationError("仅 team 可以提交任务和版本。")
+        return None
+    if decision.version != board["version"] or not 0 < len(decision.tasks) <= policy.max_calls_per_plan:
+        raise ToolSchemaValidationError("请使用当前 team.version 和本轮允许的任务数。")
+    new = deepcopy(board)
+    rows = {row["id"]: row for row in new["tasks"]}
+    touched = set()
+    for item in decision.tasks:
+        row = rows.get(item.id)
+        if item.id in touched or (item.op == "delegate") != (row is None):
+            raise ToolSchemaValidationError("任务 ID 重复或目标任务不存在。")
+        touched.add(item.id)
+        if len(set(item.depends_on)) != len(item.depends_on):
+            raise ToolSchemaValidationError("依赖 ID 不得重复。")
+        if item.op in {"cancel", "status"}:
+            if item.member or item.goal or item.depends_on or item.file_ids:
+                raise ToolSchemaValidationError("状态查询和中止只需要 op 与 id。")
+            if item.op == "cancel" and row["status"] != "completed":
+                row.update(status="cancelled", reason="cancelled", locators=[])
+            continue
+        if row and row["status"] == "cancelled":
+            raise ToolSchemaValidationError("已取消任务不可继续或重派。")
+        member = item.member or (row and row["member"])
+        if (not member or not item.goal.strip() or (row and item.depends_on)
+                or (row and (member == row["member"]) != (item.op == "continue"))):
+            raise ToolSchemaValidationError("请提供独立 goal 和成员名，继续时保持原归属，重派时换成员；依赖只能创建时设置。")
+        if member not in new["members"]:
+            new["members"].append(member)
+        if row is None:
+            row = rows[item.id] = dict(id=item.id, attempt=0, depends_on=item.depends_on, file_ids=[],
+                                        locators=[], goal=item.goal)
+            new["tasks"].append(row)
+        if item.file_ids:
+            if row["file_ids"] and not set(item.file_ids) <= set(row["file_ids"]):
+                raise ToolSchemaValidationError("后续指引不能扩大文件范围。")
+            row["file_ids"] = item.file_ids
+            row["locators"] = [ref for ref in row["locators"] if ref["file_id"] in item.file_ids]
+        row.update(member=member, guidance=item.goal if row["attempt"] else "", attempt=row["attempt"] + 1,
+                   status="queued", reason="")
+    if max(len(rows), len(new["members"])) > policy.max_total_tool_calls:
+        raise ToolSchemaValidationError("任务或成员数量超出总工具预算。")
+    pending = set(rows)
+    while pending:
+        ready = {key for key in pending if set(rows[key]["depends_on"]) <= rows.keys() - pending}
+        if not ready:
+            raise ToolSchemaValidationError("依赖不存在或成环。")
+        pending -= ready
+    if new != board:
+        new["version"] += 1
+    return new
+
+
+def cancel_task(run, version, task_id):
+    """由调用方锁定父任务，提交后旧版取消请求失效。"""
+    progress = json.loads(run.tool_progress_json or "{}")
+    board = progress.get("team", {})
+    row = next((item for item in board.get("tasks", []) if item["id"] == task_id), None)
+    if not row or board["version"] != version or row["status"] not in {"running", "queued"}:
+        raise ValueError("协作版本或任务状态已变化")
+    row.update(status="cancelled", reason="cancelled")
+    board["version"] += 1
+    run.tool_progress_json = json.dumps(progress)
+    return board
+
+
+def close_board(run, status):
+    progress = json.loads(run.tool_progress_json or "{}")
+    board = progress.get("team", {})
+    changed = False
+    for row in board.get("tasks", []):
+        if row["status"] in {"queued", "running"}:
+            changed = True
+            if status == "cancelled":
+                row.update(status="cancelled", reason="cancelled")
+            else:
+                row.update(status="failed", reason="interrupted")
+    if changed:
+        board["version"] += 1
+        run.tool_progress_json = json.dumps(progress)
+        return board
+
+
+def _covers(pages, ref):
+    """按半开区间核对同一版本，允许父任务使用不同分页大小。"""
+    cursor = ref.get("line_start"), ref.get("start_char")
+    target = ref.get("next_line"), ref.get("next_char")
+    if not all(type(value) is int for value in cursor):
+        return False
+    if target != (None, None) and (not all(type(value) is int for value in target) or target <= cursor):
+        return False
+    for start, end in pages:
+        if start > cursor:
+            return False
+        if end == (None, None) or target != (None, None) and end >= target:
+            return True
+        cursor = max(cursor, end)
+    return False
+
+
+def missing_checks(board, sources):
+    """成员读过的区间须由父级核对，只有检索线索时至少核对一项。"""
+    from app.services.evidence_validation import workspace_page_range
+    pages = {}
+    for source in sources:
+        if page := workspace_page_range(source):
+            identity, start, end = page
+            pages.setdefault(identity, []).append((start, end))
+    for group in pages.values():
+        group.sort(key=lambda pair: pair[0])
+    read = {file_id for file_id, _ in pages}
+    gaps = []
+    for index, row in enumerate(board["tasks"], 1):
+        refs = row["locators"]
+        checked = [ref for ref in refs if ref["kind"] == "workspace_file_read"]
+        if any(not _covers(pages.get((ref["file_id"], ref.get("revision_id")), ()), ref) for ref in checked) or (
+                not checked and refs and not any(ref["file_id"] in read for ref in refs)):
+            gaps.append(f"T{index}")
+    return gaps

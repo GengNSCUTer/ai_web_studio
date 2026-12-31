@@ -5,6 +5,8 @@
 
 ## 哪些问题会读记忆
 
+Auto 只在本轮已允许相关记忆检索时，才可从原问题选取子问题进行[本地补查](../backend/app/services/memory_retrieval_service.py)。补查沿用原有条数、字符和项目范围，只补充事实，不发送记忆到工具规划模型或额外的向量接口。停读、仅应用行为偏好、关闭记忆时不会补查。停用或修改的记忆会在生成前再次核对。
+
 [读取策略](../backend/app/services/memory_injection_policy.py)先看开关和本轮原始问题，[检索服务](../backend/app/services/memory_retrieval_service.py)再决定查哪些记录。
 
 | 本轮输入或状态 | 预期行为 |

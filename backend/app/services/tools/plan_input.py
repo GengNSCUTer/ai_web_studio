@@ -63,10 +63,14 @@ class RequirementInput(BaseModel):
     minimum: int = Field(default=1, ge=1, le=100)
 
 
+AgentAction = Literal["call", "discover", "inspect", "clarify", "finish", "context"]
+
+
 class AgentDecisionInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    action: Literal["call", "discover", "inspect", "clarify", "finish"]
+    action: AgentAction
+    resource: str = Field(default="", max_length=32)
     calls: list[AgentPlanCallInput] = Field(default_factory=list, max_length=MAX_CALLS_PER_PLAN)
     requirements: list[RequirementInput] = Field(default_factory=list)
     focus: str = Field(default="", max_length=300)

@@ -19,7 +19,8 @@
 | Agent Loop、Scope、Tools、Skills | 按账号和工作区筛选[可用工具](tools.md)，按需加载定义与技能。模型可以调整步骤。服务端独立核对范围、版本、预算和审批。 |
 | Compaction、Spill、Session Reference | [上下文](chat.md)按完整轮次压缩，缺口显式保留。大结果按引用回读，读取时再检查权限。跨会话[长期记忆](memory.md)有单独的来源和审核规则。 |
 | Approval、Session Projection、Deliverables | 将审批决定、运行事件和[实际交付](tools.md#查看成果和写回原件)分开保存。页面从快照和后续事件恢复进度，下载和写回各有凭据。 |
-| Schedule、Subagent | [计划](assistant.md)每次触发都记录运行和计划时刻。按次启用的子任务只能读取父任务已经授权的证据，共享请求与时间预算。 |
+| Schedule、Subagent | [计划](assistant.md)每次触发都记录运行和计划时刻。[并行审阅](chat.md#什么时候使用并行分析)按父任务已有证据分派摘录，父任务停放并在恢复后复核来源。 |
+| Team | [自主协作](chat.md#在工作区使用自主协作)由[父图](../backend/app/services/agent_team/runner.py)按依赖调度独立只读成员，共用父任务租约和预算。接管时恢复任务板与已提交的定位线索。派发后失去回执的成员标为中断，由父任务决定是否重派。引用前仍需父任务核验原文。 |
 
 ## 请求经过哪些进程
 

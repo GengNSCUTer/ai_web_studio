@@ -89,6 +89,7 @@ class ResearchScope:
     delivery: str = 'conversation'
     run_id: str | None = None
     handoff_id: str | None = None
+    team_mode: bool = False
 
     @property
     def planner_hint(self):
@@ -111,6 +112,9 @@ class ResearchScope:
         return '\n'.join(parts)
 
     def allows(self, key):
+        if self.team_mode:
+            from app.services.tools.agent_goals import FILE_LOOKUP_TOOLS
+            return key in FILE_LOOKUP_TOOLS
         if key in SEARCH:
             return bool(self.query)
         if key in RESEARCH_KEYS:
@@ -176,6 +180,8 @@ def current_scope(db, user_id, project_id, assistant_id):
         handoff = recheck(db, db.get(ChatRun, row.id, populate_existing=True))
         return ResearchScope(run_id=row.id, handoff_id=handoff.source_id, documents=tuple(handoff.documents))
     request = saved['payload']
+    if request.get("team_mode") is True:
+        return ResearchScope(run_id=row.id, team_mode=True)
     if not request.get('web_search_enabled') or forbids_network(row.content):
         return ResearchScope(run_id=row.id)
     query = request.get('public_query')
@@ -194,6 +200,10 @@ def check_execution(db, executor, call, *, replay=False):
     scope = getattr(guard.scope, 'research_scope', None)
     if not isinstance(scope, ResearchScope):
         scope = getattr(executor, 'research_scope', None)
+    if isinstance(scope, ResearchScope) and scope.team_mode:
+        from app.services.team_budget import available
+        return bool(db and available(executor.user_id) and scope.allows(key) and scope == current_scope(
+            db, executor.user_id, executor.project_id, executor.assistant_message_id))
     if isinstance(scope, ResearchScope) and scope.handoff_id:
         return bool(db and scope.arguments_ok(key, call.arguments, {}) and scope == current_scope(
             db, executor.user_id, executor.project_id, executor.assistant_message_id))

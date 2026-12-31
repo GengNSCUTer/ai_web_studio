@@ -284,6 +284,12 @@ def _targets(state, context):
         agent["goal_steps"] = goal_steps(context.task_spec, verdict, agent["requirements"], report)
     missing = list(verdict.missing) if verdict else []
     missing.extend(item["anchor"] for item in report if item["status"] == "unverified")
+    if "team_state" in agent:
+        from app.services.agent_team.board import missing_checks, unseal
+        board = unseal(context.persistence.claim.run_id, agent["team_state"])
+        gaps = missing_checks(board, _usable(state["sources"]))
+        agent["team_unverified"] = gaps
+        missing.extend("待复核成员线索 " + key for key in gaps)
     verified = sum(item["status"] == "verified" for item in report)
     verified += len(verdict.satisfied) if verdict else 0
     return verified, missing
@@ -368,6 +374,12 @@ def _process_agent_decision(state, context):
             or needs_file_declaration(context, state["plan"].calls, agent["requirements"])):
         _agent_stop(state, context, "agent_clarify", "请明确哪些文件需要读取正文。")
         return False
+    if action == "context":
+        state["pending_context_read"] = state["plan"].agent_context
+        return False
+    if action == "team" and agent.get("team_proposal") and getattr(context.persistence, "team_mode", False):
+        state["next_action"] = "team"
+        return False
     if action == "inspect":
         requested = set(state["plan"].agent_refs)
         agent["refs"] = [ref for ref, source in enumerate(state["sources"], 1)
@@ -395,7 +407,7 @@ def _process_agent_decision(state, context):
     elif missing:
         first_gap = _first_file_gap(state, context)
         if (context.enabled and router in {"agent_json", "agent_native"}
-                and can_correct_finish(agent, missing, first_gap)):
+                and can_correct_finish(agent, missing, first_gap or bool(agent.get("team_unverified")))):
             if first_gap:
                 # 范围随检查点保存，后续再规划或接管也不能扩大。
                 agent["file_read_only"] = True
@@ -406,8 +418,13 @@ def _process_agent_decision(state, context):
             return False
         _agent_stop(state, context, "task_evidence_incomplete", "以下要求尚未通过证据检查：" + "、".join(missing))
     else:
-        available = bool(_usable(state["sources"]))
-        _agent_stop(state, context, "completed" if available else "no_tool_needed", action="finalize" if available else "stop")
+        reads = agent.get("context_reads", ())
+        if _usable(state["sources"]) or any(item["added"] for item in reads):
+            _agent_stop(state, context, "completed", action="finalize")
+        elif reads:
+            _agent_stop(state, context, "context_read_empty", "补查未获得可用的新资料，请按当前可核验内容作答。")
+        else:
+            _agent_stop(state, context, "no_tool_needed", action="stop")
     _progress(state, 0, state["next_action"], state["terminal_reason"])
     return False
 
@@ -563,8 +580,12 @@ def observe_round(state, context, workflow_result) -> bool:
                         and not state["plan"].need_more_rounds and not quality_replan_required and not completion_replan_required)
         failed_tools = {step.tool_key for step in steps if missing_targets and
                         (step.execution_status == "failed" or step.error_category == "quality_result_not_usable")}
+        fresh = state["agent_state"].pop("new_call_keys", ())
+        discovered = not (count or advanced or repeated) and any(
+            step.tool_key in fresh and step.execution_status in {"succeeded", "failed"} for step in steps)
         workflow_action = _continue_action(state, context, ToolWorkflowAction("replan", "agent_call"), count,
                                            verified_complete=complete, repeated=repeated, advanced=advanced,
+                                           signal="new_capability" if discovered else None,
                                            failed_tools=failed_tools)
     elif workflow_action.action == "replan":
         workflow_action = _continue_action(state, context, workflow_action, count, repeated=repeated, advanced=advanced)
@@ -684,6 +705,10 @@ def accept_tool_resolution(state, context, result):
 
 def finish(state, context) -> ExternalContextResult:
     """复用原证据组装和诊断，输出业务结果而非图内部状态。"""
+    reads = state["agent_state"].get("context_reads", ())
+    if (reads and state["terminal_reason"] == "completed" and not _usable(state["sources"])
+            and not any(item["added"] for item in reads)):
+        _agent_stop(state, context, "context_read_empty", "接管后未能重新取得补查资料。")
     if state["error_message"] and not state["sources"] and not state["notices"]:
         # Provider/Adapter 错误可能携带 URL、响应正文或凭据片段；外层只
         # 给用户稳定的脱敏说明，详细原因留在受保护的服务端日志中。

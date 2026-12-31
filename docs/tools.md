@@ -45,6 +45,12 @@ Auto 的 `AUTO_TARGET_ROUNDS`、`AUTO_TARGET_CALLS`、`AUTO_CALLS_PER_PLAN`、`A
 
 每次请求都计入实际提示、原生工具定义和预留输出的估算 Token。Auto 常规规划额度为原输入预算的四倍。若剩余额度不足两轮平均成本，且上轮获得新证据、核实目标或解决审批，系统按两轮平均成本追加额度，最多到 `AGENT_PLANNER_TOTAL_TOKEN_LIMIT`。仅浏览目录或反复查看证据不会追加。单次上下文仍受模型窗口约束。若 `agent_required_context_exhausted`，请精简本轮问题或缩小所选 Skill 范围。若 `agent_planning_tokens_exhausted`，请检查累计规划用量和任务进展。
 
+### 自主协作的共享额度
+
+[自主协作](chat.md#在工作区使用自主协作)沿用 Auto 总调用硬限和并发上限。所有成员与主任务共用一个[预算账本](../backend/app/services/team_budget.py)，不会按成员增加额度。整次运行的模型请求上限为 Auto 最大规划轮数加 3，最后 3 次留给生成、首次审核和修订复核。摘要、规划和纠错也计入模型请求。累计规划 Token 仍受 `AGENT_PLANNER_TOTAL_TOKEN_LIMIT` 限制。
+
+子任务发起请求前，必须为主任务留出至少四分之一的规划请求、工具和规划 Token 总额度，以便主任务复核原文。接管保留已登记的消耗。额度不足时先停止追加工作，主任务仅凭已核实的资料回答。任务板上的线索数不能作为完成核验的证明。
+
 ## 工作区公开检索
 
 在聊天输入区打开「公开研究」，为当前工作区设置[公开检索权限](../backend/app/services/research_scope.py)。工作区默认关闭公开检索。启用前先确认可发送到外部服务的内容。将公开检索词单独写入公开主题，资料文件和私人说明只放在工作区或任务要求中。模型可以选择检索工具和进一步读取公开来源，网页内容不能授予新的权限。明确要求仅用本地资料时，即使开关已打开也禁止联网。发送通知、写入项目、执行脚本都需各自的授权。
@@ -161,6 +167,8 @@ MCP 服务提供远程工具或资料。插件负责安装与版本管理。Skil
 5. 只引用资料时，通过[资源服务](../backend/app/services/mcp_resource_service.py)列举并选择 URI，由远端读取。配置或授权变化后重新选择，避免把 URI 当作本机路径。
 
 ### 插件与 Skill 发行
+
+在 Auto 中同时点名多个已启用的 Skill 时，若没有单独激活某个 Skill，模型可通过[上下文读取](../backend/app/services/agent_graph/context_reads.py)分别选择名称明确的方法供回答参考。规划器只看到原问题中匹配的名称和新增数量。说明正文留在回答阶段，不能激活工具、脚本或写入权限。输出合同不一致时保留先选的方法。停用、版本变化或项目授权撤回后不能继续使用旧说明。
 
 - 在 `/plugins` 查看[预检和安装接口](../backend/app/api/routes/plugins.py)，确认发行版本、权限和依赖，安装后检查目标项目开关。升级或回滚后重新测试原任务。
 - [市场](../backend/app/services/plugin_market.py)区分账号私有内容和公开发行。私有说明型 Skill 不自带工具权限。本人在原收件箱批准的[历史说明](../backend/app/services/skill_guides.py)在原范围内作为说明型 Skill 使用，撤回仍在原收件箱操作。公开发行由独立审核员批准或驳回，作者可撤回。

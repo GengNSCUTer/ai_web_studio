@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   canReviewChat,
+  chatReviewOptions,
   canReviewPlan,
   parallelAvailable,
 } from "../src/lib/parallel-analysis.ts";
@@ -86,4 +87,34 @@ test("SSE 进度在父任务等待期间保留并行审阅开关，跨运行事�
     }),
     parent,
   );
+});
+
+test("自主协作的快照与事件按任务板版本合并，不接收其他运行的更新", () => {
+  const run = { id: "r", team_mode: true, last_event_id: 1, team_board: { version: 1, tasks: [] } };
+  const board = { version: 3, tasks: [{ id: "T1", status: "running" }] };
+  const event = { type: "team_board", event_id: 2, run_id: "r", team_board: board };
+  assert.equal(updateProgress(run, { ...event, run_id: "other" }), run);
+  const current = updateProgress(run, event);
+  assert.deepEqual(current.team_board, board);
+  assert.deepEqual(updateProgress(current, { ...event, event_id: 3, team_board: run.team_board }).team_board, board);
+  assert.deepEqual(updateProgress(current, {
+    type: "run_snapshot", run_id: "r", event_id: 4, run: { ...run, last_event_id: 4 },
+  }).team_board, board);
+  const final = { version: 4, tasks: [{ id: "T1", status: "completed" }] };
+  assert.deepEqual(updateProgress(current, {
+    type: "run_snapshot", run_id: "r", event_id: 5, run: { ...run, team_board: final, last_event_id: 5 },
+  }).team_board, final);
+});
+
+test("自主协作保留已选知识库，旧并行审阅仍互斥", () => {
+  assert.deepEqual(chatReviewOptions(true, true, ["a", "b"]), {
+    team_mode: true,
+    knowledge_base_id: "a",
+    knowledge_base_ids: ["a", "b"],
+  });
+  assert.deepEqual(chatReviewOptions(false, true, []), {
+    parallel_analysis: true,
+    knowledge_base_id: null,
+    knowledge_base_ids: [],
+  });
 });

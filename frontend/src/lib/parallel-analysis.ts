@@ -11,6 +11,18 @@ export function canReviewChat(
 ) {
   return enabled && !!project && mode === "auto";
 }
+export function chatReviewOptions(
+  team: boolean,
+  parallel: boolean,
+  knowledgeIds: string[],
+) {
+  return {
+    ...(team ? { team_mode: true } : parallel && { parallel_analysis: true }),
+    knowledge_base_id: knowledgeIds[0] || null,
+    knowledge_base_ids: knowledgeIds,
+  };
+}
+
 export function canReviewPlan(enabled: boolean, plan: Plan) {
   return (
     enabled &&

@@ -45,9 +45,9 @@ class PersonalHistory(threads.ThreadFixture):
         self.assertEqual(self.client.get('/inbox/approval').json()['status'], 'pending')
 
     def test_status_owner_events_and_revocation(self):
-        with patch.dict(os.environ, AIWS_PARALLEL_ANALYSIS='1'):
+        with patch.dict(os.environ, AIWS_PARALLEL_ANALYSIS='1', AIWS_TEAM_MODE='0'):
             self.assertEqual(self.client.get('/assistant/status').json(), dict(
-                enabled=True, legacy_execution=False, parallel_analysis=True, last_event_id=0))
+                enabled=True, legacy_execution=False, parallel_analysis=True, team_mode=False, last_event_id=0))
         self.uid = 'other'
         for path in ('/assistant/status', '/assistant/messages', '/assistant/events', '/inbox'):
             self.assertEqual(self.client.get(path).status_code, 404)

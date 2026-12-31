@@ -590,6 +590,10 @@ python -m scripts.public_memory --siliconflow-fd 3 3< <(tr -d '\r\n' < "$SILICON
 
 [离线诊断](../scripts/public_hotpot_projection.py)对故障组 40 题固定用原问题搜索，注入失败后执行默认列表，再检查下一轮规划请求的 `execution.observations`。按[观察投影](../backend/app/services/tools/observation_projection.py)保留的文件 ID 和名称配对计数，39 题可见全部 10 对，含两份支持文件。索引 10 可见 9 对，含一份支持文件。这里固定了工具和参数，正式规划可能选择不同的列表参数，诊断不计入答题成绩。
 
+### 离线检查自主协作的引用
+
+在仓库根目录运行 `APP_ENV=test PYTHON_DOTENV_DISABLED=1 PYTHONPATH=.:backend backend/.venv/bin/python -m unittest backend.tests.test_public_hotpot.TeamComparisonTests`。[成对测试](../backend/tests/test_public_hotpot.py)用同一道虚构题分别执行普通 Auto 和自主协作，模拟模型决策、生成与审核，实际运行 Worker、文件读取和引用审计。协作组先由两名成员各读一份资料，再由主任务复核。两组均按上文的严格通过条件检查交付、短答、两份原文覆盖与引用。成员的额外读取不增加证据份数。这项检查只验证执行和计分链路，不能衡量模型是否主动分工或推断线上准确率、成本与延迟。
+
 ### 复现公开题
 
 在仓库根目录下载固定数据并做离线预演。原始语料和抽样内容只放在本地，PyArrow 仅预处理时加载。

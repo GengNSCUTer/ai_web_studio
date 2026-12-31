@@ -47,6 +47,23 @@ class ProgressPolicyTest(unittest.TestCase):
         self.assertEqual(control_signal(agent, plan), "new_capability")
         self.assertEqual(control_signal(agent, plan), "none")
 
+    def test_natural_discovery_immediately_calls_only_a_fresh_matched_key(self):
+        def first_call(key):
+            state = {"pending_discovery": True, "seen_schema_keys": ["old"]}
+            plan = SimpleNamespace(agent_action="call", calls=[SimpleNamespace(tool_key=key)], trace_events=[
+                {"type": "tool_candidate_selection", "schema_keys": ["old", "match", "other"],
+                 "focus_schema_keys": ["match", "old", "hidden"]}])
+            return state, plan
+
+        state, plan = first_call("match")
+        self.assertEqual(control_signal(state, plan), "new_capability")
+        self.assertEqual(state["new_call_keys"], ["match"])
+        state["pending_discovery"] = True
+        self.assertEqual(control_signal(state, plan), "none")
+        self.assertNotIn("new_call_keys", state)
+        for key in ("old", "other", "hidden"):
+            self.assertEqual(control_signal(*first_call(key)), "none")
+
     def test_route_change_needs_a_new_failure_progress_and_remaining_time(self):
         budget = ToolRunBudget(replace(resolve_tool_run_policy("auto"), target_tool_calls=1),
                                planning_rounds_used=2, tool_calls_used=2)

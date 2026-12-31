@@ -47,13 +47,14 @@ class ChatEmptyResponseError(RuntimeError):
 
 def _public_stream_error(exc: Exception) -> tuple[str, str]:
     from app.services.branch_service import BranchBudgetExceeded
+    from app.services.team_budget import TeamBudgetExceeded
     if isinstance(exc, ChatEmptyResponseError):
         return "provider_empty_response", PROVIDER_ERRORS["provider_empty_response"]
     if is_provider_busy(exc):
         return "provider_busy", PROVIDER_ERRORS["provider_busy"]
     if isinstance(exc, ProviderStreamError) and str(exc) in PROVIDER_ERRORS:
         return str(exc), PROVIDER_ERRORS[str(exc)]
-    if isinstance(exc, BranchBudgetExceeded):
+    if isinstance(exc, (BranchBudgetExceeded, TeamBudgetExceeded)):
         return exc.code, "该任务的共享请求预算已用尽。"
     if isinstance(exc, HTTPException) and exc.status_code == 409 and exc.detail == "长期记忆已变化":
         return "memory_scope_changed", "长期记忆已变化，请重试本轮回答。"

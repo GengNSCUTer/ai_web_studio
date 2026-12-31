@@ -13,6 +13,7 @@ import {
   type ProgressView,
 } from "@/lib/chat-run-events";
 import { Branches } from "./branches";
+import { TeamProgress } from "./team-progress";
 import { GoalControls } from "./goal-controls";
 import { RunHandoff } from "./run-handoff";
 import { RunTimeline } from "./run-timeline";
@@ -62,7 +63,7 @@ export function RunProgressPanel({
       !active ||
       !confirm(
         mode === "cancel"
-          ? run.parallel_analysis
+          ? run.parallel_analysis || run.team_mode
             ? "停止父任务及所有子任务？请核对已提交的作业。"
             : "停止这次运行？已提交的操作仍需核对。"
           : "将本次运行转到后台？运行不会重新开始，关闭页面后可在任务中心继续查看。",
@@ -207,6 +208,9 @@ export function RunProgressPanel({
           </Link>
         )}
       </div>
+      {run.team_mode && (
+        <TeamProgress key={run.id} run={run} active={active} disabled={busy} />
+      )}
       {run.goal_control && (
         <GoalControls key={run.id} run={run} control={run.goal_control} disabled={busy} />
       )}

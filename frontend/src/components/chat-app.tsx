@@ -28,6 +28,7 @@ import type {
 } from "@/lib/types";
 
 type ChatAppProps = {
+  teamEnabled: boolean;
   parallelEnabled: boolean;
   personal: boolean;
   initialThread?: string;
@@ -530,7 +531,7 @@ async function requestVoid(input: RequestInfo, init?: RequestInit): Promise<void
 }
 
 export function ChatApp({
-  parallelEnabled, personal, initialThread, initialScope,
+  teamEnabled, parallelEnabled, personal, initialThread, initialScope,
   initialUser,
   initialConversations,
   initialConversationId,
@@ -1454,6 +1455,7 @@ export function ChatApp({
           ) : null}
 
           <ChatThread
+            teamEnabled={teamEnabled}
             parallelEnabled={parallelEnabled}
             personal={personal}
             scheduleId={selectedConversation?.schedule_id}

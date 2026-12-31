@@ -29,8 +29,9 @@ def save(db, obj):
 @router.get("/assistant/status")
 def status(db: DB, uid: Owner):
     from app.services.branch_service import enabled
+    from app.services.team_budget import available
     last = db.scalar(select(func.max(PersonalEvent.id)).where(PersonalEvent.user_id == uid))
-    return dict(enabled=True, legacy_execution=False, parallel_analysis=enabled(uid), last_event_id=last or 0)
+    return dict(enabled=True, legacy_execution=False, parallel_analysis=enabled(uid), team_mode=available(uid), last_event_id=last or 0)
 
 
 @router.get("/assistant/messages")

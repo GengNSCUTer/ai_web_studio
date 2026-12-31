@@ -68,12 +68,20 @@ class ToolCandidateSelector:
     @staticmethod
     def _knowledge_only(query: str) -> bool:
         """知识库证据由上游提供，混合文件和产物任务保留本地能力。"""
-        if not external_tools_forbidden(query):
-            return False
         text = query.casefold()
-        knowledge = any(term in text for term in ("知识库", "论文库", "资料库", "已选择的资料"))
-        return (knowledge and not parse_file_intent(query).references and not artifact_requested(query)
-                and not any(term in text for term in ("工作区", "附件", "项目文件", "产物", "artifact", "workspace")))
+        english = " " + " ".join(words(text)) + " "
+        only_kb = any(term in english for term in (
+            " only use the selected knowledge base ", " only use the knowledge base "))
+        if not (only_kb or external_tools_forbidden(query) or any(marker in query for marker in (
+                "仅知识库", "仅用知识库", "只用知识库", "只根据知识库", "仅根据知识库", "只查知识库", "仅查知识库"))):
+            return False
+        knowledge = only_kb or any(term in text for term in ("知识库", "论文库", "资料库", "已选择的资料"))
+        intent = parse_file_intent(query)
+        # 明确排除工作区文件时，禁令中的“工作区”不代表用户要求混合查阅。
+        workspace = not intent.forbid_files and any(term in text for term in ("工作区", "项目文件", "workspace"))
+        return (knowledge and not workspace and not intent.references and not artifact_requested(query)
+                and not any(term in text for term in ("附件", "产物", "artifact", "attachment"))
+                and not (only_kb and not intent.forbid_files and any(t in english for t in (" file ", " files "))))
 
     def _eligible(self, query: str, allowed_tool_keys: set[str] | None) -> list[ToolDefinition]:
         """公开目录先检查原请求和权限。Auto 另由执行器检查动作范围与参数。"""

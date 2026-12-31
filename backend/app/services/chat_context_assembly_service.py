@@ -29,6 +29,7 @@ from app.services.external_context_service import ExternalContextService
 from app.services.evidence_sufficiency import assess_evidence_sufficiency
 from app.services.evidence_validation import usable_evidence
 from app.services.file_edit_response import build_file_edit_response
+from app.services.chat_context_readers import build_readers, method_guard
 from app.services.knowledge_read_runtime import KnowledgeReview, run_knowledge_db
 from app.services.knowledge_context_service import KnowledgeContextResult, KnowledgeContextService
 from app.services.message_service import MessageService
@@ -212,6 +213,7 @@ class ChatContextAssemblyService:
         tool_run_mode: str = "quick_chat",
         generation_id: str | None = None,
         history_mode: str = "complete",
+        method_terms: dict[str, str] | None = None,
     ) -> ChatExecutionContext:
         assembly = ChatAssemblyRuntime(
             conversation=conversation, history_rows=history_rows,
@@ -220,7 +222,7 @@ class ChatContextAssemblyService:
             thinking_budget=thinking_budget, web_search_enabled=web_search_enabled,
             knowledge_base_id=knowledge_base_id, knowledge_base_ids=knowledge_base_ids,
             skill_context=skill_context, tool_run_mode=tool_run_mode,
-            assistant_generation_id=generation_id, history_mode=history_mode,
+            assistant_generation_id=generation_id, history_mode=history_mode, method_terms=method_terms or {},
         )
         return await self.assemble(assembly)
 
@@ -392,6 +394,7 @@ class ChatContextAssemblyService:
                 and any(item and item.strip() for item in [assembly.knowledge_base_id, *(assembly.knowledge_base_ids or [])])):
             knowledge_candidates = bool(assembly.knowledge_context_result.sources)
         assembly.external_context_result = await self._build_external_context(
+            context_readers=build_readers(assembly, self.db, self.user_id) if self.db is not None else {},
             knowledge_candidates=knowledge_candidates,
             conversation=assembly.conversation,
             assistant_message=assembly.assistant_message,
@@ -530,6 +533,8 @@ class ChatContextAssemblyService:
         ))
         assembly.memory_bundle.recheck_for_prompt(self.db, user_id=self.user_id,
             project_id=assembly.conversation.project_id)
+        if assembly.reference_methods:
+            await method_guard(assembly, self.db, self.user_id, None)()
         prompt_kwargs = dict(
             messages=assembly.history_rows,
             system_prompt=assembly.system_prompt,
@@ -545,7 +550,8 @@ class ChatContextAssemblyService:
             provider_type=assembly.runtime.provider_type,
             model_name=assembly.runtime.resolved_model,
             skill_instructions=(
-                assembly.skill_context.final_answer_instructions if assembly.skill_context else None
+                assembly.skill_context.final_answer_instructions if assembly.skill_context else
+                "\n".join(method.final_answer_instructions for method in assembly.reference_methods) or None
             ),
             current_user_payload=assembly.current_user_payload,
             evidence_sections={section.layer: section for section in (
@@ -865,7 +871,8 @@ class ChatContextAssemblyService:
                 if context_details["knowledge_sources"] else None),
             verify_memory=memory_guard(self.db, user_id=self.user_id, conversation_id=assembly.conversation.id,
                 project_id=assembly.project_id, injected=assembly.memory_diagnostics.get("injected", [])),
-            verify_tool_evidence=getattr(assembly.external_context_result, "verify_tool_evidence", None),
+            verify_tool_evidence=method_guard(assembly, self.db, self.user_id,
+                getattr(assembly.external_context_result, "verify_tool_evidence", None)),
             context_summary=assembly.summary_bundle.summary,
             thinking_enabled=assembly.thinking_enabled,
             thinking_budget=assembly.thinking_budget,
@@ -890,6 +897,7 @@ class ChatContextAssemblyService:
         system_prompt: str | None = None,
         planner_stats: dict | None = None,
         knowledge_candidates: bool | None = None,
+        context_readers=None,
     ) -> object:
         # 工具层的输入不只是当前 query，还包含 recent_messages 和 planner_runtime。
         # 这让 LLM planner 可以根据上下文判断是否需要多工具调用，而不是纯正则匹配。
@@ -911,6 +919,7 @@ class ChatContextAssemblyService:
             )
         # 将聊天归属附加到真实 Executor；测试替身和自定义 ExternalContextService
         # 可以不实现该内部属性，保持旧扩展接口兼容。
+        external_service.context_readers = context_readers or {}
         executor = getattr(external_service, "executor", None)
         if executor is not None:
             executor.conversation_id = getattr(conversation, "id", None)

@@ -2,6 +2,7 @@ import type { Evidence } from "./assistant-evidence";
 export type Connection = {
   enabled: boolean;
   parallel_analysis?: boolean;
+  team_mode?: boolean;
   last_event_id?: number;
 };
 export type ProjectChoice = { id: string; name: string };

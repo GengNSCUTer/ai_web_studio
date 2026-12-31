@@ -66,7 +66,7 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         finally:
             current_tool_persistence.reset(token)
 
-    async def fixture(self, uid="u", goal=GOAL):
+    async def fixture(self, uid="u", goal=GOAL, *, team=False):
         self.uid = uid
         with self.sessions() as db:
             db.add(Project(id="p", user_id=self.uid, name="测试"))
@@ -77,12 +77,40 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
                     file_name=name, storage_key="tests/" + name, parsed_text="资料正文仅供核对 " + key))
             db.commit()
             run = ChatRunService(db).create(user=db.get(User, self.uid), request_id="source",
-                payload=ChatStreamRequest(content=goal, conversation_id="c", tool_run_mode="auto"))
+                payload=ChatStreamRequest(content=goal, conversation_id="c", tool_run_mode="auto", team_mode=team))
             self.source_id, self.assistant_id = run.id, run.assistant_message_id
         self.url = "/api/chat/runs/" + self.source_id + "/handoff"
         claim = self.call("claim_next", "A")
         await self.graph(claim, Planner(self.tool("first")), goal)
         self.assertTrue(self.call("finish", claim, status="cancelled"))
+
+    @patch.dict(os.environ, AIWS_TEAM_MODE="1", AIWS_PERSONAL_USER_ID="u")
+    async def test_team_handoff_keeps_only_verified_parent_reads(self):
+        await self.fixture(team=True)
+        with self.sessions.begin() as db:
+            source = db.get(ChatRun, self.source_id)
+            progress = json.loads(source.tool_progress_json)
+            progress["team"] = dict(version=1, tasks=[dict(id="T1", member="M1", status="completed",
+                reason="", depends_on=[], attempt=1, evidence_count=1)])
+            progress["team_private"] = "成员私有内容"
+            source.tool_progress_json = json.dumps(progress)
+        client = self.client()
+        self.assertEqual(client.get(self.url).json()["files"], [{"id": "f", "name": "notes.txt"}])
+        new = client.post(self.url, json=CONFIRM).json()
+        self.assertFalse(new["team_mode"])
+        self.assertIsNone(new["team_board"])
+        with self.sessions.begin() as db:
+            run = db.get(ChatRun, new["id"])
+            self.assertNotIn("team", run.request_json)
+            self.assertNotIn("成员私有内容", run.request_json)
+            scope = current_scope(db, self.uid, "p", run.assistant_message_id)
+            self.assertTrue(scope.handoff_id)
+            self.assertFalse(scope.allows("workspace.files.list"))
+            self.assertFalse(scope.arguments_ok("workspace.files.read", {"file_id": "z"}, {}))
+            source = db.get(ChatRun, self.source_id)
+            progress.pop("handoff_reads")
+            source.tool_progress_json = json.dumps(progress)
+        self.assertEqual(client.get(self.url).status_code, 409)
 
     async def test_two_sessions(self):
         await self.fixture()

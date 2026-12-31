@@ -315,22 +315,26 @@ class SkillCatalog:
         db.refresh(installation)
         return installation
 
-    def match_installed(self, *, db, user_id, project_id, query):
-        """Auto 仅接受唯一的名称、标识或完整示例命中。匹配结果仍受原始问题范围约束。"""
+    def matching_installed_terms(self, *, db, user_id, project_id, query):
+        """只返回原问题已经点名的安装项和命中词，说明正文仍须按版本与权限解析。"""
         from app.models.plugin import PluginInstallation, PluginRelease, ProjectPlugin
         from app.services.skill_guides import approved_guides
         from app.services.plugin_market import PluginMarket
 
         query = " ".join(query.casefold().split())
-        if not query or re.search(r"(?:不要|不用|禁止|别|无需).{0,12}(?:技能|说明|skill)|no skills?\b", query):
-            return None
+        from app.services.tools.action_guard import _denies
+        if (not query or _denies(query, ("技能", "说明", "skill"), (["skill"], ["skills"]))
+                or any(0 <= tail.find(noun) <= 12
+                       for marker in ("不要", "不用", "禁止", "别", "无需")
+                       for tail in query.split(marker)[1:] for noun in ("技能", "说明", "skill"))):
+            return {}
         keys = set(db.scalars(select(UserSkillInstallation.skill_key).where(
             UserSkillInstallation.user_id == user_id, UserSkillInstallation.is_enabled.is_(True),
             UserSkillInstallation.manifest_digest.is_not(None),
             UserSkillInstallation.skill_key.not_in(PluginMarket.method_keys(user_id))).limit(101)))
         names = approved_guides(db, user_id, project_id, titles_only=True)
         if len(keys) > 100 or len(names) > 100:
-            return None
+            return {}
         for key in keys.intersection(self._definitions):
             item = self._definitions[key]
             names.extend((key, term) for term in [item["display_name"], *item.get("activation_examples", [])])
@@ -344,12 +348,22 @@ class SkillCatalog:
                     ProjectPlugin.user_id == user_id, ProjectPlugin.project_id == project_id,
                     ProjectPlugin.is_enabled.is_(True)))
             names.extend((key, json.loads(manifest)["name"]) for key, manifest in pairs)
-        matches = {key for key, name in names if key.casefold() in query or (
-            len(name.strip()) >= 4 and name.strip().casefold() in query)}
+        matches = {}
+        for key, name in names:
+            term = key if key.casefold() in query else name.strip()
+            if term and (term == key or len(term) >= 4) and term.casefold() in query:
+                matches.setdefault(key, term)
+        return matches
+
+    def match_installed(self, *, db, user_id, project_id, query, method_terms=None):
+        """Auto 仅自动启用唯一匹配；多项命中可分别按需参考说明。"""
+        matches = self.matching_installed_terms(db=db, user_id=user_id, project_id=project_id, query=query)
         if len(matches) != 1:
+            if method_terms is not None:
+                method_terms.update(matches)
             return None
         try:
-            context = self.resolve_for_execution(db=db, user_id=user_id, project_id=project_id, skill_key=matches.pop())
+            context = self.resolve_for_execution(db=db, user_id=user_id, project_id=project_id, skill_key=next(iter(matches)))
         except SkillCatalogError:
             return None
         return replace(context, activation_mode="automatic")

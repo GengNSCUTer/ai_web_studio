@@ -58,6 +58,8 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 - `20261229_01` 增加持续跟进的初始条件、当前状态和检查记录。旧计划保留原交付方式，初始条件为空。开关默认关闭。停写、备份和升级后，同步更新 API、Agent Worker 与前端，禁止新旧 Worker 混跑。核对绑定账号 `AIWS_PERSONAL_USER_ID`，在隔离环境用虚构资料完成一次手动检查后，再按需在 API 和 Agent Worker 同时设置 `AIWS_PERSONAL_FOLLOWUP=1` 并重启这两个角色。
 - `20261230_01` 给私有发行记录增加工作区和纠正来源，在跟进状态及每次检查中记录选用的具体版本。旧行为空。升级后保持 `AIWS_PERSONAL_FOLLOWUP_LEARNING=0`，无需为已有跟进开启学习。需要在隔离环境验证[个人方法](../docs/assistant.md#从纠正中提炼个人方法)时，先确认持续跟进可用，再在 API 与 Agent Worker 同时设置 `AIWS_PERSONAL_FOLLOWUP_LEARNING=1` 并重启两者。用两次不同检查的纠正试验预览、保存和选用，确认保存后未选用的计划不受影响。
 
+[自主协作](../docs/chat.md#在工作区使用自主协作)使用已有运行进度，无需新增迁移。默认关闭。先确认 `AIWS_PERSONAL_USER_ID` 指向试用账号，API、Agent Worker 和前端均已更新且没有旧版 Worker 在领取任务。按需在 API 与 Agent Worker 同时设置 `AIWS_TEAM_MODE=1`，重启这两个角色。用隔离账号检查 `GET /api/assistant/status` 的 `team_mode` 及工作区读取权限。回退前停止新协作，等待在途任务结束或取消，再关闭开关。
+
 **仅停用学习。** 先核对使用方法的计划，逐项停用方法或暂停计划，取消或等候在途检查结束。将 API 与 Agent Worker 的 `AIWS_PERSONAL_FOLLOWUP_LEARNING` 同时改回 `0` 并重启。若仍有计划绑定方法，先在该计划明确停用方法再恢复常规检查。不要单独切回旧程序，旧版可能把专用发行当作普通插件。已有私有方法记录时，数据库拒绝删除其工作区边界，确需降级按[恢复演练与回退](#恢复演练与回退)核对备份。
 
 **停用持续跟进。** 先暂停所有启用中的跟进，取消或等候在途运行结束，核对待看建议不再增加。将 API 和 Agent Worker 的 `AIWS_PERSONAL_FOLLOWUP` 同时设为 `0` 并重启。核对 Worker 完成调度后，手动、未到期和仍有在途运行的跟进均已暂停，不能创建或触发新跟进，原有普通计划仍能执行。保留新版程序和历史表。重新开启开关后，由本人逐项恢复，周期跟进从下一个日历时刻继续。核对[工作区的待看建议](../docs/assistant.md#持续跟进一项决定)没有重新出现已经失效的结果。已有跟进记录时降级会被拒绝，确需切回旧程序时按[恢复演练与回退](#恢复演练与回退)核对备份后的新增数据。
