@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, literal, select
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -28,24 +30,47 @@ def ensure_current_revision(*, db: Session, project_file: ProjectFile) -> FileRe
 
     current = project_file.parsed_text or ""
     current_hash = content_hash(current)
-    latest = db.scalars(
-        select(FileRevision)
-        .where(FileRevision.project_file_id == project_file.id)
-        .order_by(FileRevision.revision_number.desc())
-        .limit(1)
-    ).first()
+    # 外层可能刚创建文件、修改正文或登记正式修订。保留原事务，不在这里提交或回滚。
+    db.flush()
+    file_id = project_file.id
+    changed = "文件或修订已变化，无法建立一致的内容基线。"
+
+    text = func.coalesce(ProjectFile.parsed_text, "")
+
+    def latest_revision():
+        row = db.execute(
+            select(FileRevision, text == FileRevision.parsed_text)
+            .select_from(ProjectFile)
+            .outerjoin(FileRevision, FileRevision.project_file_id == ProjectFile.id)
+            .where(ProjectFile.id == file_id)
+            .order_by(FileRevision.revision_number.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        ).first()
+        if not row:
+            raise ValueError(changed)
+        return row
+
+    latest, matches_file = latest_revision()
     if latest and latest.content_hash == current_hash:
+        if not matches_file or latest.parsed_text != current:
+            raise ValueError(changed)
         return latest
 
-    revision = FileRevision(
-        project_file_id=project_file.id,
-        revision_number=(latest.revision_number + 1) if latest else 1,
-        content_hash=current_hash,
-        parsed_text=current,
-        created_by="baseline_sync" if latest else "baseline",
-    )
-    db.add(revision)
-    db.flush()
+    number = latest.revision_number + 1 if latest else 1
+    # 两个首次读取可能同时补建同一基线。写入时再次检查文件，避免用旧快照覆盖并发变更。
+    source = (select(ProjectFile.id, literal(number), literal(current_hash), text,
+                     literal("baseline_sync" if latest else "baseline"))
+              .where(ProjectFile.id == file_id, text == current)
+              .with_for_update())
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else postgres_insert
+    db.execute(insert(FileRevision).from_select(
+        ["project_file_id", "revision_number", "content_hash", "parsed_text", "created_by"], source,
+    ).on_conflict_do_nothing(index_elements=[FileRevision.project_file_id, FileRevision.revision_number]))
+    revision, matches_file = latest_revision()
+    if (not revision or not matches_file or revision.revision_number != number
+            or revision.content_hash != current_hash or revision.parsed_text != current):
+        raise ValueError(changed)
     return revision
 
 
