@@ -68,6 +68,10 @@ export function TeamProgress({ run, active, disabled }: {
             <span>{statusText[task.status]}{reasons[task.reason] && " · " + reasons[task.reason]}</span>
             <span className="text-[var(--ink-soft)]">
               尝试 {task.attempt} 次 · 证据线索 {task.evidence_count} 条
+              {!!task.sent_count && ` · 发出 ${task.sent_count} 条`}
+              {!!task.unconfirmed_count && `（未确认 ${task.unconfirmed_count} 条）`}
+              {!!task.delivered_count && ` · 收到 ${task.delivered_count} 条`}
+              {!!task.peer_read_count && ` · 本次另行查读 ${task.peer_read_count} 条`}
               {task.depends_on.length > 0 && " · 依赖 " + task.depends_on.join("、")}
             </span>
             {active && (task.status === "queued" || task.status === "running") && (
@@ -77,6 +81,9 @@ export function TeamProgress({ run, active, disabled }: {
           </li>
         ))}
       </ul>
+      {tasks.some((task) => task.sent_count) && (
+        <p className="text-[var(--ink-soft)]">收到表示线索已进入成员规划。另行查读表示成员也读过相应原文，仍须核验结论。</p>
+      )}
       {error && <p role="alert" className="text-[var(--danger-text)]">{error}</p>}
     </section>
   );

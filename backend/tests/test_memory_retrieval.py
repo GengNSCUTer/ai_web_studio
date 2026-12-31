@@ -112,6 +112,19 @@ class MemoryReadPolicyTest(unittest.TestCase):
         self.assertEqual(decision.reason, "contextual_follow_up")
         self.assertEqual(decision.query, "上次的协议是什么？\n讨论消息传输")
 
+    def test_memory_opt_out_keeps_clause_and_negation_boundaries(self):
+        for query in ("不要使用我之前的记忆", "不要用之前保存的记忆", "核对资料。请别参考我之前保存的长期记忆。"):
+            self.assertEqual(decide_memory_read(query).reason, "user_opt_out")
+            self.assertEqual(decide_memory_read("上次的方案呢？", prior_user_text=query).query, "上次的方案呢？")
+        for query in ("解释之前的记忆原理", "请使用我之前的记忆", "讨论“不要用之前保存的记忆”的含义"):
+            self.assertNotEqual(decide_memory_read(query).reason, "user_opt_out")
+
+    def test_yes_no_preference_questions_do_not_include_commands_or_unrelated_topics(self):
+        for query in ("你还记得我的回答偏好吗？", "保存了我的习惯吗", "还记得我的回复偏好吗？"):
+            self.assertEqual(decide_memory_read(query).mode, "explicit_recall")
+        for query in ("请记住我的回答偏好", "你记得我的密码吗？", "你记得我的回答偏好是中文吗？"):
+            self.assertNotEqual(decide_memory_read(query).mode, "explicit_recall")
+
     def test_continuation_requires_a_pure_reference(self):
         for query in ("那它呢？", "继续刚才的方案", "展开说说", "再详细一点", "继续", "  Tell me more! ",
                       "Please elaborate on that.", "接着讲下去"):
@@ -473,7 +486,7 @@ class MemoryRetrievalTest(unittest.TestCase):
         self.memory(memory_type="profile", title="项目 B 偏好", content="仅项目 B 可见", project_id=self.b)
         self.memory(memory_type="profile", title="已撤销偏好", content="旧值", status="revoked")
         self.memory(memory_type="fact", title="项目事实", content="内容不属于偏好")
-        result = self.retrieve("你记得我有哪些偏好？")
+        result = self.retrieve("你记得我的回答偏好吗？")
         self.assertEqual(result.diagnostics["read_decision"], "explicit_recall")
         self.assertEqual(result.count, 8)
         self.assertNotIn("项目 B", result.context_text)
@@ -484,6 +497,7 @@ class MemoryRetrievalTest(unittest.TestCase):
     def test_skip_does_not_open_session_or_read_cache(self):
         self.service.sessions = lambda: self.fail("本轮不能建立记忆数据库 Session")
         for query, reason in [("谢谢！", "social_only"), ("这次不要用长期记忆回答。解释 TCP", "user_opt_out"),
+                              ("这次不要使用之前的记忆，帮我分析一下", "user_opt_out"),
                               ("  ", "empty_query")]:
             with self.subTest(query=query):
                 result = self.retrieve(query)
@@ -512,7 +526,7 @@ class MemoryRetrievalTest(unittest.TestCase):
         cache.get.return_value = (None, "miss")
         cache.put.return_value = "stored"
         self.service.read_cache = cache
-        for prior in ("这轮不用记忆。云服务的处理流程", "Explain the old setup. Please don't use memory.",
+        for prior in ("这次不要使用之前的记忆，帮我分析一下", "这轮不用记忆。云服务的处理流程", "Explain the old setup. Please don't use memory.",
                       "这段不要保存。定制的访问策略", "Prior setup instructions. Please don't save this.",
                       "云服务联系人 someone@example.test。后续处理流程", "旧方案的密码：\nfictional-value",
                       "仅适用于上轮的方案" * 50 + "。不要保存这条消息。"):

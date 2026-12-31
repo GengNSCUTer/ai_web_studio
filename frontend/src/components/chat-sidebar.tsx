@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { FollowupNotice } from "./workspace/followup-notice";
+import { QuestionSearch } from "./workspace/question-search";
 import { LegacyThreads } from "./workspace/legacy-threads";
 import Link from "next/link";
 
@@ -71,7 +73,7 @@ type ChatSidebarProps = {
   onCreateProject: () => void;
   onConversationQueryChange: (value: string) => void;
   onToggleArchived: () => void;
-  onSelectConversation: (conversationId: string) => void | Promise<void>;
+  onSelectConversation: (conversationId: string, messageId?: string) => void | Promise<void>;
   onToggleConversationMenu: (conversationId: string) => void;
   onRenameConversation: (conversationId: string) => void;
   onTogglePinned: (conversation: Conversation) => void | Promise<void>;
@@ -302,6 +304,9 @@ export function ChatSidebar({
           {text.newChat}
         </button>
       </div>
+      {personal && activeProject && (
+        <FollowupNotice key={activeProject.id} project={activeProject.id} english={uiLanguage === "en-US"} />
+      )}
       <div
         className={`min-h-0 flex-1 flex-col lg:flex ${open ? "flex" : "hidden"}`}
       >
@@ -329,6 +334,13 @@ export function ChatSidebar({
             <p className="text-sm font-medium text-white/75">
               {text.historyChats}
             </p>
+            {activeProject && (
+              <QuestionSearch key={activeProject.id} project={activeProject.id} name={activeProject.name}
+                english={uiLanguage === "en-US"} onOpen={(conversation, message) => {
+                  setOpen(false);
+                  void onSelectConversation(conversation, message);
+                }} />
+            )}
             <p className="text-xs text-white/45">
               {filteredConversations.length}
               {text.historyCountSuffix ? ` ${text.historyCountSuffix}` : ""}

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -79,3 +79,49 @@ class ConversationListItem(BaseModel):
 class ConversationResponse(ConversationListItem):
     system_prompt: str | None = None
     user_id: str | None = None
+
+
+class QuestionCursor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    created_at: datetime
+    message_id: str = Field(min_length=1, max_length=36)
+
+    @field_validator("message_id")
+    @classmethod
+    def validate_message_id(cls, value: str) -> str:
+        if "\x00" in value or not value.strip():
+            raise ValueError("消息游标无效")
+        return value
+
+    @field_validator("created_at")
+    @classmethod
+    def cursor_utc(cls, value: datetime) -> datetime:
+        # SQLite 读取时间不带时区，消息写入时已统一采用 UTC。
+        try:
+            return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        except OverflowError:
+            raise ValueError("消息时间无效") from None
+
+
+class QuestionSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    project_id: str = Field(min_length=1, max_length=36)
+    keyword: str = Field(min_length=1, max_length=80)
+    cursor: QuestionCursor | None = None
+
+    @field_validator("project_id", "keyword")
+    @classmethod
+    def validate_search_text(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("输入含无效字符")
+        return value
+
+
+class QuestionHit(QuestionCursor):
+    conversation_id: str
+    excerpt: str
+
+
+class QuestionPage(BaseModel):
+    items: list[QuestionHit]
+    next_cursor: QuestionCursor | None

@@ -8,6 +8,10 @@ import time
 from langsmith import tracing_context
 
 from app.services import team_budget
+from app.services.agent_team import exchange
+from app.services.agent_team.access import Denied, verify_locators
+from app.services.agent_team.board import seal, unseal
+from app.services.evidence_validation import workspace_page_range
 from app.services.external_context_service import ExternalContextService
 from app.services.tool_invocation_runtime import ToolInvocationRuntime
 from app.services.tools.action_guard import ToolActionGuard
@@ -21,9 +25,6 @@ from app.services.tools.run_policy import ToolRunBudget
 from app.services.tools.schemas import tool_execution_snapshot
 from app.services.tools.task_spec import build_task_spec
 
-
-class Denied(Exception):
-    pass
 
 
 def intersect(parent, local, ids):
@@ -74,11 +75,14 @@ class Member:
     guard: ToolActionGuard
     hints: dict
     deadline: float
+    peers: dict | None = None
+    step: int = 0
 
-    def _authorize(self, *, sources=(), disclosures=(), call=None, **charge):
+    def _authorize(self, *, sources=(), disclosures=(), call=None, planning_scope=None, decision=None, settle=False, **charge):
         with self.persistence.sessions() as db:
             run = self.persistence._lock(db)
-            board = json.loads(run.tool_progress_json)["team"]
+            progress = json.loads(run.tool_progress_json)
+            board = progress["team"]
             row = next(item for item in board["tasks"] if item["id"] == self.task_id)
             if row["attempt"] != self.attempt or row["status"] != "running":
                 raise Denied()
@@ -99,18 +103,72 @@ class Member:
             for expected in disclosures:
                 if tool_execution_snapshot(catalog.get(expected.tool_key)) != tool_execution_snapshot(expected):
                     raise Denied()
-            from app.services.agent_team.access import verify_locators
             verify_locators(db, run, catalog, self.hints["locators"], self.guard.scope.file_scope)
             ToolInvocationRuntime.validate_sources(db, run, sources, check_revision=True)
+            if self.peers:
+                tasks = board["tasks"]
+                own = self.peers[self.task_id]
+                if progress["team_round"] != self.step or not exchange.active(own, tasks):
+                    raise Denied()
+                saved = unseal(run.id, progress["team_receipt"])
+                if saved["round"] != self.step:
+                    raise Denied()
+                messages = saved.setdefault("messages", [])
+                if planning_scope:
+                    own.scope = planning_scope
+                    exchange.prepare(self, tasks, messages, sources)
+                if planning_scope or charge.get("requests") or decision:
+                    exchange.verify_inbox(self, tasks, messages, db, run, catalog, confirm=decision is not None)
+                confirming = bool(decision and self.hints["inbox"])
+                if settle or decision and decision.action == "finish":
+                    exchange.prepare(self, tasks, messages, sources)
+                    exchange.verify_inbox(self, tasks, messages, db, run, catalog, confirm=False)
+                if decision and decision.action == "relay":
+                    source = sources[decision.ref - 1:decision.ref]
+                    refs = locators(source, own.scope) if source and workspace_page_range(source[0]) else []
+                    exchange.admit(self, tasks, messages, decision, refs[0] if refs else None, db, run, catalog)
+                    charge["tools"] = 1
+                # 在本次模型调用之前保存前一轮实际读取，丢租约也不得丢掉父级复核义务。
+                if planning_scope or decision:
+                    reads = saved.setdefault("reads", {}).setdefault(self.task_id, [])
+                    changed = confirming or bool(decision and decision.action == "relay")
+                    pages = [source for source in sources if workspace_page_range(source)]
+                    for ref in locators(pages, own.scope):
+                        if ref["kind"] == "workspace_file_read" and ref not in reads:
+                            reads.append(ref)
+                            changed = True
+                    if changed:
+                        saved.setdefault("readers", {})[self.task_id] = own.address
+                        progress["team_receipt"] = seal(run.id, saved)
+                        run.tool_progress_json = json.dumps(progress)
             if time.perf_counter() >= self.deadline:
                 raise TimeoutError()
             if charge:
                 team_budget.charge_child(run, **charge)
+            if charge or db.is_modified(run):
                 db.commit()
 
     async def authorize(self, **kwargs):
+        decision = kwargs.get("decision")
         async with self.persistence.write_lock:
             await asyncio.to_thread(self._authorize, **kwargs)
+            if not decision:
+                return None
+            own = self.peers[self.task_id]
+            own.advance()
+            if decision.action == "relay":
+                if waiting := self.peers[decision.to].waiting:
+                    waiting.set()
+            if decision.action != "finish":
+                return None
+            result = exchange.finish(self)
+            if not isinstance(result, set):
+                return result
+        # 只等事件，受外层成员原始 deadline 约束。重新入锁后复核租约、取消和授权，不确认晚到的消息。
+        await exchange.wait_for_change(result)
+        async with self.persistence.write_lock:
+            await asyncio.to_thread(self._authorize, sources=kwargs["sources"], settle=True)
+            return exchange.finish(self, settle=True)
 
 
 async def investigate(parent, state, row, task_id, previous):
@@ -132,9 +190,13 @@ async def investigate(parent, state, row, task_id, previous):
         files = parent.file_scope
         if files:
             files = files.declared(state["agent_state"]["requirements"])
-        local = resolve_file_scope(parse_file_intent(query), db=db, user_id=executor.user_id,
-                                   project_id=executor.project_id, constrain_targets=True)
-        scope = intersect(files, local, row["file_ids"])
+        scope = files
+        for goal in [*row.get("scope_goals", []), row["guidance"], query]:
+            if not goal:
+                continue
+            local = resolve_file_scope(parse_file_intent(goal), db=db, user_id=executor.user_id,
+                                       project_id=executor.project_id, constrain_targets=True)
+            scope = intersect(scope, local, row["file_ids"])
         if scope.ambiguous or scope.ids.allow == frozenset():
             raise Denied()
         release_read_transaction(db)
@@ -143,7 +205,8 @@ async def investigate(parent, state, row, task_id, previous):
         hints = {"member": row["member"], "guidance": row["guidance"],
                  "locators": [ref for ref in previous if scope.permits(ref)]}
         deadline = state["budget"].deadline
-        member = Member(parent.persistence, task_id, row["attempt"], guard, hints, deadline)
+        member = Member(parent.persistence, task_id, row["attempt"], guard, hints, deadline,
+                        state["team_peers"], state["round_index"])
         context = graph.AgentGraphContext(service=service, query=query, max_chars=parent.max_chars,
             planner_runtime=replace(runtime, history_sequences=(), diagnostics={}, constraints=""),
             task_spec=build_task_spec(query=query, skill_context=None, auto=True),

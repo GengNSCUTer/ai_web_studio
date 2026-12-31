@@ -15,6 +15,7 @@ from app.schemas.conversation import (
     ConversationListItem,
     ConversationResponse,
     ConversationUpdate,
+    QuestionCursor, QuestionHit, QuestionPage, QuestionSearch,
 )
 
 
@@ -35,6 +36,31 @@ class ConversationService:
         if not self.project_repo:
             return False
         return self.project_repo.get_by_user(project_id, user_id) is not None
+
+    def search_questions(self, user_id: str, payload: QuestionSearch) -> QuestionPage | None:
+        if not self._project_belongs_to_user(payload.project_id, user_id):
+            return None
+        # 一页最多检查 200 条，命中 10 条就提前返回。游标指向最后检查的行，稀疏结果也能继续。
+        window = 200
+        rows = self.repo.question_window(user_id, payload.project_id, payload.cursor, window + 1)
+        hits = []
+        cursor = None
+        try:
+            for index, row in enumerate(rows):
+                if index == window or len(hits) == 10:
+                    return QuestionPage(items=hits, next_cursor=cursor)
+                cursor = QuestionCursor(created_at=row.created_at, message_id=row.id)
+                offset = row.content.find(payload.keyword)
+                if offset < 0:
+                    continue
+                start = max(offset - 40, 0)
+                end = offset + len(payload.keyword) + 40
+                excerpt = ("…" if start else "") + row.content[start:end] + ("…" if end < len(row.content) else "")
+                hits.append(QuestionHit(conversation_id=row.conversation_id, message_id=row.id,
+                                        created_at=row.created_at, excerpt=excerpt))
+        finally:
+            rows.close()
+        return QuestionPage(items=hits, next_cursor=None)
 
     def list_conversations(
         self,

@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState, type RefObject } from "react";
 
+import { isSavedQuestion } from "@/lib/chat-question";
 import { Deliveries, useArtifactMessages } from "./deliveries/deliveries";
 import { ExternalSourceCard } from "@/components/external-source-card";
 import { MessageMarkdown } from "@/components/message-markdown";
@@ -100,6 +101,7 @@ type ChatMessageListProps = {
   onRemoveEditingAttachment: (attachmentId: string) => void;
   onCancelEditLastUser: () => void;
   onSubmitEditLastUser: (messageId: string) => void | Promise<void>;
+  onScheduleQuestion?: (goal: string) => void;
   onCopyMessage: (messageId: string, content: string) => void | Promise<void>;
   onEnterManageMode: (messageId?: string) => void;
   onRegenerateLastAssistant: (assistantMessageId: string) => void | Promise<void>;
@@ -139,6 +141,7 @@ export function ChatMessageList({
   onRemoveEditingAttachment,
   onCancelEditLastUser,
   onSubmitEditLastUser,
+  onScheduleQuestion,
   onCopyMessage,
   onEnterManageMode,
   onRegenerateLastAssistant,
@@ -173,6 +176,15 @@ export function ChatMessageList({
     setIsAtLatest(true);
     messageEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }
+
+  useEffect(() => {
+    if (!highlightedMessageId) return;
+    const target = document.getElementById(`message-${highlightedMessageId}`);
+    if (target) {
+      shouldFollowLatestRef.current = false;
+      target.scrollIntoView({ block: "center" });
+    }
+  }, [highlightedMessageId]);
 
   useEffect(() => {
     if (!shouldFollowLatestRef.current) {
@@ -231,6 +243,7 @@ export function ChatMessageList({
             onRemoveEditingAttachment={onRemoveEditingAttachment}
             onCancelEditLastUser={onCancelEditLastUser}
             onSubmitEditLastUser={onSubmitEditLastUser}
+            onScheduleQuestion={onScheduleQuestion}
             onCopyMessage={onCopyMessage}
             onEnterManageMode={onEnterManageMode}
             onRegenerateLastAssistant={onRegenerateLastAssistant}
@@ -301,6 +314,7 @@ function MessageItem({
   onRemoveEditingAttachment,
   onCancelEditLastUser,
   onSubmitEditLastUser,
+  onScheduleQuestion,
   onCopyMessage,
   onEnterManageMode,
   onRegenerateLastAssistant,
@@ -339,11 +353,12 @@ function MessageItem({
   return (
     <article
       id={`message-${message.id}`}
+      aria-current={isHighlighted ? "location" : undefined}
       className={`message-card group max-w-[96%] rounded-[22px] px-4 py-3.5 lg:max-w-[86%] ${
         isUser ? "message-user ml-auto" : "message-assistant"
       } ${
         isSelected || isHighlighted
-          ? "ring-2 ring-[var(--accent-strong)] ring-offset-2 ring-offset-transparent"
+          ? "outline-2 outline-offset-2 outline-[var(--accent-strong)]"
           : ""
       }`}
     >
@@ -500,6 +515,13 @@ function MessageItem({
         </div>
       ) : null}
 
+      {onScheduleQuestion && message.conversation_id === conversationId && isSavedQuestion(message) &&
+        !isGenerating && !isManageMode && !editingUserMessageId && (
+        <button type="button" className="mt-2 rounded-full border border-[var(--control-border)] px-3 py-1 text-xs hover:bg-[var(--control-hover-bg)]"
+          onClick={() => onScheduleQuestion(message.content)}>
+          {uiLanguage === "en-US" ? "Create schedule from this message" : "用这条消息创建计划"}
+        </button>
+      )}
       <MessageActions
         message={message}
         text={text}

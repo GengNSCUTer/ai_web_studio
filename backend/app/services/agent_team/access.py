@@ -8,6 +8,10 @@ from app.services.tool_invocation_runtime import InvocationRuntimeError, ToolInv
 from app.services.tools.schemas import ExternalSource
 
 
+class Denied(Exception):
+    """执行成员或披露范围已失效。"""
+
+
 _TOOLS = {"workspace_file_" + op: "workspace.files." + op for op in ("list", "search", "read")}
 
 

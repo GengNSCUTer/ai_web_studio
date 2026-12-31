@@ -196,6 +196,9 @@ def draft(db, uid, payload):
     lock_owner(db, uid)
     key = 'schedule:' + payload.idempotency_key
     values = payload.model_dump(exclude={'idempotency_key', 'network'})
+    # 未启用时沿用旧草稿的 JSON 形状，同一请求重放仍命中原计划。
+    if payload.followup_spec and not payload.followup_spec.calendar_review:
+        values['followup_spec'].pop('calendar_review')
     old = db.scalar(select(Plan).where(Plan.user_id == uid, Plan.key == key))
     if old:
         task = get(db, uid, old.id)
@@ -214,7 +217,8 @@ def draft(db, uid, payload):
     db.add(task)
     if task.delivery == 'followup':
         db.flush()
-        db.add(FollowupState(task_id=task.id, **task.followup_spec))
+        db.add(FollowupState(task_id=task.id, criteria=payload.followup_spec.criteria,
+                             prior_decision=payload.followup_spec.prior_decision))
     return _save(db, task)
 
 

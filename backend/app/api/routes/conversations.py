@@ -22,6 +22,7 @@ from app.schemas.conversation import (
     ConversationListItem,
     ConversationResponse,
     ConversationUpdate,
+    QuestionPage, QuestionSearch,
 )
 from app.services.conversation_service import ConversationService
 
@@ -297,6 +298,17 @@ def _build_zip_export(
                 except Exception:
                     continue
     return buffer.getvalue()
+
+
+@router.post("/search-questions", response_model=QuestionPage)
+def search_questions(payload: QuestionSearch, response: Response, db: Session = Depends(get_db),
+                     current_user: User = Depends(get_current_user)) -> QuestionPage:
+    page = ConversationService(ConversationRepository(db), ProjectRepository(db)).search_questions(
+        current_user.id, payload)
+    if page is None:
+        raise HTTPException(404, "工作区不存在")
+    response.headers["Cache-Control"] = "no-store"
+    return page
 
 
 @router.get("", response_model=list[ConversationListItem])

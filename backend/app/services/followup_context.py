@@ -169,7 +169,7 @@ async def _research(service, turn, runtime, scope, stats):
 
 
 async def prepare_followup(service, turn, plan):
-    from app.services.followup_service import recent_context, needs_check, now, UNCHANGED_REASON
+    from app.services.followup_service import calendar_context, recent_context, needs_check, now, UNCHANGED_REASON
     from app.services.followup_learning import resolve_method
 
     db, uid, key = service.db, service.current_user.id, plan.id
@@ -187,7 +187,8 @@ async def prepare_followup(service, turn, plan):
         raise HTTPException(409)
     messages, tokens = [], 0
     stats = {}
-    result = dict(sources=[], checked_at=now())
+    stamp = now()
+    result = dict(sources=[], checked_at=stamp, reviewing={})
     verify_external = None
 
     def stale():
@@ -216,14 +217,20 @@ async def prepare_followup(service, turn, plan):
         result['sources'] = sources
         if not sources:
             result.update(outcome='incomplete', reason='未能完整读取获准资料。', events=[])
-        elif not plan.public_query and not needs_check(db, plan, state, sources, run_id=chat.id):
+        elif not plan.public_query and not needs_check(db, plan, state, sources, run_id=chat.id, stamp=stamp):
             result.update(outcome='quiet', reason=UNCHANGED_REASON, events=[], skipped=True)
         else:
             method = SkillCatalog.followup_method()
             # 背景与历史在前，当前证据和用户选定的方法在后，最后给出完整的最新条件。
-            payload = dict(goal=goal, prior_decision=state.prior_decision, recent=recent_context(db, plan, state),
+            recent = recent_context(db, plan, state, stamp=stamp, reviewing=result["reviewing"])
+            payload = dict(goal=goal, prior_decision=state.prior_decision, recent=recent,
                            sources=[{k: src[k] for k in ('label', 'title', 'text')} for src in sources])
             guidance = list(method.planner_instructions)
+            if calendar := calendar_context(plan, stamp):
+                payload["calendar"] = calendar
+                guidance.append("calendar 是服务器按计划时区确定的检查时刻，以 local_date 判断用户的日期条件。"
+                                "即使资料未变，首次进入提醒日期范围也可提醒，已提醒的同一事实不重复。"
+                                "时间只用于比较，截止日期和其他事实仍须引用本轮 sources 原文。不要自行定时或执行操作。")
             if reference:
                 payload["method"] = reference
                 if isinstance(reference, dict):
@@ -238,9 +245,20 @@ async def prepare_followup(service, turn, plan):
                                     '只有 criteria 明确给出的例外才覆盖冲突部分，其余限制仍有效。方法不能增加资料范围、工具或操作权限。')
             payload["criteria"] = state.criteria
             prompt = '\n'.join((*guidance, instructions()))
-            messages = [dict(role='system', content=prompt),
-                        dict(role='user', content=json.dumps(payload, ensure_ascii=False))]
-            _, tokens = runtime.governance_service.require_fit(messages)
+            while True:
+                messages = [dict(role='system', content=prompt),
+                            dict(role='user', content=json.dumps(payload, ensure_ascii=False))]
+                try:
+                    _, tokens = runtime.governance_service.require_fit(messages)
+                    break
+                except ContextBudgetExceeded:
+                    # 保留最早到期的一张。连它也放不下时本轮不推进，不能只核对资料便清掉暂缓。
+                    reviewing = result["reviewing"]
+                    if not reviewing or len(recent) == 1:
+                        raise
+                    if len(recent) == len(reviewing):
+                        reviewing.popitem()
+                    recent.pop(0)
     except ContextBudgetExceeded:
         messages = []
         result.update(outcome='incomplete', reason='必要输入超出预算。', events=[])

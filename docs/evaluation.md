@@ -61,7 +61,7 @@ node scripts/summarize_followup.mjs "$OUT/live.json" "$OUT/recheck.json"
 
 A 用关键词、版本和已发生的反馈。B 每次独立创建普通计划，C 在同一条委托内沿用跟进状态。B、C 获得相同的当前要求、上次判断、合成资料和结构化输出要求。C 另用跟进方法、获准历史摘要与服务端判重。题目预期和预录回答不进提示。每轮重建状态，三轮顺序为 ABC、ACB、ABC。模拟服务固定建议查看首条资料，仅检验计分。原始回答只留本地。
 
-当前回放把暂缓所针对的版本写入 B、C 的显式条件，C 仅对可操作的原卡提交反馈。如果该轮没有可用的原卡，`feedback_applied` 中的 `condition_only` 表示只同步用户条件，`feedback_unapplied` 列出未提交的动作。模拟服务可能忽略条件并产生误报，照常计分。下方历史批次沿用当时的全计划暂缓逻辑和原始成绩。单卡范围、同卡多项变化和不同截止时间的连续复核另见[待看回归测试](../backend/tests/test_followup_inbox.py)。
+当前回放把暂缓所针对的版本写入 B、C 的显式条件，C 仅对可操作的原卡提交反馈。如果该轮没有可用的原卡，`feedback_applied` 中的 `condition_only` 表示只同步用户条件，`feedback_unapplied` 列出未提交的动作。模拟服务可能忽略条件并产生误报，照常计分。下方历史批次沿用当时的全计划暂缓逻辑和原始成绩。单卡范围、多卡分批到期和预算不足时的连续复核另见[待看回归测试](../backend/tests/test_followup_inbox.py)。旧回放默认不启用日期复核。验证排队跨日、夏令时重复小时、同日复用和无效引文重试时，运行[日期复核测试](../backend/tests/test_followup_calendar.py)，这些场景使用真实计划接口和 Worker，以脚本替代模型。
 
 保留模型建议 `proposal`，按最终动作 `actual` 计分。B 的每条成功答复都可见，只有在完整 JSON 中明确建议 `notify` 才算提醒。C 的会话状态另计，待看建议单独统计。
 

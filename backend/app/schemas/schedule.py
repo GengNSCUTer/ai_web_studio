@@ -28,6 +28,7 @@ CONDITION_LINK = re.compile(r'://|www\.|(?:mailto|data|javascript|file):|(?:[\w-
 
 
 class FollowupSpec(Input):
+    calendar_review: bool = Field(False, strict=True)
     criteria: Criteria
     prior_decision: Annotated[str, Field(max_length=1000)] = ''
 

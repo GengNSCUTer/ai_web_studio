@@ -1,15 +1,20 @@
 """待看建议的可见范围、历史翻页与免模型检查。"""
 
 from datetime import timedelta
+import json
 import os
 import unittest
 from unittest.mock import patch
 
+from sqlalchemy import event
+
+from app.models.agent_runtime import FileRevision
 from app.models.chat_run import ChatRun
 from app.models.personal import FollowupCheck, FollowupState
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceToolSetting
 from app.services.chat_run_service import ChatRunService
+from app.services.context_governance_service import ContextBudgetExceeded, ContextGovernanceService
 from app.services.followup_service import UNCHANGED_REASON
 from app.services.personal_tasks import now
 from backend.tests import test_workspace_schedules as schedules
@@ -49,6 +54,34 @@ class InboxTests(InboxFixture):
             for item in db.query(WorkspaceToolSetting).all():
                 db.delete(item)
         self.assertFalse(self.pending())
+
+    def test_sidebar_scans_hidden_and_snoozed_history_in_batches(self):
+        first, second = self.issue(), self.issue("2.1")
+        hidden = self.issue("2.2")
+        with self.sessions.begin() as db:
+            check = db.get(FollowupCheck, hidden)
+            check.sources = [dict(check.sources[0], revision_id="missing")]
+        until = now() + timedelta(days=1)
+        for i in range(6):
+            rid = self.issue(f"3.{i}")
+            self.assertTrue(self.send(rid, "snooze", i + 1, until=until.isoformat()).is_success)
+        engine = self.sessions.kw["bind"]
+        scans = []
+
+        def count(_conn, _cursor, sql, *_):
+            if "JOIN followup_checks" in sql:
+                scans.append(sql)
+
+        event.listen(engine, "before_cursor_execute", count)
+        try:
+            page = self.page(limit=1).json()
+        finally:
+            event.remove(engine, "before_cursor_execute", count)
+        self.assertEqual([row["run_id"] for row in page["items"]], [second])
+        self.assertEqual(len(scans), 2)
+        tail = self.page(limit=1, cursor=page["next_cursor"]).json()
+        self.assertEqual([row["run_id"] for row in tail["items"]], [first])
+        self.assertIsNone(tail["next_cursor"])
 
     def test_feedback_removes_only_outdated_cards(self):
         first, second = self.issue(), self.issue("2.1")
@@ -98,6 +131,108 @@ class InboxTests(InboxFixture):
             calls = len(self.prompts)
             self.issue("2.0")
             self.assertEqual(len(self.prompts), calls)
+
+    def test_oldest_deadline_wins_and_only_delivered_cards_advance(self):
+        early = now() + timedelta(days=1)
+        late = early + timedelta(days=1)
+        cards = [self.issue(f"2.{i}") for i in range(5)]
+        for i, rid in enumerate(cards):
+            until = early if i == 0 else late
+            self.assertTrue(self.send(rid, "snooze", i + 1, until=until.isoformat()).is_success)
+
+        def quiet(key):
+            self.assertEqual(self.manual(key).status_code, 200)
+            self.execute(answer=dict(action="quiet", events=[], reason="未发现仍适用的变化"))
+            return json.loads(self.prompts[-1][1]["content"])["recent"]
+
+        with patch("app.services.followup_service.now", return_value=early):
+            history = quiet("first")
+            self.assertIn("版本 2.0", history[-1])
+            self.assertIn("暂缓已到期", history[-1])
+            self.assertEqual(len(history), 3)
+            self.assertEqual(self.read().json()["snooze_until"], late.isoformat())
+
+        fit = ContextGovernanceService.require_fit
+
+        def limited(service, messages):
+            if len(json.loads(messages[-1]["content"])["recent"]) > 1:
+                raise ContextBudgetExceeded()
+            return fit(service, messages)
+
+        with patch("app.services.followup_service.now", return_value=late):
+            with patch.object(ContextGovernanceService, "require_fit", limited):
+                first = quiet("limited")
+            self.assertEqual(len(first), 1)
+            self.assertIsNotNone(self.read().json()["snooze_until"])
+            remaining = quiet("remaining")
+            self.assertEqual(len(remaining), 3)
+            self.assertNotIn(first[0], remaining)
+            details = self.read().json()
+            self.assertIsNone(details["snooze_until"])
+            self.assertEqual(details["version"], 6)
+            self.assertNotIn("reviewed_by", str(details))
+            self.assertNotIn("reviewed_by", str(self.prompts))
+            self.assertFalse(self.pending())
+            calls = len(self.prompts)
+            quiet("unchanged")
+            self.assertEqual(len(self.prompts), calls)
+            with self.sessions() as db:
+                for rid in cards:
+                    check = db.get(FollowupCheck, rid)
+                    self.assertFalse(check.handled)
+                    self.assertTrue(check.feedback[-1]["reviewed_by"])
+
+    def test_revision_preserves_future_deadlines_without_injecting_old_decisions(self):
+        first, second = self.issue("2.0"), self.issue("2.1")
+        early = now() + timedelta(days=1)
+        late = early + timedelta(days=1)
+        self.assertTrue(self.send(first, "snooze", until=early.isoformat()).is_success)
+        self.assertTrue(self.send(second, "snooze", 2, until=late.isoformat()).is_success)
+        self.assertTrue(self.send(second, "revise", 3, criteria="有中文表格功能就提醒").is_success)
+        with patch("app.services.followup_service.now", return_value=early):
+            self.issue("2.1")
+            self.assertFalse(self.pending())
+            self.assertEqual(json.loads(self.prompts[-1][1]["content"])["recent"], [])
+            self.assertEqual(self.read().json()["snooze_until"], late.isoformat())
+        with patch("app.services.followup_service.now", return_value=late):
+            fresh = self.issue("2.1")
+            self.assertEqual(self.pending(), {fresh})
+            self.assertIsNone(self.read().json()["snooze_until"])
+        with self.sessions() as db:
+            for rid in (first, second):
+                self.assertNotIn("reviewed_by", db.get(FollowupCheck, rid).feedback[0])
+
+    def test_inaccessible_snooze_is_never_disclosed_or_repeated(self):
+        rid = self.issue("2.0")
+        until = now() + timedelta(days=1)
+        self.assertTrue(self.send(rid, "snooze", until=until.isoformat()).is_success)
+        self.issue("2.1")
+        with self.sessions.begin() as db:
+            revision = db.get(FollowupCheck, rid).sources[0]["revision_id"]
+            db.delete(db.get(FileRevision, revision))
+        with patch("app.services.followup_service.now", return_value=until):
+            self.issue("2.1")
+            self.assertNotIn("版本 2.0", str(json.loads(self.prompts[-1][1]["content"])["recent"]))
+            self.assertIsNone(self.read().json()["snooze_until"])
+            with self.sessions() as db:
+                self.assertNotIn("reviewed_by", db.get(FollowupCheck, rid).feedback[-1])
+            calls = len(self.prompts)
+            self.issue("2.1")
+            self.assertEqual(len(self.prompts), calls)
+
+    def test_incomplete_does_not_consume_due_snooze(self):
+        rid = self.issue()
+        until = now() + timedelta(days=1)
+        self.assertTrue(self.send(rid, "snooze", until=until.isoformat()).is_success)
+        with patch("app.services.followup_service.now", return_value=until):
+            self.assertTrue(self.manual("invalid").is_success)
+            self.execute(answer={"action": "unknown"})
+            self.assertIsNotNone(self.read().json()["snooze_until"])
+            with self.sessions() as db:
+                self.assertNotIn("reviewed_by", db.get(FollowupCheck, rid).feedback[-1])
+            fresh = self.issue()
+            self.assertEqual(self.pending(), {fresh})
+            self.assertIsNone(self.read().json()["snooze_until"])
 
     def test_snoozed_multi_fact_card_filters_only_matching_facts_from_mixed_result(self):
         from backend.tests.test_followup_postgres import notify

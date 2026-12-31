@@ -374,6 +374,18 @@ def _process_agent_decision(state, context):
             or needs_file_declaration(context, state["plan"].calls, agent["requirements"])):
         _agent_stop(state, context, "agent_clarify", "请明确哪些文件需要读取正文。")
         return False
+    if action == "reconsider" and getattr(context, "team_member", None):
+        # 请求核对仍由成员判断，不把收件变成必读授权。与晚到收件共用一次继续机会。
+        action = "finish"
+        if not missing and can_correct_finish(agent, ["待核对的成员定位"], True):
+            context.team_member.hints["reminder"] = "仍有未覆盖的 verify。请在剩余额度内决定是否查读，无法核实时可结束。"
+            _agent_continue(state, context, "finish_correction", signal="finish_correction")
+            return False
+    if action in {"relay", "receive"} and getattr(context, "team_member", None):
+        if action == "relay":
+            state["budget"].record_attempted_tool_calls(1)
+        _agent_continue(state, context, action, signal="none")
+        return False
     if action == "context":
         state["pending_context_read"] = state["plan"].agent_context
         return False

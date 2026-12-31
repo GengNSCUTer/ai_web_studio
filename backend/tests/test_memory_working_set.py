@@ -220,7 +220,7 @@ class MemoryWorkingSetTest(unittest.IsolatedAsyncioTestCase):
         self.add_memory("chinese", title="回答语言", content="默认用中文回答", memory_type="profile")
         previous, _ = await self.seed_success()
         current = self.create("继续")
-        for refusal in ("这次不要保存。", "本轮不要使用长期记忆。"):
+        for refusal in ("这次不要保存。", "本轮不要使用长期记忆。", "这次不要使用之前的记忆。"):
             with self.subTest(refusal=refusal):
                 self.edit_row(Message, previous.user_message_id, content=f"{QUESTION}{refusal}")
                 context = await self.assert_miss(current)

@@ -8,7 +8,7 @@ from sqlalchemy import select, tuple_
 from app.models.chat_run import ChatRun
 from app.models.personal import FollowupCheck as Check, FollowupState as State, PersonalTask as Plan
 from app.services import schedule_service
-from app.services.followup_service import snoozed_until
+from app.services.followup_service import _HISTORY_BATCH, snoozed_until
 from app.services.personal_tasks import utc
 from app.services.personal_threads import _before, _cursor
 
@@ -47,13 +47,16 @@ def page(db, uid, project_id, cursor, limit):
         return dict(items=[], next_cursor=None)
     before = _before(cursor) if cursor else None
     items = []
+    # 侧栏通常只查一条。首批不足时按历史批量继续，避免大量暂缓卡导致每两条往返一次。
+    batch_size = limit + 1
     while len(items) <= limit:
         batch = query.where(tuple_(Check.created_at, Check.run_id) < before) if before else query
-        rows = db.execute(batch.limit(limit + 1)).all()
+        rows = db.execute(batch.limit(batch_size)).all()
         items.extend(_visible(db, rows))
-        if len(rows) <= limit:
+        if len(rows) < batch_size:
             break
         last = rows[-1][1]
         before = (last.created_at, last.run_id)
+        batch_size = max(batch_size, _HISTORY_BATCH)
     tail = items[limit - 1] if len(items) > limit else None
     return dict(items=items[:limit], next_cursor=_cursor(tail["created_at"], tail["run_id"]) if tail else None)

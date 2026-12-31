@@ -7,7 +7,11 @@ export const frequencies = {
 };
 export const days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 export type Frequency = keyof typeof frequencies;
-export type FollowupSpec = { criteria: string; prior_decision: string };
+export type FollowupSpec = {
+  criteria: string;
+  prior_decision: string;
+  calendar_review?: boolean;
+};
 export type Plan = {
   handoff?: boolean;
   id: string;
@@ -102,6 +106,7 @@ export function researchInput(data: FormData, fileIds: FormDataEntryValue[]) {
     if (!fileIds.length && !network)
       throw Error("请选择工作区资料或指定公开主题。");
     followup_spec = { criteria, prior_decision };
+    if (data.has("calendar_review")) followup_spec.calendar_review = true;
   }
   const report_file_id =
     delivery === "report" ? String(data.get("target") || "") : null;

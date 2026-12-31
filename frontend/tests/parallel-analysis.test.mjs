@@ -91,7 +91,7 @@ test("SSE 进度在父任务等待期间保留并行审阅开关，跨运行事�
 
 test("自主协作的快照与事件按任务板版本合并，不接收其他运行的更新", () => {
   const run = { id: "r", team_mode: true, last_event_id: 1, team_board: { version: 1, tasks: [] } };
-  const board = { version: 3, tasks: [{ id: "T1", status: "running" }] };
+  const board = { version: 3, tasks: [{ id: "T1", status: "running", sent_count: 1, unconfirmed_count: 1 }] };
   const event = { type: "team_board", event_id: 2, run_id: "r", team_board: board };
   assert.equal(updateProgress(run, { ...event, run_id: "other" }), run);
   const current = updateProgress(run, event);
@@ -100,7 +100,7 @@ test("自主协作的快照与事件按任务板版本合并，不接收其他�
   assert.deepEqual(updateProgress(current, {
     type: "run_snapshot", run_id: "r", event_id: 4, run: { ...run, last_event_id: 4 },
   }).team_board, board);
-  const final = { version: 4, tasks: [{ id: "T1", status: "completed" }] };
+  const final = { version: 4, tasks: [{ id: "T1", status: "completed", sent_count: 1, unconfirmed_count: 0, delivered_count: 1, peer_read_count: 1 }] };
   assert.deepEqual(updateProgress(current, {
     type: "run_snapshot", run_id: "r", event_id: 5, run: { ...run, team_board: final, last_event_id: 5 },
   }).team_board, final);

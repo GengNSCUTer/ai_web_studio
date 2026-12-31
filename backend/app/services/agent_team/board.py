@@ -40,6 +40,8 @@ INSTRUCTIONS = (
     '任务 ID 唯一，依赖用 depends_on 指定任务 ID，依赖须完成。每个成员独立多轮只读 list/search/read，file_ids 为空时继承原问题许可范围，'
     '非空只取交集。不要授予额外文件。不要在目标或名称中复制正文或凭据。'
     '已有任务可按 id 用 continue + goal 传新指引，reassign + 新 member + goal 重派，cancel 中止或 status 查看。'
+    '同批成员可用 relay 定向分享已读定位。需要交叉核验时在各自 goal 写清谁发定位、谁查读。'
+    'exchanges 用 T1、T2 等任务顺序号标注交叉核对。delivered 只表示对方规划已收到，未确认时可另行安排核对。'
     'team 中 locators 是待核实线索，不能作为证据。按 file_id 用父工具读取核验后方可引用，失败或有缺项换路处理。\n'
 )
 
@@ -69,22 +71,37 @@ def project(board):
     # 模型自取的名称也可能含有私密内容，公开界面只显示稳定的顺序编号。
     ids = {row["id"]: f"T{i}" for i, row in enumerate(board["tasks"], 1)}
     members = board["members"]
-    return {"version": board["version"], "tasks": [
+    public = {"version": board["version"], "tasks": [
         dict(id=ids[row["id"]], member=f"M{members.index(row['member']) + 1}",
              depends_on=[ids[key] for key in row["depends_on"]], status=row["status"],
              attempt=row["attempt"], reason=row["reason"], evidence_count=len(row["locators"]))
         for row in board["tasks"]]}
+    addresses = {row["id"]: {key: row[key] for key in ("id", "member", "attempt")} for row in public["tasks"]}
+    completed = [addresses[r["id"]] for r in public["tasks"] if r["status"] == "completed"]
+    for row in public["tasks"]:
+        address = addresses[row["id"]]
+        sent = [m for m in board.get("exchanges", ()) if m["sender"] == address]
+        received = [m for m in board.get("exchanges", ()) if m["recipient"] == address and m["delivered"]]
+        if sent or received:
+            row.update(sent_count=len(sent), delivered_count=len(received),
+                       unconfirmed_count=sum(not m["delivered"] for m in sent))
+            if address in completed:
+                row["peer_read_count"] = sum(m["sender"] in completed and m.get("peer_read", False)
+                                             for m in received)
+    return public
 
 
 def public_board(run):
     board = json.loads(run.tool_progress_json or "{}").get("team", {"version": 0, "tasks": []})
     return {"version": board["version"], "tasks": [
-        {key: row[key] for key in ("id", "member", "depends_on", "status", "reason", "attempt", "evidence_count")}
+        {key: row[key] for key in ("id", "member", "depends_on", "status", "reason", "attempt", "evidence_count",
+                                       "sent_count", "delivered_count", "unconfirmed_count", "peer_read_count") if key in row}
         for row in board["tasks"]]}
 
 
 def planner_view(board):
-    return {"version": board["version"], "tasks": [
+    return {"version": board["version"], **({"exchanges": board["exchanges"]} if board.get("exchanges") else {}),
+            "tasks": [
         {key: row[key] for key in ("id", "member", "depends_on", "status", "attempt", "reason", "locators")}
         for row in board["tasks"]]}
 
@@ -111,7 +128,7 @@ def propose(board, decision, policy):
             if item.member or item.goal or item.depends_on or item.file_ids:
                 raise ToolSchemaValidationError("状态查询和中止只需要 op 与 id。")
             if item.op == "cancel" and row["status"] != "completed":
-                row.update(status="cancelled", reason="cancelled", locators=[])
+                row.update(status="cancelled", reason="cancelled")
             continue
         if row and row["status"] == "cancelled":
             raise ToolSchemaValidationError("已取消任务不可继续或重派。")
@@ -129,8 +146,13 @@ def propose(board, decision, policy):
             if row["file_ids"] and not set(item.file_ids) <= set(row["file_ids"]):
                 raise ToolSchemaValidationError("后续指引不能扩大文件范围。")
             row["file_ids"] = item.file_ids
-            row["locators"] = [ref for ref in row["locators"] if ref["file_id"] in item.file_ids]
-        row.update(member=member, guidance=item.goal if row["attempt"] else "", attempt=row["attempt"] + 1,
+        # 父级待核验区间与成员本轮可见范围独立。换人仅保留旧目标的权限约束。
+        if row.get("guidance"):
+            row.setdefault("scope_goals", []).append(row["guidance"])
+        if item.op == "reassign":
+            row.setdefault("scope_goals", []).append(row["goal"])
+            row["goal"] = item.goal
+        row.update(member=member, guidance=item.goal if item.op == "continue" else "", attempt=row["attempt"] + 1,
                    status="queued", reason="")
     if max(len(rows), len(new["members"])) > policy.max_total_tool_calls:
         raise ToolSchemaValidationError("任务或成员数量超出总工具预算。")
@@ -192,8 +214,7 @@ def _covers(pages, ref):
     return False
 
 
-def missing_checks(board, sources):
-    """成员读过的区间须由父级核对，只有检索线索时至少核对一项。"""
+def read_pages(sources):
     from app.services.evidence_validation import workspace_page_range
     pages = {}
     for source in sources:
@@ -202,12 +223,22 @@ def missing_checks(board, sources):
             pages.setdefault(identity, []).append((start, end))
     for group in pages.values():
         group.sort(key=lambda pair: pair[0])
+    return pages
+
+
+def covered(pages, ref):
+    return _covers(pages.get((ref["file_id"], ref.get("revision_id")), ()), ref)
+
+
+def missing_checks(board, sources):
+    """成员读过的区间须由父级核对，只有检索线索时至少核对一项。"""
+    pages = read_pages(sources)
     read = {file_id for file_id, _ in pages}
     gaps = []
     for index, row in enumerate(board["tasks"], 1):
         refs = row["locators"]
         checked = [ref for ref in refs if ref["kind"] == "workspace_file_read"]
-        if any(not _covers(pages.get((ref["file_id"], ref.get("revision_id")), ()), ref) for ref in checked) or (
+        if any(not covered(pages, ref) for ref in checked) or (
                 not checked and refs and not any(ref["file_id"] in read for ref in refs)):
             gaps.append(f"T{index}")
     return gaps

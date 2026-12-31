@@ -404,6 +404,11 @@ function PlanScope({ plan, name }: { plan: Plan; name: string }) {
               )}
             </>
           )}
+          {plan.followup_spec?.calendar_review && (
+            <p>
+              按 {plan.timezone} 复核日期条件。跨日后首次检查可能产生额外模型费用。
+            </p>
+          )}
           <p>仅本人查看，不会替你执行。可随时暂停或停止跟进。</p>
         </div>
       )}

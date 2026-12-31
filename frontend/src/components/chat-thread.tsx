@@ -74,6 +74,7 @@ type ChatThreadProps = {
 };
 
 type ThreadMessage = {
+  conversation_id?: string;
   origin?: string;
   mcpResources?: McpResourceSelection[];
   id: string;
@@ -393,6 +394,7 @@ function toThreadMessages(messages: Message[]): ThreadMessage[] {
     .filter((message) => message.role === "user" || message.role === "assistant" || message.role === "system")
     .map((message) => ({
       id: message.id,
+      conversation_id: message.conversation_id,
       role: message.role,
       origin: message.origin,
       content: message.content,
@@ -554,7 +556,8 @@ export function ChatThread({
 }: ChatThreadProps) {
   const [progress, setProgress] = useState<ProgressView>();
   const schedule = scheduleId || progress?.schedule_id;
-  const [creatingSchedule, setCreatingSchedule] = useState(false);
+  const [scheduleGoal, setScheduleGoal] = useState<string | null>(null);
+  const creatingSchedule = scheduleGoal !== null;
   const parallelChoice = useRef<HTMLInputElement>(null);
   const teamChoice = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
@@ -1047,14 +1050,6 @@ export function ChatThread({
       controller.abort();
     };
   }, [composer, editingUserMessageId, isGenerating, projectId]);
-
-  useEffect(() => {
-    if (!highlightedMessageId) {
-      return;
-    }
-    const element = document.getElementById(`message-${highlightedMessageId}`);
-    element?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [highlightedMessageId, threadMessages.length]);
 
   useEffect(() => {
     if (!streamingStartedAt) {
@@ -1824,6 +1819,8 @@ export function ChatThread({
         onRemoveEditingAttachment={removeEditingAttachment}
         onCancelEditLastUser={cancelEditLastUser}
         onSubmitEditLastUser={handleEditLastUserSubmit}
+        onScheduleQuestion={personal && activeConversationId && !schedule && !isLoadingMessages
+          ? setScheduleGoal : undefined}
         onCopyMessage={handleCopyMessage}
         onEnterManageMode={enterManageMode}
         onRegenerateLastAssistant={handleRegenerateLastAssistant}
@@ -1923,11 +1920,11 @@ export function ChatThread({
         )}
         {creatingSchedule && (
           <ScheduleDialog
-            goal={composer.trim()}
+            goal={scheduleGoal}
             conversation={activeConversationId}
             project={projectId}
             projectName={projectName}
-            close={() => setCreatingSchedule(false)}
+            close={() => setScheduleGoal(null)}
             onDisableResearch={() => setTopic(undefined)}
           />
         )}
@@ -1941,7 +1938,7 @@ export function ChatThread({
         ) : (
           <ChatComposer
             onBackground={() => void handleSubmit(undefined, true)}
-            onSchedule={personal ? () => setCreatingSchedule(true) : undefined}
+            onSchedule={personal ? () => setScheduleGoal(composer.trim()) : undefined}
             actionsDisabled={
               isLoadingMessages ||
               isUploading ||

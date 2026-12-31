@@ -122,24 +122,50 @@ def _is_general_knowledge_question(query: str) -> bool:
             and (concept or bool(_SINGLE_TERM.fullmatch(topic)) or (principle is not None and bool(_HAN.search(topic)))))
 
 
+def memory_opt_out(query: str) -> bool:
+    # 只归一化记忆的时间修饰语，保留原文分句和否定词边界。
+    for when in ("之前", "以前", "过去", "先前"):
+        if when not in query:
+            continue
+        for suffix in ("的", "保存的"):
+            for noun in ("长期记忆", "记忆"):
+                phrase = when + suffix + noun
+                query = query.replace("我" + phrase, "我的" + noun).replace(phrase, noun)
+    return bool(_OPT_OUT.search(query))
+
+
+def _asks_for_preferences(text: str) -> bool:
+    if _RECALL_PREFERENCES.fullmatch(text):
+        return True
+    # 不把“请记住我的回答偏好”等保存指令解释成查阅。
+    if not text.endswith("吗"):
+        return False
+    question = text[:-1].removeprefix("你").removeprefix("还")
+    for verb in ("记得", "记住了", "保存了"):
+        if question.startswith(verb + "我的"):
+            subject = question.removeprefix(verb + "我的")
+            return subject in ("偏好", "回复偏好", "回答偏好", "习惯", "长期指令", "回答要求")
+    return False
+
+
 def decide_memory_read(query: str, *, enabled: bool = True, prior_user_text: str = "") -> MemoryReadDecision:
     if not enabled:
         return MemoryReadDecision("disabled", "memory_disabled", "")
     text = normalize(query)
     if not text:
         return MemoryReadDecision("skipped", "empty_query", "")
-    if _OPT_OUT.search(query):
+    if memory_opt_out(query):
         return MemoryReadDecision("skipped", "user_opt_out", "")
     compact = text.strip(" \t。！!?？,.，~～")
     if _SOCIAL.fullmatch(compact):
         return MemoryReadDecision("skipped", "social_only", "")
-    if _RECALL_PREFERENCES.fullmatch(compact):
+    if _asks_for_preferences(compact):
         return MemoryReadDecision("explicit_recall", "user_requested_preferences", text)
     if _FOLLOW_UP.search(text):
         if len(text) <= 80:
             prior = normalize(prior_user_text)
             # 先检查完整原文，避免截断漏掉退出指令或跨行的隐私内容。
-            if (prior and prior != text and not _OPT_OUT.search(prior_user_text)
+            if (prior and prior != text and not memory_opt_out(prior_user_text)
                     and not requests_no_persistence(prior_user_text)
                     and redact_source(prior_user_text) == prior_user_text):
                 return MemoryReadDecision("relevant", "contextual_follow_up", f"{text}\n{prior[:400]}")

@@ -157,6 +157,34 @@ class ChatToolPersistence:
             self.team_mode = json.loads(chat.request_json)["payload"].get("team_mode") is True
             self.handoff = recheck(db, chat)
 
+    def review_team_execution(self, run_id, lease_version, generation_id):
+        """仅在本次审核的有效租约内读取公开任务板，不向审核模型传递成员指令或资料。"""
+        from app.services.agent_team.board import public_board
+        from app.services.tools.run_policy import resolve_tool_run_policy
+
+        if (not self.team_mode or run_id != self.claim.run_id or type(lease_version) is not int
+                or lease_version != self.claim.version):
+            raise ChatToolStateUnavailable("审核上下文与协作运行不匹配")
+        with self.sessions() as db:
+            run = self._lock(db)
+            if run.generation_id != generation_id:
+                raise ChatToolStateUnavailable("审核的回答版本已变化")
+            rows = public_board(run)["tasks"]
+        # 只允许服务端分配的编号及有限状态，不能直接透传公开板上将来可能增加的字段。
+        members = {f"M{i}" for i in range(1, resolve_tool_run_policy("auto").max_total_tool_calls + 1)}
+        tasks = []
+        for index, row in enumerate(rows, 1):
+            counts = {key: row.get(key, 0) for key in
+                      ("sent_count", "delivered_count", "unconfirmed_count", "peer_read_count")}
+            if (row.get("id") != f"T{index}" or row.get("member") not in members
+                    or row.get("status") not in ("queued", "running", "completed", "failed", "blocked", "cancelled")
+                    or type(row.get("attempt")) is not int or row["attempt"] < 1
+                    or any(type(n) is not int or n < 0 for n in counts.values())):
+                raise ChatToolStateUnavailable("协作任务状态无效")
+            tasks.append(dict(id=row["id"], member=row["member"], status=row["status"],
+                              attempt=row["attempt"], **counts))
+        return {"tasks": tasks}
+
     def _verify_team_checkpoint(self, progress, state, next_node):
         from app.services.agent_team.board import project, unseal
 

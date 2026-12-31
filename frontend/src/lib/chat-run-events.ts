@@ -41,6 +41,10 @@ export type TeamBoard = {
     attempt: number;
     depends_on: string[];
     evidence_count: number;
+    sent_count?: number;
+    delivered_count?: number;
+    peer_read_count?: number;
+    unconfirmed_count?: number;
   }[];
 };
 

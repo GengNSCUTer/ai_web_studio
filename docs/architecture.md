@@ -88,13 +88,15 @@ Auto 将原始问题和预算内的会话历史交给模型。普通模式保留
 
 公开检索单独使用公开主题，指定来源须取得正文。本地修订未变且无需复查时可跳过模型，仍须提交本次检查。模型与网络请求在事务锁外执行。
 
+日期复核参考 [nanobot 的时区日历](https://github.com/HKUDS/nanobot/blob/e3cf538ef8ab996d72a9f4b6301eb07acf6450ec/nanobot/cron/service.py)和 [OpenClaw 的定期检查](https://github.com/openclaw/openclaw/blob/7f56e056b5e845f8154605af4c374d5aacc58c5a/docs/gateway/heartbeat.md)。只有显式启用 `followup_spec.calendar_review` 时，[检查上下文](../backend/app/services/followup_context.py)才按计划时区传入服务器检查时刻和当地日期。[结算](../backend/app/services/followup_service.py)将当地日期与本次修订一起保存，跨日不能复用快照。开始检查到结算之间跨过当地午夜时，本轮记为 `superseded`。原有触发日历和工具授权不变。
+
 [Worker](../backend/app/services/chat_run_worker.py)在内存中合并候选片段，只接受正常结束的回答。支持时请求 JSON 输出，仍逐项检查字段、版本和引文。首答有可纠正的问题时，重新核对输入预算、租约、条件版本和资料授权，以原请求加固定错误提示再判断一次。修复不会重做检索，也不附带首答、异常原文或新工具。首次判断、修复和故障接管合计最多两次最终生成。模型截断、连接失败或取消不会触发格式修复。[用量记录](chat.md#跟进判断的请求与用量)单独标明每次判断。
 
 [运行服务](../backend/app/services/chat_run_service.py)核对租约、停止状态和预算后，调用[跟进结算](../backend/app/services/followup_service.py)。在同一事务中依次锁定计划与跟进状态，复查版本、资料权限、来源与[原文引用](../backend/app/services/followup_decision.py)，合并重复事实。反馈也按计划、状态的顺序加锁，以当前版本检查并发冲突。每次反馈递增版本。修改条件、切换方法、暂停、恢复或停止会推进可用版本下界，跨版本的在途检查只有在中间每次变更都能追溯到本人的「有用」「已处理」或「暂缓」反馈时才能继续。过期结果记为 `superseded`，读取或判断不完整记为 `incomplete`，两者均不推进最近完整检查。运行失败或取消沿用 ChatRun 终态。
 
 [Graphiti 用户报告](https://github.com/getzep/graphiti/issues/1956)中曾出现失效记录挤满固定候选窗口、漏掉当前事实的情况。本项目沿用 SQLAlchemy 分批回溯历史，无需图数据库。对象、版本、事实和适用条件精确匹配后，只有来源和方法仍可见的旧提醒（含已处理项）能阻止重复通知，已暂缓的建议到期后须凭本轮证据重新判断。
 
-参考 [Nod 按事项暂缓的测试](https://github.com/n8n-io/nod/blob/a450386200a67dc7c6d8acdf76b8fbca89acd84c/evals/src/world/proactivity-stress.ts#L518-L528)，每张建议将期限保存在自己的反馈中，结算时按事实逐一排除重复项。计划的 `snooze_until` 只记录下一次需复核的时间。到期前开始的检查不能解除暂缓。到期后的完整检查会更新下一个期限，旧卡始终退出待看区。
+参考 [Nod 按事项暂缓的测试](https://github.com/n8n-io/nod/blob/a450386200a67dc7c6d8acdf76b8fbca89acd84c/evals/src/world/proactivity-stress.ts#L518-L528)，每张建议将期限保存在自己的反馈中，结算时按事实逐一排除重复项。计划的 `snooze_until` 只记录下一次需复核的时间。到期前开始的检查不能解除暂缓。到期后的完整检查只为实际纳入输入、来源仍可见且反馈版本和期限仍一致的建议记录内部复核运行编号。剩余建议按最早期限继续等待，旧卡始终退出待看区。
 
 `quiet` 只记录状态，`prepare` 留作私有草稿，只有 `notify` 能进入[待看列表](../backend/app/services/followup_inbox.py)。专属会话只保留简短状态。查看历史时重新检查来源权限，失去权限后隐藏引文和建议。
 

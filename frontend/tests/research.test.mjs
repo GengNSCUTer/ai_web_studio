@@ -37,6 +37,11 @@ test("持续跟进只保留选择的资料和条件，切换交付后清除旧�
     public_query: null,
     urls: [],
   });
+  form.set("calendar_review", "on");
+  const calendar = researchInput(form, ["selected"]);
+  assert.equal(calendar.followup_spec.calendar_review, true);
+  assert.equal(calendar.network, false);
+  assert.equal(calendar.report_file_id, null);
   assert.throws(() => researchInput(form, []), /资料/);
   form.set("network", "on");
   assert.equal(researchInput(form, []).public_query, "原公开主题");

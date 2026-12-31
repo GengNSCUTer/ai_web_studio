@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 
 import { AppConfirmDialog } from "@/components/app-confirm-dialog";
+import { isSavedQuestion } from "@/lib/chat-question";
 import { ChatThread } from "@/components/chat-thread";
 import { ChatSidebar } from "@/components/chat-sidebar";
 import { ConversationExportModal } from "@/components/conversation-export-modal";
@@ -595,7 +596,7 @@ export function ChatApp({
     include_context: false,
     as_zip: false,
   });
-  const [highlightedMessageId] = useState<string | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [projectFiles, setProjectFiles] = useState<ProjectFile[]>([]);
   const [projectStats, setProjectStats] = useState<ProjectStats | null>(null);
   const [isAddingProjectFile, setIsAddingProjectFile] = useState(false);
@@ -735,6 +736,7 @@ export function ChatApp({
 
   function handleNewConversation() {
     messageRequest.current++;
+    setHighlightedMessageId(null);
     setIsLoadingMessages(false);
     setDraftConversationId(null);
     setDraftThreadVersion((current) => current + 1);
@@ -745,6 +747,7 @@ export function ChatApp({
   }
 
   function handleSelectProjectScope(projectScope: string) {
+    if (projectScope !== selectedProjectScope) setHighlightedMessageId(null);
     if (projectScope !== selectedProjectScope && (!selectedConversation ||
         (projectScope !== "all" && (selectedConversation.project_id || "unassigned") !== projectScope))) {
       handleNewConversation();
@@ -888,7 +891,7 @@ export function ChatApp({
       await requestVoid(`/api/backend/projects/${projectId}`, {
         method: "DELETE",
       });
-      setSelectedProjectScope("all");
+      handleSelectProjectScope("all");
       await Promise.all([loadProjects(), loadConversations()]);
       closeWorkspaceModal();
     } catch (error) {
@@ -990,7 +993,42 @@ export function ChatApp({
     }
   }
 
-  async function handleSelectConversation(conversationId: string) {
+  async function openQuestion(conversationId: string, messageId: string) {
+    if (!activeProject) return;
+    const scope = projectRequest.current;
+    const ticket = ++messageRequest.current;
+    const current = () => ticket === messageRequest.current && scope === projectRequest.current;
+    const path = "/api/backend/conversations/" + encodeURIComponent(conversationId);
+    setErrorMessage(null);
+    setHighlightedMessageId(null);
+    setIsLoadingMessages(true);
+    try {
+      const conversation = await requestJson<Conversation>(path);
+      if (!current()) return;
+      if (conversation.project_id !== activeProject.id || conversation.schedule_id) throw Error();
+      const rows = await requestJson<Message[]>(path + "/messages");
+      if (!current()) return;
+      if (!rows.some(row => row.conversation_id === conversationId && row.id === messageId && isSavedQuestion(row))) {
+        throw Error();
+      }
+      setConversations(previous => previous.some(item => item.id === conversationId)
+        ? previous.map(item => item.id === conversationId ? conversation : item) : [conversation, ...previous]);
+      setSelectedConversationId(conversationId);
+      setOpenConversationMenuId(null);
+      setMessages(rows);
+      setHighlightedMessageId(messageId);
+    } catch {
+      if (current()) setErrorMessage(uiLanguage === "en-US"
+        ? "Unable to open the question. It may have been deleted or moved. Search again."
+        : "无法打开原问题，可能已删除或移出工作区。请重新查找。");
+    } finally {
+      if (ticket === messageRequest.current) setIsLoadingMessages(false);
+    }
+  }
+
+  async function handleSelectConversation(conversationId: string, messageId?: string) {
+    if (messageId) return openQuestion(conversationId, messageId);
+    setHighlightedMessageId(null);
     setSelectedConversationId(conversationId);
     setMessages([]);
     setErrorMessage(null);
@@ -1476,7 +1514,7 @@ export function ChatApp({
             }
             projectId={selectedConversation ? selectedConversation.project_id : activeProject?.id ?? null}
             contextInfo={contextInfo}
-            highlightedMessageId={highlightedMessageId}
+            highlightedMessageId={activeProject && selectedConversation?.project_id === activeProject.id ? highlightedMessageId : null}
             uiLanguage={uiLanguage}
             knowledgeBases={knowledgeBases}
             selectedKnowledgeBaseIds={selectedKnowledgeBaseIds}

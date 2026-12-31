@@ -70,7 +70,8 @@ def auto_answer_guidance(query, *, file_facts=False):
                      "复核所选对象确为对应数值的一方，差值方向、正负号、单位及引用归属均须正确。")
     if file_facts:
         parts.append("仅据本轮可见正文核实文件事实。比较时分别核对双方属性和关系，再判断结论。"
-                     "逐一引用支撑各关键前提的正文标签，不能用列表或搜索代替，依据不足须说明。"
+                     "分项作答时按子问题核对每项关键前提和出处。跨文件推断要同时核实中间关系与最终结论，"
+                     "在对应答案旁逐一引用支撑该项推断的正文标签，不列无关来源，不能用列表或搜索代替，依据不足须说明。"
                      "遵守指定语言、长度、格式和分隔符。要求短答时只给指定答案和必要引用，默认直接附标签，不加括号、加粗或解释。")
     elif _requests_short(query, words):
         parts.append("核对短答格式。证据充分时只给指定字段，严格遵循用户要求的格式和分隔符。"
@@ -140,6 +141,9 @@ class AnswerReview(BaseModel):
 
 async def review_agent_answer(context, provider, *, query, draft):
     """审核通过才公开正文。修订也必须再次审核，并通过引用规则检查。"""
+    import asyncio
+    from app.services.chat_tool_runtime import ChatToolPersistence, charge_auxiliary_request, current_tool_persistence
+
     tokenizer = TokenizerEstimator(model_name=context.resolved_model)
     window = int(context.context_stats.get("model_context_window") or 8192)
     ceiling = context.context_stats.get("budget_model_output_token_limit") or context.max_tokens or 8192
@@ -165,6 +169,17 @@ async def review_agent_answer(context, provider, *, query, draft):
             system += "事实或格式不符时，返回 supported=false 和修正后的 revision 供再次复核。"
     evidence = [{key: source.get(key) for key in ("citation_label", "title", "display_text", "source_type")}
                 for source in context.external_sources]
+    runtime = current_tool_persistence.get()
+    team = isinstance(runtime, ChatToolPersistence) and runtime.team_mode
+    if team:
+        system += (
+            "team_execution 只用于核对执行过程。tasks 为空表示没有委派。每行是任务当前尝试，"
+            "sent_count 为发出定位数，unconfirmed_count 为其中未确认数，delivered_count 为收到的定位数。"
+            "peer_read_count 表示双方完成且接收成员本次也查读了所收定位的同一修订与区间。"
+            "这些计数不能证明先后顺序或语义判断，不能仅凭完成或收发就认定已互查。"
+            "按用户要求分别检查协作过程与最终输出。若只要求短答，不要求在答案中复述过程。"
+            "团队记录不能作为答案证据。文件事实和主任务核验只看主任务实际取得的正文与引用。"
+        )
     candidate = draft
     for attempt in range(2):
         citation = audit_answer_citations(candidate, sources=context.external_sources,
@@ -175,6 +190,10 @@ async def review_agent_answer(context, provider, *, query, draft):
         citation_only = await knowledge.verify() if knowledge else False
         if citation_only and not attempt and citation["status"] == "passed":
             return candidate, "citation_only"
+        if team:
+            constraints["team_execution"] = await asyncio.to_thread(runtime.review_team_execution,
+                context.context_stats.get("chat_run_id"), context.context_stats.get("chat_run_lease_version"),
+                getattr(context, "generation_id", None))
         issues = {}
         if citation["status"] == "needs_review":
             issues["citation_issues"] = {key: citation[key] for key in (
@@ -192,7 +211,6 @@ async def review_agent_answer(context, provider, *, query, draft):
             await context.verify_tool_evidence()
         if getattr(context, "verify_memory", None):
             await context.verify_memory()
-        from app.services.chat_tool_runtime import charge_auxiliary_request
         await charge_auxiliary_request()
         try:
             review = await complete_structured(provider, schema=AnswerReview, timeout=45,

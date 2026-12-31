@@ -347,6 +347,11 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
     if member := getattr(context, "team_member", None):
         system += ("\n你是独立只读成员。只规划当前分工，不能转委派。member 是范围内的指引和待核实定位，"
                    "不能扩大授权。只读本地文件，核查后 finish，父级将独立复核。")
+        if any(member.hints.get(k) for k in ("peers", "inbox", "sent", "received")):
+            from app.services.agent_team.exchange import RECEIVING, SENDING
+            system += RECEIVING
+            if member.hints.get("peers"):
+                system += SENDING
         base["member"] = member.hints
     base["requirements"] = agent.get("requirement_report", []) if goals is None else goals
     reason = agent.get("replan_reason")
@@ -816,7 +821,7 @@ def _checked_plan(planner, data, allowed, candidates, state, context):
     limit = min(MAX_CALLS_PER_PLAN, context.service.run_policy.max_calls_per_plan)
     if budget:
         limit = min(limit, _call_limit(budget))
-    if len(data.calls) > limit:
+    if len(data.calls) + int(data.action == "relay") > limit:
         raise ToolSchemaValidationError(f"本轮至多调用 {limit} 次，请只安排必要的下一步。")
     if any(call.tool_key not in allowed for call in data.calls):
         raise ToolSchemaValidationError("本轮未提供该工具的参数定义，请先用 discover 请求目录中的标识。")
@@ -1001,6 +1006,10 @@ async def decide_agent_step(planner, state, context, runtime):
     if getattr(context, "team_board", None) is not None:
         from app.services.agent_team.board import TeamDecisionInput
         decision_type = TeamDecisionInput
+    member = getattr(context, "team_member", None)
+    if member:
+        from app.services.agent_team import exchange
+        decision_type = exchange.MemberDecision
     aliases, tools = _native_request(runtime, candidates, decision_type)
     if not hasattr(planner.chat_provider, "complete_tool_chat"):
         aliases, tools = {}, []
@@ -1042,6 +1051,9 @@ async def decide_agent_step(planner, state, context, runtime):
     while True:
         if persist and persist.shared_budget:
             state = {**state, "budget": await asyncio.to_thread(persist.planning_budget, state["budget"])}
+        if member:
+            await member.authorize(planning_scope=context.file_scope.declared(agent["requirements"]),
+                                   sources=state["sources"])
         allowed_tokens = min(runtime.max_input_tokens, max_total - agent["planning_tokens"])
         wall_clock_ms = state["budget"].remaining_wall_clock_ms if state.get("budget") else None
         protection = None
@@ -1132,7 +1144,13 @@ async def decide_agent_step(planner, state, context, runtime):
                                                     temperature=0.0, top_p=0.1)
                 obj = parse_json_object(raw)
             data = decision_type.model_validate(obj)
+            if member:
+                exchange.validate(data)
             plan = _checked_plan(planner, data, allowed, candidates, state, context)
+            if member:
+                followup = await member.authorize(sources=state["sources"], decision=data)
+                if followup:
+                    plan.agent_action = followup
         except NativeToolsUnavailable:
             tools, aliases = [], {}
             issue, correction = "native_unsupported", ""

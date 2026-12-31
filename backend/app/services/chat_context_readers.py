@@ -8,6 +8,7 @@ from app.services.agent_graph.context_reads import ContextReader
 from app.services.knowledge_context_service import KnowledgeContextService
 from app.services.knowledge_read_runtime import KnowledgeReview, KnowledgeScopeChanged
 from app.services.knowledge_relevance import query_anchors
+from app.services.memory_injection_policy import memory_opt_out
 from app.services.tools.action_guard import _denies, tools_forbidden, web_forbidden
 from app.services.tools.schemas import ExternalSource, redact_sensitive_text
 
@@ -108,6 +109,7 @@ def build_readers(assembly, db, user_id):
     bundle = getattr(assembly, "memory_bundle", None)
     if (bundle and bundle.diagnostics.get("read_decision") == "relevant"
             and assembly.memory_read_settings.memory_enabled and assembly.memory_read_settings.memory_max_chars > 0
+            and not memory_opt_out(query)
             and not _denies(query, ("记忆", "长期记忆"), (["memory"], ["memories"]))):
         readers["memory"] = memory_reader(assembly, sessions, user_id)
     if getattr(assembly, "method_terms", None) and (method := method_reader(assembly, db, sessions, user_id)):

@@ -188,7 +188,7 @@ class TeamGraph(fixtures.Fixture):
                     return team(delegate("a"), delegate("b", depends_on=["a"]))
                 if turn == 2:
                     self.assertEqual([r["status"] for r in board["tasks"]], ["failed", "blocked"])
-                    return team(dict(id="a", op="reassign", member="c", goal="核实甲"), version=board["version"])
+                    return team(dict(id="a", op="reassign", member="c", goal="核实工作区文件甲"), version=board["version"])
                 if turn == 3:
                     self.assertEqual([r["status"] for r in board["tasks"]], ["completed", "completed"])
                     return team(dict(id="b", op="continue", goal="补查甲"), version=board["version"])
@@ -304,6 +304,75 @@ class TeamGraph(fixtures.Fixture):
         self.assertIn("body-selected", result.context_text)
         self.assertEqual(len(self.seen["a"]), 2)
         self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 2)
+
+    def test_revoke_before_confirmation_rejects_pending_message(self):
+        from types import SimpleNamespace
+        from app.models.project_file import ProjectFile
+        from app.models.tool_config import WorkspaceToolSetting
+        from app.services.agent_team import exchange
+        from app.services.tool_invocation_runtime import InvocationRuntimeError
+        from app.services.tools.catalog import ToolCatalog
+        from app.services.tools.file_scope import FileScope, ToolRestriction
+        from app.services.workspace_file_provenance import current_file_provenance
+
+        scope = FileScope(ToolRestriction(), frozenset())
+        peers = {key: exchange.Peer(dict(id=key, member=key, attempt=1), scope) for key in ("T1", "T2")}
+        rows = [dict(**peer.address, status="running") for peer in peers.values()]
+        member = SimpleNamespace(task_id="T2", peers=peers, hints={})
+        with self.sessions.begin() as db:
+            ref = current_file_provenance(db=db, project_file=db.get(ProjectFile, "selected"))
+            db.add(WorkspaceToolSetting(project_id="p", tool_key="workspace.files.read", is_enabled=False))
+        messages = [dict(sender=peers["T1"].address, recipient=peers["T2"].address, delivered=False, purpose="lead",
+            locator=dict(file_id="selected", revision_id=ref["revision_id"], kind="workspace_file_read"))]
+        exchange.prepare(member, rows, messages)
+        with self.sessions() as db:
+            run = self.runtime._lock(db)
+            catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
+            with self.assertRaises(InvocationRuntimeError):
+                exchange.verify_inbox(member, rows, messages, db, run, catalog, confirm=True)
+        self.assertFalse(messages[0]["delivered"])
+        rows[0]["status"] = "cancelled"
+        exchange.prepare(member, rows, messages)
+        self.assertFalse(member.hints["inbox"])
+
+    def test_interrupt_after_send_keeps_pending_receipt_and_read(self):
+        from app.services.chat_run_service import ChatLeaseLost
+        from app.services.chat_tool_runtime import ChatToolPersistence
+
+        waiting = asyncio.Event()
+
+        async def respond(name, turn, body):
+            if name == "parent":
+                if turn == 1:
+                    return team(delegate("a"), delegate("b"))
+                if turn == 2:
+                    return plan_call("workspace.files.read", {"file_id": "selected"})
+                return dict(action="finish")
+            if name == "b":
+                waiting.set()
+                await asyncio.sleep(10)
+                self.fail("接管不得重启成员")
+            if turn == 1:
+                return plan_call("workspace.files.read", {"file_id": "selected"})
+            if turn == 2:
+                await asyncio.wait_for(waiting.wait(), 5)
+                return dict(action="relay", to="T2", attempt=1, ref=1, purpose="lead")
+            raise ChatLeaseLost()
+
+        self.respond = respond
+        with self.assertRaises(asyncio.CancelledError):
+            self.loop.run(self.invoke())
+        self.runtime = ChatToolPersistence(self.sessions, self.runtime.claim)
+        self.runtime.verify()
+        result = self.loop.run(self.invoke())
+        self.assertIn("body-selected", result.context_text)
+        self.assertEqual(len(self.seen["b"]), 1)
+        rows = self.progress()["team"]["tasks"]
+        self.assertEqual([r["reason"] for r in rows], ["interrupted", "interrupted"])
+        self.assertEqual(rows[0]["unconfirmed_count"], 1)
+        self.assertEqual(rows[0]["evidence_count"], 1)
+        self.assertFalse(self.seen["parent"][1]["team"]["exchanges"][0]["delivered"])
+        self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 3)
 
     def test_pause_and_resume_after_batch(self):
         from app.services.chat_agent_wait import ChatAgentWait

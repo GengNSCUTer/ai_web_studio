@@ -41,6 +41,9 @@ export function ScheduleDialog({
   const followup = delivery === "followup";
   const available = !!project && enabledProject === project;
   const [frequency, change] = useState<Frequency>("manual");
+  const [goalText, editGoal] = useState(goal);
+  // 计划与普通消息的长度限制不同。保留原文，按服务端的 Unicode 字符数检查。
+  const tooLong = goalText.length > 32000 && Array.from(goalText.trim()).length > 32000;
   const [busy, lock] = useState(false);
   const [error, fail] = useState("");
   const pending = useRef({ payload: "", key: "" });
@@ -65,7 +68,7 @@ export function ScheduleDialog({
   }, [project]);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || tooLong) return;
     const data = new FormData(event.currentTarget);
     fail("");
     lock(true);
@@ -135,10 +138,16 @@ export function ScheduleDialog({
             className={field}
             name="goal"
             required
-            maxLength={32000}
             rows={2}
-            defaultValue={goal}
+            value={goalText}
+            onChange={(event) => editGoal(event.target.value)}
+            aria-invalid={tooLong}
           />
+          {tooLong && (
+            <span role="alert" className="text-[var(--danger-text)]">
+              计划目标最多 32000 个字符。已保留原文，请缩短后再保存。
+            </span>
+          )}
         </label>
         <div className="rounded-xl bg-[var(--soft-bg)] p-3 leading-6">
           <strong>{projectName || "无项目"}</strong>
@@ -254,6 +263,12 @@ export function ScheduleDialog({
                 placeholder="当时为什么没有采用这个方案？"
               />
             </label>
+            <label>
+              <input type="checkbox" name="calendar_review" /> 按计划时区复核日期条件
+            </label>
+            <small>
+              例如，在截止日前三天提醒我。跨日后首次检查即使资料未变也会调用模型，可能产生额外费用。不会增加触发次数。
+            </small>
             <p className="text-[var(--ink-soft)]">
               {network
                 ? "搜索只使用填写的公开主题。请勿在主题或链接中包含私人信息。"
@@ -321,8 +336,8 @@ export function ScheduleDialog({
             />
           </label>
         ) : (
-          frequency !== "manual" && (
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+          (frequency !== "manual" || followup) && (
+            <div className={frequency === "manual" ? "" : "grid grid-cols-[minmax(0,1fr)_auto] gap-3"}>
               <label>
                 时区（IANA）
                 <input
@@ -338,16 +353,18 @@ export function ScheduleDialog({
                   ))}
                 </datalist>
               </label>
-              <label>
-                执行时间
-                <input
-                  className={field}
-                  type="time"
-                  name="at"
-                  required
-                  defaultValue="09:00"
-                />
-              </label>
+              {frequency !== "manual" && (
+                <label>
+                  执行时间
+                  <input
+                    className={field}
+                    type="time"
+                    name="at"
+                    required
+                    defaultValue="09:00"
+                  />
+                </label>
+              )}
             </div>
           )
         )}
@@ -357,7 +374,7 @@ export function ScheduleDialog({
               {error}
             </p>
           )}
-          <button disabled={busy} className="primary-action rounded-xl p-3">
+          <button disabled={busy || tooLong} className="primary-action rounded-xl p-3 disabled:opacity-50">
             {busy ? "正在保存…" : "保存草稿并预览"}
           </button>
           <small>保存后需在任务中心确认才会生效。</small>

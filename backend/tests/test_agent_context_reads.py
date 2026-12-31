@@ -171,6 +171,9 @@ class ContextReadTests(unittest.IsolatedAsyncioTestCase):
             db.commit()
             task.memory_bundle.recheck_for_prompt(db, user_id="u", project_id="p")
             self.assertIsNone(task.memory_bundle.context_text)
+            task.query = "这次不要使用之前的记忆，帮我分析一下"
+            self.assertNotIn("memory", build_readers(task, db, "u"))
+            task.query = "请结合旅行计划和雪山度假给我建议"
             for decision in ("disabled", "behavior_only", "skipped"):
                 task.memory_bundle.diagnostics["read_decision"] = decision
                 self.assertNotIn("memory", build_readers(task, db, "u"))
