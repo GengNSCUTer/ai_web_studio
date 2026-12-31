@@ -23,7 +23,7 @@ from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvid
 from app.services.tools.providers.feishu_docs import read_feishu_docx
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
 from app.services.tools.result_mappers import extract_mcp_payload, map_mcp_result
-from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolCallResult, ToolDefinition, ToolExecutionFeedbackError, ToolTraceEvent, redact_sensitive_arguments
+from app.services.tools.schemas import ExternalSource, HostAccess, PlannedToolCall, ToolCallResult, ToolDefinition, ToolExecutionFeedbackError, ToolTraceEvent, redact_sensitive_arguments
 
 
 if TYPE_CHECKING:
@@ -47,6 +47,7 @@ class _Registration:
     catalog: ToolCatalog
     definitions: dict[str, ToolDefinition]
     handler: AdapterHandler
+    access: HostAccess
     observer: Callable[[AdapterEvent], None] | None
     timeout_s: float | None
 
@@ -57,7 +58,7 @@ class _Registration:
                 self.observer(AdapterEvent(tool_key, status, int((monotonic() - started) * 1000)))
 
     async def invoke(self, *, definition, call, api_key):
-        if self.definitions.get(call.tool_key) is not definition:
+        if self.definitions.get(call.tool_key) is not definition or definition.host_access is not self.access:
             raise RuntimeError("未注册的工具定义")
         started = monotonic()
         self.notify(definition.tool_key, "started", started)
@@ -105,12 +106,12 @@ class ToolAdapterRunner:
         }
         self._extensions: dict[str, _Registration] = {}
 
-    def register(self, catalog: ToolCatalog, definition: ToolDefinition, handler: AdapterHandler, *,
+    def register(self, catalog: ToolCatalog, definition: ToolDefinition, handler: AdapterHandler, *, access: HostAccess | None = None,
                  observer: Callable[[AdapterEvent], None] | None = None, timeout_s: float | None = None):
         """仅供受信宿主组装实例，不接受请求或模型提供的入口。"""
-        self.register_many(catalog, [definition], handler, observer=observer, timeout_s=timeout_s)
+        self.register_many(catalog, [definition], handler, access=access, observer=observer, timeout_s=timeout_s)
 
-    def register_many(self, catalog: ToolCatalog, definitions: Iterable[ToolDefinition], handler: AdapterHandler, *,
+    def register_many(self, catalog: ToolCatalog, definitions: Iterable[ToolDefinition], handler: AdapterHandler, *, access: HostAccess | None = None,
                       observer: Callable[[AdapterEvent], None] | None = None, timeout_s: float | None = None):
         """一组共用处理器的工具同时安装，校验全部通过后才写入目录。"""
         tools = list(definitions)
@@ -120,14 +121,19 @@ class ToolAdapterRunner:
         name = names.pop()
         if not name.strip() or name in self._handlers or not callable(handler):
             raise ValueError("适配器类型重复或处理器无效")
-        if timeout_s is not None and (
-            type(timeout_s) not in (int, float) or not isfinite(timeout_s) or timeout_s <= 0
-            or any(not tool.read_only or tool.risk_level != "low" or tool.external_network_side_effect
-                   or tool.independent_approval or tool.sandbox_workspace_action for tool in tools)
-        ):
+        if not isinstance(access, HostAccess):
+            raise ValueError("宿主必须明确声明已审核的访问类型")
+        if any(tool.read_only is not True or tool.risk_level != "low" or tool.external_network_side_effect
+               or tool.independent_approval or tool.sandbox_workspace_action or tool.managed_authorization
+               or tool.requires_sandbox_worker or tool.sandbox_session or tool.source_type != "local_manifest"
+               for tool in tools):
+            raise ValueError("扩展处理器仅支持低风险只读工具")
+        if access is HostAccess.LOCAL_READ and any(tool.credential_required or tool.credential_optional for tool in tools):
+            raise ValueError("本地只读扩展不能使用凭据")
+        if timeout_s is not None and (type(timeout_s) not in (int, float) or not isfinite(timeout_s) or timeout_s <= 0):
             raise ValueError("仅低风险只读工具可设置正数超时")
-        installed = catalog._add_extensions(tools)
-        registration = _Registration(catalog, installed, handler, observer, timeout_s)
+        installed = catalog._add_extensions(tools, access)
+        registration = _Registration(catalog, installed, handler, access, observer, timeout_s)
         self._extensions[name] = registration
         self._handlers[name] = registration.invoke
 
@@ -140,7 +146,7 @@ class ToolAdapterRunner:
         """子任务仅复制受信注册项，内置 Provider 使用子任务自己的事务。"""
         for item in self._extensions.values():
             if item.catalog is source:
-                runner.register_many(catalog, item.definitions.values(), item.handler,
+                runner.register_many(catalog, item.definitions.values(), item.handler, access=item.access,
                                      observer=item.observer, timeout_s=item.timeout_s)
 
     async def run(

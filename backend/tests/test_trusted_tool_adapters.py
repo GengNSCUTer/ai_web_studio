@@ -10,7 +10,7 @@ from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.adapters import ToolAdapterRunner
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.executor import ToolExecutor
-from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolDefinition
+from app.services.tools.schemas import ExternalSource, HostAccess, PlannedToolCall, ToolDefinition
 
 
 class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
@@ -35,7 +35,7 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
             observations.append(event)
             raise ValueError("观察器不影响执行")
 
-        self.runner.register(self.catalog, self.definition, self.handler, observer=observe)
+        self.runner.register(self.catalog, self.definition, self.handler, access=HostAccess.LOCAL_READ, observer=observe)
         service = ExternalContextService(registry=self.catalog, executor=self.executor)
         self.assertIsNone(ToolCatalog().get_or_none(self.call.tool_key))
         installed = service.registry.get(self.call.tool_key)
@@ -61,20 +61,55 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
         for definition in (replace(self.definition, adapter_type="workspace_file"),
                            replace(self.definition, tool_key="workspace.files.list")):
             with self.assertRaises(ValueError):
-                self.runner.register(self.catalog, definition, self.handler)
+                self.runner.register(self.catalog, definition, self.handler, access=HostAccess.LOCAL_READ)
         with self.assertRaises(KeyError):
             self.runner.unregister("workspace_file")
-        self.runner.register(self.catalog, self.definition, self.handler)
+        self.runner.register(self.catalog, self.definition, self.handler, access=HostAccess.LOCAL_READ)
         with self.assertRaises(ValueError):
-            self.runner.register(self.catalog, replace(self.definition, tool_key="other"), self.handler)
+            self.runner.register(self.catalog, replace(self.definition, tool_key="other"), self.handler, access=HostAccess.LOCAL_READ)
         bad = replace(self.call, arguments={"id": 1, "adapter_type": "fixture"})
         self.assertEqual((await self.executor.execute(bad))[0].status, "skipped")
         with patch.object(self.executor.credential_resolver, "is_tool_enabled_for_workspace", return_value=False):
             self.assertEqual((await self.executor.execute(self.call))[0].status, "skipped")
         self.runner.unregister("fixture")
-        self.runner.register(self.catalog, replace(self.definition, read_only=False), self.handler)
-        self.assertEqual((await self.executor.execute(self.call))[0].status, "skipped")
+        with self.assertRaises(ValueError):
+            self.runner.register(self.catalog, replace(self.definition, read_only=False), self.handler, access=HostAccess.LOCAL_READ)
         self.handler.assert_not_called()
+
+    async def test_host_access_is_private_and_fail_closed(self):
+        for access in (None, "local_read"):
+            with self.assertRaises(ValueError):
+                self.runner.register(self.catalog, self.definition, self.handler, access=access)
+        for definition in (replace(self.definition, adapter={}), replace(self.definition, source_type="mcp"),
+                           replace(self.definition, managed_authorization=True)):
+            with self.assertRaises(ValueError):
+                self.runner.register(self.catalog, definition, self.handler, access=HostAccess.LOCAL_READ)
+        record = dict(self.definition.to_public_dict(), host_access="local_read", adapter_type="mcp_http")
+        record["adapter"]["host_access"] = "local_read"
+        self.assertTrue(ToolActionGuard.is_network_tool(ToolCatalog._parse_record(record)))
+        self.runner.register(self.catalog, self.definition, self.handler, access=HostAccess.LOCAL_READ)
+        installed = self.catalog.get(self.call.tool_key)
+        self.assertNotIn("host_access", installed.to_public_dict())
+        self.assertIsNone(replace(installed).host_access)
+        for scope in (None, ActionScope("禁止工具"), ActionScope("不要调用 fixture.lookup"),
+                      ActionScope("查询样本", skill_key="other"),
+                      ActionScope("查询样本", research_scope=unittest.mock.Mock(allows=lambda key: False))):
+            self.executor.action_guard = ToolActionGuard(scope)
+            self.assertEqual((await self.executor.execute(self.call))[0].status, "skipped")
+        self.handler.assert_not_called()
+        self.executor.action_guard = ToolActionGuard(ActionScope("不要联网，查询公开样本", allow_external=False))
+        self.assertEqual((await self.executor.execute(self.call))[0].status, "success")
+        self.runner.unregister("fixture")
+        self.runner.register(self.catalog, self.definition, self.handler, access=HostAccess.NETWORK_READ)
+        network = self.catalog.get(self.call.tool_key)
+        for scope in (ActionScope("请用 fixture.lookup"), ActionScope("不要联网", frozenset({self.call.tool_key})),
+                      ActionScope("查询样本", frozenset({self.call.tool_key}), allow_external=False)):
+            self.executor.action_guard = ToolActionGuard(scope)
+            self.assertEqual((await self.executor.execute(self.call))[0].status, "skipped")
+        self.executor.action_guard = ToolActionGuard(ActionScope("查询样本", frozenset({self.call.tool_key})))
+        self.assertFalse(self.executor.action_guard.check(network, {"password": "x"}).allowed)
+        self.assertEqual((await self.executor.execute(self.call))[0].status, "success")
+        self.assertEqual(self.handler.await_count, 2)
 
     async def test_local_timeout_and_outer_cancellation(self):
         async def wait(**kwargs):
@@ -83,15 +118,15 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
         for definition in (replace(self.definition, risk_level="high"), replace(self.definition, read_only=False),
                            replace(self.definition, external_network_side_effect=True)):
             with self.assertRaises(ValueError):
-                self.runner.register(self.catalog, definition, wait, timeout_s=1)
+                self.runner.register(self.catalog, definition, wait, access=HostAccess.LOCAL_READ, timeout_s=1)
         seen = []
-        self.runner.register(self.catalog, self.definition, wait, observer=seen.append, timeout_s=.01)
+        self.runner.register(self.catalog, self.definition, wait, access=HostAccess.LOCAL_READ, observer=seen.append, timeout_s=.01)
         result, events = await self.executor.execute(self.call)
         self.assertEqual(result.status, "error")
         self.assertEqual(events[-1].payload["error_kind"], "tool_feedback")
         self.assertEqual(seen[-1].status, "timeout")
         self.runner.unregister("fixture")
-        self.runner.register(self.catalog, self.definition, wait, observer=seen.append, timeout_s=5)
+        self.runner.register(self.catalog, self.definition, wait, access=HostAccess.LOCAL_READ, observer=seen.append, timeout_s=5)
         with self.assertRaises(TimeoutError):
             async with asyncio.timeout(.05):
                 await self.executor.execute(self.call)
@@ -102,9 +137,9 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
         for bad in (self.definition, replace(other, tool_key="workspace.files.list"),
                     replace(other, adapter_type="sandbox")):
             with self.assertRaises(ValueError):
-                self.runner.register_many(self.catalog, [self.definition, bad], self.handler)
+                self.runner.register_many(self.catalog, [self.definition, bad], self.handler, access=HostAccess.LOCAL_READ)
             self.assertIsNone(self.catalog.get_or_none(self.call.tool_key))
-        self.runner.register_many(self.catalog, [self.definition, other], self.handler)
+        self.runner.register_many(self.catalog, [self.definition, other], self.handler, access=HostAccess.LOCAL_READ)
         child = self.executor.for_task(None)
         self.definition.input_schema.clear()
         self.assertIn("required", self.catalog.get(self.call.tool_key).input_schema)
@@ -126,13 +161,13 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
             manifest = Path(folder) / "empty.json"
             manifest.write_text("[]")
             catalog = ToolCatalog(manifest)
-            tool = replace(self.definition, category="weather", description="查询天气", display_name="天气查询")
-            self.runner.register(catalog, tool, self.handler)
+            tool = self.definition
+            self.runner.register(catalog, tool, self.handler, access=HostAccess.LOCAL_READ)
             executor = ToolExecutor(catalog=catalog, adapter_runner=self.runner)
             service = ExternalContextService(registry=catalog, executor=executor, run_policy=resolve_tool_run_policy("auto"))
             model = ScriptedModel(plan_call(tool.tool_key, {"id": 1}), {"action": "finish"})
             service.planner.chat_provider = model
-            result = await service.build_context(query="查询北京天气", enabled=True, max_chars=5000,
+            result = await service.build_context(query="查询公开样本", enabled=True, max_chars=5000,
                 planner_runtime=PlannerRuntime("openai-compatible", "https://api.example.test/v1", None, "test"))
         self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "completed", result.notices)
         self.assertIn("测试正文", result.context_text)
@@ -160,7 +195,7 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
                 received.append(call.arguments["id"])
                 page = len(received)
                 self.assertEqual(received[-1], cursors[page - 1])
-                return [ExternalSource("lookup", "fixture", "天气记录", f"天气记录第 {page} 页",
+                return [ExternalSource("lookup", "fixture", "样本记录", f"样本记录第 {page} 页",
                     metadata={"raw": {"next_id": cursors[page], "page": page}})], {}
 
             def plan(payload):
@@ -173,15 +208,15 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
                 manifest.write_text("[]")
                 catalog = ToolCatalog(manifest)
                 runner = ToolAdapterRunner()
-                runner.register(catalog, replace(self.definition, category="weather", description="查询天气",
+                runner.register(catalog, replace(self.definition,
                     evidence_projection={"version": "evidence_projection_v1", "mode": "facts_only",
                         "allowed_source_types": ["lookup"], "fact_paths": {
-                            "next_id": "/metadata/raw/next_id", "page": "/metadata/raw/page"}}), lookup)
+                            "next_id": "/metadata/raw/next_id", "page": "/metadata/raw/page"}}), lookup, access=HostAccess.LOCAL_READ)
                 service = ExternalContextService(registry=catalog, run_policy=policy,
                     executor=ToolExecutor(catalog=catalog, adapter_runner=runner))
                 model = ScriptedModel(*([plan] * (pages + 1)))
                 service.planner.chat_provider = model
-                result = await service.build_context(query="请逐页查询北京天气，直到下一页编号为零。",
+                result = await service.build_context(query="请用 fixture.lookup 逐页查询样本，直到下一页编号为零。",
                     enabled=True, max_chars=8000, planner_runtime=PlannerRuntime(
                         "openai-compatible", "https://api.example.test/v1", None, "test"))
             count = min(policy.max_total_tool_calls, pages)

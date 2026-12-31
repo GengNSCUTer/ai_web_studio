@@ -4,7 +4,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
-from typing import Any, TYPE_CHECKING
+from enum import Enum
+from typing import Any, ClassVar, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.services.evidence_context import EvidenceSection
@@ -107,8 +108,16 @@ class ExternalSource:
         return payload
 
 
+class HostAccess(Enum):
+    """只由宿主在安装处理器时声明，清单与请求均没有对应字段。"""
+
+    LOCAL_READ = "local_read"
+    NETWORK_READ = "network_read"
+
+
 @dataclass
 class ToolDefinition:
+    host_access: ClassVar[HostAccess | None] = None
     tool_key: str
     provider: str
     category: str

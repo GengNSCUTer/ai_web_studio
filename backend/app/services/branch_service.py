@@ -23,6 +23,8 @@ from app.services.runtime_lease import aware, owns_live_lease, utcnow, watch_lea
 
 REQUESTS = 12
 TOOLS = 12
+# 父任务首次审核前不得让规划、改写或摘录占用生成和审核额度。
+FINAL_REQUESTS = 2
 MAX_SECONDS = 60
 FINAL_SECONDS = 30
 LIVE = ('queued', 'running')
@@ -36,11 +38,16 @@ def enabled(uid):
     return bool(uid and uid == owner_id() and os.getenv('AIWS_PARALLEL_ANALYSIS') == '1')
 
 
+def remaining(run):
+    return dict(requests=max(0, REQUESTS - run.branch_requests - FINAL_REQUESTS),
+                tools=max(0, TOOLS - run.branch_tools))
+
+
 def _charge(run, *, requests=0, tools=0, final=False):
     if run.branch_requests is None:
         return
     if (min(requests, tools) < 0 or not run.deadline_at or aware(run.deadline_at) <= utcnow()
-            or run.branch_requests + requests > REQUESTS - (0 if final else 1) or run.branch_tools + tools > TOOLS):
+            or run.branch_requests + requests > REQUESTS - (0 if final else FINAL_REQUESTS) or run.branch_tools + tools > TOOLS):
         raise BranchBudgetExceeded()
     run.branch_requests += requests
     run.branch_tools += tools
@@ -94,7 +101,7 @@ def prepare_branches(db, run, context, claim):
             branch_analysis.merge(db, parent, context, results)
         db.commit()
         return False
-    size = min(3, REQUESTS - parent.branch_requests - 1)
+    size = min(3, remaining(parent)['requests'])
     if (size < 2 or _capacity() < 1 or context.verified_file_edit_answer is not None
             or aware(parent.deadline_at) <= utcnow() + timedelta(seconds=FINAL_SECONDS)):
         db.commit()
@@ -206,6 +213,12 @@ def claim_next(db, owner):
     slots = occupancy(db, now)
     if (sum(slots.values()) >= settings.chat_run_global_concurrency - 1
             or slots.get(uid, 0) >= settings.user_chat_concurrency):
+        return None
+    if not remaining(run)['requests']:
+        # 旧版本可能已排入超出可用额度的摘录。释放等待，让父任务继续收口。
+        _stop(row, 'cancelled', 'branch_budget_exhausted', now)
+        db.flush()
+        service.resume_waiting(run, now=now, waiting=waiting)
         return None
     _charge(run, requests=1)
     row.status, row.lease_owner, row.lease_version = 'running', owner, row.lease_version + 1

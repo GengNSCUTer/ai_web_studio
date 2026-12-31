@@ -357,6 +357,18 @@ class ToolCandidateSelector:
                 and not edit_requested(query):
             return ToolCandidate(definition=tool, score=0.0, reasons=["file_edit_intent_absent"])
 
+        if tool.host_access is not None:
+            from app.services.tools.search_index import search_terms
+
+            if tool.tool_key.casefold() in query.casefold():
+                score += 3.0
+                reasons.append("named_extension")
+            else:
+                description = " ".join((tool.display_name, tool.description, *tool.when_to_use))
+                overlap = set(search_terms(query)).intersection(search_terms(description))
+                if overlap:
+                    score += min(1.5, len(overlap) * .3)
+                    reasons.append("extension_description")
         category_match = self._category_hint(tool.category, query)
         if tool.category in {"web_search", "web_fetch", "documentation"}:
             if not skill_scope and not category_match:

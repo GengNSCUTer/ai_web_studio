@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 import base64
 from urllib.parse import unquote
 
+from app.services.tools.schemas import HostAccess
 from app.services.tools.sandbox_keys import SANDBOX_EXECUTE
 from app.services.tools.file_scope import FileScope, resolve_file_scope
 from app.services.tools.file_intent import parse_file_intent, words
@@ -213,6 +214,8 @@ class ToolActionGuard:
 
     @staticmethod
     def is_network_tool(definition):
+        if definition.host_access is HostAccess.LOCAL_READ:
+            return False
         return definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox", "skill_resource"}
 
     def outside_files(self, definition, arguments):
@@ -231,6 +234,13 @@ class ToolActionGuard:
                 return GuardDecision(False, "skill_script_scope_mismatch")
         if self.outside_files(definition, arguments):
             return GuardDecision(False, "outside_original_files")
+        if definition.host_access is not None:
+            if not self.scope or not self.scope.original_task.strip():
+                return GuardDecision(False, "original_task_missing")
+            if self.scope.skill_key and definition.tool_key not in self.scope.confirmed_tool_keys:
+                return GuardDecision(False, "outside_skill_scope")
+            if _denies(self.scope.original_task, (definition.tool_key.lower(),), (list(words(definition.tool_key)),)):
+                return GuardDecision(False, "original_task_forbids_tool")
         network = self.is_network_tool(definition)
         if self._guidance and (network or definition.external_network_side_effect):
             for path, text in strings(arguments):
@@ -287,7 +297,7 @@ class ToolActionGuard:
         if category in {"web_search", "web_fetch", "documentation", "github_read", "feishu_document"} and web_forbidden(task):
             return GuardDecision(False, "original_task_forbids_web")
         if not explicit:
-            if not category_requested(category, task):
+            if definition.host_access is HostAccess.NETWORK_READ or not category_requested(category, task):
                 return GuardDecision(False, "action_outside_original_task")
             if _local_only(task):
                 return GuardDecision(False, "local_evidence_only")

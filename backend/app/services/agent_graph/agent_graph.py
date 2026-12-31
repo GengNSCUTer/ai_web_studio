@@ -307,6 +307,9 @@ async def _execute(state, runtime: Runtime[AgentGraphContext]):
         # 只截断新波次。接管已派发的 wave 时仍逐项对账，已保存结果可在零余额时复用。
         budget.tool_calls_used = max(budget.tool_calls_used, await asyncio.to_thread(context.persistence.attempts_used))
     limit = budget.remaining_tool_calls
+    if getattr(context.persistence, "shared_budget", False):
+        remaining = await asyncio.to_thread(context.persistence.shared_remaining)
+        limit = min(limit, remaining["tools"])
     values["wave"] = context.workflow.start_round(plan=values["plan"], query=values["routed_query"],
         call_ledger=values["call_ledger"], max_tool_calls=min(policy.max_calls_per_plan, limit),
         max_parallel_calls=policy.max_parallel_calls)

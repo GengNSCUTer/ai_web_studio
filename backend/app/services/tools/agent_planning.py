@@ -968,6 +968,8 @@ async def decide_agent_step(planner, state, context, runtime):
     previous_stage = -1
     continuation = None
     while True:
+        if persist and persist.shared_budget:
+            state = {**state, "budget": await asyncio.to_thread(persist.planning_budget, state["budget"])}
         allowed_tokens = min(runtime.max_input_tokens, max_total - agent["planning_tokens"])
         wall_clock_ms = state["budget"].remaining_wall_clock_ms if state.get("budget") else None
         protection = None

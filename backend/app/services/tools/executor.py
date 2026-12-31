@@ -181,7 +181,7 @@ class ToolExecutor:
                 },
             )
         )
-        if not self.credential_resolver.is_tool_enabled_for_workspace(
+        if not definition.enabled_by_default or not self.credential_resolver.is_tool_enabled_for_workspace(
             project_id=self.project_id,
             tool_key=call.tool_key,
         ):

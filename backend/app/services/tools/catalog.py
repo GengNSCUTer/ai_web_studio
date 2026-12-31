@@ -22,7 +22,7 @@ from app.services.tools.onboarding import (
     is_mcp_tool_onboarding_approved,
     validate_tool_onboarding_contract,
 )
-from app.services.tools.schemas import ToolDefinition
+from app.services.tools.schemas import HostAccess, ToolDefinition
 
 
 class ToolCatalog:
@@ -69,7 +69,7 @@ class ToolCatalog:
                     if not available[provider]:
                         self._hidden.add(definition.tool_key)
 
-    def _add_extensions(self, tools: list[ToolDefinition]) -> dict[str, ToolDefinition]:
+    def _add_extensions(self, tools: list[ToolDefinition], access: HostAccess) -> dict[str, ToolDefinition]:
         """仅由当前运行器安装，不能替换清单、用户 MCP 或其他扩展。"""
         installed = {}
         for tool in tools:
@@ -78,6 +78,7 @@ class ToolCatalog:
                 raise ValueError("工具标识无效或已存在")
             # 和内置清单共用质量与观察投影校验，嵌套结构不与调用方共享。
             installed[key] = self._parse_record(asdict(tool))
+            installed[key].host_access = access
         self._definitions.update(installed)
         return installed
 

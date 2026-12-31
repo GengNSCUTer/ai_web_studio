@@ -149,7 +149,9 @@ def apply_plan(state, context, reply) -> bool:
     state["agent_state"].pop("replan_reason", None)
     state["agent_state"]["progress_signal"] = "none"
     if "budget_error" in reply:
-        _agent_stop(state, context, reply["budget_error"], "工具规划达到上下文或累计 Token 预算，回答仅使用已核对的资料。")
+        notice = ("共享请求或工具额度不足，回答仅使用已核对的资料。" if reply["budget_error"] == "shared_budget_exhausted"
+                  else "工具规划达到上下文或累计 Token 预算，回答仅使用已核对的资料。")
+        _agent_stop(state, context, reply["budget_error"], notice)
         return False
     if reply.get("timed_out") or time.perf_counter() >= state["budget"].deadline:
         record_budget_timeout(state, context, round_index=state["round_index"], stage="planner")
