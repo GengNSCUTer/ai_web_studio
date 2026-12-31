@@ -9,6 +9,7 @@ import time
 import httpx
 
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import select
 
 from stage46a_real_e2e import cleanup, prepare_fixture
@@ -100,18 +101,14 @@ def run():
                 page.on('console',lambda message:errors.append('console_error') if message.type=='error' else None)
                 page.goto(BASE_URL+'/chat',wait_until='networkidle',timeout=60000)
                 expect(page.get_by_placeholder('输入你的问题')).to_be_visible(timeout=30000)
-                page.locator('select').nth(0).select_option(project_id)
+                chat_ui.workspace(page).select_option(project_id)
                 rows=[]
                 for scenario,question,required in CASES:
                     page.get_by_role('button',name='新对话').click()
                     page.get_by_test_id('tool-run-mode-selector').select_option('workspace_review')
-                    toggle=page.get_by_role('button',name='联网搜索',exact=True)
-                    if 'is-active' not in (toggle.get_attribute('class') or ''):
-                        toggle.click()
+                    chat_ui.enable_tools(page)
                     page.get_by_placeholder('输入你的问题').fill(question)
-                    page.get_by_role('button',name='发送消息').click()
-                    page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true",timeout=10000)
-                    page.wait_for_function("() => ['发送消息','Send'].includes(document.querySelector('button[type=submit]')?.textContent?.trim())",timeout=TIMEOUT_MS)
+                    chat_ui.send_and_wait(page, TIMEOUT_MS)
                     page.wait_for_load_state('networkidle')
                     row=collect(project_id,file_id,scenario,required)
                     rows.append(row)

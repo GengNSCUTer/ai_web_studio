@@ -1,12 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  BookOpen, ChevronDown, Ellipsis, Folder, History, ListChecks, LogOut,
+  MessageSquareText, PanelLeftClose, Pin, Plus, Search, Settings, SlidersHorizontal, SquarePen,
+} from "lucide-react";
+import { StudioMark } from "./studio-mark";
 import { FollowupNotice } from "./workspace/followup-notice";
 import { QuestionSearch } from "./workspace/question-search";
 import { LegacyThreads } from "./workspace/legacy-threads";
 import Link from "next/link";
 
-import type { Conversation, Project, ProviderInfo, User } from "@/lib/types";
+import type { Conversation, Project, User } from "@/lib/types";
 
 type SidebarText = {
   appTag: string;
@@ -46,11 +51,13 @@ type SidebarText = {
 };
 
 type ChatSidebarProps = {
+  drawer: boolean;
+  onCloseDrawer: () => void;
+  onCollapse: () => void;
   personal: boolean;
   initialThread?: string;
   text: SidebarText;
   currentUser: User | null;
-  providerInfo: ProviderInfo | null;
   conversations: Conversation[];
   filteredConversations: Conversation[];
   activeConversations: Conversation[];
@@ -105,11 +112,13 @@ function formatTime(value: string | null, uiLanguage: "zh-CN" | "en-US") {
 }
 
 export function ChatSidebar({
+  drawer,
+  onCloseDrawer,
+  onCollapse,
   personal,
   initialThread,
   text,
   currentUser,
-  providerInfo,
   conversations,
   filteredConversations,
   activeConversations,
@@ -143,7 +152,15 @@ export function ChatSidebar({
   onExportConversation,
   onDeleteConversation,
 }: ChatSidebarProps) {
-  const [open, setOpen] = useState(Boolean(personal && initialThread));
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const [menuTop, setMenuTop] = useState(0);
+  const english = uiLanguage === "en-US";
+  const close = english ? "Collapse sidebar" : "收起侧栏";
+  const account = currentUser?.username || currentUser?.email || text.unnamedUser;
+
+  useEffect(() => {
+    if (drawer && !document.querySelector("dialog[open]")) closeButton.current?.focus();
+  }, [drawer]);
   const [thread, setThread] = useState(initialThread);
   const project =
     selectedProjectScope === "all"
@@ -159,71 +176,54 @@ export function ChatSidebar({
     const isMenuOpen = openConversationMenuId === conversation.id;
 
     return (
-      <div key={conversation.id} className="relative">
+      <div key={conversation.id} className="studio-record" ref={isMenuOpen ? conversationMenuRef : undefined}>
         <button
           type="button"
+          aria-current={isActive ? "page" : undefined}
+          title={`${conversation.title} · ${conversation.model_name} · ${formatTime(conversation.updated_at, uiLanguage)}`}
           onClick={() => {
-            setOpen(false);
+            onCloseDrawer();
             void onSelectConversation(conversation.id);
           }}
-          className={`conversation-card w-full rounded-2xl border px-4 py-3 pr-12 text-left transition ${
-            isActive ? "is-active" : ""
-          }`}
+          className="flex w-full items-center gap-2 rounded-lg py-2 pr-9 pl-3 text-left"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="line-clamp-2 text-sm font-medium">
-              {conversation.title}
-            </div>
-            {conversation.is_pinned ? (
-              <span className="conversation-pin shrink-0 rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-[0.18em]">
-                PIN
-              </span>
-            ) : null}
-          </div>
-          <div className="conversation-meta mt-2 flex items-center justify-between text-[11px]">
-            <span>{conversation.model_name}</span>
-            <span>{formatTime(conversation.updated_at, uiLanguage)}</span>
-          </div>
+          {conversation.is_pinned && <Pin size={14} aria-label={text.pin} />}
+          <span className="truncate">{conversation.title}</span>
         </button>
 
-        <div className="absolute right-2 top-2">
+        <div className="absolute top-0.5 right-0.5">
           <button
             type="button"
-            onClick={() => onToggleConversationMenu(conversation.id)}
-            className="sidebar-icon-button inline-flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur transition"
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenuTop(Math.max(8, Math.min(rect.bottom + 3, window.innerHeight - 340)));
+              onToggleConversationMenu(conversation.id);
+            }}
+            className="studio-icon"
+            aria-expanded={isMenuOpen}
             aria-label={text.menuLabel}
             title={text.menuLabel}
           >
-            <svg
-              viewBox="0 0 24 24"
-              className="h-4 w-4 fill-none stroke-current stroke-2"
-            >
-              <circle cx="12" cy="5" r="1.5" />
-              <circle cx="12" cy="12" r="1.5" />
-              <circle cx="12" cy="19" r="1.5" />
-            </svg>
+            <Ellipsis />
           </button>
-
           {isMenuOpen ? (
-            <div className="sidebar-menu absolute right-0 z-20 mt-2 w-40 overflow-hidden rounded-2xl border py-1">
+            <div className="studio-menu" style={{ top: menuTop }}
+              onClick={(event) => { if ((event.target as HTMLElement).closest("button")) onCloseDrawer(); }}>
               <button
                 type="button"
                 onClick={() => onRenameConversation(conversation.id)}
-                className="sidebar-menu-item block w-full px-3 py-2 text-left text-sm transition"
               >
                 {text.rename}
               </button>
               <button
                 type="button"
                 onClick={() => void onTogglePinned(conversation)}
-                className="sidebar-menu-item block w-full px-3 py-2 text-left text-sm transition"
               >
                 {conversation.is_pinned ? text.unpin : text.pin}
               </button>
               <button
                 type="button"
                 onClick={() => void onToggleConversationArchived(conversation)}
-                className="sidebar-menu-item block w-full px-3 py-2 text-left text-sm transition"
               >
                 {conversation.is_archived ? text.unarchive : text.archive}
               </button>
@@ -231,7 +231,6 @@ export function ChatSidebar({
                 <button
                   type="button"
                   onClick={() => onMoveConversation(conversation)}
-                  className="sidebar-menu-item block w-full px-3 py-2 text-left text-sm transition"
                 >
                   {text.moveToWorkspace}
                 </button>
@@ -242,7 +241,6 @@ export function ChatSidebar({
                   onClick={() =>
                     void onRemoveConversationFromWorkspace(conversation, null)
                   }
-                  className="sidebar-menu-item block w-full px-3 py-2 text-left text-sm transition"
                 >
                   {text.removeFromWorkspace}
                 </button>
@@ -250,21 +248,19 @@ export function ChatSidebar({
               {!conversation.schedule_id && <button
                 type="button"
                 onClick={() => void onShareConversation(conversation)}
-                className="sidebar-menu-item block w-full px-3 py-2 text-left text-sm transition"
               >
                 {text.shareConversation}
               </button>}
               <button
                 type="button"
                 onClick={() => onExportConversation(conversation)}
-                className="sidebar-menu-item block w-full px-3 py-2 text-left text-sm transition"
               >
                 {text.exportOptions}
               </button>
               {(!conversation.schedule_id || conversation.schedule_deletable) && <button
                 type="button"
                 onClick={() => onDeleteConversation(conversation.id)}
-                className="sidebar-menu-item is-danger block w-full px-3 py-2 text-left text-sm transition"
+                className="text-[var(--danger-text)]"
               >
                 {text.delete}
               </button>}
@@ -276,196 +272,120 @@ export function ChatSidebar({
   }
 
   return (
-    <aside
-      className={`app-sidebar flex w-full min-h-0 shrink-0 flex-col overflow-hidden rounded-[22px] border p-3 lg:h-full lg:w-[276px] ${open ? "max-lg:fixed max-lg:inset-0 max-lg:z-40 max-lg:h-dvh" : ""}`}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <button
-          className="rounded-xl px-3 py-2 text-sm lg:hidden"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          {open ? "收起" : "☰ 工作区"}
-        </button>
-        <h1 className="hidden text-base font-semibold lg:block">
-          AI Web Studio
-        </h1>
-        <Link href={taskCenter} className="text-sm lg:hidden">
-          任务中心
-        </Link>
-        <button
-          type="button"
-          onClick={() => {
-            setOpen(false);
-            onNewConversation();
-          }}
-          className="primary-action rounded-full border px-4 py-2 text-sm transition hover:brightness-105"
-        >
-          {text.newChat}
-        </button>
-      </div>
-      {personal && activeProject && (
-        <FollowupNotice key={activeProject.id} project={activeProject.id} english={uiLanguage === "en-US"} />
-      )}
-      <div
-        className={`min-h-0 flex-1 flex-col lg:flex ${open ? "flex" : "hidden"}`}
-      >
-        <nav className="mt-3 flex items-center justify-around border-y border-white/12 py-2 text-sm">
-          <Link href={taskCenter} className="hidden lg:inline">
-            任务中心
-          </Link>
-          <Link href="/knowledge">{text.knowledgeBase}</Link>
-          <button
-            type="button"
-            className="rounded-lg px-2 py-1"
+    <>
+      {drawer && <button type="button" aria-label={close} onClick={onCloseDrawer}
+        className="fixed inset-0 z-40 bg-[var(--overlay-bg)] lg:hidden" />}
+      <aside id="studio-navigation" className="studio-nav"
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
+          if (openConversationMenuId) onToggleConversationMenu(openConversationMenuId);
+          else if (drawer) onCloseDrawer();
+        }}>
+        <div className="flex h-[60px] shrink-0 items-center gap-2 pl-2">
+          <StudioMark className="size-[29px]" />
+          <span className="text-[16px] font-semibold tracking-[-.03em]">{text.appTag}</span>
+          <button ref={closeButton} type="button" className="studio-icon ml-auto" title={close} aria-label={close}
             onClick={() => {
-              setOpen(false);
-              onOpenSettings();
-            }}
-          >
-            {text.settings}
+              if (window.matchMedia("(min-width: 1024px)").matches) onCollapse();
+              onCloseDrawer();
+            }}>
+            <PanelLeftClose />
           </button>
-        </nav>
-        <div
-          ref={conversationMenuRef}
-          className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden"
-        >
-          <div className="mb-3 flex shrink-0 items-center justify-between">
-            <p className="text-sm font-medium text-white/75">
-              {text.historyChats}
-            </p>
-            {activeProject && (
-              <QuestionSearch key={activeProject.id} project={activeProject.id} name={activeProject.name}
-                english={uiLanguage === "en-US"} onOpen={(conversation, message) => {
-                  setOpen(false);
-                  void onSelectConversation(conversation, message);
-                }} />
-            )}
-            <p className="text-xs text-white/45">
-              {filteredConversations.length}
-              {text.historyCountSuffix ? ` ${text.historyCountSuffix}` : ""}
-            </p>
-          </div>
-
-          <div className="sidebar-section-card mb-3 shrink-0 rounded-2xl border p-2">
-            <div className="mb-2 px-1 text-xs uppercase tracking-[0.18em] text-white/45">
-              {text.workspace}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <select
-                aria-label="选择工作区"
-                value={selectedProjectScope}
-                onChange={(event) => {
-                  setThread(undefined);
-                  onProjectScopeChange(event.target.value);
-                }}
-                className="min-w-0 flex-1 rounded-xl border border-white/10 bg-white/8 px-3 py-2 text-xs text-white outline-none"
-              >
-                <option value="all">{text.allWorkspaces}</option>
-                <option value="unassigned">{text.unassignedWorkspace}</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))}
-              </select>
-              {activeProject ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    void onConfigureProject();
-                  }}
-                  className="shrink-0 rounded-xl border border-white/12 bg-white/8 px-2.5 py-2 text-[11px] text-white/70 transition hover:bg-white/14"
-                >
-                  {text.workspaceManage}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          onScroll={() => { if (openConversationMenuId) onToggleConversationMenu(openConversationMenuId); }}>
+          <button type="button" className="primary-action flex h-10 w-full items-center justify-center gap-2 rounded-[10px] font-medium"
+            onClick={() => { onCloseDrawer(); onNewConversation(); }}>
+            <SquarePen size={17} />{text.newChat}
+          </button>
+          <nav className="studio-links">
+            <div className="flex items-center">
+              <label className="studio-picker flex-1">
+                <Folder size={18} />
+                <span className="truncate">{activeProject?.name ?? (project === "none" ? text.unassignedWorkspace : text.allWorkspaces)}</span>
+                <ChevronDown size={14} />
+                <select aria-label={english ? "Select workspace" : "选择工作区"} value={selectedProjectScope}
+                  onChange={(event) => { setThread(undefined); onProjectScopeChange(event.target.value); }}>
+                  <option value="all">{text.allWorkspaces}</option>
+                  <option value="unassigned">{text.unassignedWorkspace}</option>
+                  {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+              </label>
+              {activeProject && (
+                <button type="button" className="studio-icon" aria-label={text.workspace + " " + text.workspaceManage}
+                  title={text.workspaceManage} onClick={() => { onCloseDrawer(); void onConfigureProject(); }}>
+                  <SlidersHorizontal />
                 </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onCreateProject();
-                }}
-                className="shrink-0 rounded-xl border border-white/12 bg-white/8 px-2.5 py-2 text-xs text-white/75 transition hover:bg-white/14"
-                aria-label={text.newWorkspace}
-              >
-                +
+              )}
+              <button type="button" className="studio-icon" aria-label={text.newWorkspace} title={text.newWorkspace}
+                onClick={() => { onCloseDrawer(); onCreateProject(); }}>
+                <Plus />
               </button>
             </div>
-          </div>
-
-          <input
-            value={conversationQuery}
-            onChange={(event) => onConversationQueryChange(event.target.value)}
-            aria-label={text.conversationSearchPlaceholder}
-            placeholder={text.conversationSearchPlaceholder}
-            className="mb-3 w-full shrink-0 rounded-2xl border border-white/10 bg-white/8 px-4 py-2.5 text-sm text-white placeholder:text-[var(--ink-muted)] outline-none transition focus:border-[#f0c419]/45"
-          />
-
-          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain pr-1">
-            {conversations.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/15 px-4 py-6 text-sm text-white/45">
-                {text.noConversations}
+            <Link href={taskCenter}><ListChecks size={18} />{english ? "Tasks" : "任务中心"}</Link>
+            <Link href="/knowledge"><BookOpen size={18} />{text.knowledgeBase}</Link>
+            {activeProject && (
+              <div className="studio-secondary">
+                <MessageSquareText size={18} />
+                <QuestionSearch key={activeProject.id} project={activeProject.id} name={activeProject.name}
+                  english={english} onOpen={(conversation, message) => {
+                    onCloseDrawer();
+                    void onSelectConversation(conversation, message);
+                  }} />
               </div>
-            ) : null}
-
-            {conversations.length > 0 && filteredConversations.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-white/15 px-4 py-6 text-sm text-white/45">
-                {text.noConversationMatches}
-              </div>
-            ) : null}
-
-            {activeConversations.length > 0 ? (
-              <>
-                <div className="px-1 pt-1 text-[11px] uppercase tracking-[0.2em] text-white/38">
-                  {text.activeChats}
-                </div>
-                {activeConversations.map(renderConversationItem)}
-              </>
-            ) : null}
-
-            {archivedConversations.length > 0 ? (
-              <>
-                <button
-                  type="button"
-                  onClick={onToggleArchived}
-                  className="mt-1 flex items-center justify-between rounded-2xl border border-white/10 bg-white/6 px-3 py-2 text-left text-xs uppercase tracking-[0.18em] text-white/55 transition hover:bg-white/10"
-                >
-                  <span>{text.archivedChats}</span>
-                  <span>
-                    {showArchived ? text.hideArchived : text.showArchived}
-                  </span>
-                </button>
-                {shouldShowArchivedSection
-                  ? archivedConversations.map(renderConversationItem)
-                  : null}
-              </>
-            ) : null}
-          </div>
+            )}
+            {personal && activeProject && (
+              <FollowupNotice key={activeProject.id} project={activeProject.id} english={english} />
+            )}
+          </nav>
+          <label className="studio-filter">
+            <Search size={16} />
+            <input type="search" value={conversationQuery}
+              onChange={(event) => onConversationQueryChange(event.target.value)}
+              aria-label={text.conversationSearchPlaceholder} placeholder={text.conversationSearchPlaceholder} />
+          </label>
+          <h2 className="flex justify-between px-3 pt-5 pb-2 text-xs font-medium text-[var(--ink-muted)]">
+            {text.historyChats}<span>{filteredConversations.length}</span>
+          </h2>
+          {!filteredConversations.length && (
+            <p className="px-3 py-2 text-[13px] text-[var(--ink-muted)]">
+              {conversations.length ? text.noConversationMatches : text.noConversations}
+            </p>
+          )}
+          {activeConversations.map(renderConversationItem)}
+          {archivedConversations.length > 0 && (
+            <>
+              <button type="button" className="my-1 flex w-full items-center justify-between px-3 py-2 text-xs"
+                onClick={onToggleArchived} aria-expanded={showArchived}>
+                {text.archivedChats}<span>{showArchived ? text.hideArchived : text.showArchived}</span>
+              </button>
+              {shouldShowArchivedSection && archivedConversations.map(renderConversationItem)}
+            </>
+          )}
         </div>
         {personal && (
-          <LegacyThreads
-            key={project}
-            project={project}
-            initialThread={thread}
-          />
-        )}
-        <footer className="mt-2 flex items-center justify-between gap-2 border-t border-white/12 pt-2 text-xs">
-          <div className="min-w-0">
-            <p className="truncate" title={currentUser?.email || ""}>
-              {currentUser?.username || currentUser?.email || text.unnamedUser}
-            </p>
-            <p className="text-white/55">{providerInfo?.provider}</p>
+          <div className="studio-secondary">
+            <History size={17} />
+            <LegacyThreads key={project} project={project} initialThread={thread} />
           </div>
-          <button
-            className="shrink-0 rounded-lg px-2 py-2"
-            onClick={() => void onLogout()}
-          >
-            {text.logout}
+        )}
+        <footer className="mt-2 flex items-center gap-1 border-t border-[var(--panel-border)] py-3">
+          <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-lg p-1 text-left hover:bg-[var(--sidebar-hover-bg)]"
+            title={currentUser?.email || text.settings} onClick={onOpenSettings}>
+            <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--accent-soft)] font-semibold text-[var(--accent-strong)]">
+              {Array.from(account)[0]?.toUpperCase()}
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-[13px] font-medium text-[var(--ink-strong)]">{account}</span>
+              {currentUser?.email && currentUser.email !== account && (
+                <span className="block truncate text-[11px] text-[var(--ink-muted)]">{currentUser.email}</span>
+              )}
+            </span>
           </button>
+          <button type="button" className="studio-icon" onClick={onOpenSettings} title={text.settings} aria-label={text.settings}><Settings /></button>
+          <button type="button" className="studio-icon" onClick={() => void onLogout()} title={text.logout} aria-label={text.logout}><LogOut /></button>
         </footer>
-      </div>
-    </aside>
+      </aside>
+    </>
   );
 }

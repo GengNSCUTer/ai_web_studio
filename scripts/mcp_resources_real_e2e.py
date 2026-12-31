@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 from playwright.sync_api import sync_playwright, expect
+import chat_browser as chat_ui
 from sqlalchemy import select, delete
 
 from stage46a_real_e2e import prepare_fixture, cleanup, ROOT, MODEL_TIMEOUT_MS
@@ -119,20 +120,19 @@ def run():
                 page = context.new_page(); page.on("pageerror", lambda e: errors.append(str(e)))
                 page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
                 page.goto(web + "/chat", wait_until="networkidle")
-                page.locator("select").nth(0).select_option(pid)
+                chat_ui.workspace(page).select_option(pid)
                 page.get_by_role("button", name="新对话", exact=True).click()
-                page.get_by_test_id("mcp-resource-picker").click()
+                chat_ui.more_tools(page).get_by_test_id("mcp-resource-picker").click()
                 page.get_by_label("MCP资料服务").select_option(server_id)
                 picker = page.get_by_label("MCP资料选择")
                 expect(picker.get_by_role("checkbox")).to_be_visible(timeout=20000)
                 picker.get_by_role("button", name="预览文本").click()
                 expect(picker.locator("pre")).to_contain_text("保留期限是37天", timeout=20000)
                 picker.get_by_role("checkbox").check()
-                page.get_by_test_id("mcp-resource-picker").click()
+                chat_ui.more_tools(page).get_by_test_id("mcp-resource-picker").click()
+                chat_ui.close_tools(page)
                 page.get_by_placeholder("输入你的问题").fill("只依据我选中的MCP资料，项目资料的保留期限是多少天？用阿拉伯数字回答并引用本轮来源编号。")
-                page.get_by_role("button", name="发送消息", exact=True).click()
-                page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true", timeout=10000)
-                page.wait_for_function("() => ['发送消息','Send'].includes(document.querySelector('button[type=submit]')?.textContent?.trim())", timeout=MODEL_TIMEOUT_MS)
+                chat_ui.send_and_wait(page, MODEL_TIMEOUT_MS)
                 with SessionLocal() as db:
                     conversation = db.scalar(select(Conversation).where(Conversation.project_id == pid).order_by(Conversation.created_at.desc()))
                     answer = db.scalar(select(Message).where(Message.conversation_id == conversation.id, Message.role == "assistant"))

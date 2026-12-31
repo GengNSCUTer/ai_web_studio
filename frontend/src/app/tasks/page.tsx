@@ -1,6 +1,7 @@
 import { parallelAvailable } from "@/lib/parallel-analysis";
 import { cookies } from "next/headers";
 import Link from "next/link";
+import { StudioSection } from "@/components/studio-section";
 import { DocumentTasks, type DocumentTask } from "@/components/document-tasks";
 import { AuthScreen } from "@/components/auth-screen";
 import {
@@ -119,69 +120,64 @@ export default async function TasksPage({
   const project = params.project_id || "";
   const dashboard = view === "tools" || view === "artifacts";
   return (
-    <div className="workspace">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">任务中心</h1>
-        <div className="flex gap-5 text-sm">
-          <Link href="/plugins">插件中心</Link>
-          <Link href="/chat">对话 →</Link>
-        </div>
-      </header>
-      <nav aria-label="任务分类" className="categories">
-        {tabs.map(([id, title]) => (
-          <Link
-            key={id}
-            href={taskLink(id, project)}
-            prefetch={false}
-            aria-current={id === view ? "page" : undefined}
-          >
-            {title}
-          </Link>
-        ))}
-      </nav>
-      <Scope projects={projects} project={project} view={view} />
-      <ActionFeedback
-        key={JSON.stringify([
-          view,
-          project,
-          params.cursor,
-          params.run,
-          params.schedule,
-        ])}
-      >
-        {dashboard ? (
-          await taskDashboard(token, view === "artifacts", runId, project)
-        ) : (
-          <main>
-            {personal?.enabled && view === "schedules" ? (
-              <SchedulePanel
-                parallelEnabled={parallelAvailable(personal)}
-                project={project}
-                projects={projects}
-                id={params.schedule}
-                selectedRun={params.run}
-                cursor={params.cursor}
-              />
-            ) : personal?.enabled && (view === "plans" || view === "inbox") ? (
-              <PersonalPanel
-                key={JSON.stringify([view, project, params.task])}
-                view={view}
-                project={project}
-                projects={projects}
-                initialId={params.task}
-              />
-            ) : (
-              <WorkspaceFeed
-                token={token}
-                project={project}
-                projects={projects}
-                params={params}
-                view={view}
-              />
-            )}
-          </main>
-        )}
-      </ActionFeedback>
-    </div>
+    <StudioSection section="tasks" title="任务中心">
+      <div className="workspace">
+        <nav aria-label="任务分类" className="categories">
+          {tabs.map(([id, title]) => (
+            <Link
+              key={id}
+              href={taskLink(id, project)}
+              prefetch={false}
+              aria-current={id === view ? "page" : undefined}
+            >
+              {title}
+            </Link>
+          ))}
+        </nav>
+        <Scope projects={projects} project={project} view={view} />
+        <ActionFeedback
+          key={JSON.stringify([
+            view,
+            project,
+            params.cursor,
+            params.run,
+            params.schedule,
+          ])}
+        >
+          {dashboard ? (
+            await taskDashboard(token, view === "artifacts", runId, project)
+          ) : (
+            <main>
+              {personal?.enabled && view === "schedules" ? (
+                <SchedulePanel
+                  parallelEnabled={parallelAvailable(personal)}
+                  project={project}
+                  projects={projects}
+                  id={params.schedule}
+                  selectedRun={params.run}
+                  cursor={params.cursor}
+                />
+              ) : personal?.enabled && (view === "plans" || view === "inbox") ? (
+                <PersonalPanel
+                  key={JSON.stringify([view, project, params.task])}
+                  view={view}
+                  project={project}
+                  projects={projects}
+                  initialId={params.task}
+                />
+              ) : (
+                <WorkspaceFeed
+                  token={token}
+                  project={project}
+                  projects={projects}
+                  params={params}
+                  view={view}
+                />
+              )}
+            </main>
+          )}
+        </ActionFeedback>
+      </div>
+    </StudioSection>
   );
 }

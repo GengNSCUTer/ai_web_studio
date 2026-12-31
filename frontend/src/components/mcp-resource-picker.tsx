@@ -1,5 +1,7 @@
 "use client";
 
+import { ChevronDown, Database } from "lucide-react";
+import { SelectedOption } from "./chat-popover";
 import { useState } from "react";
 
 export type McpResourceSelection = { server_id: string; uri: string };
@@ -66,10 +68,15 @@ export function McpResourcePicker({ projectId, selected, onChange, disabled }: {
     finally { setLoading(false); }
   }
 
-  return <div className="mb-2 text-xs">
+  return <div className="text-xs">
+    {selected.length > 0 && <SelectedOption>
+      <button type="button" className="chat-tag" disabled={disabled} onClick={() => onChange([])}>
+        已选 MCP 资料 {selected.length} 份 ×
+      </button>
+    </SelectedOption>}
     <button type="button" data-testid="mcp-resource-picker" disabled={disabled} onClick={() => void toggleOpen()}
-      className="rounded-full border border-[var(--hairline)] px-3 py-1.5 disabled:opacity-50">
-      MCP资料 · {selected.length} {open ? "收起" : "选择"}
+      aria-expanded={open} className="chat-row">
+      <Database size={16} />MCP资料 {selected.length || ""}<ChevronDown className="ml-auto" size={15} />
     </button>
     {selected.length ? <button type="button" disabled={disabled} onClick={() => onChange([])} className="ml-2 underline">清空选择</button> : null}
     {open ? <div className="mt-2 rounded-xl border border-[var(--hairline)] bg-[var(--control-bg)] p-3" aria-label="MCP资料选择">

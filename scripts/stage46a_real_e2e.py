@@ -204,6 +204,7 @@ def cleanup(*, user_id: str, project_id: str) -> None:
 def run() -> None:
     # 仅浏览器入口加载Playwright，HTTP/Worker测试可独立复用临时数据夹具。
     from playwright.sync_api import expect, sync_playwright
+    import chat_browser as chat_ui
 
     token, user_id, project_id, file_id, project_name = prepare_fixture()
     console_errors: list[str] = []
@@ -247,30 +248,20 @@ def run() -> None:
             page.reload(wait_until="networkidle")
             expect(page.get_by_placeholder("输入你的问题")).to_be_visible(timeout=30_000)
 
-            workspace_select = page.locator("select").nth(0)
+            workspace_select = chat_ui.workspace(page)
             if project_id not in workspace_select.locator("option").evaluate_all("options => options.map(o => o.value)"):
                 raise AssertionError("前端没有加载临时测试工作区。")
             workspace_select.select_option(project_id)
             page.get_by_role("button", name="新对话").click()
             page.get_by_test_id("tool-run-mode-selector").select_option("workspace_review")
             # 显式激活已审核的只读工作区 Skill，让候选集只包含文件 list/search/read。
-            page.get_by_test_id("skill-selector").click()
-            page.get_by_test_id("skill-option-workspace.document-review").wait_for(timeout=30_000)
-            page.get_by_test_id("skill-option-workspace.document-review").click()
+            chat_ui.select_skill(page, "workspace.document-review")
             composer = page.get_by_placeholder("输入你的问题")
             composer.fill(
                 "在当前工作区查找并读取 stage46a-readme.md，告诉我文件用途和第一行标题。"
                 "只使用工作区文件工具，先搜索再读取，不要联网，也不要修改文件。"
             )
-            page.get_by_role("button", name="发送消息").click()
-            # ChatRun创建后按钮可能仍显示“发送消息”，不能把按钮文案当成任务完成。
-            # 等待真实SSE/快照驱动的助手终态；失败或取消要立即报错，不能继续等成成功。
-            assistant = page.locator("article.message-assistant").last
-            status = assistant.locator("div").first.get_by_text(
-                re.compile(r"^(done|failed|cancelled)$", re.IGNORECASE)
-            )
-            expect(status).to_be_visible(timeout=MODEL_TIMEOUT_MS)
-            expect(status).to_have_text("done")
+            chat_ui.send_and_wait(page, MODEL_TIMEOUT_MS, require_done=True)
             tool_summary = page.get_by_text(re.compile(r"工具过程 · \d+"))
             expect(tool_summary).to_be_visible(timeout=10_000)
             tool_summary.click()

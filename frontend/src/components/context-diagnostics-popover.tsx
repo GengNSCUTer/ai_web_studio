@@ -1,5 +1,8 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ChartNoAxesColumn } from "lucide-react";
 import { referenceRows } from "@/lib/context-budget";
 import type { ContextBudget, ContextAttachmentChunk, ContextDiagnosticDetails } from "@/lib/types";
 
@@ -53,18 +56,40 @@ export function ContextDiagnosticsPopover({
   onClose,
   onToggleChunk,
 }: ContextDiagnosticsPopoverProps) {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const panel = dialog.current!;
+    panel.showModal();
+    const trigger = opener.current;
+    return () => {
+      panel.close();
+      trigger?.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
   return (
     <div className="relative">
       <button
         type="button"
-        onClick={onToggleOpen}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          setHost(event.currentTarget.closest("main"));
+          const menu = event.currentTarget.closest<HTMLElement>("[popover]");
+          opener.current = menu?.previousElementSibling instanceof HTMLButtonElement
+            ? menu.previousElementSibling : event.currentTarget;
+          menu?.hidePopover();
+          onToggleOpen();
+        }}
         className="context-chip rounded-full border px-3 py-1.5 text-xs transition hover:border-[var(--accent-strong)]"
       >
-        {text.contextButton}
+        <ChartNoAxesColumn size={16} />{text.contextButton}
       </button>
 
-      {isOpen ? (
-        <div className="absolute bottom-[calc(100%+0.75rem)] left-0 z-20 flex max-h-[min(72vh,34rem)] w-[min(92vw,44rem)] flex-col overflow-hidden rounded-[24px] border border-[var(--control-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)] backdrop-blur">
+      {isOpen && createPortal(
+        <dialog ref={dialog} aria-label={text.contextPanelTitle} onCancel={onClose}
+          className="m-auto flex max-h-[min(88dvh,42rem)] w-[min(92vw,44rem)] flex-col overflow-hidden rounded-[20px] border border-[var(--control-border)] bg-[var(--modal-bg)] text-[var(--ink-strong)] shadow-[var(--panel-shadow)] backdrop:bg-black/30">
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline)] px-4 py-3">
             <p className="text-xs uppercase tracking-[0.18em] text-[var(--ink-muted)]">
               {text.contextPanelTitle}
@@ -164,8 +189,9 @@ export function ContextDiagnosticsPopover({
               </details>
             ) : null}
           </div>
-        </div>
-      ) : null}
+        </dialog>,
+        host ?? document.body,
+      )}
     </div>
   );
 }

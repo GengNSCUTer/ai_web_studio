@@ -17,6 +17,7 @@ from stage46a_real_e2e import prepare_fixture, cleanup
 
 def main():
     from playwright.sync_api import sync_playwright, expect
+    import chat_browser as chat_ui
     token, user_id, project_id, _, _ = prepare_fixture()
     errors = []
     try:
@@ -35,18 +36,14 @@ def main():
             page.on("console", lambda m: errors.append("console") if m.type == "error" else None)
             page.goto("http://127.0.0.1:32008/chat", wait_until="networkidle")
             expect(page.get_by_placeholder("输入你的问题")).to_be_visible()
-            page.locator("select").nth(0).select_option(project_id)
+            chat_ui.workspace(page).select_option(project_id)
             page.get_by_role("button", name="新对话", exact=True).click()
             page.get_by_role("button", name="知识库", exact=True).click()
             page.get_by_label(kb_name, exact=True).check()
             composer = page.get_by_placeholder("输入你的问题")
             composer.click()
             composer.fill("根据知识库，如何使用Redis List模拟阻塞队列？请列出两个阻塞出队命令并给出资料引用。")
-            page.get_by_role("button", name="发送消息", exact=True).click()
-            status = page.locator("article.message-assistant").last.locator("div").first.get_by_text(
-                re.compile(r"^(done|failed|cancelled)$", re.IGNORECASE))
-            expect(status).to_be_visible(timeout=240000)
-            expect(status).to_have_text("done")
+            chat_ui.send_and_wait(page, 240000, require_done=True)
             page.screenshot(path="/tmp/aiws-hybrid-chat-20261116.png", full_page=True)
             browser.close()
         with SessionLocal() as db:

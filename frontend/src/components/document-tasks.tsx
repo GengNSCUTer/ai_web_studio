@@ -32,9 +32,9 @@ export function DocumentTasks({ initialTasks, initialRunId }: { initialTasks: Do
     finally { setBusy(false); }
   }
 
-  return <main className="min-h-screen bg-[var(--page-bg)] px-4 py-8 text-[var(--ink-strong)]">
+  return <main>
     <div className="mx-auto max-w-6xl space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">任务产物</h1>
+      <header className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">任务产物</h2>
         <p className="mt-2 text-sm text-[var(--ink-muted)]">查看历史文档的预览和导出文件。新产物请在对应聊天中查看。</p></div>
       </header>
       {error ? <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}

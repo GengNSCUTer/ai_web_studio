@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import select
 
 
@@ -194,7 +195,7 @@ def run() -> None:
                     if installed["status"] != 200:
                         raise AssertionError(f"Skill 真实安装 API 失败：{skill}，status={installed['status']}")
                 page.reload(wait_until="networkidle")
-                page.locator("select").nth(0).select_option(project_id)
+                chat_ui.workspace(page).select_option(project_id)
                 cases = [
                     ("research.source-brief", "guided_research", f"请实际读取网页 {URL}，根据正文说明 Session 什么时候取得连接，什么时候把连接归还池。200 字以内，保留来源。已提供 URL，不需要搜索。", {"web.exa.fetch"}, ("Session", "连接")),
                     ("knowledge.technical-docs", "guided_research", "用 Context7 定位 SQLAlchemy 2.0 官方文档，然后实际查证 ORM Session 的 flush 和 commit 的区别，说明事务是否结束、连接是否归还、commit 是否立即开启新的数据库事务。区分 API 本身行为与示例后续操作，200 字以内并给来源。", {"docs.context7.resolve", "docs.context7.query"}, ("flush", "commit")),
@@ -208,12 +209,9 @@ def run() -> None:
                 for skill, mode, query, expected_tools, answer_terms in cases:
                     page.get_by_role("button", name="新对话").click()
                     page.get_by_test_id("tool-run-mode-selector").select_option(mode)
-                    page.get_by_test_id("skill-selector").click()
-                    page.get_by_test_id("skill-option-" + skill).click()
+                    chat_ui.select_skill(page, skill)
                     page.get_by_placeholder("输入你的问题").fill(query)
-                    page.get_by_role("button", name="发送消息").click()
-                    page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true", timeout=10_000)
-                    page.wait_for_function("() => ['发送消息','Send'].includes(document.querySelector('button[type=submit]')?.textContent?.trim())", timeout=TIMEOUT_MS)
+                    chat_ui.send_and_wait(page, TIMEOUT_MS)
                     report.append(collect(project_id, skill, expected_tools, answer_terms))
                     page.screenshot(path=f"/tmp/aiws-{skill}-real-e2e.png", full_page=True)
                     print(json.dumps(report[-1], ensure_ascii=False), flush=True)

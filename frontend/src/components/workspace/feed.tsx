@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ListChecks } from "lucide-react";
 import { fetchBackendJsonOrNull } from "@/lib/server-backend";
 import { chatRunFailureMessage } from "@/lib/chat-run-events";
 import { statuses, time, type ProjectChoice } from "@/lib/assistant";
@@ -53,7 +54,7 @@ export async function WorkspaceFeed({
   const exact = !pending && !!params.run;
   const root = taskLink(view, project);
   return (
-    <div className="grid gap-3">
+    <div className="grid min-w-0 grid-cols-1">
       {(params.cursor || exact) && (
         <Link className="text-sm" href={root}>
           {exact ? "← 全部运行" : "返回第一页"}
@@ -62,7 +63,8 @@ export async function WorkspaceFeed({
       {!result ? (
         <p role="alert">无法读取记录，请刷新重试。</p>
       ) : !result.items.length ? (
-        <p className="py-10 text-center">
+        <p className="border-t border-[var(--hairline)] py-20 text-center text-sm text-[var(--ink-muted)]">
+          <ListChecks className="mx-auto mb-4" size={30} aria-hidden />
           {exact
             ? "当前范围内未找到这次运行。"
             : pending

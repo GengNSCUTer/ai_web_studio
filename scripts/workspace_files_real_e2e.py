@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import delete, select
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -169,7 +170,7 @@ def run():
             page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
             page.goto(f"{BASE_URL}/chat", wait_until="networkidle", timeout=60_000)
             expect(page.get_by_placeholder("输入你的问题")).to_be_visible(timeout=30_000)
-            page.locator("select").nth(0).select_option(project_id)
+            chat_ui.workspace(page).select_option(project_id)
             cases = [
                 ("exact_name", "请在当前工作区查找并读取 archive-notes.md 的原文，告诉我 CedarLedger 的归档周期。只使用工作区文件工具，不联网、不修改。"),
                 ("continue_search", "请在当前工作区文件中搜索 CedarLedger 并读取匹配原文，告诉我资料归档周期。我不知道文件名；若第一页没找到且还有未检查的文件，请继续搜索下一页。只使用文件工具，不联网、不修改。"),
@@ -178,16 +179,9 @@ def run():
             for scenario, question in cases:
                 page.get_by_role("button", name="新对话").click()
                 page.get_by_test_id("tool-run-mode-selector").select_option("workspace_review")
-                page.get_by_test_id("skill-selector").click()
-                page.get_by_test_id("skill-option-workspace.document-review").wait_for(timeout=30_000)
-                page.get_by_test_id("skill-option-workspace.document-review").click()
+                chat_ui.select_skill(page, "workspace.document-review")
                 page.get_by_placeholder("输入你的问题").fill(question)
-                page.get_by_role("button", name="发送消息").click()
-                page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true", timeout=10_000)
-                page.wait_for_function("""() => {
-                    const text = document.querySelector('button[type=submit]')?.textContent?.trim() || '';
-                    return text === '发送消息' || text === 'Send';
-                }""", timeout=TIMEOUT_MS)
+                chat_ui.send_and_wait(page, TIMEOUT_MS)
                 expect(page.get_by_text(re.compile(r"工具过程 · \d+"))).to_be_visible(timeout=10_000)
                 results.append(collect(project_id, file_id, scenario=scenario))
                 page.screenshot(path=f"/tmp/workspace-files-step2-{scenario}.png", full_page=True)

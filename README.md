@@ -4,11 +4,16 @@
 
 [文档导航](docs/README.md) · [系统架构](docs/architecture.md) · [部署与升级](deploy/README.md) · [开发与评测](docs/evaluation.md)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chat-dark.png">
+  <img src="docs/assets/chat.png" alt="AI Web Studio 示例工作区（合成数据）">
+</picture>
+
 ## 从对话交代工作，在任务中心跟进
 
 登录后从 `/chat` 开始。日常问答可以不选工作区，处理项目资料时选择对应工作区。打开 `/tasks` 查运行记录、处理待办或领取成果。每个账号只能看到自己有权访问的记录。
 
-在输入框选择「后台执行」，或将进行中的回答[转后台](docs/chat.md#什么时候转后台)。绑定账号可以选择「保存计划」，在任务中心确认时间、资料和交付方式，定期接收[专属会话答复或可下载的报告](docs/assistant.md#从对话创建计划)。
+输入问题后，点[输入框的「…」（更多工具）](docs/chat.md#从输入框开始)，选择「后台执行」，或将进行中的回答[转后台](docs/chat.md#什么时候转后台)。绑定账号可以选择「保存计划」，在任务中心确认时间、资料和交付方式，定期接收[专属会话答复或可下载的报告](docs/assistant.md#从对话创建计划)。
 
 只想在条件满足时查看建议，可在启用[持续跟进](docs/assistant.md#持续跟进一项决定)后，选择资料并写清什么变化值得提醒。在任务中心查看「待看建议」、核对引文、修改条件或停止跟进。此功能默认关闭。
 

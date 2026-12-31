@@ -1,4 +1,6 @@
 "use client";
+import { Globe, ChevronDown } from "lucide-react";
+import { SelectedOption } from "../chat-popover";
 import { useEffect, useState } from "react";
 import { request } from "@/lib/assistant";
 type Policy = { project_id: string; public_research_enabled: boolean };
@@ -95,14 +97,16 @@ export function ChatResearch({
       <button
         type="button"
         aria-expanded={open}
-        className={
-          "tool-chip rounded-full border px-3 py-1.5 text-xs " +
-          (value ? "is-active" : "")
-        }
+        className="chat-row"
         onClick={() => show(!open)}
       >
-        {value ? "已指定公开主题" : "公开研究"}
+        <Globe size={16} />{value ? "已指定公开主题" : "公开研究"}<ChevronDown className="ml-auto" size={15} />
       </button>
+      {value && <SelectedOption>
+        <button type="button" className="chat-tag" onClick={() => change("")}>
+          {tools ? "本轮公开主题 · " + value : "工具已关闭，公开主题不会发送"} ×
+        </button>
+      </SelectedOption>}
       {(open || value) && (
         <div className="w-full">
           {open ? (

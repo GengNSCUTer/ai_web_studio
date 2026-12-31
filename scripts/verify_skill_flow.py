@@ -5,7 +5,8 @@ import os
 import sys
 from pathlib import Path
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import select
 
 
@@ -143,32 +144,11 @@ def run() -> None:
             if isinstance(item, dict)
         ):
             raise AssertionError("Research Skill is not ready in the authenticated API response")
-        selector = page.get_by_test_id("skill-selector")
-        expect(selector).to_be_visible(timeout=30_000)
-        expect(selector).to_be_enabled(timeout=30_000)
-        selector.click()
-        option = page.get_by_test_id(f"skill-option-{SKILL_KEY}")
-        expect(option).to_be_visible(timeout=10_000)
-        option.click()
-        expect(selector).to_contain_text("联网研究简报")
+        chat_ui.select_skill(page, SKILL_KEY, "联网研究简报")
 
-        composer = page.locator("textarea").last
+        composer = page.locator(".chat-composer-textarea")
         composer.fill("请联网核查 Python 3.14 当前最新稳定小版本，并给出简短结论、来源和不确定性。")
-        submit = page.locator('button[type="submit"]')
-        expect(submit).to_be_enabled()
-        submit.click()
-        page.wait_for_function(
-            "() => document.querySelector('button[type=submit]')?.disabled === true",
-            timeout=10_000,
-        )
-        page.wait_for_function(
-            """() => {
-                const button = document.querySelector('button[type=submit]');
-                const text = button?.textContent?.trim() || '';
-                return text === '发送消息' || text === 'Send';
-            }""",
-            timeout=240_000,
-        )
+        chat_ui.send_and_wait(page, 240_000)
         if captured_payload.get("skill_key") != SKILL_KEY:
             raise AssertionError("Frontend chat request did not include the selected skillKey")
         page.screenshot(path="/tmp/aiws-skill-flow-desktop.png", full_page=True)
@@ -176,10 +156,7 @@ def run() -> None:
         mobile = context.new_page()
         mobile.set_viewport_size({"width": 390, "height": 844})
         mobile.goto(f"{BASE_URL}/chat", wait_until="networkidle", timeout=60_000)
-        mobile_selector = mobile.get_by_test_id("skill-selector")
-        expect(mobile_selector).to_be_visible(timeout=30_000)
-        mobile_selector.click()
-        expect(mobile.get_by_test_id(f"skill-option-{SKILL_KEY}")).to_be_visible(timeout=10_000)
+        chat_ui.skill_option(mobile, SKILL_KEY)
         mobile.screenshot(path="/tmp/aiws-skill-flow-mobile.png", full_page=True)
         browser.close()
 

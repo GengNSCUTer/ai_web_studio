@@ -1,6 +1,7 @@
 """固定账号真实在线模型、多会话、记忆治理及浏览器诊断验收；不输出凭据。"""
 
 import json
+import re
 from chat_sse_client import chat_stream, iter_sse_events
 import os
 import sys
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 import httpx
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import delete, select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
@@ -146,15 +148,15 @@ def run():
             page.on("pageerror", lambda _: errors.append("pageerror"))
             page.on("console", lambda item: errors.append("console") if item.type == "error" else None)
             page.goto(f"{WEB}/chat", wait_until="networkidle", timeout=60000)
-            page.locator("select").nth(0).select_option(a)
+            chat_ui.workspace(page).select_option(a)
             page.get_by_role("button", name="新对话", exact=True).click()
             composer = page.get_by_placeholder("输入你的问题")
             composer.fill("可用性验收数据库及代号是什么？根据背景用一句话回答，不调用工具。")
             page.get_by_role("button", name="发送消息", exact=True).click()
             expect(page.get_by_text("FallbackT52", exact=False).last).to_be_visible(timeout=240000)
-            # 回答结束后输入框为空，发送按钮按产品规则仍禁用；按按钮文本恢复判断收口。
+            # 回答结束后输入框为空，发送按钮按产品规则仍禁用；按发送控件恢复判断收口。
             expect(page.get_by_role("button", name="发送消息", exact=True)).to_be_visible(timeout=240000)
-            page.get_by_role("button", name="上下文", exact=True).click()
+            chat_ui.more_tools(page).get_by_role("button", name=re.compile(r"^(上下文|Context)$")).click()
             expect(page.get_by_text("本轮实际注入的长期记忆", exact=True)).to_be_visible()
             expect(page.get_by_text("语义 + 词法", exact=True)).to_be_visible()
             expect(page.get_by_text(fallback["id"], exact=False)).to_be_visible()

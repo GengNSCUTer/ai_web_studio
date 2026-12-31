@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { BookOpen, Library, Plus } from "lucide-react";
+import { StudioSection } from "@/components/studio-section";
 import { ChangeEvent, FormEvent, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
@@ -784,112 +786,79 @@ export function KnowledgeWorkspace({
     }
   }
 
+  const english = initialSettings?.ui_language === "en-US";
   return (
-    <main className="min-h-screen bg-[var(--app-bg)] px-4 py-5 text-[var(--ink-strong)] sm:px-6">
-      <div className="mx-auto flex min-h-[calc(100vh-2.5rem)] max-w-7xl flex-col gap-4">
-        <header className="rounded-[28px] border border-[var(--panel-border)] bg-[var(--panel-bg)] px-5 py-4 shadow-[var(--panel-shadow)]">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <p className="text-xs uppercase tracking-[0.35em] text-[var(--ink-muted)]">Knowledge Base</p>
-              <h1 className="mt-2 text-3xl font-semibold">个人知识库</h1>
-              <p className="mt-2 max-w-2xl text-sm leading-7 text-[var(--ink-soft)]">
-                当前阶段已进入 RAG-3：支持文档解析、Markdown 预览、Chunk 分块、Embedding、FAISS 索引与检索测试。
-                本阶段先打通文本 RAG，PDF 内图片和复杂表格先保留解析资产扩展点，后续再做 OCR / caption / 多模态索引。
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Link
-                href="/tasks"
-                className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-2 text-sm text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
-              >
-                任务中心
-              </Link>
-              <Link
-                href="/chat"
-                className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-2 text-sm text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
-              >
-                对话
-              </Link>
-              <button
-                type="button"
-                onClick={() => setIsCreateOpen(true)}
-                className="primary-action rounded-full px-5 py-2 text-sm font-medium transition hover:brightness-105"
-              >
-                新建知识库
-              </button>
-            </div>
-          </div>
-        </header>
-
+    <StudioSection
+      section="knowledge"
+      theme={initialSettings?.theme_mode}
+      english={english}
+      title={english ? "My knowledge bases" : "个人知识库"}
+      actions={
+        <button
+          type="button"
+          onClick={() => setIsCreateOpen(true)}
+          className="primary-action inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium hover:brightness-105"
+        >
+          <Plus size={17} aria-hidden />{english ? "New knowledge base" : "新建知识库"}
+        </button>
+      }
+    >
+      <main className="flex flex-col gap-4 border-t border-[var(--hairline)] pt-5">
         {errorMessage ? (
           <div className="rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-sm text-[var(--danger-text)]">
             {errorMessage}
           </div>
         ) : null}
 
-        <section className="grid min-w-0 min-h-0 flex-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-          <aside className="min-w-0 min-h-0 rounded-[26px] border border-[var(--panel-border)] bg-[var(--panel-bg)] p-4 shadow-[var(--panel-shadow)]">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-semibold">知识库列表</h2>
-                <p className="text-xs text-[var(--ink-muted)]">共 {knowledgeBases.length} 个</p>
-              </div>
-              <span className="rounded-full bg-[var(--accent-soft)] px-3 py-1 text-xs text-[var(--accent-strong)]">
-                {currentUser.username}
-              </span>
+        <section className={activeId ? "grid items-start gap-7 lg:grid-cols-[280px_minmax(0,1fr)]" : ""}>
+          <aside className={activeId ? "min-w-0 rounded-xl bg-[var(--sidebar-bg)] p-3" : ""}>
+            <div className="mb-3 flex items-center justify-between gap-4 text-sm text-[var(--ink-muted)]">
+              <h2 className="shrink-0">{english ? "All knowledge bases" : "全部知识库"} · {knowledgeBases.length}</h2>
+              <span className="truncate">{currentUser.username}</span>
             </div>
-
-            <div className="max-h-[calc(100vh-260px)] space-y-2 overflow-y-auto pr-1">
-              {sortedKnowledgeBases.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-[var(--control-border)] bg-[var(--soft-bg)] p-5 text-sm leading-7 text-[var(--ink-soft)]">
-                  还没有知识库。先新建一个知识库，后续再上传文档。
-                </div>
-              ) : (
-                sortedKnowledgeBases.map((item) => (
-                  <Link
-                    key={item.id}
-                    href={`/knowledge/${item.id}`}
-                    className={`block rounded-3xl border px-4 py-3 transition ${
-                      item.id === activeId
-                        ? "border-[var(--accent-strong)] bg-[var(--accent-soft)]"
-                        : "border-[var(--control-border)] bg-[var(--control-bg)] hover:border-[var(--accent-strong)]"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold">{item.name}</p>
-                        <p className="mt-1 line-clamp-2 text-xs leading-5 text-[var(--ink-soft)]">
-                          {item.description || "暂无描述"}
-                        </p>
-                      </div>
-                      <span className="shrink-0 rounded-full border border-[var(--control-border)] px-2 py-0.5 text-[10px] text-[var(--ink-muted)]">
-                        {item.document_count} 文档
-                      </span>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
-                      <span>{projectName(initialProjects, item.project_id)}</span>
-                      <span>{formatDateTime(item.updated_at ?? item.created_at)}</span>
-                    </div>
-                  </Link>
-                ))
-              )}
+            <div className={activeId ? "flex gap-1 overflow-auto lg:grid lg:max-h-[calc(100dvh-260px)] lg:grid-cols-1" : "grid gap-4 sm:grid-cols-2 lg:grid-cols-3"}>
+              {sortedKnowledgeBases.map((item) => (
+                <Link
+                  key={item.id}
+                  href={`/knowledge/${item.id}`}
+                  aria-current={item.id === activeId ? "page" : undefined}
+                  className={`block min-w-0 transition ${activeId
+                    ? "max-lg:w-48 max-lg:shrink-0 rounded-lg p-3 hover:bg-[var(--control-hover-bg)] aria-[current]:bg-[var(--accent-soft)]"
+                    : "rounded-xl border border-[var(--hairline)] p-5 hover:border-[var(--accent-strong)]"}`}
+                >
+                  <div className="flex items-center gap-3">
+                    <BookOpen size={18} className="shrink-0 text-[var(--accent-strong)]" aria-hidden />
+                    <h3 className="min-w-0 truncate font-medium" title={item.name}>{item.name}</h3>
+                    <span className="ml-auto shrink-0 text-xs text-[var(--ink-muted)]">
+                      {item.document_count} {english ? "docs" : "文档"}
+                    </span>
+                  </div>
+                  <p className={`mt-2 line-clamp-2 text-sm leading-6 text-[var(--ink-soft)] ${activeId ? "max-lg:hidden" : ""}`}>
+                    {item.description || (english ? "No description" : "暂无描述")}
+                  </p>
+                  <div className={`mt-4 flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)] ${activeId ? "max-lg:hidden" : ""}`}>
+                    <span className="truncate">{projectName(initialProjects, item.project_id)}</span>
+                    <span className="shrink-0">{formatDateTime(item.updated_at ?? item.created_at)}</span>
+                  </div>
+                </Link>
+              ))}
             </div>
           </aside>
 
-          <section className="min-w-0 min-h-0 rounded-[26px] border border-[var(--panel-border)] bg-[var(--panel-bg)] p-4 shadow-[var(--panel-shadow)]">
+          <section className="min-w-0">
             {visibleActiveKnowledgeBase ? (
               <div className="flex h-full min-w-0 min-h-0 flex-col">
                 <div className="flex min-w-0 flex-col gap-4 border-b border-[var(--hairline)] pb-4 lg:flex-row lg:items-start lg:justify-between">
                   <div className="min-w-0">
-                    <p className="text-xs uppercase tracking-[0.26em] text-[var(--ink-muted)]">
+                    <p className="text-xs text-[var(--ink-muted)]">
                       {projectName(initialProjects, visibleActiveKnowledgeBase.project_id)}
                     </p>
-                    <h2 className="mt-2 text-3xl font-semibold">{visibleActiveKnowledgeBase.name}</h2>
+                    <h2 className="mt-2 text-xl font-semibold">{visibleActiveKnowledgeBase.name}</h2>
                     <p className="mt-2 max-w-3xl text-sm leading-7 text-[var(--ink-soft)]">
                       {visibleActiveKnowledgeBase.description || "暂无描述。"}
                     </p>
                   </div>
-                  <div className="grid min-w-0 grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                  <div className="grid min-w-0 grid-cols-4 text-xs lg:shrink-0">
                     <Metric label="文档" value={`${visibleActiveKnowledgeBase.document_count}`} />
                     <Metric label="Chunk" value={`${visibleActiveKnowledgeBase.chunk_size}/${visibleActiveKnowledgeBase.chunk_overlap}`} />
                     <Metric label="召回" value={`Top ${visibleActiveKnowledgeBase.retrieval_top_k}`} />
@@ -898,8 +867,13 @@ export function KnowledgeWorkspace({
                 </div>
 
                 <div className="space-y-4 py-4">
-                  <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
-                    <Panel title="配置概览" subtitle="RAG-3 已接入分块与向量索引；更换 Embedding 模型后需要重建索引。">
+                  <details className="group rounded-xl bg-[var(--soft-bg)]">
+                    <summary className="flex list-none items-center justify-between gap-3 p-4 text-sm font-medium">
+                      <span>配置概览 · {retrievalModeLabel(visibleActiveKnowledgeBase.retrieval_mode)}</span>
+                      <span className="text-xs text-[var(--ink-muted)] transition group-open:rotate-180">⌄</span>
+                    </summary>
+                    <div className="border-t border-[var(--hairline)] p-4">
+                      <p className="mb-3 text-xs text-[var(--ink-muted)]">更换 Embedding 模型后需要重建索引。</p>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Info label="解析器" value={visibleActiveKnowledgeBase.parser_provider} />
                         <Info
@@ -929,23 +903,10 @@ export function KnowledgeWorkspace({
                           </p>
                         </div>
                       </div>
-                    </Panel>
+                    </div>
+                  </details>
 
-                    <Panel title="阶段状态" subtitle="当前阶段聚焦文本索引和检索可观测；聊天引用会在 RAG-5 接入。">
-                      <div className="grid gap-2 text-sm text-[var(--ink-soft)] sm:grid-cols-2">
-                      <StatusLine done label="知识库配置已持久化" />
-                      <StatusLine done label="文档上传记录已接入" />
-                      <StatusLine done label="本地基础解析已接入" />
-                      <StatusLine done label="Markdown 预览已接入" />
-                      <StatusLine done label="MinerU 凭据与远程解析已接入" />
-                      <StatusLine done label="Chunk / Embedding / FAISS 已接入" />
-                      <StatusLine done label="检索测试已接入" />
-                      <StatusLine label="聊天引用待接入" />
-                      </div>
-                    </Panel>
-                  </div>
-
-                  <details className="group min-w-0 rounded-[24px] border border-[var(--control-border)] bg-[var(--soft-bg)]">
+                  <details className="group min-w-0 rounded-xl bg-[var(--soft-bg)]">
                     <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium text-[var(--ink-soft)] marker:hidden">
                       <span>高级配置 · MinerU 远程解析</span>
                       <span className="text-xs text-[var(--ink-muted)] transition group-open:rotate-180">⌄</span>
@@ -1000,7 +961,7 @@ export function KnowledgeWorkspace({
                 </div>
 
                 <div className="min-w-0 min-h-0 flex-1 space-y-4">
-                  <Panel title="文档" subtitle="上传后依次触发解析与索引；索引成功后可在右侧做检索测试。">
+                  <Panel title="文档" subtitle={`当前列表中已索引 ${documents.filter((doc) => doc.index_status === "indexed").length} / ${documents.length} 份。上传后自动解析并建立索引。`}>
                     <div className="mb-4 flex flex-wrap items-center gap-2">
                       <input
                         ref={fileInputRef}
@@ -1018,18 +979,18 @@ export function KnowledgeWorkspace({
                         {isUploading ? "上传中..." : "上传文档"}
                       </button>
                       <span className="text-xs text-[var(--ink-muted)]">
-                        当前复用聊天附件上传链路，支持 txt/md/pdf/docx 等现有格式。
+                        支持 TXT、Markdown、PDF、DOCX 等格式。
                       </span>
                     </div>
 
-                    <div className="max-h-[360px] space-y-2 overflow-y-auto pr-1">
+                    <div className="max-h-[360px] overflow-y-auto pr-1">
                       {documents.length === 0 ? (
                         <EmptyBox text="还没有文档。上传文件后，这里会出现文档记录和解析状态。" />
                       ) : (
                         documents.map((document) => (
                           <div
                             key={document.id}
-                            className="rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-3"
+                            className="border-t border-[var(--hairline)] py-4"
                           >
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0">
@@ -1052,7 +1013,7 @@ export function KnowledgeWorkspace({
                                 type="button"
                                 onClick={() => void handleParseDocument(document)}
                                 disabled={parsingDocumentId === document.id}
-                                className="rounded-full border border-[var(--control-border)] bg-[var(--soft-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)] disabled:cursor-not-allowed disabled:opacity-60"
+                                className="rounded-lg border border-[var(--hairline)] px-3 py-1.5 text-xs text-[var(--ink-soft)] hover:bg-[var(--soft-bg)] disabled:cursor-not-allowed disabled:opacity-60"
                               >
                                 {parsingDocumentId === document.id
                                   ? "解析中..."
@@ -1064,7 +1025,7 @@ export function KnowledgeWorkspace({
                                 type="button"
                                 onClick={() => void handlePreviewDocument(document)}
                                 disabled={!document.parsed_markdown_path}
-                                className="rounded-full border border-[var(--control-border)] bg-[var(--soft-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)] disabled:cursor-not-allowed disabled:opacity-45"
+                                className="rounded-lg border border-[var(--hairline)] px-3 py-1.5 text-xs text-[var(--ink-soft)] hover:bg-[var(--soft-bg)] disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 预览 Markdown
                               </button>
@@ -1072,7 +1033,7 @@ export function KnowledgeWorkspace({
                                 type="button"
                                 onClick={() => void handleIndexDocument(document)}
                                 disabled={indexingDocumentId === document.id || document.parse_status !== "parsed"}
-                                className="rounded-full border border-[var(--control-border)] bg-[var(--soft-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)] disabled:cursor-not-allowed disabled:opacity-45"
+                                className="rounded-lg border border-[var(--hairline)] px-3 py-1.5 text-xs text-[var(--ink-soft)] hover:bg-[var(--soft-bg)] disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 {indexingDocumentId === document.id
                                   ? "索引中..."
@@ -1093,7 +1054,7 @@ export function KnowledgeWorkspace({
                   </Panel>
 
                   <div className="min-w-0 space-y-4">
-                    <Panel title="检索测试" subtitle="用于定位解析、分块、Embedding 和召回质量问题；聊天接入前先在这里验证。">
+                    <Panel title="检索测试" subtitle="输入问题，检查检索结果是否包含需要的内容。">
                       <form onSubmit={handleTestRetrieval} className="space-y-3">
                         <textarea
                           value={retrievalQuery}
@@ -1273,15 +1234,15 @@ export function KnowledgeWorkspace({
                       ) : null}
                     </Panel>
 
-                    <details className="group min-w-0 rounded-[24px] border border-[var(--control-border)] bg-[var(--soft-bg)]">
+                    <details className="group min-w-0 rounded-xl bg-[var(--soft-bg)]">
                       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium text-[var(--ink-soft)] marker:hidden">
                         <span>检索观测与评测</span>
                         <span className="text-xs text-[var(--ink-muted)] transition group-open:rotate-180">⌄</span>
                       </summary>
                       <div className="border-t border-[var(--hairline)] p-4">
                         <Panel
-                          title="RAG-6.0 检索观测"
-                          subtitle="先把检索日志和小型评测集打通，为后续 Hybrid、Parent-Child、Contextual Retrieval 提供基线。"
+                          title="检索观测"
+                          subtitle="查看检索日志，使用评测集比较检索效果。"
                         >
                           <div className="space-y-5">
                         <div>
@@ -1481,13 +1442,13 @@ export function KnowledgeWorkspace({
                       </div>
                     </details>
 
-                    <details className="group min-w-0 rounded-[24px] border border-[var(--control-border)] bg-[var(--soft-bg)]">
+                    <details className="group min-w-0 rounded-xl bg-[var(--soft-bg)]">
                       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium text-[var(--ink-soft)] marker:hidden">
                         <span>任务历史</span>
                         <span className="text-xs text-[var(--ink-muted)] transition group-open:rotate-180">⌄</span>
                       </summary>
                       <div className="border-t border-[var(--hairline)] p-4">
-                        <Panel title="任务" subtitle="解析和索引当前同步触发；后续会迁移为后台 worker。">
+                        <Panel title="任务" subtitle="查看文档解析和索引任务的进度。">
                           <div className="max-h-[260px] space-y-2 overflow-y-auto pr-1">
                         {jobs.length === 0 ? (
                           <EmptyBox text="暂无任务。上传文档后会生成 parse_document 任务。" />
@@ -1517,31 +1478,31 @@ export function KnowledgeWorkspace({
                   </div>
                 </div>
               </div>
-            ) : (
-              <div className="flex h-full min-h-[520px] items-center justify-center rounded-[24px] border border-dashed border-[var(--control-border)] bg-[var(--soft-bg)] p-6 text-center">
+            ) : !knowledgeBases.length ? (
+              <div className="flex min-h-[42dvh] items-center justify-center px-4 text-center">
                 <div>
-                  <p className="text-xs uppercase tracking-[0.3em] text-[var(--ink-muted)]">RAG-3</p>
-                  <h2 className="mt-3 text-3xl font-semibold">先创建一个知识库</h2>
-                  <p className="mx-auto mt-3 max-w-xl text-sm leading-7 text-[var(--ink-soft)]">
-                    知识库创建时会保存解析、分块、Embedding、Rerank 和检索配置。当前已经可以上传文档、解析、索引并测试检索。
+                  <Library size={36} className="mx-auto text-[var(--accent-strong)]" aria-hidden />
+                  <h2 className="mt-4 text-xl font-semibold">{english ? "Create your first knowledge base" : "创建第一个知识库"}</h2>
+                  <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-[var(--ink-soft)]">
+                    {english ? "Upload and index documents to use them in chat." : "上传文档并建立索引后，即可在对话中选择知识库，查找和引用资料。"}
                   </p>
                   <button
                     type="button"
                     onClick={() => setIsCreateOpen(true)}
                     className="primary-action mt-6 rounded-full px-5 py-2 text-sm font-medium transition hover:brightness-105"
                   >
-                    新建知识库
+                    {english ? "New knowledge base" : "新建知识库"}
                   </button>
                 </div>
               </div>
-            )}
+            ) : null}
           </section>
         </section>
-      </div>
+      </main>
 
       {previewDocument ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-bg)] p-4 backdrop-blur-sm">
-          <section className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-[30px] border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]">
+          <section className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]">
             <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] px-5 py-4">
               <div className="min-w-0">
                 <p className="text-xs uppercase tracking-[0.24em] text-[var(--ink-muted)]">Markdown Preview</p>
@@ -1566,11 +1527,10 @@ export function KnowledgeWorkspace({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-bg)] p-4 backdrop-blur-sm">
           <form
             onSubmit={handleCreateKnowledgeBase}
-            className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-[30px] border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]"
+            className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]"
           >
             <div className="border-b border-[var(--hairline)] px-6 py-5">
-              <p className="text-xs uppercase tracking-[0.28em] text-[var(--ink-muted)]">Create Knowledge Base</p>
-              <h2 className="mt-2 text-3xl font-semibold">新建知识库</h2>
+              <h2 className="mt-2 text-xl font-semibold">新建知识库</h2>
               <p className="mt-2 text-sm leading-7 text-[var(--ink-soft)]">
                 创建时保存解析、分块、Embedding、Rerank 和检索配置。创建后进入详情页上传文档，并可先使用本地基础解析生成 Markdown 预览。
               </p>
@@ -1777,13 +1737,13 @@ export function KnowledgeWorkspace({
           </form>
         </div>
       ) : null}
-    </main>
+    </StudioSection>
   );
 }
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-2xl border border-[var(--control-border)] bg-[var(--soft-bg)] px-3 py-2">
+    <div className="border-l border-[var(--hairline)] px-2 py-1 lg:px-3">
       <p className="text-[11px] text-[var(--ink-muted)]">{label}</p>
       <p className="mt-1 truncate text-sm font-semibold">{value}</p>
     </div>
@@ -1792,7 +1752,7 @@ function Metric({ label, value }: { label: string; value: string }) {
 
 function Panel({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return (
-    <section className="min-w-0 rounded-[24px] border border-[var(--control-border)] bg-[var(--soft-bg)] p-4">
+    <section className="min-w-0 py-3">
       <div className="mb-4">
         <h3 className="text-lg font-semibold">{title}</h3>
         <p className="mt-1 text-xs leading-5 text-[var(--ink-muted)]">{subtitle}</p>
@@ -1804,26 +1764,9 @@ function Panel({ title, subtitle, children }: { title: string; subtitle: string;
 
 function Info({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-3">
+    <div className="min-w-0">
       <p className="text-[11px] text-[var(--ink-muted)]">{label}</p>
       <p className="mt-1 break-words text-sm font-semibold">{value}</p>
-    </div>
-  );
-}
-
-function StatusLine({ done = false, label }: { done?: boolean; label: string }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span
-        className={`inline-flex h-5 w-5 items-center justify-center rounded-full border text-[10px] ${
-          done
-            ? "border-[var(--success-border)] bg-[var(--success-bg)] text-[var(--success-text)]"
-            : "border-[var(--control-border)] bg-[var(--control-bg)] text-[var(--ink-muted)]"
-        }`}
-      >
-        {done ? "✓" : "·"}
-      </span>
-      <span>{label}</span>
     </div>
   );
 }

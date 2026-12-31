@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import delete, select
 
 
@@ -107,17 +108,6 @@ def install_skill(page, skill_key: str) -> None:
         raise AssertionError(f"Skill 安装或启用失败：{skill_key} / {result.get('status')}")
 
 
-def wait_until_sent(page) -> None:
-    page.wait_for_function(
-        """() => {
-            const button = document.querySelector('button[type=submit]');
-            const text = button?.textContent?.trim() || '';
-            return text === '发送消息' || text === 'Send';
-        }""",
-        timeout=MODEL_TIMEOUT_MS,
-    )
-
-
 def collect_edit_result(*, user_id: str, project_id: str, file_id: str) -> dict:
     """验证真实 Planner、审批状态、CAS Revision 与读取会话均已落库。"""
 
@@ -194,16 +184,13 @@ def run() -> None:
             install_skill(page, "workspace.document-review")
             page.reload(wait_until="networkidle")
 
-            workspace = page.locator("select").nth(0)
-            workspace.select_option(project_id)
+            chat_ui.workspace(page).select_option(project_id)
             page.get_by_role("button", name="新对话").click()
             page.get_by_test_id("tool-run-mode-selector").select_option("edit_proposal")
-            page.get_by_test_id("skill-selector").click()
-            page.get_by_test_id("skill-option-workspace.document-edit").click()
+            chat_ui.select_skill(page, "workspace.document-edit")
             composer = page.get_by_placeholder("输入你的问题")
             composer.fill("在当前工作区找到 stage46b-edit.md，读取后把“阶段4.6B旧标题”替换为“阶段4.6B新标题”。只生成 Diff，不要直接写入。")
-            page.get_by_role("button", name="发送消息").click()
-            wait_until_sent(page)
+            chat_ui.send_and_wait(page, MODEL_TIMEOUT_MS)
             expect(page.get_by_text(re.compile(r"工具过程 · \d+")).first).to_be_visible(timeout=20_000)
             page.get_by_text(re.compile(r"工具过程 · \d+")).first.click()
             expect(page.get_by_role("button", name="确认并应用 Diff")).to_be_visible(timeout=20_000)
@@ -213,11 +200,9 @@ def run() -> None:
             # 第二个真实会话只读新版本，验证不是仅相信 apply API 回包。
             page.get_by_role("button", name="新对话").click()
             page.get_by_test_id("tool-run-mode-selector").select_option("workspace_review")
-            page.get_by_test_id("skill-selector").click()
-            page.get_by_test_id("skill-option-workspace.document-review").click()
+            chat_ui.select_skill(page, "workspace.document-review")
             composer.fill("读取 stage46b-edit.md 的第一行标题，核对刚才确认后的当前文件版本。")
-            page.get_by_role("button", name="发送消息").click()
-            wait_until_sent(page)
+            chat_ui.send_and_wait(page, MODEL_TIMEOUT_MS)
             expect(page.get_by_text("阶段4.6B新标题").last).to_be_visible(timeout=20_000)
             page.screenshot(path="/tmp/stage46b-real-edit-e2e.png", full_page=True)
             browser.close()

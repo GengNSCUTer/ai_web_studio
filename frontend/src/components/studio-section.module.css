@@ -1,0 +1,63 @@
+.page {
+  min-height: 100dvh;
+  background: var(--app-bg);
+  color: var(--ink-strong);
+  overflow-wrap: anywhere;
+  --gutter: clamp(18px, 4vw, 56px);
+}
+.bar { border-bottom: 1px solid var(--hairline); }
+.row, .content {
+  margin-inline: auto;
+  width: min(100% - 2 * var(--gutter), 1200px);
+}
+.row, .row nav, .row a, .heading {
+  display: flex;
+  align-items: center;
+}
+.row { min-height: 66px; gap: clamp(24px, 5vw, 72px); }
+.row a {
+  gap: 7px;
+  border-radius: 8px;
+  color: var(--ink-soft);
+  font-size: 14px;
+  white-space: nowrap;
+  padding: 9px 13px;
+}
+.row .brand {
+  color: var(--ink-strong);
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -.035em;
+  padding-inline: 0;
+}
+.row .back { margin-left: auto; border: 1px solid var(--hairline); }
+.row nav { gap: 4px; }
+.row nav a:hover, .back:hover { background: var(--soft-bg); color: var(--ink-strong); }
+.row nav a[aria-current] { color: var(--accent-strong); background: var(--accent-soft); font-weight: 550; }
+.content { padding-block: clamp(24px, 3vw, 40px) 64px; }
+.heading { gap: 14px; flex-wrap: wrap; justify-content: space-between; margin-bottom: 26px; }
+.heading h1 { font-size: clamp(23px, 2vw, 28px); font-weight: 650; letter-spacing: -.025em; }
+.heading p { color: var(--ink-soft); font-size: 14px; margin-top: 6px; line-height: 1.7; }
+.content :where(input:not([type=checkbox], [type=radio]), textarea, select) {
+  max-width: 100%;
+  min-width: 0;
+  border-radius: 9px;
+  color-scheme: light;
+}
+.page[data-theme=dark] :where(input, textarea, select) { color-scheme: dark; }
+.content :where(input, textarea, select):focus-visible {
+  border-color: var(--accent-strong);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.content :where(button, a):global(.primary-action) { border-radius: 9px; }
+@media (max-width: 860px) {
+  .row { flex-wrap: wrap; gap: 6px; padding-block: 8px 10px; }
+  .row nav { order: 1; width: 100%; justify-content: space-between; }
+  .row a { padding: 8px 10px; font-size: 13px; }
+  .row .brand { font-size: 16px; }
+  .heading { margin-bottom: 18px; }
+}
+@media (max-width: 520px) {
+  .row nav a { padding-inline: 7px; gap: 4px; }
+  .row nav svg { display: none; }
+}

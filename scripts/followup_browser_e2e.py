@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import create_engine, make_url, text
 import uvicorn
 
@@ -177,7 +178,7 @@ def new_plan(page, track, *, followup=True):
     # 等待输入建议返回，快速切到计划页会取消聊天页尚未完成的请求。
     with page.expect_response(lambda r: urlsplit(r.url).path.endswith('/tools/skill-recommendations')):
         page.get_by_placeholder('输入你的问题').fill(track['goal'])
-    button(page, '保存计划').click()
+    button(chat_ui.more_tools(page), '保存计划').click()
     dialog = page.get_by_role('dialog', name='保存计划')
     if followup:
         dialog.locator('select[name=delivery]').select_option('followup')
@@ -700,7 +701,7 @@ def exercise(browser, tokens, errors, model):
     expect(other.get_by_text(first['criteria'], exact=False)).to_have_count(0)
     expect(other.get_by_role('link', name='定时计划')).to_have_count(0)
     other.goto(BASE + '/chat?conversation=online', wait_until='networkidle')
-    expect(button(other, '保存计划')).to_have_count(0)
+    expect(button(chat_ui.more_tools(other), '保存计划')).to_have_count(0)
     os.environ['AIWS_PERSONAL_USER_ID'] = 'online'
     second = tracks['online']
     new_plan(other, second)

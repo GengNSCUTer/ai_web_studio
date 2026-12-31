@@ -1,4 +1,5 @@
 "use client";
+import { RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import type { ProjectChoice } from "@/lib/assistant";
@@ -22,7 +23,7 @@ export function Scope({
         title={current?.name}
         value={project}
         onChange={(e) => router.push(taskLink(view, e.currentTarget.value))}
-        className="min-w-0 max-w-[70%] rounded-xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2"
+        className="min-w-0 w-[min(70%,16rem)] rounded-xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2"
       >
         <option value="">全部工作区</option>
         <option value="none">无项目</option>
@@ -40,9 +41,11 @@ export function Scope({
       {view !== "tools" && (
         <button
           type="button"
+          className="inline-flex items-center gap-2 rounded-lg border border-[var(--hairline)] px-3 py-2 text-[var(--ink-soft)] hover:bg-[var(--soft-bg)]"
           disabled={busy}
           onClick={() => start(() => router.refresh())}
         >
+          <RefreshCw size={15} className={busy ? "animate-spin" : ""} aria-hidden />
           {busy ? "刷新中…" : "刷新"}
         </button>
       )}

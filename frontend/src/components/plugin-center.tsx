@@ -2,6 +2,8 @@
 
 import { ToolDirectory, sections, type Section } from "./tool-directory";
 import Link from "next/link";
+import { Settings2 } from "lucide-react";
+import { StudioSection } from "@/components/studio-section";
 import { PluginMarketPanel } from "@/components/plugin-market-panel";
 import { useState } from "react";
 import type { Project } from "@/lib/types";
@@ -115,28 +117,22 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
   const script = scripts[Number(selectedScript) - 1];
 
   return (
-    <main className="min-h-screen bg-[var(--page-bg)] px-4 py-8 text-[var(--ink-strong)] sm:px-8">
-      <div className="mx-auto max-w-6xl space-y-6 [overflow-wrap:anywhere]">
-        <header className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold">插件中心</h1>
-            <p className="mt-2 text-sm text-[var(--ink-muted)]">
-              选择工作区，查看可用工具和版本。安装、启用与文件写入分别授权。
-            </p>
-          </div>
-          <nav className="flex flex-wrap gap-3 text-sm">
-            <Link href="/chat">对话</Link>
-            <Link href="/tasks">任务中心</Link>
-            <Link href="/settings?tab=tools">工具设置</Link>
-          </nav>
-        </header>
-        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--hairline)] p-4">
+    <StudioSection
+      section="plugins"
+      title="插件中心"
+      subtitle="按工作区查看工具与版本。安装、启用与文件写入分别授权。"
+      actions={<Link href="/settings?tab=tools" className="inline-flex items-center gap-2 rounded-lg border border-[var(--hairline)] px-3 py-2 text-sm hover:bg-[var(--soft-bg)]">
+        <Settings2 size={16} aria-hidden />工具设置
+      </Link>}
+    >
+      <main className="space-y-6">
+        <div className="flex flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-5 text-sm text-[var(--ink-soft)]">
           <label htmlFor="plugin-project">当前工作区</label>
           <select
             id="plugin-project"
             value={projectId}
             disabled={busy}
-            className="max-w-full rounded-lg border p-2 text-sm"
+            className="max-w-full border border-[var(--control-border)] bg-[var(--control-bg)] p-2 text-sm"
             onChange={(e) => void act(() => changeProject(e.target.value))}
           >
             <option value="">账号范围 / 无项目</option>
@@ -176,10 +172,7 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
               key={key}
               disabled={busy}
               aria-pressed={section === key}
-              className={
-                BUTTON +
-                " aria-pressed:bg-[var(--accent-strong)] aria-pressed:text-white"
-              }
+              className="rounded-lg px-3 py-2 text-sm text-[var(--ink-soft)] hover:bg-[var(--soft-bg)] disabled:opacity-40 aria-pressed:bg-[var(--accent-soft)] aria-pressed:font-medium aria-pressed:text-[var(--accent-strong)]"
               onClick={() => {
                 select(key as Section);
                 setPreview(null);
@@ -197,7 +190,7 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
             value={filter}
             onChange={(e) => search(e.target.value)}
             placeholder="搜索名称或标识"
-            className="min-w-0 rounded-xl border border-[var(--hairline)] p-2 text-sm sm:ml-auto"
+            className="w-full border border-[var(--control-border)] px-3 py-2 text-sm sm:ml-auto sm:w-60"
           />
         </div>
         {section === "plugins" || section === "scripts" ? (
@@ -539,6 +532,6 @@ export function PluginCenter({ initialData, projects, initialJob = null, initial
           <input aria-label="HTTPS 来源" type="url" required className="min-w-0 flex-1 rounded-lg border p-2 text-sm" placeholder="https://..." value={submission.source_url} onChange={(e) => setSubmission({ ...submission, source_url: e.target.value })} />
           <button className={BUTTON} disabled={busy}>登记待审核来源</button></div>
       </form>
-    </div>
-  </main>);
+    </main>
+  </StudioSection>);
 }

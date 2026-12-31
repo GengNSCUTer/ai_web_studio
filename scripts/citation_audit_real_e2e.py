@@ -5,6 +5,7 @@ from chat_sse_client import browser_chat_response, sse_events
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright, expect
+import chat_browser as chat_ui
 from sqlalchemy import select
 
 from stage46a_real_e2e import prepare_fixture, collect_result, cleanup, BASE_URL, MODEL_TIMEOUT_MS
@@ -31,17 +32,14 @@ def run():
             page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
             page.goto(BASE_URL + "/chat", wait_until="networkidle")
             expect(page.get_by_placeholder("输入你的问题")).to_be_visible()
-            page.locator("select").nth(0).select_option(pid)
+            chat_ui.workspace(page).select_option(pid)
             page.get_by_role("button", name="新对话", exact=True).click()
             page.get_by_test_id("tool-run-mode-selector").select_option("workspace_review")
-            page.get_by_test_id("skill-selector").click()
-            page.get_by_test_id("skill-option-workspace.document-review").click()
+            chat_ui.select_skill(page, "workspace.document-review")
             page.get_by_placeholder("输入你的问题").fill("在当前工作区查找并读取 stage46a-readme.md，告诉我文件用途和第一行标题。"
                 "请明确写出文件名stage46a-readme.md，并原样引用第一行（保留#）。"
                 "只用工作区文件工具，先搜索再读取，不联网不修改。请在结论后引用本轮来源编号。")
-            page.get_by_role("button", name="发送消息", exact=True).click()
-            page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true", timeout=10000)
-            page.wait_for_function("() => ['发送消息','Send'].includes(document.querySelector('button[type=submit]')?.textContent?.trim())", timeout=MODEL_TIMEOUT_MS)
+            chat_ui.send_and_wait(page, MODEL_TIMEOUT_MS)
             collected = collect_result(user_id=uid, project_id=pid, file_id=fid)
             with SessionLocal() as db:
                 answer = db.scalar(select(Message).where(Message.conversation_id == collected["conversation_id"],

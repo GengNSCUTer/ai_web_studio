@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from playwright.sync_api import sync_playwright, expect
+import chat_browser as chat_ui
 from sqlalchemy import select, delete
 from app.core.database import SessionLocal
 from app.models.user import User
@@ -191,15 +192,12 @@ def run():
                     setting = db.scalar(select(UserSetting).where(UserSetting.user_id == uid))
                     assert setting.provider_type == "openai-compatible", "只使用账号在线 API，不加载本地模型"
                 page.goto("http://127.0.0.1:32008/chat", wait_until="networkidle")
-                page.locator("select").nth(0).select_option(pid)
+                chat_ui.workspace(page).select_option(pid)
                 page.get_by_role("button", name="新对话", exact=True).click()
                 page.get_by_test_id("tool-run-mode-selector").select_option("workspace_review")
-                page.get_by_test_id("skill-selector").click()
-                page.get_by_test_id("skill-option-workspace.document-review").click()
+                chat_ui.select_skill(page, "workspace.document-review")
                 page.get_by_placeholder("输入你的问题").fill("请搜索并读取当前工作区的 插件测试资料.md，只逐字引用前两行；不要联网、不要修改。")
-                page.get_by_role("button", name="发送消息", exact=True).click()
-                page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true", timeout=10000)
-                page.wait_for_function("() => ['发送消息','Send'].includes(document.querySelector('button[type=submit]')?.textContent?.trim())", timeout=240000)
+                chat_ui.send_and_wait(page, 240000)
                 with SessionLocal() as db:
                     conversation = db.scalar(select(Conversation).where(Conversation.project_id == pid))
                     answer = db.scalar(select(Message).where(Message.conversation_id == conversation.id, Message.role == "assistant").order_by(Message.created_at.desc()))

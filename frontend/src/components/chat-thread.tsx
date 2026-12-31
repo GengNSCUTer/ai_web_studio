@@ -13,6 +13,8 @@ import { ScheduleDialog } from "./workspace/schedule-dialog";
 import { updateProgress, type ProgressView, subscribeChatRun, runMessageStatus, chatRunFailureMessage, type ChatRunSnapshot } from "@/lib/chat-run-events";
 
 import { AttachmentPreviewModal } from "@/components/attachment-preview-modal";
+import "./chat.css";
+import { ChatWelcome, ChatSuggestions } from "./chat-welcome";
 import { ChatComposer } from "@/components/chat-composer";
 import { McpResourcePicker, type McpResourceSelection } from "@/components/mcp-resource-picker";
 import { ChatMessageList } from "@/components/chat-message-list";
@@ -1774,6 +1776,7 @@ export function ChatThread({
   }
 
   async function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (!composer.trim() || isGenerating || Boolean(editingUserMessageId)) {
@@ -1783,9 +1786,10 @@ export function ChatThread({
     }
   }
 
+  const welcome = !schedule && !isLoadingMessages && !isGenerating && threadMessages.length === 0;
   return (
-    <>
-      <ChatMessageList
+    <section className={welcome ? "chat-surface is-welcome" : "chat-surface"}>
+      {welcome ? <ChatWelcome english={uiLanguage === "en-US"} /> : <ChatMessageList
         messages={progress?.goal_control?.phase === "paused"
           ? threadMessages.map(message => message.role === "assistant" && message.status === "streaming"
             ? { ...message, agentPaused: true, agentWaiting: false } : message)
@@ -1831,9 +1835,9 @@ export function ChatThread({
         projectId={projectId}
         conversationId={activeConversationId}
         onConversationMessagesChanged={onConversationMessagesChanged}
-      />
+      />}
 
-      <footer className="composer-footer border-t px-3 py-2.5 sm:px-5">
+      <footer className="composer-footer">
         {!schedule && activeConversationId ? (
           <MemoryActivityPanel
             key={activeConversationId}
@@ -1880,7 +1884,7 @@ export function ChatThread({
               <button
                 type="button"
                 onClick={toggleSelectAllMessages}
-                className="rounded-full border border-[rgba(22,34,27,0.12)] bg-white px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)]"
+                className="rounded-full border border-[var(--hairline)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)]"
               >
                 {selectedMessageIds.length === threadMessages.length
                   ? text.deselectAll
@@ -1889,7 +1893,7 @@ export function ChatThread({
               <button
                 type="button"
                 onClick={exitManageMode}
-                className="rounded-full border border-[rgba(22,34,27,0.12)] bg-white px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)]"
+                className="rounded-full border border-[var(--hairline)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)]"
               >
                 {text.cancel}
               </button>
@@ -2035,6 +2039,12 @@ export function ChatThread({
             }}
           />
         )}
+        {welcome && (
+          <ChatSuggestions english={uiLanguage === "en-US"} fill={(prompt) => {
+            setComposer((draft) => draft ? draft + "\n" + prompt : prompt);
+            composerRef.current?.focus();
+          }} />
+        )}
       </footer>
 
       {isDeleteMessagesDialogOpen ? (
@@ -2100,6 +2110,6 @@ export function ChatThread({
           setIsKnowledgeSourcePreviewLoading(false);
         }}
       />
-    </>
+    </section>
   );
 }

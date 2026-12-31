@@ -1,47 +1,56 @@
 .workspace {
-  width: 100%;
-  max-width: 1020px;
-  margin: auto;
-  min-height: 100dvh;
-  padding: 36px clamp(16px, 4vw, 40px);
-  color: var(--ink-strong);
-  overflow-wrap: anywhere;
   & .categories {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
-    padding: 24px 0 14px;
-    margin-bottom: 24px;
+    gap: 2px clamp(12px, 2vw, 28px);
+    margin-bottom: 22px;
     border-bottom: 1px solid var(--hairline);
     font-size: 14px;
   }
   & .categories a {
-    padding: 9px 16px;
+    padding: 10px 2px;
     color: var(--ink-soft);
-    border-radius: 14px;
+    border-bottom: 2px solid transparent;
   }
   & .categories a:hover {
-    background: var(--soft-bg);
+    color: var(--ink-strong);
   }
   & .categories a[aria-current] {
-    background: var(--accent-strong);
-    color: white;
+    border-color: var(--accent-strong);
+    color: var(--accent-strong);
+    font-weight: 600;
   }
   & .run-card {
     display: grid;
-    gap: 14px;
+    gap: 10px;
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
-    border: 1px solid var(--panel-border);
-    background: var(--panel-bg);
-    border-radius: 20px;
-    padding: 21px;
+    border-top: 1px solid var(--hairline);
+    padding: 20px 2px;
+  }
+  & .run-card h2 {
+    font-size: 16px;
+    line-height: 1.55;
+    font-weight: 550;
+  }
+  & .run-card .state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  & .state::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
   }
   & .run-links {
     display: flex;
     gap: 12px 20px;
     flex-wrap: wrap;
-    font-size: 14px;
+    font-size: 13px;
     color: var(--accent-strong);
   }
   & .run-links:empty {
@@ -64,8 +73,8 @@
     flex-shrink: 0;
   }
   & .state[data-status="succeeded"] {
-    background: #e3f3eb;
-    color: #116953;
+    background: var(--success-bg);
+    color: var(--success-text);
   }
   &
     .state:is(
@@ -73,13 +82,13 @@
       [data-status="waiting_approval"],
       [data-status="awaiting_approval"]
     ) {
-    background: #fff2d9;
-    color: #805121;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
   }
   & .state[data-status="failed"],
   & [role="alert"] {
-    background: #fff0ec;
-    color: #9c3323;
+    background: var(--danger-bg);
+    color: var(--danger-text);
   }
   & .review {
     font-size: 14px;
@@ -97,17 +106,32 @@
     max-height: 24rem;
     overflow: auto;
     white-space: pre-wrap;
-    background: #f1f5f3;
+    background: var(--soft-bg);
     padding: 14px;
     border-radius: 10px;
   }
+  & .assistant {
+    --green: var(--accent-strong);
+    --line: var(--hairline);
+    --sub: var(--ink-muted);
+    --tint: var(--accent-soft);
+    color: var(--ink-strong);
+  }
+  & .assistant :is(.card, button, .list input, .list textarea, .list select) {
+    background: var(--control-bg);
+    border-color: var(--control-border);
+    border-radius: 10px;
+  }
+  & .assistant button.primary {
+    background: var(--primary-gradient);
+  }
+  & .assistant button:hover:not(.primary) {
+    background: var(--control-hover-bg);
+  }
   @media (max-width: 600px) {
-    padding-top: 20px;
-    & .categories a {
-      padding: 8px 10px;
-    }
-    & .run-card {
-      padding: 15px;
+    & .categories {
+      gap: 0 14px;
+      font-size: 13px;
     }
     & .assistant.panel .row {
       flex-wrap: wrap;

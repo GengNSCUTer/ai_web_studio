@@ -2,6 +2,8 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { BookOpen, Brain, Code, Folder, History, LayoutTemplate, Palette, Plug, Settings2, Shield, SlidersHorizontal } from "lucide-react";
+import { StudioSection } from "@/components/studio-section";
 import { MemoryConflictReview, type MemoryApprovalOptions } from "@/components/memory-conflict-review";
 import { MemoryMaintenancePanel } from "@/components/memory-maintenance-panel";
 
@@ -27,6 +29,12 @@ import type {
   UserMemory,
   UserSettings,
 } from "@/lib/types";
+
+const tabIcons = {
+  provider: Plug, knowledge: BookOpen, generation: SlidersHorizontal, context: History,
+  memory: Brain, system: Code, tools: Settings2, workspace: Folder, templates: LayoutTemplate,
+  appearance: Palette, privacy: Shield,
+};
 
 export type SettingsTab =
   | "provider"
@@ -57,8 +65,6 @@ const TEXT = {
   "zh-CN": {
     title: "设置中心",
     subtitle: "统一管理模型服务、上下文策略、工具与集成、长期记忆和工作区默认设置。",
-    backHome: "任务中心",
-    openChat: "对话",
     save: "保存设置",
     saving: "保存中...",
     loading: "加载中...",
@@ -140,8 +146,6 @@ const TEXT = {
     templatesCount: "模板数量",
     memoriesCount: "记忆数量",
     projectsCount: "工作区数量",
-    settingsSectionTip:
-      "这一版设置中心先承接现有核心能力；后续还会继续细化成更完整的产品化页面。",
     noTemplates: "当前还没有 Prompt 模板。",
     noMemories: "当前还没有长期记忆。",
     noProjects: "当前还没有工作区。",
@@ -188,8 +192,6 @@ const TEXT = {
     title: "Settings Center",
     subtitle:
       "Manage model services, context strategy, tool integrations, long-term memory, and workspace defaults in one place.",
-    backHome: "Task Center",
-    openChat: "Chat",
     save: "Save",
     saving: "Saving...",
     loading: "Loading...",
@@ -271,8 +273,6 @@ const TEXT = {
     templatesCount: "Template count",
     memoriesCount: "Memory count",
     projectsCount: "Workspace count",
-    settingsSectionTip:
-      "This first settings center consolidates existing core capabilities; it will be further productized later.",
     noTemplates: "No prompt templates yet.",
     noMemories: "No long-term memories yet.",
     noProjects: "No workspaces yet.",
@@ -1199,60 +1199,45 @@ export function SettingsCenter({
   }
 
   return (
-    <main
-      data-theme={resolvedTheme}
-      className="min-h-screen bg-[var(--app-bg)] px-4 py-4 text-[var(--ink-strong)] sm:px-6"
+    <StudioSection
+      section="settings"
+      title={text.title}
+      subtitle={text.subtitle}
+      english={uiLanguage === "en-US"}
+      theme={resolvedTheme}
+      actions={<span className="max-w-full truncate text-sm text-[var(--ink-muted)]">{currentUser.email || currentUser.username || currentUser.id}</span>}
     >
-      <div className="mx-auto flex max-w-7xl flex-col gap-4">
-        <div className="flex flex-wrap items-start justify-between gap-3 rounded-[28px] border border-[var(--hairline)] bg-[var(--panel)] p-6 shadow-[var(--panel-shadow)]">
-          <div>
-            <p className="text-xs uppercase tracking-[0.32em] text-[var(--ink-muted)]">AI Web Studio</p>
-            <h1 className="mt-3 text-3xl font-semibold">{text.title}</h1>
-            <p className="mt-3 max-w-3xl text-sm leading-7 text-[var(--ink-soft)]">{text.subtitle}</p>
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--soft-bg)] px-4 py-3 text-sm text-[var(--ink-soft)]">
-              {currentUser.email || currentUser.username || currentUser.id}
-            </div>
-            <Link
-              href="/chat"
-              className="rounded-full border border-[var(--accent-strong)] bg-[var(--accent-soft)] px-4 py-2 text-sm text-[var(--ink-strong)] transition hover:brightness-95"
+      <main>
+        <div className="grid items-start gap-6 border-t border-[var(--hairline)] pt-5 lg:grid-cols-[230px_minmax(0,1fr)] lg:gap-9">
+          <aside className="min-w-0">
+            <select
+              className="w-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2.5 text-sm lg:hidden"
+              aria-label={text.title}
+              value={activeTab}
+              onChange={(event) => setActiveTab(event.target.value as SettingsTab)}
             >
-              {text.openChat}
-            </Link>
-            <Link
-              href="/tasks"
-              className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-2 text-sm text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)]"
-            >
-              {text.backHome}
-            </Link>
-          </div>
-        </div>
-
-        <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]">
-          <aside className="rounded-[28px] border border-[var(--hairline)] bg-[var(--panel)] p-3 shadow-[var(--panel-shadow)]">
-            <div className="mb-3 rounded-2xl border border-[var(--hairline)] bg-[var(--soft-bg)] p-4 text-sm leading-6 text-[var(--ink-soft)]">
-              {text.settingsSectionTip}
-            </div>
-            <div className="grid gap-2">
-              {tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`rounded-2xl border px-4 py-3 text-left text-sm transition ${
-                    activeTab === tab.id
-                      ? "border-[var(--accent-strong)] bg-[var(--accent-soft)] text-[var(--ink-strong)]"
-                      : "border-[var(--hairline)] bg-[var(--soft-bg)] text-[var(--ink-soft)] hover:border-[var(--accent-strong)]"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              {tabs.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            </select>
+            <div className="hidden gap-1 rounded-xl bg-[var(--sidebar-bg)] p-2 lg:grid">
+              {tabs.map(({ id, label }) => {
+                const Icon = tabIcons[id];
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={activeTab === id}
+                    onClick={() => setActiveTab(id)}
+                    className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-[var(--ink-soft)] transition hover:bg-[var(--sidebar-hover-bg)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:font-medium aria-pressed:text-[var(--accent-strong)]"
+                  >
+                    <Icon size={16} className="shrink-0" aria-hidden />{label}
+                  </button>
+                );
+              })}
             </div>
           </aside>
 
-          <section className="rounded-[28px] border border-[var(--hairline)] bg-[var(--panel)] p-6 shadow-[var(--panel-shadow)]">
+          <section className="min-w-0">
+            <h2 className="mb-5 hidden text-lg font-semibold lg:block">{tabs.find((tab) => tab.id === activeTab)?.label}</h2>
             {errorMessage ? (
               <div className="mb-4 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-sm text-[var(--danger-text)]">
                 {errorMessage}
@@ -1306,7 +1291,7 @@ export function SettingsCenter({
                       className="w-full rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-3 outline-none focus:border-[var(--accent-strong)]"
                     />
                   </label>
-                  <label className="block text-sm xl:col-span-2">
+                  <label className="block min-w-0 text-sm">
                     <span className="mb-2 block text-[var(--ink-soft)]">{text.defaultModel}</span>
                     <ModelPicker
                       value={userSettings.default_model}
@@ -1321,7 +1306,7 @@ export function SettingsCenter({
                     />
                   </label>
                   {userSettings.provider_type !== "ollama" ? (
-                    <div className="xl:col-span-2 rounded-[24px] border border-[var(--hairline)] bg-[var(--soft-bg)] p-4">
+                    <div className="xl:col-span-2 rounded-xl bg-[var(--soft-bg)] p-4">
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
                           <p className="text-sm font-semibold text-[var(--ink-strong)]">{text.apiKey}</p>
@@ -2489,7 +2474,7 @@ export function SettingsCenter({
                       type="button"
                       onClick={() => void handleSaveToolSettings()}
                       disabled={isSavingToolSettings}
-                      className="rounded-full bg-[var(--accent-strong)] px-5 py-2 text-sm text-white transition hover:brightness-105 disabled:opacity-55"
+                      className="primary-action px-5 py-2 text-sm transition hover:brightness-105 disabled:opacity-55"
                     >
                       {isSavingToolSettings ? text.saving : text.saveToolSettings}
                     </button>
@@ -2560,7 +2545,7 @@ export function SettingsCenter({
                           type="button"
                           onClick={() => void handleSaveWorkspaceSettings()}
                           disabled={isSavingWorkspace}
-                          className="rounded-full bg-[var(--accent-strong)] px-5 py-2 text-sm text-white transition hover:brightness-105 disabled:opacity-55"
+                          className="primary-action px-5 py-2 text-sm transition hover:brightness-105 disabled:opacity-55"
                         >
                           {isSavingWorkspace ? text.saving : text.save}
                         </button>
@@ -2654,7 +2639,7 @@ export function SettingsCenter({
                 <button
                   type="submit"
                   disabled={isSavingSettings}
-                  className="rounded-full bg-[var(--accent-strong)] px-5 py-2 text-sm text-white transition hover:brightness-105 disabled:opacity-55"
+                  className="primary-action px-5 py-2 text-sm transition hover:brightness-105 disabled:opacity-55"
                 >
                   {isSavingSettings ? text.saving : text.save}
                 </button>
@@ -2662,7 +2647,7 @@ export function SettingsCenter({
             </form>
           </section>
         </div>
-      </div>
+      </main>
       {isMcpServerDialogOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 px-4 backdrop-blur-sm">
           <div className="w-full max-w-2xl rounded-[28px] border border-[var(--hairline)] bg-[var(--panel-bg)] p-5 shadow-2xl">
@@ -2743,7 +2728,7 @@ export function SettingsCenter({
                 type="button"
                 onClick={() => void handleCreateMcpServer()}
                 disabled={isCreatingMcpServer}
-                className="rounded-full bg-[var(--accent-strong)] px-5 py-2 text-sm text-white transition hover:brightness-105 disabled:opacity-55"
+                className="primary-action px-5 py-2 text-sm transition hover:brightness-105 disabled:opacity-55"
               >
                 {isCreatingMcpServer ? text.saving : text.addMcpServer}
               </button>
@@ -2751,6 +2736,6 @@ export function SettingsCenter({
           </div>
         </div>
       ) : null}
-    </main>
+    </StudioSection>
   );
 }

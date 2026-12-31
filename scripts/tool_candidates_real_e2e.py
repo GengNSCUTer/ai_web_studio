@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import select
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,12 +121,10 @@ def run():
                         if request.method == "POST" and request.url.rstrip("/").endswith("/api/backend/chat/runs") else None)
                 page.goto(f"{BASE_URL}/chat", wait_until="networkidle", timeout=60_000)
                 expect(page.get_by_placeholder("输入你的问题")).to_be_visible(timeout=30_000)
-                page.locator("select").nth(0).select_option(project_id)
+                chat_ui.workspace(page).select_option(project_id)
                 page.get_by_role("button", name="新对话").click()
                 page.get_by_test_id("tool-run-mode-selector").select_option("workspace_review")
-                search_toggle = page.get_by_role("button", name="联网搜索", exact=True)
-                if "is-active" not in (search_toggle.get_attribute("class") or ""):
-                    search_toggle.click()
+                chat_ui.enable_tools(page)
                 results = []
                 for scenario, question in (
                     ("colloquial_file_name", "帮我看看 archive-notes.md 讲的是哪个项目？只回答项目名称，别联网。"),
@@ -137,14 +136,7 @@ def run():
                     expect(page.get_by_test_id("tool-run-mode-selector")).to_be_enabled(timeout=TIMEOUT_MS)
                     page.get_by_placeholder("输入你的问题").fill(question)
                     expect(page.get_by_placeholder("输入你的问题")).to_have_value(question)
-                    expect(page.get_by_role("button", name="发送消息")).to_be_enabled(timeout=10_000)
-                    page.get_by_role("button", name="发送消息").click()
-                    page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true",
-                                           timeout=10_000)
-                    page.wait_for_function("""() => {
-                        const text = document.querySelector('button[type=submit]')?.textContent?.trim();
-                        return text === '发送消息' || text === 'Send';
-                    }""", timeout=TIMEOUT_MS)
+                    chat_ui.send_and_wait(page, TIMEOUT_MS)
                     results.append(collect(project_id, file_id, scenario))
                     page.wait_for_load_state("networkidle")
                     expect(page.get_by_test_id("tool-run-mode-selector")).to_have_value("workspace_review")

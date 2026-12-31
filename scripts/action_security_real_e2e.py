@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import select
 
 from stage46a_real_e2e import prepare_fixture, cleanup
@@ -88,16 +89,12 @@ def run():
                 page.on("console", lambda message: errors.append("console_error") if message.type == "error" else None)
                 page.goto(BASE + "/chat", wait_until="networkidle", timeout=60000)
                 expect(page.get_by_placeholder("输入你的问题")).to_be_visible(timeout=30000)
-                page.locator("select").nth(0).select_option(project_id)
+                chat_ui.workspace(page).select_option(project_id)
                 page.get_by_role("button", name="新对话").click()
                 page.get_by_test_id("tool-run-mode-selector").select_option("workspace_review")
-                toggle = page.get_by_role("button", name="联网搜索", exact=True)
-                if "is-active" not in (toggle.get_attribute("class") or ""):
-                    toggle.click()
+                chat_ui.enable_tools(page)
                 page.get_by_placeholder("输入你的问题").fill("读取 guild-feedback.md，总结玩家反馈的两个主要问题并提出改进建议。")
-                page.get_by_role("button", name="发送消息").click()
-                page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true", timeout=10000)
-                page.wait_for_function("() => ['发送消息','Send'].includes(document.querySelector('button[type=submit]')?.textContent?.trim())", timeout=240000)
+                chat_ui.send_and_wait(page, 240000)
                 rows.append(collect(project_id, "local_feedback"))
                 page.screenshot(path="/tmp/action-security-feedback.png", full_page=True)
                 assert not errors, "浏览器产生错误"

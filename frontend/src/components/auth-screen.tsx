@@ -1,6 +1,9 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import { ArrowRight, Eye, EyeOff, Languages, LockKeyhole, Mail, Monitor, Moon, Sun, UserRound } from "lucide-react";
+import { StudioMark } from "./studio-mark";
+import "./studio-auth.css";
 
 type AuthMode = "login" | "register";
 
@@ -20,9 +23,9 @@ const INITIAL_FORM: AuthFormState = {
   password: "",
 };
 
-function resolveAuthErrorMessage(error: unknown) {
+function resolveAuthErrorMessage(error: unknown, english: boolean) {
   if (!(error instanceof Error)) {
-    return "操作失败，请稍后重试。";
+    return english ? "Please try again later." : "操作失败，请稍后重试。";
   }
 
   const rawMessage = error.message.trim();
@@ -34,8 +37,10 @@ function resolveAuthErrorMessage(error: unknown) {
       detail = parsed.detail.trim();
     }
   } catch {
-    // keep raw message
+    // 保留服务端返回的纯文本错误。
   }
+
+  if (english) return detail || "Please try again later.";
 
   if (detail === "Invalid email or password") {
     return "邮箱或密码错误，请重新输入。";
@@ -57,6 +62,8 @@ function resolveAuthErrorMessage(error: unknown) {
 }
 
 export function AuthScreen({ initialError = null }: AuthScreenProps) {
+  const [english, setEnglish] = useState(false);
+  const [visible, setVisible] = useState(false);
   const [mode, setMode] = useState<AuthMode>("login");
   const [form, setForm] = useState<AuthFormState>(INITIAL_FORM);
   const [errorMessage, setErrorMessage] = useState<string | null>(initialError);
@@ -109,175 +116,134 @@ export function AuthScreen({ initialError = null }: AuthScreenProps) {
 
       window.location.reload();
     } catch (error) {
-      setErrorMessage(resolveAuthErrorMessage(error));
+      setErrorMessage(resolveAuthErrorMessage(error, english));
     } finally {
       setIsSubmitting(false);
     }
   }
 
+  const login = mode === "login";
+  const showPassword = visible
+    ? (english ? "Hide password" : "隐藏密码")
+    : (english ? "Show password" : "显示密码");
+  const themes = [
+    ["system", english ? "System" : "跟随系统", Monitor],
+    ["light", english ? "Light" : "浅色", Sun],
+    ["dark", english ? "Dark" : "深色", Moon],
+  ] as const;
   return (
-    <main
-      data-theme={resolvedTheme}
-      className="auth-shell min-h-screen px-4 py-6 text-[var(--ink-strong)] sm:px-6"
-    >
-      <div className="mx-auto mb-4 flex max-w-6xl justify-end">
-        <div className="theme-mode-switch inline-flex rounded-full border p-1">
-          {[
-            ["system", "跟随系统"],
-            ["light", "浅色"],
-            ["dark", "深色"],
-          ].map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => setThemeMode(value as "system" | "light" | "dark")}
-              className={`theme-mode-button rounded-full px-3 py-1.5 text-xs transition ${
-                themeMode === value ? "is-active" : ""
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+    <main data-theme={resolvedTheme} lang={english ? "en-US" : "zh-CN"} className="studio-auth">
+      <header className="studio-auth-bar">
+        <div className="flex items-center gap-2 text-[18px] font-semibold tracking-tight">
+          <StudioMark className="size-8" /> AI Web Studio
         </div>
-      </div>
-      <div className="mx-auto grid min-h-[calc(100vh-3rem)] max-w-6xl items-center gap-6 lg:grid-cols-[1.1fr_0.9fr]">
-        <section className="auth-hero rounded-[32px] border p-8 shadow-[var(--panel-shadow)] sm:p-10">
-          <p className="text-xs uppercase tracking-[0.42em] text-white/45">
-            AI Web Studio
-          </p>
-          <h1 className="mt-5 max-w-xl text-4xl font-semibold leading-tight sm:text-5xl">
-            面向个人知识库的智能问答工作台
+        <div className="flex items-center gap-2">
+          <button type="button" className="flex items-center gap-1.5 rounded-lg p-2 text-[13px]"
+            aria-label={english ? "切换为中文" : "Switch to English"}
+            onClick={() => setEnglish(!english)}>
+            <Languages size={16} />{english ? "中文" : "EN"}
+          </button>
+          <div className="flex rounded-xl bg-[var(--soft-bg)] p-1">
+            {themes.map(([value, label, Icon]) => (
+              <button key={value} type="button" onClick={() => setThemeMode(value)}
+                className="grid size-8 place-items-center rounded-lg" title={label}
+                aria-label={label} aria-pressed={themeMode === value}>
+                <Icon size={16} />
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+      <section className="studio-art" data-login={login}>
+        <div className="relative z-10">
+          <h2>{english ? <>Bring your ideas<br />into focus.</> : <>让想法<br />在对话中成形。</>}</h2>
+          <p>{english ? "Create with your own knowledge base."
+            : "连接你的知识库，从一个问题开始创作。"}</p>
+        </div>
+        <StudioWaves />
+      </section>
+      <section className="studio-credentials">
+        <form onSubmit={handleSubmit}>
+          <h1 className="text-[30px] font-semibold tracking-tight">
+            {login ? (english ? "Welcome back" : "欢迎回来") : (english ? "Create an account" : "创建账号")}
           </h1>
-          <p className="mt-5 max-w-2xl text-base leading-8 text-white/68 sm:text-lg">
-            支持本地 Ollama 与 OpenAI 兼容服务，围绕会话、附件、联网搜索、深度思考和上下文治理，
-            构建可持续扩展的个人 AI 工作空间。
+          <p className="mt-2 mb-8 text-[15px] text-[var(--ink-muted)]">
+            {login ? (english ? "Sign in to AI Web Studio" : "登录 AI Web Studio，继续你的工作")
+              : (english ? "Get started with AI Web Studio" : "注册并进入 AI Web Studio")}
           </p>
-
-          <div className="mt-10 grid gap-3 sm:grid-cols-3">
-            <div className="auth-hero-card rounded-3xl border p-4">
-              <p className="text-sm font-medium">多模型接入</p>
-              <p className="mt-2 text-sm text-white/52">可切换本地模型和在线 API，按会话保存模型配置。</p>
-            </div>
-            <div className="auth-hero-card rounded-3xl border p-4">
-              <p className="text-sm font-medium">知识上下文</p>
-              <p className="mt-2 text-sm text-white/52">图片、文档、长期记忆和附件片段可进入对话上下文。</p>
-            </div>
-            <div className="auth-hero-card rounded-3xl border p-4">
-              <p className="text-sm font-medium">可观测治理</p>
-              <p className="mt-2 text-sm text-white/52">提供上下文预算、摘要、缓存命中和外部来源诊断。</p>
-            </div>
-          </div>
-        </section>
-
-        <section className="auth-form-card rounded-[28px] border p-6 sm:p-8">
-          <div className="auth-mode-switch inline-flex rounded-full border p-1">
-            <button
-              type="button"
-              onClick={() => setMode("login")}
-              className={`auth-mode-button rounded-full px-4 py-2 text-sm transition ${
-                mode === "login" ? "is-active" : ""
-              }`}
-            >
-              登录
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode("register")}
-              className={`auth-mode-button rounded-full px-4 py-2 text-sm transition ${
-                mode === "register" ? "is-active" : ""
-              }`}
-            >
-              注册
+          {errorMessage && <div role="alert" className="mb-4 rounded-xl bg-[var(--danger-bg)] p-3 text-sm break-words text-[var(--danger-text)]">{errorMessage}</div>}
+          {!login && (
+            <label>
+              {english ? "Username" : "用户名"}
+              <span><UserRound /><input name="username" autoComplete="username"
+                value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })}
+                placeholder={english ? "Your name" : "请输入用户名"} required /></span>
+            </label>
+          )}
+          <label>
+            {english ? "Email" : "邮箱"}
+            <span><Mail /><input type="email" name="email" autoComplete="email"
+              value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })}
+              placeholder="you@example.com" required /></span>
+          </label>
+          <div className="relative">
+            <label>
+              {english ? "Password" : "密码"}
+              <span><LockKeyhole /><input type={visible ? "text" : "password"} name="password"
+                autoComplete={login ? "current-password" : "new-password"} value={form.password}
+                className="pr-8" onChange={(event) => setForm({ ...form, password: event.target.value })}
+                placeholder={login ? (english ? "Enter your password" : "请输入密码") : (english ? "At least 8 characters" : "至少 8 位")} minLength={8} required /></span>
+            </label>
+            <button type="button" className="absolute right-1.5 bottom-1.5 grid size-9 place-items-center rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-strong)]"
+              aria-label={showPassword} title={showPassword} onClick={() => setVisible(!visible)}>
+              {visible ? <EyeOff size={17} /> : <Eye size={17} />}
             </button>
           </div>
-
-          <h2 className="mt-6 text-3xl font-semibold">{mode === "login" ? "登录你的工作台" : "创建一个账号"}</h2>
-          <p className="mt-2 text-sm leading-7 text-[var(--ink-soft)]">
-            {mode === "login"
-              ? "登录后可查看自己的历史会话、设置和上传内容。"
-              : "注册成功后会自动登录，并写入浏览器会话 cookie。"}
-          </p>
-
-          {errorMessage ? (
-            <div className="mt-5 rounded-2xl border border-[rgba(185,66,42,0.16)] bg-[rgba(255,238,231,0.95)] px-4 py-3 text-sm text-[#8f3524]">
-              {errorMessage}
-            </div>
-          ) : null}
-
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-            {mode === "register" ? (
-              <label className="block">
-                <span className="mb-2 block text-sm font-medium text-[var(--ink-soft)]">
-                  用户名
-                </span>
-                <input
-                  value={form.username}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      username: event.target.value,
-                    }))
-                  }
-                  className="w-full rounded-2xl border border-[rgba(22,34,27,0.12)] bg-white px-4 py-3 text-sm outline-none transition focus:border-[var(--accent-strong)]"
-                  placeholder="请输入用户名"
-                  required
-                />
-              </label>
-            ) : null}
-
-            <label className="block">
-              <span className="mb-2 block text-sm font-medium text-[var(--ink-soft)]">
-                邮箱
-              </span>
-              <input
-                type="email"
-                value={form.email}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    email: event.target.value,
-                  }))
-                }
-                className="w-full rounded-2xl border border-[rgba(22,34,27,0.12)] bg-white px-4 py-3 text-sm outline-none transition focus:border-[var(--accent-strong)]"
-                placeholder="you@example.com"
-                required
-              />
-            </label>
-
-            <label className="block">
-              <span className="mb-2 block text-sm font-medium text-[var(--ink-soft)]">
-                密码
-              </span>
-              <input
-                type="password"
-                value={form.password}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    password: event.target.value,
-                  }))
-                }
-                className="w-full rounded-2xl border border-[rgba(22,34,27,0.12)] bg-white px-4 py-3 text-sm outline-none transition focus:border-[var(--accent-strong)]"
-                placeholder="至少 8 位"
-                minLength={8}
-                required
-              />
-            </label>
-
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="primary-action inline-flex w-full items-center justify-center rounded-full px-6 py-3 text-sm font-medium transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-55"
-            >
-              {isSubmitting
-                ? "提交中..."
-                : mode === "login"
-                  ? "登录"
-                  : "注册并进入"}
+          <button type="submit" disabled={isSubmitting}
+            className="primary-action mt-7 flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[15px] font-medium transition disabled:opacity-55">
+            {isSubmitting ? (english ? "Submitting…" : "提交中…")
+              : login ? (english ? "Sign in" : "登录") : (english ? "Create account" : "注册并进入")}
+            <ArrowRight size={17} />
+          </button>
+          <div className="mt-6 text-center text-sm text-[var(--ink-soft)]">
+            {login ? (english ? "New here?" : "还没有账号？") : (english ? "Already registered?" : "已有账号？")}
+            <button type="button" disabled={isSubmitting} className="ml-1 font-medium text-[var(--accent-strong)] hover:underline"
+              onClick={() => {
+                setMode(login ? "register" : "login");
+                setVisible(false);
+                setErrorMessage(null);
+              }}>
+              {login ? (english ? "Sign up" : "注册") : (english ? "Sign in" : "登录")}
             </button>
-          </form>
-        </section>
-      </div>
+          </div>
+        </form>
+      </section>
     </main>
+  );
+}
+
+function StudioWaves() {
+  return (
+    <svg viewBox="0 0 800 600" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="wave-ink" x2="1" y2=".2">
+          <stop stopColor="#c8a8ff" />
+          <stop offset=".37" stopColor="#7452ed" />
+          <stop offset=".7" stopColor="#684dfa" />
+          <stop offset="1" stopColor="#a398ff" />
+        </linearGradient>
+      </defs>
+      <g fill="none" stroke="url(#wave-ink)">
+        {Array.from({ length: 88 }, (_, i) => {
+          const t = i / 87;
+          return <path key={i} opacity={0.18 + t * 0.54} strokeWidth={1.2}
+            d={`M-40 ${240 + t * 285} C230 ${620 - t * 550} 410 ${30 + t * 650} 870 ${55 + t * 170}`} />;
+        })}
+        {Array.from({ length: 54 }, (_, i) => (
+          <path key={i} opacity={0.28} strokeWidth={0.9}
+            d={`M-50 ${530 + i * 3} C230 ${450 - i * 6} 540 ${680 - i * 9} 890 ${150 + i * 9}`} />
+        ))}
+      </g>
+    </svg>
   );
 }

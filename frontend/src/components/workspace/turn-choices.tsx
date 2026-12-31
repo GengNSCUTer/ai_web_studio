@@ -1,3 +1,4 @@
+import { SelectedOption } from "../chat-popover";
 import { useId, useImperativeHandle, useState, type Ref } from "react";
 
 type Choice = "question_history" | "parallel_analysis" | "team_mode";
@@ -42,7 +43,7 @@ export function TurnChoices({ ref, history, parallel, team, english }: {
   ] as const;
   return (
     <fieldset className="my-1 flex w-full min-w-0 flex-wrap gap-x-3 gap-y-1 text-xs leading-5 text-[var(--ink-soft)]">
-      <legend className="sr-only">{english ? "For this turn only, choose at most one" : "仅本轮有效，最多选择一项"}</legend>
+      <legend className="pt-2 text-[var(--ink-muted)]">{english ? "For this turn only, choose at most one" : "仅本轮有效，最多选择一项"}</legend>
       {options.map(({ name, enabled, title }) => enabled && (
         <label key={name} className="flex min-h-7 cursor-pointer items-center gap-1">
           <input type="checkbox" name={name} autoComplete="off" checked={choice === name}
@@ -52,9 +53,18 @@ export function TurnChoices({ ref, history, parallel, team, english }: {
           {title}
         </label>
       ))}
-      {choice && <span id={description} aria-live="polite" className="w-full">
+      {choice && <><span id={description} className="w-full">
         {options.find(({ name }) => name === choice)?.info}
-      </span>}
+      </span>
+        <SelectedOption>
+          <div aria-live="polite" className="w-full">
+            <button type="button" className="chat-tag mr-2" onClick={() => setChoice(null)}>
+              {options.find(({ name }) => name === choice)?.title} ×
+            </button>
+            {options.find(({ name }) => name === choice)?.info}
+          </div>
+        </SelectedOption>
+      </>}
     </fieldset>
   );
 }

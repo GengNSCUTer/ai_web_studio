@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "AI Web Studio 工作区",
-  description: "基于 Next.js 与 FastAPI 的本地模型智能问答工作台",
+  description: "在 AI Web Studio 中与模型对话，整理知识库，管理工作区和任务。",
 };
 
 export default function RootLayout({

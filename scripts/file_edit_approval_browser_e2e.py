@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+import chat_browser as chat_ui
 from sqlalchemy import delete, select
 
 from evaluate_tool_budget_experiment import fixture, cleanup
@@ -24,9 +25,7 @@ NEW = "# 评测笔记"
 
 def send(page, question):
     page.get_by_placeholder("输入你的问题").fill(question)
-    page.get_by_role("button", name="发送消息").click()
-    page.wait_for_function("() => document.querySelector('button[type=submit]')?.disabled === true", timeout=10000)
-    page.wait_for_function("() => ['发送消息','Send'].includes(document.querySelector('button[type=submit]')?.textContent?.trim())", timeout=180000)
+    chat_ui.send_and_wait(page, 180000)
     page.wait_for_load_state("networkidle")
 
 
@@ -69,12 +68,10 @@ def main(output=None):
                 page.on("request", capture)
                 page.goto(BASE + "/chat", wait_until="networkidle", timeout=60000)
                 expect(page.get_by_placeholder("输入你的问题")).to_be_visible(timeout=30000)
-                page.locator("select").nth(0).select_option(project_id)
+                chat_ui.workspace(page).select_option(project_id)
                 page.get_by_role("button", name="新对话").click()
                 page.get_by_test_id("tool-run-mode-selector").select_option("edit_proposal")
-                toggle = page.get_by_role("button", name="联网搜索", exact=True)
-                if "is-active" not in (toggle.get_attribute("class") or ""):
-                    toggle.click()
+                chat_ui.enable_tools(page)
                 send(page, "读取 evaluation-notes.md，提出把正文标题改为‘评测笔记’的修改预览，只预览不要写入。")
                 with SessionLocal() as db:
                     file_row = db.get(ProjectFile, file_id)

@@ -1,4 +1,6 @@
 "use client";
+import { CalendarPlus, Pencil } from "lucide-react";
+import { StudioMark } from "./studio-mark";
 /* eslint-disable @next/next/no-img-element */
 
 import { useEffect, useRef, useState, type RefObject } from "react";
@@ -174,7 +176,8 @@ export function ChatMessageList({
   function scrollToLatest() {
     shouldFollowLatestRef.current = true;
     setIsAtLatest(true);
-    messageEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const container = scrollContainerRef.current;
+    container?.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
   }
 
   useEffect(() => {
@@ -190,15 +193,13 @@ export function ChatMessageList({
     if (!shouldFollowLatestRef.current) {
       return;
     }
-    messageEndRef.current?.scrollIntoView({
-      behavior: isGenerating ? "auto" : "smooth",
-      block: "end",
-    });
+    const container = scrollContainerRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
   }, [activeStreamingContent, isGenerating, messages.length, messageEndRef]);
 
   return (
     <div ref={scrollContainerRef} onScroll={handleScroll} className="chat-scroll relative min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5">
-      <div className="mx-auto flex w-full max-w-[74rem] flex-col gap-4">
+      <div className="mx-auto flex w-full max-w-[48rem] flex-col gap-7">
         {messages.length === 0 && !isLoadingMessages ? (
           <div className="rounded-[22px] border border-dashed border-[var(--control-border)] bg-[var(--soft-bg)] px-5 py-6 text-center">
             <p className="text-lg font-medium">{text.emptyTitle}</p>
@@ -256,15 +257,15 @@ export function ChatMessageList({
         ))}
 
         {isGenerating && !activeStreamingAssistantMessageId ? (
-          <article className="message-card message-assistant max-w-[96%] rounded-[22px] px-4 py-3.5 text-[var(--ink-strong)] lg:max-w-[86%]">
+          <article className="message-card message-assistant">
             <div className="mb-2 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 text-xs uppercase tracking-[0.2em]">
-                <span className="text-[var(--ink-muted)]">{text.assistant}</span>
+              <div className="flex items-center gap-2 text-xs">
+                <StudioMark className="size-6" /><span>{text.assistant}</span>
                 <span className="text-[var(--ink-muted)]">{text.thinking}</span>
               </div>
             </div>
             <div className="text-sm leading-6 sm:text-[15px]">{text.waitPlaceholder}</div>
-            <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-[rgba(22,34,27,0.08)] bg-[rgba(248,244,234,0.8)] px-3 py-1 text-[11px] text-[var(--ink-muted)]">
+            <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--soft-bg)] px-3 py-1 text-[11px] text-[var(--ink-muted)]">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-strong)]" />
               <span>{text.firstToken}</span>
             </div>
@@ -278,7 +279,7 @@ export function ChatMessageList({
         <button
           type="button"
           onClick={scrollToLatest}
-          className="sticky bottom-4 left-full z-10 ml-auto mt-2 block rounded-full border border-[var(--control-border)] bg-[var(--panel)] px-3 py-1.5 text-xs text-[var(--ink-soft)] shadow-[var(--panel-shadow)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
+          className="sticky bottom-4 left-full z-10 ml-auto mt-2 block rounded-full border border-[var(--control-border)] bg-[var(--panel-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)] shadow-[var(--panel-shadow)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
         >
           ↓ {text.scrollToLatest}
         </button>
@@ -349,13 +350,14 @@ function MessageItem({
   const shouldShowWaitingPlaceholder = isWaitingAssistant && !message.agentPaused && !message.agentWaiting && !message.agentProgress;
   const shouldShowStreamingIndicator = Boolean(isStreamingAssistant && !message.agentPaused && message.content.trim());
   const isHighlighted = highlightedMessageId === message.id;
+  const scheduleLabel = uiLanguage === "en-US" ? "Create schedule from this message" : "用这条消息创建计划";
 
   return (
     <article
       id={`message-${message.id}`}
       aria-current={isHighlighted ? "location" : undefined}
-      className={`message-card group max-w-[96%] rounded-[22px] px-4 py-3.5 lg:max-w-[86%] ${
-        isUser ? "message-user ml-auto" : "message-assistant"
+      className={`message-card group ${
+        isUser ? (isEditingThisUser ? "message-user ml-auto w-full" : "message-user ml-auto max-w-[90%]") : "message-assistant"
       } ${
         isSelected || isHighlighted
           ? "outline-2 outline-offset-2 outline-[var(--accent-strong)]"
@@ -363,7 +365,7 @@ function MessageItem({
       }`}
     >
       <div className="mb-2 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 text-xs uppercase tracking-[0.2em]">
+        <div className="flex items-center gap-2 text-xs">
           {isManageMode ? (
             <input
               type="checkbox"
@@ -372,20 +374,34 @@ function MessageItem({
               className="h-4 w-4 accent-[var(--accent-strong)]"
             />
           ) : null}
-          <span className={isUser ? "text-white/65" : "text-[var(--ink-muted)]"}>
+          {!isUser && <StudioMark className="size-6" />}
+          <span className="font-medium text-[var(--ink-soft)]">
             {isUser ? text.user : text.assistant}
           </span>
-          <span className={isUser ? "text-white/45" : "text-[var(--ink-muted)]"}>
+          <span className="text-[var(--ink-muted)]">
             {message.origin === "personal_history"
               ? (uiLanguage === "zh-CN" ? "来自旧助手" : "Imported history")
               : message.origin === "schedule"
                 ? (uiLanguage === "zh-CN" ? "来自计划" : "Scheduled")
-                : isWaitingAssistant ? text.thinking : messageStatus}
+                : isWaitingAssistant ? text.thinking : messageStatus === "done" ? null : messageStatus}
           </span>
         </div>
-        <span className={isUser ? "text-white/45 text-[11px]" : "text-[var(--ink-muted)] text-[11px]"}>
-          {messageTime}
-        </span>
+        <div className="message-actions flex flex-wrap items-center justify-end gap-1 text-[var(--ink-muted)]">
+          {onScheduleQuestion && message.conversation_id === conversationId && isSavedQuestion(message) &&
+            !isGenerating && !isManageMode && !editingUserMessageId && (
+            <button type="button" className="rounded-lg p-1.5" aria-label={scheduleLabel} title={scheduleLabel}
+              onClick={() => onScheduleQuestion(message.content)}>
+              <CalendarPlus size={15} />
+            </button>
+          )}
+          {showUserActionBar && (
+            <button type="button" className="rounded-lg p-1.5" aria-label={text.editLastUser} title={text.editLastUser}
+              onClick={() => onBeginEditLastUser(message)}>
+              <Pencil size={14} />
+            </button>
+          )}
+          <span className="text-[11px]">{messageTime}</span>
+        </div>
       </div>
 
       {!isUser && !isStreamingAssistant && (fileSources.length > 0 || hasArtifacts) ? (
@@ -510,30 +526,21 @@ function MessageItem({
         <StreamingBadge label={text.streaming} />
       ) : null}
       {!isUser && (messageStatus === "failed" || messageStatus === "cancelled") ? (
-        <div className="mt-2.5 rounded-2xl border border-[rgba(185,66,42,0.14)] bg-[rgba(255,238,231,0.92)] px-3 py-2 text-xs text-[#8f3524]">
+        <div className="mt-2.5 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger-text)]">
           {messageStatus === "failed" ? text.replyFailed : text.replyStopped}
         </div>
       ) : null}
 
-      {onScheduleQuestion && message.conversation_id === conversationId && isSavedQuestion(message) &&
-        !isGenerating && !isManageMode && !editingUserMessageId && (
-        <button type="button" className="mt-2 rounded-full border border-[var(--control-border)] px-3 py-1 text-xs hover:bg-[var(--control-hover-bg)]"
-          onClick={() => onScheduleQuestion(message.content)}>
-          {uiLanguage === "en-US" ? "Create schedule from this message" : "用这条消息创建计划"}
-        </button>
-      )}
       <MessageActions
         message={message}
         text={text}
         copiedMessageId={copiedMessageId}
         showAssistantActionBar={showAssistantActionBar}
-        showUserActionBar={showUserActionBar}
         latestAssistantMessageId={latestAssistantMessageId}
         isDeletingMessages={isDeletingMessages}
         onCopyMessage={onCopyMessage}
         onEnterManageMode={onEnterManageMode}
         onRegenerateLastAssistant={onRegenerateLastAssistant}
-        onBeginEditLastUser={onBeginEditLastUser}
         conversationId={conversationId}
       />
     </article>
@@ -572,8 +579,8 @@ function MessageEditPanel({
   onSubmitEditLastUser: (messageId: string) => void | Promise<void>;
 }) {
   return (
-    <div className="rounded-[20px] border border-white/14 bg-white/10 p-3">
-      <p className="mb-2 text-[11px] uppercase tracking-[0.18em] text-white/55">
+    <div className="rounded-[20px] border border-[var(--control-border)] bg-[var(--control-bg)] p-3">
+      <p className="mb-2 text-[11px] uppercase tracking-[0.18em] text-[var(--ink-soft)]">
         {text.editingMessage}
       </p>
       <textarea
@@ -581,7 +588,7 @@ function MessageEditPanel({
         value={editingContent}
         onChange={(event) => onEditingContentChange(event.target.value)}
         rows={3}
-        className="min-h-[84px] w-full resize-none border-none bg-transparent text-sm leading-6 text-white outline-none placeholder:text-white/35 sm:text-[15px]"
+        className="min-h-[84px] w-full resize-none border-none bg-transparent text-sm leading-6 text-[var(--ink-strong)] outline-none placeholder:text-[var(--ink-soft)] sm:text-[15px]"
         placeholder={text.inputPlaceholder}
       />
 
@@ -599,12 +606,12 @@ function MessageEditPanel({
         </div>
       ) : null}
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/12 pt-3">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--control-border)] pt-3">
         <button
           type="button"
           onClick={() => editFileInputRef.current?.click()}
           disabled={isEditingUploading || isSubmittingEdit}
-          className="rounded-full border border-white/16 bg-white/10 px-3 py-1.5 text-xs text-white/82 transition hover:bg-white/14 disabled:cursor-not-allowed disabled:opacity-60"
+          className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:bg-[var(--control-bg)] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {isEditingUploading ? text.uploading : text.uploadAttachment}
         </button>
@@ -613,7 +620,7 @@ function MessageEditPanel({
             type="button"
             onClick={onCancelEditLastUser}
             disabled={isSubmittingEdit}
-            className="rounded-full border border-white/16 bg-transparent px-3 py-1.5 text-xs text-white/72 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-60"
+            className="rounded-full border border-[var(--control-border)] bg-transparent px-3 py-1.5 text-xs text-[var(--ink-soft)] transition hover:bg-[var(--control-bg)] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {text.cancel}
           </button>
@@ -621,7 +628,7 @@ function MessageEditPanel({
             type="button"
             onClick={() => void onSubmitEditLastUser(messageId)}
             disabled={!editingContent.trim() || isSubmittingEdit}
-            className="rounded-full bg-white px-3.5 py-1.5 text-xs font-medium text-[#16221b] transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60"
+            className="rounded-full bg-[var(--primary-gradient)] px-3.5 py-1.5 text-xs font-medium text-white transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isSubmittingEdit ? text.sending : text.saveAndRetry}
           </button>
@@ -654,7 +661,7 @@ function EditingAttachmentChip({
         }}
         role="button"
         tabIndex={0}
-        className="group relative block cursor-pointer overflow-hidden rounded-2xl border border-white/14 bg-white/8 text-left"
+        className="group relative block cursor-pointer overflow-hidden rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] text-left"
       >
         <img
           src={buildAttachmentUrl(attachment.storage_key)}
@@ -662,8 +669,8 @@ function EditingAttachmentChip({
           className="h-28 w-28 object-cover transition group-hover:scale-[1.02]"
         />
         <div className="flex w-28 flex-col gap-0.5 px-2.5 py-2 text-[11px]">
-          <span className="truncate text-white/88">{attachment.file_name}</span>
-          <span className="text-white/45">{formatFileSize(attachment.file_size ?? 0)}</span>
+          <span className="truncate text-[var(--ink-soft)]">{attachment.file_name}</span>
+          <span className="text-[var(--ink-soft)]">{formatFileSize(attachment.file_size ?? 0)}</span>
         </div>
         <button
           type="button"
@@ -671,7 +678,7 @@ function EditingAttachmentChip({
             event.stopPropagation();
             onRemoveEditingAttachment(attachment.id);
           }}
-          className="absolute right-2 top-2 rounded-full bg-[rgba(16,31,24,0.72)] px-2 py-1 text-[10px] text-white/88"
+          className="absolute right-2 top-2 rounded-full bg-[rgba(16,31,24,0.72)] px-2 py-1 text-[10px] text-white"
         >
           {uiLanguage === "en-US" ? "Remove" : "移除"}
         </button>
@@ -690,7 +697,7 @@ function EditingAttachmentChip({
       }}
       role="button"
       tabIndex={0}
-      className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/14 bg-white/10 px-3 py-2 text-xs text-white/88"
+      className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-xs text-[var(--ink-soft)]"
     >
       <span>{attachmentKindLabel(attachment.kind, uiLanguage)}</span>
       <span className="max-w-[240px] truncate">{attachment.file_name}</span>
@@ -701,7 +708,7 @@ function EditingAttachmentChip({
           event.stopPropagation();
           onRemoveEditingAttachment(attachment.id);
         }}
-        className="rounded-full border border-white/14 px-2 py-0.5 text-[10px] text-white/75"
+        className="rounded-full border border-[var(--control-border)] px-2 py-0.5 text-[10px] text-[var(--ink-soft)]"
       >
         {uiLanguage === "en-US" ? "Remove" : "移除"}
       </button>
@@ -730,8 +737,8 @@ function MessageAttachments({
             onClick={() => onPreviewAttachment(attachment)}
             className={`group block overflow-hidden rounded-2xl border ${
               isUser
-                ? "border-white/14 bg-white/8"
-                : "border-[rgba(22,34,27,0.1)] bg-[rgba(248,244,234,0.92)]"
+                ? "border-[var(--control-border)] bg-[var(--control-bg)]"
+                : "border-[var(--hairline)] bg-[var(--soft-bg)]"
             }`}
           >
             <img
@@ -741,7 +748,7 @@ function MessageAttachments({
             />
             <div className="flex w-32 flex-col gap-0.5 px-2.5 py-2 text-left text-[11px]">
               <span className="truncate">{attachment.file_name}</span>
-              <span className={isUser ? "text-white/45" : "text-[var(--ink-muted)]"}>
+              <span className="text-[var(--ink-muted)]">
                 {formatFileSize(attachment.file_size ?? 0)}
               </span>
             </div>
@@ -753,8 +760,8 @@ function MessageAttachments({
             onClick={() => onPreviewAttachment(attachment)}
             className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs ${
               isUser
-                ? "border-white/14 bg-white/10 text-white/82"
-                : "border-[rgba(22,34,27,0.1)] bg-[rgba(248,244,234,0.92)] text-[var(--ink-soft)]"
+                ? "border-[var(--control-border)] bg-[var(--control-bg)] text-[var(--ink-soft)]"
+                : "border-[var(--hairline)] bg-[var(--soft-bg)] text-[var(--ink-soft)]"
             }`}
           >
             <span>{attachmentKindLabel(attachment.kind, uiLanguage)}</span>
@@ -769,7 +776,7 @@ function MessageAttachments({
 
 function StreamingBadge({ label }: { label: string }) {
   return (
-    <div className="mt-2.5 inline-flex items-center gap-2 rounded-full border border-[rgba(22,34,27,0.08)] bg-[rgba(248,244,234,0.8)] px-3 py-1 text-[11px] text-[var(--ink-muted)]">
+    <div className="mt-2.5 inline-flex items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--soft-bg)] px-3 py-1 text-[11px] text-[var(--ink-muted)]">
       <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-strong)] animate-pulse" />
       <span>{label}</span>
     </div>
@@ -782,34 +789,30 @@ function MessageActions({
   text,
   copiedMessageId,
   showAssistantActionBar,
-  showUserActionBar,
   latestAssistantMessageId,
   isDeletingMessages,
   onCopyMessage,
   onEnterManageMode,
   onRegenerateLastAssistant,
-  onBeginEditLastUser,
 }: {
   message: ThreadMessage;
   conversationId?: string | null;
   text: ChatMessageListText;
   copiedMessageId: string | null;
   showAssistantActionBar: boolean;
-  showUserActionBar: boolean;
   latestAssistantMessageId: string | null;
   isDeletingMessages: boolean;
   onCopyMessage: (messageId: string, content: string) => void | Promise<void>;
   onEnterManageMode: (messageId?: string) => void;
   onRegenerateLastAssistant: (assistantMessageId: string) => void | Promise<void>;
-  onBeginEditLastUser: (message: ThreadMessage) => void;
 }) {
   if (showAssistantActionBar) {
     return (
-      <div className="mt-2.5 flex items-center gap-2 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100">
+      <div className="message-actions mt-2.5 flex flex-wrap items-center gap-2 transition">
         <button
           type="button"
           onClick={() => void onCopyMessage(message.id, message.content)}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[rgba(22,34,27,0.12)] bg-[rgba(248,244,234,0.92)] text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--hairline)] bg-[var(--soft-bg)] text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
           aria-label={text.copyAnswer}
           title={copiedMessageId === message.id ? text.copied : text.copyAnswer}
         >
@@ -819,7 +822,7 @@ function MessageActions({
           <a
             href={`/api/backend/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(message.id)}/export`}
             download
-            className="inline-flex h-8 items-center justify-center rounded-full border border-[rgba(22,34,27,0.12)] bg-[rgba(248,244,234,0.92)] px-3 text-[11px] text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
+            className="inline-flex h-8 items-center justify-center rounded-full border border-[var(--hairline)] bg-[var(--soft-bg)] px-3 text-[11px] text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
           >
             {text.exportAnswer}
           </a>
@@ -828,7 +831,7 @@ function MessageActions({
           type="button"
           onClick={() => onEnterManageMode(message.id)}
           disabled={isDeletingMessages}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[rgba(185,66,42,0.14)] bg-[rgba(255,238,231,0.92)] text-[#8f3524] transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-text)] transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={text.enterDeleteMode}
           title={text.enterDeleteMode}
         >
@@ -838,29 +841,13 @@ function MessageActions({
           <button
             type="button"
             onClick={() => void onRegenerateLastAssistant(message.id)}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[rgba(22,34,27,0.12)] bg-[rgba(248,244,234,0.92)] text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--hairline)] bg-[var(--soft-bg)] text-[var(--ink-soft)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
             aria-label={text.regenerateAnswer}
             title={text.regenerateAnswer}
           >
             <RegenerateIcon />
           </button>
         ) : null}
-      </div>
-    );
-  }
-
-  if (showUserActionBar) {
-    return (
-      <div className="mt-2.5 flex items-center gap-2 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100">
-        <button
-          type="button"
-          onClick={() => onBeginEditLastUser(message)}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/18 bg-white/10 text-white/82 transition hover:bg-white/16"
-          aria-label={text.editLastUser}
-          title={text.editLastUser}
-        >
-          <EditIcon />
-        </button>
       </div>
     );
   }
@@ -901,15 +888,6 @@ function RegenerateIcon() {
     <svg viewBox="0 0 24 24" className="h-4 w-4 fill-none stroke-current stroke-2">
       <path d="M20 11a8 8 0 1 1-2.34-5.66" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M20 4v7h-7" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-function EditIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-4 w-4 fill-none stroke-current stroke-2">
-      <path d="M12 20h9" strokeLinecap="round" />
-      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5Z" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

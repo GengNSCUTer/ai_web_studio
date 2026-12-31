@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 
+import { Box, ChevronDown, PanelLeftOpen, SquarePen } from "lucide-react";
+import "./studio-navigation.css";
 import { AppConfirmDialog } from "@/components/app-confirm-dialog";
 import { isSavedQuestion } from "@/lib/chat-question";
 import { ChatThread } from "@/components/chat-thread";
@@ -62,7 +64,7 @@ const APP_TEXT = {
     currentProvider: "当前 Provider",
     providerLoading: "读取中...",
     providerBaseUrlLoading: "正在读取模型服务地址",
-    historyChats: "历史会话",
+    historyChats: "最近会话",
     workspace: "工作区",
     allWorkspaces: "全部工作区",
     unassignedWorkspace: "未分配会话",
@@ -108,7 +110,7 @@ const APP_TEXT = {
     noConversationMatches: "没有匹配的会话。",
     showArchived: "显示归档",
     hideArchived: "收起归档",
-    noConversations: "还没有历史会话，发送第一条消息后会自动创建。",
+    noConversations: "暂无会话记录",
     menuLabel: "展开会话菜单",
     rename: "重命名",
     pin: "置顶",
@@ -132,7 +134,7 @@ const APP_TEXT = {
     openShare: "打开分享页",
     delete: "删除",
     currentConversation: "当前会话",
-    newConversation: "新的对话",
+    newConversation: "新对话",
     renamePrompt: "请输入新的会话名称：",
     renameFailed: "重命名失败：",
     deleteConversationConfirm: "确认删除当前会话吗？这一步不可撤销。",
@@ -332,7 +334,7 @@ const APP_TEXT = {
     noConversationMatches: "No matching conversations.",
     showArchived: "Show archived",
     hideArchived: "Hide archived",
-    noConversations: "No conversation yet. Your first message will create one automatically.",
+    noConversations: "No conversations yet.",
     menuLabel: "Open conversation menu",
     rename: "Rename",
     pin: "Pin",
@@ -603,6 +605,25 @@ export function ChatApp({
   const [systemPrefersDark, setSystemPrefersDark] = useState(false);
   const [, startTransition] = useTransition();
   const [openConversationMenuId, setOpenConversationMenuId] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [drawer, setDrawer] = useState(Boolean(personal && initialThread));
+  const opener = useRef<HTMLButtonElement>(null);
+
+  function closeDrawer() {
+    setDrawer(false);
+    if (drawer) requestAnimationFrame(() => opener.current?.focus());
+  }
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const resetDrawer = () => {
+      if (desktop.matches) setDrawer(false);
+    };
+    resetDrawer();
+    desktop.addEventListener("change", resetDrawer);
+    return () => desktop.removeEventListener("change", resetDrawer);
+  }, []);
+
   const conversationMenuRef = useRef<HTMLDivElement | null>(null);
   const uiLanguage: UILanguage = userSettings?.ui_language === "en-US" ? "en-US" : "zh-CN";
   const selectedThemeMode = normalizeThemeMode(userSettings?.theme_mode);
@@ -1390,18 +1411,26 @@ export function ChatApp({
     return "";
   }
 
+  const english = uiLanguage === "en-US";
+  const expand = english ? "Open sidebar" : "展开侧栏";
   return (
     <main
+      lang={uiLanguage}
       data-theme={resolvedTheme}
-      className="app-shell h-dvh overflow-hidden bg-[var(--app-bg)] px-2 py-2 text-[var(--ink-strong)] sm:px-3 lg:px-4"
+      className="h-dvh overflow-hidden bg-[var(--panel-bg)] text-[var(--ink-strong)]"
     >
-      <div className="app-frame mx-auto flex h-[calc(100dvh-1rem)] flex-col gap-2.5 lg:flex-row">
+      <div className="flex h-full" data-collapsed={collapsed} data-drawer={drawer}>
         <ChatSidebar
+          drawer={drawer}
+          onCloseDrawer={closeDrawer}
+          onCollapse={() => {
+            setCollapsed(true);
+            requestAnimationFrame(() => opener.current?.focus());
+          }}
           personal={personal}
           initialThread={initialThread}
           text={text}
           currentUser={currentUser}
-          providerInfo={providerInfo}
           conversations={conversations}
           filteredConversations={filteredConversations}
           activeConversations={activeConversations}
@@ -1464,30 +1493,43 @@ export function ChatApp({
           }}
         />
 
-        <section className="chat-surface relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[24px] border backdrop-blur">
-          <header className="chat-header z-10 flex shrink-0 flex-col gap-1.5 border-b px-3 py-2.5 backdrop-blur sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-[1.45rem] font-semibold leading-tight">{activeConversationTitle}</h2>
-            </div>
-
-            <div className="flex flex-col gap-1.5 sm:items-end">
+        <section inert={drawer} className="studio-main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <header className="studio-toolbar">
+            <button type="button" ref={opener} className="studio-icon studio-expand" title={expand} aria-label={expand}
+              aria-controls="studio-navigation" onClick={() => {
+                if (window.matchMedia("(min-width: 1024px)").matches) {
+                  setCollapsed(false);
+                  requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("#studio-navigation button")?.focus());
+                }
+                else setDrawer(true);
+              }}>
+              <PanelLeftOpen />
+            </button>
+            <p className="truncate text-[15px] font-semibold" title={activeConversationTitle}>{activeConversationTitle}</p>
+            <span className="h-4 w-px shrink-0 bg-[var(--control-border)]" />
+            <label className="studio-picker studio-model" title={selectedModel}>
+              <Box size={16} />
+              <span className="truncate">{selectedModel || (english ? "Model" : "模型")}</span>
+              <ChevronDown size={15} />
               <select
+                aria-label={english ? "Select model" : "选择模型"}
                 disabled={Boolean(selectedConversation?.schedule_id)}
                 value={selectedModel}
                 onChange={(event) => setSelectedModel(event.target.value)}
-                className="min-w-[220px] rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-1.5 text-sm outline-none transition focus:border-[var(--accent-strong)]"
               >
                 {modelOptions.map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
+                  <option key={model} value={model}>{model}</option>
                 ))}
               </select>
-            </div>
+            </label>
+            <button type="button" className="studio-icon studio-new ml-auto" title={text.newChat}
+              aria-label={text.newChat} onClick={handleNewConversation}>
+              <SquarePen />
+            </button>
           </header>
 
           {errorMessage ? (
-            <div className="mx-4 mt-3 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-sm text-[var(--danger-text)]">
+            <div role="alert" className="mx-4 mt-3 max-h-[20dvh] overflow-auto rounded-xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-sm text-[var(--danger-text)]">
               {errorMessage}
             </div>
           ) : null}
