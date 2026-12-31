@@ -16,6 +16,8 @@ from langgraph.types import Command, interrupt
 from langsmith import tracing_context
 
 from app.services.agent_graph import tool_rounds
+from app.services.agent_graph.tool_progress import begin_turn
+from app.services import goal_control
 from app.services.chat_agent_wait import ChatAgentWait
 from app.services.chat_tool_state import AgentGraphState, chat_state_serializer
 from app.services.tools import runtime_codec as codec
@@ -48,6 +50,7 @@ class AgentGraphContext:
     rewrite: object = None
     persistence: object = None
     wait_resolution: tuple | None = None
+    goal_pause_seconds: float | None = None
     accounted_planning_tokens: int = 0
     deadline_evidence: list = field(default_factory=list)
     workflow: ToolWorkflowService | None = None
@@ -144,6 +147,25 @@ def _record(state, node):
 async def _reserve(state, runtime: Runtime[AgentGraphContext]):
     context = runtime.context
     values = await _read_state(state, context)
+    agent = values["agent_state"]
+    if getattr(context.persistence, "goal_enabled", False):
+        # 先暂停再扣轮次，恢复时从同一检查点重放，补回已释放租约的时长。
+        control = await asyncio.to_thread(goal_control.boundary, context.persistence)
+        if context.goal_pause_seconds is not None:
+            interrupt({"kind": "goal"})
+            values["budget"].extend(context.goal_pause_seconds)
+            context.goal_pause_seconds = None
+            if control["phase"] == "pausing":
+                # 恢复后立即再次暂停时，先持久化上次停放补时，再建立新的中断。
+                return Command(goto="reserve", update=_changes(state, values, context))
+        if control["phase"] == "pausing":
+            interrupt({"kind": "goal", "pause_revision": control["pause_revision"]})
+        agent.pop("guidance_revision", None)
+        if control.get("pending"):
+            agent["guidance_revision"] = control["instruction_revision"]
+            agent["guided"] = True
+    if context.adaptive:
+        begin_turn(agent, values["round_index"])
     values["round_index"] = values["budget"].planning_rounds_used + 1
     try:
         values["budget"].begin_round()
@@ -164,7 +186,15 @@ async def _request_tool_plan(state):
     values = {key: state[key] for key in ("routed_query", "observations", "sources", "budget", "call_ledger",
                                                "round_index", "planning_elapsed_ms")}
     values["agent_state"] = deepcopy(state["agent_state"])
+    agent = values["agent_state"]
+    if revision := agent.get("guidance_revision"):
+        # 原文仅用于本次规划，回执和图中只保留操作版本。
+        control = await asyncio.to_thread(goal_control.boundary, context.persistence)
+        if control.get("pending") and revision == control.get("instruction_revision"):
+            agent["user_guidance"] = control["instruction"]
+            context.workflow.executor.action_guard.protect_guidance([control["instruction"]])
     reply = await tool_rounds.request_plan(values, context)
+    agent.pop("user_guidance", None)
     if plan := reply.get("plan"):
         reply["plan"] = plan = context.service._scope_plan_call_ids(plan, values["round_index"],
             set(state["used_call_ids"]))
@@ -418,7 +448,7 @@ def _build_agent_graph(checkpointer=None):
     graph.add_node("background_execute", _background_execute, destinations=("background_wave",))
     graph.add_node("background_wait", _background_wait, destinations=("background_wave",))
     for name, node, targets in (
-        ("reserve", _reserve, ("plan", "finalize")),
+        ("reserve", _reserve, ("reserve", "plan", "finalize")),
         ("plan", _plan, ("execute", "reserve", "finalize")),
         ("execute", _execute, ("wave",)),
         ("wave", _wave, ("wave", "wait", "reserve", "finalize", END)),
@@ -563,6 +593,14 @@ async def _invoke_chat(graph, config, context, initial):
         graph_input = _changes({}, initial, context)
     elif values.get("completed"):
         return values
+    elif previous.interrupts and node == "reserve" and previous.interrupts[0].value.get("kind") == "goal":
+        if not getattr(persistence, "goal_enabled", False):
+            raise ChatToolStateUnavailable("目标暂停状态与当前任务不匹配")
+        context.goal_pause_seconds = await asyncio.to_thread(
+            goal_control.resume_seconds, persistence, previous.interrupts[0].value["pause_revision"])
+        if context.goal_pause_seconds is None:
+            raise ChatAgentWait(values["round_index"], [{"kind": "goal", "id": persistence.claim.run_id}], [])
+        graph_input = Command(resume={item.id: "goal_resumed" for item in previous.interrupts})
     elif previous.interrupts:
         context.wait_resolution = await asyncio.to_thread(persistence.wait_result, values["round_index"], values["wait_refs"])
         if context.wait_resolution is None:
@@ -571,6 +609,8 @@ async def _invoke_chat(graph, config, context, initial):
     config = {**config, "recursion_limit": _chat_recursion_limit(context.service.run_policy)}
     result = await _ainvoke(graph, graph_input, context, config, durability="sync")
     if result.get("__interrupt__"):
+        if result["__interrupt__"][0].value.get("kind") == "goal":
+            raise ChatAgentWait(result["round_index"], [{"kind": "goal", "id": persistence.claim.run_id}], [])
         raise _waiting(await _read_state(result, context, events=True))
     if not result.get("completed"):
         raise ChatToolStateUnavailable("原生工具图未到达结束节点")

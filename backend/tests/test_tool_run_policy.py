@@ -33,6 +33,10 @@ class ToolRunPolicyTest(unittest.TestCase):
                     max_planning_rounds=hard_rounds, max_total_tool_calls=calls + calls * percent // 100,
                     max_replans=hard_rounds - 1,
                 )
+                if mode == "auto":
+                    self.assertIn(expected, policy.compatible_public_policies())
+                    expected.update(max_calls_per_plan=8, target_wall_clock_seconds=120, max_wall_clock_seconds=240,
+                                    stagnant_limit=3, duplicate_limit=2, productive_threshold=2)
                 self.assertEqual(policy.to_public_dict(), expected)
                 trace = ToolRunBudget(policy).to_trace_payload()
                 self.assertEqual({key: trace[key] for key in expected}, expected)
@@ -55,6 +59,42 @@ class ToolRunPolicyTest(unittest.TestCase):
                     ))
                     self.assertEqual(policy.legacy_public_dict(), legacy.to_public_dict())
                     self.assertEqual(run_policy._default_policy(durable), durable)
+
+    def test_configured_auto_policy_and_legacy_safety(self):
+        legacy = run_policy._LEGACY_POLICIES["auto"]
+        with patch.dict(os.environ, AUTO_TARGET_ROUNDS="6", AUTO_TARGET_CALLS="32", AUTO_CALLS_PER_PLAN="32",
+                        AUTO_PARALLEL_CALLS="10", AUTO_TARGET_SECONDS="30", AUTO_MAX_SECONDS="90"):
+            with patch.object(run_policy, "settings", Settings()):
+                policy = run_policy._default_policy(legacy)
+                self.assertEqual((policy.target_planning_rounds, policy.max_total_tool_calls,
+                                  policy.max_calls_per_plan, policy.max_parallel_calls), (6, 64, 32, 10))
+                self.assertNotIn(legacy.to_public_dict(), policy.compatible_public_policies())
+                self.assertNotIn(run_policy._with_headroom(legacy).to_public_dict(), policy.compatible_public_policies())
+        for invalid in (dict(AUTO_TARGET_SECONDS="0"), dict(AUTO_MAX_SECONDS="100"),
+                        dict(AUTO_CALLS_PER_PLAN="33"), dict(AUTO_TARGET_CALLS="2"),
+                        dict(AUTO_PARALLEL_CALLS="9"), dict(AUTO_TARGET_ROUNDS="2.0"),
+                        dict(AUTO_STAGNANT_LIMIT="0"), dict(AUTO_DUPLICATE_LIMIT="17"), dict(AUTO_PRODUCTIVE_THRESHOLD="1")):
+            with self.subTest(invalid=invalid), patch.dict(os.environ, invalid), self.assertRaises(ValueError):
+                with patch.object(run_policy, "settings", Settings()):
+                    run_policy._default_policy(legacy)
+
+    def test_time_grant_is_bounded_and_does_not_restart_elapsed_time(self):
+        policy = resolve_tool_run_policy("auto")
+        with patch.object(run_policy.time, "time", return_value=100):
+            budget = ToolRunBudget(policy, wall_deadline=110, planning_rounds_used=2)
+            self.assertEqual(budget.grant_time_for_progress(), 110)
+            self.assertEqual(budget.elapsed_ms, 110000)
+            restored = decode(encode(budget))
+        with patch.object(run_policy.time, "time", return_value=210):
+            self.assertEqual(restored.remaining_wall_clock_ms, 10000)
+            self.assertEqual(restored.grant_time_for_progress(), 10)
+            self.assertEqual(restored.effective_seconds, 240)
+            self.assertEqual(restored.grant_time_for_progress(), 0)
+        with patch.object(run_policy.time, "time", return_value=230):
+            self.assertEqual(restored.grant_time_for_progress(), 0)
+            self.assertEqual(restored.terminal_limit_reason(), "tool_wall_clock_budget_exhausted")
+        with self.assertRaises(ValueError):
+            replace(restored, granted_seconds=121)
 
     def test_invalid_headroom_fails_at_startup(self) -> None:
         for raw in ("-1", "201", "", "abc", "1.5", "1_0", " 10", "+5"):

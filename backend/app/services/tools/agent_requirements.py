@@ -13,8 +13,11 @@ def merge_requirements(existing, proposals, original_query):
         return result
     intent = parse_file_intent(original_query)
     references = {target.split(":", 1)[1]: target for target in (*intent.required, *intent.candidates)}
+    # 每轮输出已有 Token 上限，跨轮只保留有效且不同的要求，避免后续声明静默丢失。
+    seen = {tuple(sorted(item.items())) for item in result}
+    query = original_query.casefold()
     for item in proposals:
-        if item["anchor"].casefold() not in original_query.casefold():
+        if item["anchor"].casefold() not in query:
             continue
         if item["kind"] == "resource":
             # ID 和文件名区分大小写；目标和锚点不能各自借用不相关的原文片段。
@@ -31,7 +34,9 @@ def merge_requirements(existing, proposals, original_query):
                     continue
             except ValueError:
                 continue
-        if item not in result and len(result) < 12:
+        key = tuple(sorted(item.items()))
+        if key not in seen:
+            seen.add(key)
             result.append(item)
     return result
 

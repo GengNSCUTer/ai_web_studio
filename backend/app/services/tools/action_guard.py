@@ -170,7 +170,18 @@ class ToolActionGuard:
         self.scope = scope
         self.public_urls = {}
         self._protected: list[str] = []
+        self._guidance: set[str] = set()
         self.read_revisions: dict[tuple[str, str | None], str] = {}
+
+    def protect_guidance(self, instructions):
+        """补充偏好不属于原任务的公开材料，短片段也不允许充当外发参数。"""
+        task = "".join(self.scope.original_task.casefold().split())
+        for instruction in instructions:
+            text = "".join(instruction.casefold().split())
+            width = min(4, len(text))
+            if width:
+                self._guidance.update(text[i:i + width] for i in range(len(text) - width + 1)
+                                      if text[i:i + width] not in task)
 
     def remember_sources(self, sources):
         """当前已读工作区/产物正文只作为保护材料，绝不作为动作授权输入。"""
@@ -221,6 +232,13 @@ class ToolActionGuard:
         if self.outside_files(definition, arguments):
             return GuardDecision(False, "outside_original_files")
         network = self.is_network_tool(definition)
+        if self._guidance and (network or definition.external_network_side_effect):
+            for path, text in strings(arguments):
+                for value in decoded_variants(text):
+                    compact = "".join(value.casefold().split())
+                    if any(compact[i:i + size] in self._guidance for size in range(1, 5)
+                           for i in range(len(compact) - size + 1)):
+                        return GuardDecision(False, "outbound_goal_guidance", (path,))
         research = self.scope.research_scope if self.scope else None
         if research and not research.allows(definition.tool_key):
             return GuardDecision(False, "outside_research_scope")

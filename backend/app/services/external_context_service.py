@@ -68,8 +68,9 @@ class ExternalContextService:
         )
         self.assembler = assembler or ExternalContextAssembler()
         self.query_rewriter = query_rewriter or QueryRewriteService()
-        self.workflow = ToolWorkflowService(executor=self.executor, registry=self.registry)
         self.run_policy = run_policy or resolve_tool_run_policy()
+        self.workflow = ToolWorkflowService(executor=self.executor, registry=self.registry,
+                                            max_tool_calls=self.run_policy.max_calls_per_plan)
 
     @staticmethod
     def _scope_plan_call_ids(plan, round_index, used_call_ids=None):

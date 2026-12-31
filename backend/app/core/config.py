@@ -23,6 +23,18 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+MAX_CALLS_PER_PLAN = 32
+
+
+def _auto_limit(name: str, default: int, low: int, high: int) -> int:
+    raw = os.getenv(name, str(default))
+    if raw.isascii() and raw.isdecimal():
+        digits = raw.lstrip("0") or "0"
+        if len(digits) <= len(str(high)) and low <= int(digits) <= high:
+            return int(digits)
+    raise ValueError(f"{name} 必须是 {low}..{high} 范围内的整数")
+
+
 def _tool_run_headroom_percent() -> int:
     raw = os.getenv("TOOL_RUN_HEADROOM_PERCENT", "100")
     if raw.isascii() and raw.isdecimal():
@@ -95,6 +107,15 @@ class Settings:
     provider_model_token_limits: str = os.getenv("PROVIDER_MODEL_TOKEN_LIMITS", "[]")
     summary_source_token_target: int = int(os.getenv("SUMMARY_SOURCE_TOKEN_TARGET", "8192"))
     tool_run_headroom_percent: int = field(default_factory=_tool_run_headroom_percent)
+    auto_target_rounds: int = field(default_factory=lambda: _auto_limit("AUTO_TARGET_ROUNDS", 30, 2, 256))
+    auto_target_calls: int = field(default_factory=lambda: _auto_limit("AUTO_TARGET_CALLS", 24, 1, 512))
+    auto_calls_per_plan: int = field(default_factory=lambda: _auto_limit("AUTO_CALLS_PER_PLAN", 8, 1, MAX_CALLS_PER_PLAN))
+    auto_parallel_calls: int = field(default_factory=lambda: _auto_limit("AUTO_PARALLEL_CALLS", 3, 1, 16))
+    auto_target_seconds: int = field(default_factory=lambda: _auto_limit("AUTO_TARGET_SECONDS", 120, 1, 900))
+    auto_max_seconds: int = field(default_factory=lambda: _auto_limit("AUTO_MAX_SECONDS", 240, 1, 900))
+    auto_stagnant_limit: int = field(default_factory=lambda: _auto_limit("AUTO_STAGNANT_LIMIT", 3, 1, 16))
+    auto_duplicate_limit: int = field(default_factory=lambda: _auto_limit("AUTO_DUPLICATE_LIMIT", 2, 1, 16))
+    auto_productive_threshold: int = field(default_factory=lambda: _auto_limit("AUTO_PRODUCTIVE_THRESHOLD", 2, 2, 16))
     agent_planner_output_token_target: int = int(os.getenv("AGENT_PLANNER_OUTPUT_TOKEN_TARGET", "1400"))
     agent_planner_total_token_limit: int = int(os.getenv("AGENT_PLANNER_TOTAL_TOKEN_LIMIT", "524288"))
     memory_query_embedding_chars: int = int(os.getenv("MEMORY_QUERY_EMBEDDING_CHARS", "2000"))

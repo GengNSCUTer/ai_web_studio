@@ -1378,10 +1378,10 @@ export function ChatThread({
     let canAnswerCurrentTurn = false;
     let currentTurnOnly = run.history_mode === "current_turn_only";
     await subscribeChatRun(run.id, signal, (raw) => {
-      if (["context_info", "run_status","run_snapshot","run_mode","run_progress","done","model_error"].includes(String(raw.type))) {
+      if (["context_info", "run_status","run_snapshot","run_mode","run_progress","goal_control","done","model_error"].includes(String(raw.type))) {
         setProgress(old => old?.id === run.id ? updateProgress(old,raw) : old);
       }
-      if (raw.type === "run_progress" || raw.type === "run_mode") return;
+      if (raw.type === "run_progress" || raw.type === "run_mode" || raw.type === "goal_control") return;
       const event = raw as ChatStreamEvent;
       if (event.type === "answer_delta") answer += event.text;
       else if (event.type === "reasoning_delta") reasoning += event.text;
@@ -1783,7 +1783,10 @@ export function ChatThread({
   return (
     <>
       <ChatMessageList
-        messages={threadMessages}
+        messages={progress?.goal_control?.phase === "paused"
+          ? threadMessages.map(message => message.role === "assistant" && message.status === "streaming"
+            ? { ...message, agentPaused: true, agentWaiting: false } : message)
+          : threadMessages}
         text={text}
         uiLanguage={uiLanguage}
         isLoadingMessages={isLoadingMessages}

@@ -13,6 +13,7 @@ import {
   type ProgressView,
 } from "@/lib/chat-run-events";
 import { Branches } from "./branches";
+import { GoalControls } from "./goal-controls";
 import { RunHandoff } from "./run-handoff";
 import { RunTimeline } from "./run-timeline";
 import { Deliveries } from "../deliveries/deliveries";
@@ -155,7 +156,9 @@ export function RunProgressPanel({
         <span role="status">
           {run.parallel_analysis && "父任务 · "}
           {background ? "后台" : "对话"} ·{" "}
-          {run.status === "succeeded"
+          {run.goal_control?.phase === "paused" && run.status === "waiting_tool"
+            ? "已暂停"
+            : run.status === "succeeded"
             ? run.schedule_id
               ? "计划执行已结束"
               : "运行已完成"
@@ -184,7 +187,7 @@ export function RunProgressPanel({
             {run.parallel_analysis ? "停止父任务" : "停止运行"}
           </button>
         )}
-        {active && progress?.waits?.some((wait) => wait.kind !== "branch") && (
+        {active && run.goal_control?.phase !== "paused" && progress?.waits?.some((wait) => wait.kind !== "branch") && (
           <Link
             className="text-[var(--accent-strong)]"
             href={taskLink("pending", project || "none")}
@@ -204,6 +207,9 @@ export function RunProgressPanel({
           </Link>
         )}
       </div>
+      {run.goal_control && (
+        <GoalControls key={run.id} run={run} control={run.goal_control} disabled={busy} />
+      )}
       {warnings.map((warning) => (
         <p key={warning} className="mt-1 text-[var(--danger-text)]">
           {warning}

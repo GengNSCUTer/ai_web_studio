@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
+from app.services.agent_graph.tool_progress import assess_progress, can_correct_finish, control_signal, schedule_turn
 from app.services.evidence_validation import usable_evidence
 from app.services.runtime_lease import utcnow
 from app.services.tools.agent_planning import (AgentPlanningBudgetExhausted, decide_agent_step,
@@ -146,6 +147,7 @@ async def request_plan(state, context):
 
 def apply_plan(state, context, reply) -> bool:
     state["agent_state"].pop("replan_reason", None)
+    state["agent_state"]["progress_signal"] = "none"
     if "budget_error" in reply:
         _agent_stop(state, context, reply["budget_error"], "工具规划达到上下文或累计 Token 预算，回答仅使用已核对的资料。")
         return False
@@ -290,17 +292,18 @@ def _progress(state, count, decision, reason):
         "round": state["round_index"], "new_usable_sources": count,
         "stagnant_rounds": state["agent_state"].get("stagnant_rounds", 0),
         "at_target": state["budget"].at_target, "decision": decision, "reason": reason,
+        "progress_signal": state["agent_state"].get("progress_signal", "none"),
+        "limit_reason": state["agent_state"].get("progress_limit") or (reason if reason.endswith("_exhausted") else ""),
         "budget": state["budget"].to_trace_payload(),
     }))
 
 
-def _continue_action(state, context, action, count, *, resolved=False, correction=False,
-                     verified_complete=False, repeated=False, advanced=False):
-    """仅在请求续轮时消耗预算。纠错只能使用紧邻的上一次进展一次。"""
+def _continue_action(state, context, action, count, *, signal=None,
+                     verified_complete=False, repeated=False, advanced=False, failed_tools=()):
+    """仅在申请续轮时消耗预算，真实硬限优先于无进展提示。"""
     agent, budget = state["agent_state"], state["budget"]
-    if not correction:
-        agent["last_progress"] = bool(count or resolved or advanced)
-        agent["stagnant_rounds"] = 0 if agent["last_progress"] else agent.get("stagnant_rounds", 0) + 1
+    signal = signal or ("goal_verified" if advanced else "new_evidence" if count else "none")
+    stop = assess_progress(agent, budget, signal, repeated=repeated, failed_tools=failed_tools)
     limit = budget.replan_limit_reason()
     has_sources = bool(_usable(state["sources"]))
     if context.adaptive and verified_complete and limit in {
@@ -308,8 +311,8 @@ def _continue_action(state, context, action, count, *, resolved=False, correctio
         return ToolWorkflowAction("finalize", "completed")
     if limit:
         return context.service._budget_terminal_action(reason=limit, has_sources=has_sources)
-    stagnant = agent.get("stagnant_rounds", 0)
-    if stagnant >= 3 or (budget.at_target and stagnant) or (repeated and stagnant >= 2):
+    if stop:
+        agent["progress_limit"] = stop
         return ToolWorkflowAction("finalize_partial" if has_sources else "clarify", "agent_no_progress",
             "继续核验未取得新的有效证据，已保留已核实部分。" if has_sources else "未取得可用证据，尚无法核实请求的内容。")
     try:
@@ -317,6 +320,8 @@ def _continue_action(state, context, action, count, *, resolved=False, correctio
     except ValueError as exc:
         # 计时器可能恰好在检查和扣减之间到期。
         return context.service._budget_terminal_action(reason=str(exc), has_sources=has_sources)
+    if context.adaptive:
+        schedule_turn(agent, budget, signal)
     return action
 
 
@@ -361,6 +366,11 @@ def _process_agent_decision(state, context):
             or needs_file_declaration(context, state["plan"].calls, agent["requirements"])):
         _agent_stop(state, context, "agent_clarify", "请明确哪些文件需要读取正文。")
         return False
+    if action == "inspect":
+        requested = set(state["plan"].agent_refs)
+        agent["refs"] = [ref for ref, source in enumerate(state["sources"], 1)
+                         if ref in requested and _is_usable(source)]
+    signal = control_signal(agent, state["plan"])
     if action == "call":
         if agent.get("file_read_only") and any(
                 not FILE_LOOKUP_SCOPE.admits(call.tool_key) or not context.service.registry.get(call.tool_key).read_only
@@ -373,11 +383,7 @@ def _process_agent_decision(state, context):
     if action in {"discover", "inspect"}:
         if action == "discover":
             agent["focus"] = state["plan"].agent_focus.strip()
-        else:
-            requested = set(state["plan"].agent_refs)
-            agent["refs"] = [ref for ref, source in enumerate(state["sources"], 1)
-                             if ref in requested and _is_usable(source)]
-        _agent_continue(state, context, action)
+        _agent_continue(state, context, action, signal=signal)
         return False
     router = state["plan"].router
     if action != "finish" or router in {"agent_invalid_plan", "agent_provider_unavailable"}:
@@ -386,16 +392,15 @@ def _process_agent_decision(state, context):
         _agent_stop(state, context, reason, "工具阶段需要补充信息或检查模型配置。")
     elif missing:
         first_gap = _first_file_gap(state, context)
-        if (context.enabled and router in {"agent_json", "agent_native"} and not agent.get("finish_corrected")
-                and (first_gap or agent.get("last_progress"))):
-            agent["finish_corrected"] = True
+        if (context.enabled and router in {"agent_json", "agent_native"}
+                and can_correct_finish(agent, missing, first_gap)):
             if first_gap:
                 # 范围随检查点保存，后续再规划或接管也不能扩大。
                 agent["file_read_only"] = True
             state["observations"].append({"source_type": "task_completion_feedback", "round": state["round_index"],
                 "metadata": {"missing_targets": missing},
                 "display_text": "仍有未核验目标。仅补齐列出的缺项，不要重复已完成调用或扩大权限。"})
-            _agent_continue(state, context, "finish_correction", correction=True)
+            _agent_continue(state, context, "finish_correction", signal="finish_correction")
             return False
         _agent_stop(state, context, "task_evidence_incomplete", "以下要求尚未通过证据检查：" + "、".join(missing))
     else:
@@ -438,7 +443,7 @@ def observe_round(state, context, workflow_result) -> bool:
         state["observations"] = [item for item in state["observations"]
                                  if item.get("source_type") not in {"tool_error_feedback", "tool_quality_feedback"}]
         failures = [failure_feedback(step) for step in steps if step.execution_status in {"failed", "blocked"}]
-        state["observations"].extend(failures[-5:])
+        state["observations"].extend(failures)
         if workflow_result.error_message or failures:
             state["observations"].append({"source_type": "tool_error_feedback", "round": state["round_index"]})
     else:
@@ -554,8 +559,11 @@ def observe_round(state, context, workflow_result) -> bool:
     elif context.adaptive and workflow_action.reason not in {"waiting_approval", "dependency_blocked"}:
         complete = bool(verified and not missing_targets and workflow_result.aggregate.status == "succeeded"
                         and not state["plan"].need_more_rounds and not quality_replan_required and not completion_replan_required)
+        failed_tools = {step.tool_key for step in steps if missing_targets and
+                        (step.execution_status == "failed" or step.error_category == "quality_result_not_usable")}
         workflow_action = _continue_action(state, context, ToolWorkflowAction("replan", "agent_call"), count,
-                                           verified_complete=complete, repeated=repeated, advanced=advanced)
+                                           verified_complete=complete, repeated=repeated, advanced=advanced,
+                                           failed_tools=failed_tools)
     elif workflow_action.action == "replan":
         workflow_action = _continue_action(state, context, workflow_action, count, repeated=repeated, advanced=advanced)
     if context.adaptive and workflow_action.action == "replan":
@@ -660,7 +668,7 @@ def accept_tool_resolution(state, context, result):
             complete = bool(verified and not missing and count and not state["plan"].need_more_rounds
                             and not aggregate.invalid_quality_steps and not aggregate.uncertain_quality_steps
                             and not aggregate.failed_steps and not aggregate.blocked_steps)
-            return _agent_continue(state, context, "wait_resolved", count, resolved=True,
+            return _agent_continue(state, context, "wait_resolved", count, signal="approval_resolved",
                                    verified_complete=complete)
     else:
         outcomes = {"rejected": "已拒绝", "expired": "已过期", "failed": "执行失败", "cancelled": "已取消"}

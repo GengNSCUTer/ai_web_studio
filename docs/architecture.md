@@ -63,13 +63,17 @@ flowchart LR
 
 Auto 借鉴 DeepSeek Harness 的[目标轮次提醒](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/goal/goal-round-driver/src/prompt.ts)与[整份清单更新](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/subsystems/todo.md)。[目标核验](../backend/app/services/tools/agent_goals.py)每轮从[原任务和已审核的 Skill 条件](../backend/app/services/tools/task_spec.py)拆出可查证的步骤，按文件逐项核对，并用当前有效证据重算模型声明的条件。恢复后过期证据不再计入，待审批不算已写入。时间线的步骤只含类别与核验状态，最终仍以回答实际保留的证据为准。
 
-规划器根据本轮缺口调整下一步，长清单优先展示待验项并保留总数。模型声明和失败回执都不能授权。Auto 按步骤保留有效证据，失败反馈仅含当前可见的工具标识、执行和质量状态、失败类别、建议动作及能否重试。外部错误原文、实参和调用 ID 不进入该反馈。下一次执行后替换旧反馈，恢复时沿用本次运行的调用账本。首轮直接结束时，[执行循环](../backend/app/services/agent_graph/tool_rounds.py)仅对满足条件的明确只读文件缺口允许一次纠正，后续候选限定为已获准的工作区列表、搜索和读取，共用原预算与截止时间。
+规划器根据本轮缺口调整下一步，长清单优先展示待验项并保留总数。模型声明和失败回执都不能授权。Auto 按步骤保留有效证据，失败反馈仅含当前可见的工具标识、执行和质量状态、失败类别、建议动作及能否重试。外部错误原文、实参和调用 ID 不进入该反馈。下一次执行后替换旧反馈，恢复时沿用本次运行的调用账本。若模型提前结束，[执行循环](../backend/app/services/agent_graph/tool_rounds.py)会检查仍可核实的缺项。首次漏读可提示使用已获授权的只读文件工具。再次提示前要求取得进展且缺项严格减少。[进展判断](../backend/app/services/agent_graph/tool_progress.py)区分发现工具、取得新证据和重复空转，决定是否继续。实际时长、调用和规划额度见[工具预算](tools.md#选择模式与预算)。
 
-Auto 将原始问题和预算内的会话历史交给模型。普通模式保留[地图追问改写](../backend/app/services/tools/query_rewriter.py)。[工具目录](../backend/app/services/tools/selector.py)先按权限、Skill 范围和用户禁令筛选，再由[动作检查](../backend/app/services/tools/action_guard.py)核对原任务。排序影响首轮展开顺序。每轮最多展开 4 个工具的参数定义，另列最多 24 条摘要，输入预算不足时还会裁剪。模型可用 `discover` 指定目录中的工具标识，等下一轮取得定义后再调用。执行前仍要检查实际参数、数据外发限制与审批。排查漏选时，可对照规划事件的 `schema_keys` 和 `summary_count` 区分已展开的定义和目录摘要。
+Auto 将原始问题和预算内的会话历史交给模型。普通模式保留[地图追问改写](../backend/app/services/tools/query_rewriter.py)。[工具目录](../backend/app/services/tools/selector.py)先按权限、Skill 范围和用户禁令筛选。规划器按剩余上下文展开参数定义和摘要，优先保留点名和当前需要的工具，提示哪些文件已定位但尚未读取。模型可用 `discover` 指定可见工具，下一轮取得定义后再调用。排查漏选时，对照 [`schema_keys` 和 `summary_count`](tools.md#模型能看到哪些工具)。执行前仍要检查实际参数、[原任务范围](../backend/app/services/tools/action_guard.py)、数据外发限制与审批。
+
+隔离评测可由受信任的 Python 宿主创建独立的 [ToolCatalog](../backend/app/services/tools/catalog.py) 和 [ToolAdapterRunner](../backend/app/services/tools/adapters.py)，用 `register` 注册工具定义与异步处理器，或用 `register_many` 一次注册同类型的一组定义。整组校验通过才加入目录，不能覆盖已有标识或适配器。把同一目录和运行器交给 [ToolExecutor](../backend/app/services/tools/executor.py)，再将目录和执行器传给 [ExternalContextService](../backend/app/services/external_context_service.py)。[Auto 调用示例](../backend/tests/test_trusted_tool_adapters.py)覆盖从模型选取到证据返回的路径。处理器返回来源列表和元数据，沿用执行器的凭据、校验、脱敏和质量检查。
+
+`observer` 只接收工具标识、状态和耗时。仅低风险只读扩展可用 `timeout_s` 设置单次超时，超时返回失败反馈，外层取消继续传播。`for_task` 为子任务复制定义并使用新事务，处理器和观察器由宿主共享，应避免捕获数据库会话。`unregister` 在当前实例按适配器类型移除整组，已创建的子任务保留各自的快照。注册项仅在本进程内有效，外部请求不能安装，生产 Worker 重启或恢复检查点不会加载这些扩展。
 
 [自动工具规划](../backend/app/services/tools/agent_planning.py)借鉴 DSH 的[参数错误识别](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-deepseek/src/translate.ts#L92-L105)和[重试边界](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-retry/README.md)，复用[结构化解析](../backend/app/services/structured_output.py)校验完整 JSON。混杂说明、代码围栏、重复键或非有限数值都会使本次决策无效。原生函数调用必须各有唯一 ID，不能同时附带非空白正文。批次中任何一项不合规，整批都不执行。
 
-每轮最多纠正一次，重新核对权限、剩余额度和截止时间。原生工具协议不受支持时改用 JSON，也占用这次机会。明确拒答或过滤时不要求模型改写。[运行账本](../backend/app/services/chat_tool_runtime.py)随额度预留写入 `tool_agent_plan_repair`，只记录轮次、原因和状态。已安排后若中断，记录可能停在 `scheduled`。看到 `repaired` 表示计划已通过校验，工具是否执行成功仍需核对实际回执。
+原生工具协议不受支持时可改用 JSON。后续校验进入更深一层才允许再次纠正，每次都重新核对权限、剩余额度和截止时间。同一阶段反复失败、校验退回前一阶段、明确拒答或过滤都停止纠正。[运行账本](../backend/app/services/chat_tool_runtime.py)随额度预留写入 `tool_agent_plan_repair`，只记录轮次、原因和状态。已安排后若中断，记录可能停在 `scheduled`。看到 `repaired` 表示计划已通过校验，工具是否执行成功仍需核对实际回执。
 
 [计划接口](../backend/app/api/routes/workspace_schedules.py)限绑定账号，入口为 `/api/workspace/schedules`。`POST` 保存草稿，`GET` 分页读取。对具体计划调用 `confirm`、`pause`、`resume`、`cancel` 或 `run`，手动运行须传 `idempotency_key`。
 

@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable
+from contextlib import suppress
+from dataclasses import dataclass
+from math import isfinite
+from time import monotonic
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import httpx
@@ -20,6 +26,61 @@ from app.services.tools.result_mappers import extract_mcp_payload, map_mcp_resul
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolCallResult, ToolDefinition, ToolExecutionFeedbackError, ToolTraceEvent, redact_sensitive_arguments
 
 
+if TYPE_CHECKING:
+    from app.services.tools.catalog import ToolCatalog
+
+
+@dataclass(frozen=True)
+class AdapterEvent:
+    """只读观察事件。只暴露注册的工具标识和本地计时。"""
+
+    tool_key: str
+    status: str
+    elapsed_ms: int
+
+
+AdapterHandler = Callable[..., Awaitable[tuple[list[ExternalSource], dict[str, Any]]]]
+
+
+@dataclass(frozen=True)
+class _Registration:
+    catalog: ToolCatalog
+    definitions: dict[str, ToolDefinition]
+    handler: AdapterHandler
+    observer: Callable[[AdapterEvent], None] | None
+    timeout_s: float | None
+
+    def notify(self, tool_key: str, status: str, started: float):
+        if self.observer:
+            # 观察器的返回值和异常不能改写工具结果。
+            with suppress(Exception):
+                self.observer(AdapterEvent(tool_key, status, int((monotonic() - started) * 1000)))
+
+    async def invoke(self, *, definition, call, api_key):
+        if self.definitions.get(call.tool_key) is not definition:
+            raise RuntimeError("未注册的工具定义")
+        started = monotonic()
+        self.notify(definition.tool_key, "started", started)
+        status = "error"
+        try:
+            async with asyncio.timeout(self.timeout_s) as deadline:
+                sources, metadata = await self.handler(definition=definition, call=call, api_key=api_key)
+            if not isinstance(sources, list) or not isinstance(metadata, dict):
+                raise TypeError("扩展适配器只能返回来源列表和元数据")
+            status = "success"
+            return sources, metadata
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            status = "timeout"
+            raise ToolExecutionFeedbackError("只读工具超时，可尝试其他已获授权的工具。") from None
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            self.notify(definition.tool_key, status, started)
+
+
 class ToolAdapterRunner:
     def __init__(
         self,
@@ -33,6 +94,54 @@ class ToolAdapterRunner:
         self.agent_artifact_provider = agent_artifact_provider
         self.sandbox_provider = sandbox_provider
         self.skill_resource_provider = skill_resource_provider
+        self._handlers = {
+            "public_document": self._run_document,
+            "sandbox": self._run_sandbox,
+            "feishu_docx": self._run_feishu,
+            "skill_resource": self._run_skill,
+            "mcp_http": self._run_mcp,
+            "workspace_file": self._run_workspace,
+            "agent_artifact": self._run_artifact,
+        }
+        self._extensions: dict[str, _Registration] = {}
+
+    def register(self, catalog: ToolCatalog, definition: ToolDefinition, handler: AdapterHandler, *,
+                 observer: Callable[[AdapterEvent], None] | None = None, timeout_s: float | None = None):
+        """仅供受信宿主组装实例，不接受请求或模型提供的入口。"""
+        self.register_many(catalog, [definition], handler, observer=observer, timeout_s=timeout_s)
+
+    def register_many(self, catalog: ToolCatalog, definitions: Iterable[ToolDefinition], handler: AdapterHandler, *,
+                      observer: Callable[[AdapterEvent], None] | None = None, timeout_s: float | None = None):
+        """一组共用处理器的工具同时安装，校验全部通过后才写入目录。"""
+        tools = list(definitions)
+        names = {tool.adapter_type for tool in tools}
+        if len(names) != 1:
+            raise ValueError("一组工具需要唯一的适配器类型")
+        name = names.pop()
+        if not name.strip() or name in self._handlers or not callable(handler):
+            raise ValueError("适配器类型重复或处理器无效")
+        if timeout_s is not None and (
+            type(timeout_s) not in (int, float) or not isfinite(timeout_s) or timeout_s <= 0
+            or any(not tool.read_only or tool.risk_level != "low" or tool.external_network_side_effect
+                   or tool.independent_approval or tool.sandbox_workspace_action for tool in tools)
+        ):
+            raise ValueError("仅低风险只读工具可设置正数超时")
+        installed = catalog._add_extensions(tools)
+        registration = _Registration(catalog, installed, handler, observer, timeout_s)
+        self._extensions[name] = registration
+        self._handlers[name] = registration.invoke
+
+    def unregister(self, adapter_type: str):
+        registration = self._extensions.pop(adapter_type)
+        registration.catalog._remove_extensions(registration.definitions)
+        del self._handlers[adapter_type]
+
+    def copy_extensions_to(self, runner: ToolAdapterRunner, catalog: ToolCatalog, *, source: ToolCatalog):
+        """子任务仅复制受信注册项，内置 Provider 使用子任务自己的事务。"""
+        for item in self._extensions.values():
+            if item.catalog is source:
+                runner.register_many(catalog, item.definitions.values(), item.handler,
+                                     observer=item.observer, timeout_s=item.timeout_s)
 
     async def run(
         self,
@@ -41,42 +150,54 @@ class ToolAdapterRunner:
         call: PlannedToolCall,
         api_key: str | None,
     ) -> tuple[list[ExternalSource], dict[str, Any]] | tuple[ToolCallResult, list[ToolTraceEvent]]:
-        if definition.adapter_type == "public_document" and definition.tool_key == "web.public.document":
-            from app.services.tools.public_document import read_document
-            return await read_document(call.arguments["url"])
-        if definition.adapter_type == "sandbox":
-            if not self.sandbox_provider:
-                raise ToolExecutionFeedbackError("沙箱上下文缺失。")
-            try:
-                return self.sandbox_provider.run(call, definition)
-            except (PluginError, SandboxPolicyError) as exc:
-                raise ToolExecutionFeedbackError(str(exc)) from exc
-            except ValidationError as exc:
-                raise ToolExecutionFeedbackError("沙箱执行参数或会话范围无效。") from exc
-        if definition.adapter_type == "feishu_docx":
-            if not api_key:
-                raise ToolExecutionFeedbackError("请配置飞书用户访问令牌。")
-            return await read_feishu_docx(call, api_key)
-        if definition.adapter_type == "skill_resource":
-            if not self.skill_resource_provider:
-                raise ToolExecutionFeedbackError("Skill 资源需要工作区上下文。")
-            try:
-                return self.skill_resource_provider.run(call)
-            except PluginError as exc:
-                raise ToolExecutionFeedbackError(str(exc)) from exc
-        if definition.adapter_type == "mcp_http":
-            if definition.adapter.get("live_weather_rest") is True and call.arguments.get("mode", "live") == "live":
-                return await self._run_live_weather(definition=definition, call=call, api_key=api_key)
-            return await self._run_mcp_http(definition=definition, call=call, api_key=api_key)
-        if definition.adapter_type == "workspace_file":
-            if not self.workspace_file_provider:
-                raise RuntimeError("工作区文件工具未初始化。")
-            return await self.workspace_file_provider.run(call=call)
-        if definition.adapter_type == "agent_artifact":
-            if not self.agent_artifact_provider:
-                raise RuntimeError("Agent Artifact 工具未初始化。")
-            return await self.agent_artifact_provider.run(call=call)
-        raise RuntimeError(f"未知工具 adapter 类型：{definition.adapter_type}")
+        handler = self._handlers.get(definition.adapter_type)
+        if handler is None:
+            raise RuntimeError(f"未知工具 adapter 类型：{definition.adapter_type}")
+        return await handler(definition=definition, call=call, api_key=api_key)
+
+    async def _run_document(self, *, definition, call, api_key):
+        if definition.tool_key != "web.public.document":
+            raise RuntimeError("未知的公开文档工具")
+        from app.services.tools.public_document import read_document
+        return await read_document(call.arguments["url"])
+
+    async def _run_sandbox(self, *, definition, call, api_key):
+        if not self.sandbox_provider:
+            raise ToolExecutionFeedbackError("沙箱上下文缺失。")
+        try:
+            return self.sandbox_provider.run(call, definition)
+        except (PluginError, SandboxPolicyError) as exc:
+            raise ToolExecutionFeedbackError(str(exc)) from exc
+        except ValidationError as exc:
+            raise ToolExecutionFeedbackError("沙箱执行参数或会话范围无效。") from exc
+
+    async def _run_feishu(self, *, definition, call, api_key):
+        if not api_key:
+            raise ToolExecutionFeedbackError("请配置飞书用户访问令牌。")
+        return await read_feishu_docx(call, api_key)
+
+    async def _run_skill(self, *, definition, call, api_key):
+        if not self.skill_resource_provider:
+            raise ToolExecutionFeedbackError("Skill 资源需要工作区上下文。")
+        try:
+            return self.skill_resource_provider.run(call)
+        except PluginError as exc:
+            raise ToolExecutionFeedbackError(str(exc)) from exc
+
+    async def _run_mcp(self, *, definition, call, api_key):
+        if definition.adapter.get("live_weather_rest") is True and call.arguments.get("mode", "live") == "live":
+            return await self._run_live_weather(definition=definition, call=call, api_key=api_key)
+        return await self._run_mcp_http(definition=definition, call=call, api_key=api_key)
+
+    async def _run_workspace(self, *, definition, call, api_key):
+        if not self.workspace_file_provider:
+            raise RuntimeError("工作区文件工具未初始化。")
+        return await self.workspace_file_provider.run(call=call)
+
+    async def _run_artifact(self, *, definition, call, api_key):
+        if not self.agent_artifact_provider:
+            raise RuntimeError("Agent Artifact 工具未初始化。")
+        return await self.agent_artifact_provider.run(call=call)
 
     async def _run_live_weather(self, *, definition, call, api_key):
         """仅审核过的内置天气工具访问固定高德实况接口，不开放任意 HTTP。"""

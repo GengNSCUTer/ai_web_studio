@@ -83,6 +83,8 @@ class ToolExecutor:
         executor = ToolExecutor(db=db, user_id=self.user_id, project_id=self.project_id,
             conversation_id=self.conversation_id, assistant_message_id=self.assistant_message_id,
             catalog=ToolCatalog(self.catalog.manifest_path, db=db, user_id=self.user_id, project_id=self.project_id))
+        if isinstance(self.adapter_runner, ToolAdapterRunner):
+            self.adapter_runner.copy_extensions_to(executor.adapter_runner, executor.catalog, source=self.catalog)
         executor.action_guard = deepcopy(self.action_guard)
         executor.research_scope = self.research_scope
         return executor

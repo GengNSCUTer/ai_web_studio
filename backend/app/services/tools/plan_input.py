@@ -4,6 +4,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
+from app.services.tools.run_policy import MAX_CALLS_PER_PLAN
+
 
 CallId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 
@@ -41,6 +43,15 @@ class PlanInput(BaseModel):
     execution_reason: str = Field(default="", max_length=500)
 
 
+class AgentPlanCallInput(PlanCallInput):
+    depends_on: list[CallId] = Field(default_factory=list, max_length=MAX_CALLS_PER_PLAN)
+
+
+class AgentPlanInput(PlanInput):
+    """仅供服务端桥接 Auto 决策，普通计划沿用旧边界。"""
+    calls: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_CALLS_PER_PLAN)
+
+
 class RequirementInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -56,10 +67,10 @@ class AgentDecisionInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     action: Literal["call", "discover", "inspect", "clarify", "finish"]
-    calls: list[PlanCallInput] = Field(default_factory=list, max_length=5)
-    requirements: list[RequirementInput] = Field(default_factory=list, max_length=12)
+    calls: list[AgentPlanCallInput] = Field(default_factory=list, max_length=MAX_CALLS_PER_PLAN)
+    requirements: list[RequirementInput] = Field(default_factory=list)
     focus: str = Field(default="", max_length=300)
-    refs: list[int] = Field(default_factory=list, max_length=8)
+    refs: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list)
 
 
 def safe_validation_error(error):

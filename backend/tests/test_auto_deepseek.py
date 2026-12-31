@@ -91,6 +91,12 @@ class AutoTaskTests(unittest.TestCase):
         self.assertIsNone(result["accepted_requirements"])
         self.assertNotIn(marker, str(result))
 
+    def test_report_exposes_only_known_job_status_and_error_codes(self):
+        job = auto.ChatRun(status="failed", error_code="prepare_or_worker_error")
+        self.assertEqual(auto.job_diagnostics(job), {"job_status": "failed", "error_code": "prepare_or_worker_error"})
+        job.status = job.error_code = "不应写入报告"
+        self.assertEqual(set(auto.job_diagnostics(job).values()), {"unknown"})
+
     def test_fault_needs_new_model_decision(self):
         probe = auto.AutoProbe(auto.TASKS[-1], None)
         events = [dict(type="tool_call_error", tool_key=auto.PREFIX + "search")]
@@ -216,6 +222,25 @@ class AutoTaskTests(unittest.TestCase):
             self.assertNotIn("Authorization", request.headers)
             self.assertFalse(probe.calls)
             self.assertFalse(probe.local_request_limit)
+
+    def test_extended_mode_still_validates_before_signing(self):
+        from scripts.evaluation_budget import PRESETS
+
+        probe = auto.AutoProbe(auto.TASKS[0], None, budget=PRESETS["extended"])
+        probe.expected = [dict(role="system", content="x" * 21_000),
+                          dict(role="user", content=json.dumps(dict(task=probe.task.query)))]
+        body = dict(model=probe.model, temperature=0, top_p=.1, max_tokens=1400, stream=False,
+                    response_format=dict(type="json_object"), thinking=dict(type="disabled"), messages=probe.expected)
+        for _ in range(8):
+            request = httpx.Request("POST", probe.endpoint + "/chat/completions", json=body)
+            asyncio.run(probe._authorize(request))
+            self.assertIn("Authorization", request.headers)
+        self.assertEqual(len(probe.calls), 8)
+        bad = httpx.Request("POST", probe.endpoint + "/chat/completions?extra=1", json=body)
+        with self.assertRaises(RuntimeError):
+            asyncio.run(probe._authorize(bad))
+        self.assertNotIn("Authorization", bad.headers)
+        self.assertIsNone(probe.refusal)
 
     def test_local_limit_blocks_only_valid_eighth_request(self):
         original = auto.run

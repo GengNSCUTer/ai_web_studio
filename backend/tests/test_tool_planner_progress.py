@@ -27,7 +27,9 @@ class PlannerProgressTest(unittest.TestCase):
         self.assertEqual(size, tokenizer.estimate_messages_tokens(messages, image_equiv_tokens=0))
         progress = json.loads(messages[1]["content"])["progress"]
         self.assertIs(progress["at_target"], True)
+        self.assertGreater(progress.pop("remaining_wall_clock_ms"), 0)
         self.assertEqual(progress, {
+            "planning_tokens_reserved": 0, "progress_signal": "none",
             "at_target": True, "remaining_tool_calls": policy.max_total_tool_calls - 1,
             "max_calls_this_plan": policy.max_calls_per_plan, "remaining_planning_rounds": 0, "stagnant_rounds": 2,
         })
@@ -178,7 +180,7 @@ class PlannerProgressTest(unittest.TestCase):
             return plan, payload, runtime.diagnostics["planner_input_tokens"] + runtime.diagnostics["planner_output_reserved"]
 
         _, first, charge = run()
-        self.assertLessEqual(len(first["tools"]), 4)
+        self.assertTrue(first["tools"])
         self.assertTrue(first["catalog"])
         self.assertTrue(all(set(row) == {"tool_key", "read_only", "summary"} for row in first["catalog"]))
         self.assertFalse(any(row["tool_key"].startswith("web.") for row in first["catalog"] + first["tools"]))
@@ -191,9 +193,11 @@ class PlannerProgressTest(unittest.TestCase):
         provider.complete_chat.side_effect = None
         agent["focus"] = plan.agent_focus
         _, expanded, _ = run()
-        self.assertEqual([row["tool_key"] for row in expanded["tools"]], [cold])
+        self.assertEqual(expanded["tools"][0]["tool_key"], cold)
+        self.assertEqual(expanded["tools"][1:], first["tools"])
         self.assertIn("input_schema", expanded["tools"][0])
         agent.pop("focus")
+        agent.pop("loaded_tool_keys")
         _, smaller, actual = run(charge - 1)
         self.assertLess(actual, charge)
         self.assertLess(len(smaller.get("catalog", [])), len(first["catalog"]))

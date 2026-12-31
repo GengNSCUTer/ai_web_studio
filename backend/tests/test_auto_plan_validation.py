@@ -214,3 +214,19 @@ class RepairLedgerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await self.request("bad", cancel, persistence=store)
         self.assertEqual([e["status"] for e in self.recorded(rid)], ["scheduled"])
+
+    async def test_repair_can_advance_from_json_to_arguments_but_replay_is_rejected(self):
+        rid, _, store = self.fixture()
+        bad = json.dumps(auto.plan_call(READ, {"file_id": "f", "unknown": "private"}))
+        plan = await self.request("bad", bad, CALL, persistence=store)
+        self.assertEqual((len(self.calls), len(plan.calls)), (3, 1))
+        self.assertNotIn("private", str(self.calls[2]))
+        self.assertEqual([item["status"] for item in self.recorded(rid)], ["scheduled", "repaired"])
+        with self.assertRaises(ChatToolStateUnavailable):
+            store.reserve_planning_tokens(1, 100000, round_index=1)
+
+    async def test_repair_must_not_cycle_back_to_invalid_json(self):
+        _, _, store = self.fixture()
+        invalid = json.dumps(auto.plan_call(READ, {"unknown": "private"}))
+        plan = await self.request("bad", invalid, "bad", CALL, persistence=store)
+        self.assertEqual((len(self.calls), plan.calls), (3, []))

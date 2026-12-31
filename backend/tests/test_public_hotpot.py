@@ -125,3 +125,40 @@ class ProjectionTests(unittest.TestCase):
         other = replace(task, answer="other", facts={"doc-1": ["other"]})
         for step in range(3):
             assert plan(task, step).json() == plan(other, step).json()
+
+
+class BudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_first_refusal_keeps_stage_and_never_sends(self):
+        import socket
+        from unittest.mock import patch
+        from scripts.public_hotpot import evaluate, EvaluationBudget
+
+        with patch.object(socket.socket, "connect", side_effect=AssertionError("禁止联网")) as connect:
+            small = await evaluate(fixture(), None, budget=EvaluationBudget(max_request_bytes=1))
+            capped = await evaluate(fixture(), None, budget=EvaluationBudget(max_requests=1))
+        connect.assert_not_called()
+        assert small["error"] == small["evaluation_stop"]["reason"] == "request_size"
+        assert small["evaluation_stop"]["stage"] == "plan"
+        assert not small["limit"] and not small["calls"] and not small["passed"]
+        assert capped["limit"] and capped["evaluation_stop"]["reason"] == "request_count"
+        assert capped["simulated_requests"] == 1 and capped["requests"] == 0
+        assert capped["stage_counts"] == {"plan": 1, "answer": 0, "review": 0}
+        assert capped["calls"][0]["elapsed_s"] >= 0
+        assert capped["tool_calls"] == len(capped["trajectory"])
+        assert "Which?" not in str(capped)
+
+    def test_selection_and_bounds(self):
+        from scripts.public_hotpot import selected_indices, EvaluationBudget
+
+        for requests, size in [(0, 1), (33, 1), (1, 0), (1, 131073), (True, 1)]:
+            with self.assertRaises(ValueError):
+                EvaluationBudget(requests, size)
+        args = SimpleNamespace(indices=[33, 42], start=None, stop=None, stride=None)
+        assert selected_indices(args) == [33, 42]
+        for indices in ([], [1, 1], [-1], [80]):
+            args.indices = indices
+            with self.assertRaises(ValueError):
+                selected_indices(args)
+        args.indices, args.start = [0], 0
+        with self.assertRaises(ValueError):
+            selected_indices(args)

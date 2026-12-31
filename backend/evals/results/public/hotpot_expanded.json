@@ -1,0 +1,3842 @@
+{
+  "suite": "hotpot",
+  "revision": "1908d6afbbead072334abe2965f91bd2709910ab",
+  "seed": 20261231,
+  "model": "deepseek-flash",
+  "thinking": true,
+  "mode": "deepseek",
+  "budget": {
+    "max_requests": 16,
+    "max_request_bytes": 65536
+  },
+  "diagnostic_indices": [
+    13,
+    16,
+    17,
+    22,
+    25,
+    33,
+    34,
+    40,
+    42,
+    44,
+    57,
+    72,
+    74
+  ],
+  "prior_commit": "05706c412064c43844d5eca06a14441b63f3622e",
+  "scope": "intermediate_planner_snapshots",
+  "not_evaluated": [
+    "goal_control",
+    "late_discovery_and_observation_changes"
+  ],
+  "runs": {
+    "prior": {
+      "diagnostic": {
+        "total": 13,
+        "delivered": 12,
+        "em": 5,
+        "passed": 4,
+        "limit": 0,
+        "direct": 0,
+        "requests": 101,
+        "located_both": 13,
+        "read_both": 8,
+        "evidence_both": 8,
+        "cited_both": 7,
+        "stage_counts": {
+          "plan": 75,
+          "answer": 13,
+          "review": 13
+        },
+        "tool_calls": 85,
+        "elapsed_s": 124.534,
+        "terminal": {
+          "agent_planning_tokens_exhausted": 7,
+          "completed": 4,
+          "agent_no_progress": 2
+        },
+        "evaluation_stops": {},
+        "located_but_incomplete": 5,
+        "no_support_read": 1,
+        "no_support_covered": 1,
+        "mean_f1": 0.4945054945054945,
+        "recovery": {
+          "recovered": 4
+        },
+        "errors": {},
+        "tokens": {
+          "input_tokens": 260778,
+          "cached_input_tokens": 163320,
+          "output_tokens": 6694
+        },
+        "estimated_cny": [
+          0.1275004,
+          0.2550008
+        ],
+        "stages": {
+          "plan": {
+            "requests": 75,
+            "elapsed_s": 46.0229,
+            "input_tokens": 202885,
+            "cached_input_tokens": 144634,
+            "output_tokens": 3224
+          },
+          "answer": {
+            "requests": 13,
+            "elapsed_s": 21.9656,
+            "input_tokens": 30082,
+            "cached_input_tokens": 17150,
+            "output_tokens": 3298
+          },
+          "review": {
+            "requests": 13,
+            "elapsed_s": 7.0295,
+            "input_tokens": 27811,
+            "cached_input_tokens": 1536,
+            "output_tokens": 172
+          }
+        },
+        "reviews": {
+          "passed": 11,
+          "unknown": 1,
+          "unsupported": 1
+        },
+        "progress_limits": {}
+      },
+      "rows": [
+        {
+          "index": 13,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.5714285714285714,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 7,
+          "tokens": {
+            "input_tokens": 22683,
+            "cached_input_tokens": 12928,
+            "output_tokens": 467
+          },
+          "elapsed_s": 11.225,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 16,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 20751,
+            "cached_input_tokens": 13694,
+            "output_tokens": 273
+          },
+          "elapsed_s": 9.454,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 17,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 0,
+          "em": false,
+          "f1": 0.8571428571428571,
+          "recovery": null,
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 7,
+          "tokens": {
+            "input_tokens": 18050,
+            "cached_input_tokens": 10240,
+            "output_tokens": 404
+          },
+          "elapsed_s": 9.676,
+          "terminal": "agent_no_progress",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 22,
+          "kind": "bridge",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 8,
+          "tokens": {
+            "input_tokens": 20108,
+            "cached_input_tokens": 12412,
+            "output_tokens": 348
+          },
+          "elapsed_s": 8.065,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 25,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 8,
+          "tokens": {
+            "input_tokens": 20544,
+            "cached_input_tokens": 13440,
+            "output_tokens": 541
+          },
+          "elapsed_s": 9.261,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 33,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 0,
+          "evidence": 0,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 10,
+          "tokens": {
+            "input_tokens": 23852,
+            "cached_input_tokens": 9728,
+            "output_tokens": 454
+          },
+          "elapsed_s": 9.799,
+          "terminal": "agent_no_progress",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 34,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": false,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 0
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 13232,
+            "cached_input_tokens": 11262,
+            "output_tokens": 1189
+          },
+          "elapsed_s": 10.799,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "unknown",
+          "evaluation_stop": null
+        },
+        {
+          "index": 40,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 18615,
+            "cached_input_tokens": 11904,
+            "output_tokens": 342
+          },
+          "elapsed_s": 8.188,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 42,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 16962,
+            "cached_input_tokens": 13312,
+            "output_tokens": 800
+          },
+          "elapsed_s": 10.287,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 44,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 21852,
+            "cached_input_tokens": 14464,
+            "output_tokens": 330
+          },
+          "elapsed_s": 8.653,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 57,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 9,
+          "tokens": {
+            "input_tokens": 22803,
+            "cached_input_tokens": 12288,
+            "output_tokens": 641
+          },
+          "elapsed_s": 10.981,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 72,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 23385,
+            "cached_input_tokens": 14592,
+            "output_tokens": 401
+          },
+          "elapsed_s": 9.124,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 74,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 9,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 2
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 17941,
+            "cached_input_tokens": 13056,
+            "output_tokens": 504
+          },
+          "elapsed_s": 9.022,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "unsupported",
+          "evaluation_stop": null
+        }
+      ]
+    },
+    "adaptive": {
+      "diagnostic": {
+        "total": 13,
+        "delivered": 13,
+        "em": 6,
+        "passed": 3,
+        "limit": 0,
+        "direct": 0,
+        "requests": 110,
+        "located_both": 13,
+        "read_both": 6,
+        "evidence_both": 6,
+        "cited_both": 5,
+        "stage_counts": {
+          "plan": 81,
+          "answer": 13,
+          "review": 16
+        },
+        "tool_calls": 77,
+        "elapsed_s": 128.879,
+        "terminal": {
+          "agent_no_progress": 6,
+          "completed": 3,
+          "agent_planning_tokens_exhausted": 4
+        },
+        "evaluation_stops": {},
+        "located_but_incomplete": 7,
+        "no_support_read": 1,
+        "no_support_covered": 1,
+        "mean_f1": 0.5034965034965034,
+        "recovery": {
+          "recovered": 4
+        },
+        "errors": {},
+        "tokens": {
+          "input_tokens": 270181,
+          "cached_input_tokens": 116606,
+          "output_tokens": 5968
+        },
+        "estimated_cny": [
+          0.17977912,
+          0.35955824
+        ],
+        "stages": {
+          "plan": {
+            "requests": 81,
+            "elapsed_s": 53.0308,
+            "input_tokens": 207396,
+            "cached_input_tokens": 86528,
+            "output_tokens": 3351
+          },
+          "answer": {
+            "requests": 13,
+            "elapsed_s": 17.3155,
+            "input_tokens": 30487,
+            "cached_input_tokens": 20222,
+            "output_tokens": 2373
+          },
+          "review": {
+            "requests": 16,
+            "elapsed_s": 8.929,
+            "input_tokens": 32298,
+            "cached_input_tokens": 9856,
+            "output_tokens": 244
+          }
+        },
+        "reviews": {
+          "revised": 2,
+          "passed": 10,
+          "unsupported": 1
+        },
+        "progress_limits": {
+          "stagnant_rounds": 6
+        }
+      },
+      "rows": [
+        {
+          "index": 13,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 0,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 2
+          },
+          "tool_calls": 7,
+          "tokens": {
+            "input_tokens": 20871,
+            "cached_input_tokens": 5888,
+            "output_tokens": 416
+          },
+          "elapsed_s": 10.608,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "revised",
+          "evaluation_stop": null
+        },
+        {
+          "index": 16,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 19425,
+            "cached_input_tokens": 11006,
+            "output_tokens": 281
+          },
+          "elapsed_s": 9.531,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 17,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.5454545454545454,
+          "recovery": null,
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 7,
+          "tokens": {
+            "input_tokens": 16847,
+            "cached_input_tokens": 8832,
+            "output_tokens": 418
+          },
+          "elapsed_s": 9.555,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 22,
+          "kind": "bridge",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 15317,
+            "cached_input_tokens": 4864,
+            "output_tokens": 333
+          },
+          "elapsed_s": 7.253,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 25,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 20557,
+            "cached_input_tokens": 7424,
+            "output_tokens": 418
+          },
+          "elapsed_s": 9.032,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 33,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 0,
+          "evidence": 0,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 10,
+          "tokens": {
+            "input_tokens": 22766,
+            "cached_input_tokens": 9856,
+            "output_tokens": 497
+          },
+          "elapsed_s": 9.438,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 34,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 8,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 2
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 14022,
+            "cached_input_tokens": 5120,
+            "output_tokens": 346
+          },
+          "elapsed_s": 7.131,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "revised",
+          "evaluation_stop": null
+        },
+        {
+          "index": 40,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 0,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 10,
+          "stage_counts": {
+            "plan": 8,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 24021,
+            "cached_input_tokens": 10496,
+            "output_tokens": 371
+          },
+          "elapsed_s": 10.155,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 42,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 10,
+          "stage_counts": {
+            "plan": 8,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 20918,
+            "cached_input_tokens": 9088,
+            "output_tokens": 590
+          },
+          "elapsed_s": 10.982,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 44,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 10,
+          "stage_counts": {
+            "plan": 8,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 28194,
+            "cached_input_tokens": 13568,
+            "output_tokens": 451
+          },
+          "elapsed_s": 11.198,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 57,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 7,
+          "tokens": {
+            "input_tokens": 23006,
+            "cached_input_tokens": 9216,
+            "output_tokens": 724
+          },
+          "elapsed_s": 12.269,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 72,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 22215,
+            "cached_input_tokens": 12544,
+            "output_tokens": 440
+          },
+          "elapsed_s": 9.714,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 74,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 11,
+          "stage_counts": {
+            "plan": 8,
+            "answer": 1,
+            "review": 2
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 22022,
+            "cached_input_tokens": 8704,
+            "output_tokens": 683
+          },
+          "elapsed_s": 12.013,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "unsupported",
+          "evaluation_stop": null
+        }
+      ]
+    },
+    "unread": {
+      "diagnostic": {
+        "total": 13,
+        "delivered": 12,
+        "em": 4,
+        "passed": 3,
+        "limit": 0,
+        "direct": 0,
+        "requests": 84,
+        "located_both": 10,
+        "read_both": 6,
+        "evidence_both": 6,
+        "cited_both": 6,
+        "stage_counts": {
+          "plan": 60,
+          "answer": 12,
+          "review": 12
+        },
+        "tool_calls": 63,
+        "elapsed_s": 113.631,
+        "terminal": {
+          "completed": 8,
+          "agent_no_progress": 4,
+          "unknown": 1
+        },
+        "evaluation_stops": {},
+        "located_but_incomplete": 4,
+        "no_support_read": 1,
+        "no_support_covered": 1,
+        "mean_f1": 0.42051282051282046,
+        "recovery": {
+          "recovered": 4
+        },
+        "errors": {},
+        "tokens": {
+          "input_tokens": 198723,
+          "cached_input_tokens": 100736,
+          "output_tokens": 5933
+        },
+        "estimated_cny": [
+          0.12373372,
+          0.24746744
+        ],
+        "stages": {
+          "plan": {
+            "requests": 60,
+            "elapsed_s": 48.8149,
+            "input_tokens": 156593,
+            "cached_input_tokens": 92160,
+            "output_tokens": 2357
+          },
+          "answer": {
+            "requests": 12,
+            "elapsed_s": 21.6403,
+            "input_tokens": 22202,
+            "cached_input_tokens": 6656,
+            "output_tokens": 3516
+          },
+          "review": {
+            "requests": 12,
+            "elapsed_s": 6.191,
+            "input_tokens": 19928,
+            "cached_input_tokens": 1920,
+            "output_tokens": 60
+          }
+        },
+        "reviews": {
+          "passed": 12,
+          "unknown": 1
+        },
+        "progress_limits": {
+          "stagnant_rounds": 4
+        }
+      },
+      "remaining": {
+        "total": 67,
+        "delivered": 66,
+        "em": 23,
+        "passed": 15,
+        "limit": 0,
+        "direct": 0,
+        "requests": 406,
+        "located_both": 58,
+        "read_both": 52,
+        "evidence_both": 52,
+        "cited_both": 45,
+        "stage_counts": {
+          "plan": 271,
+          "answer": 67,
+          "review": 68
+        },
+        "tool_calls": 305,
+        "elapsed_s": 428.802,
+        "terminal": {
+          "completed": 58,
+          "agent_invalid_plan": 1,
+          "agent_no_progress": 4,
+          "no_tool_needed": 2,
+          "agent_planning_tokens_exhausted": 2
+        },
+        "evaluation_stops": {},
+        "located_but_incomplete": 6,
+        "no_support_read": 2,
+        "no_support_covered": 2,
+        "mean_f1": 0.5079258006906914,
+        "recovery": {
+          "recovered": 34,
+          "failed": 2
+        },
+        "errors": {},
+        "tokens": {
+          "input_tokens": 901989,
+          "cached_input_tokens": 289920,
+          "output_tokens": 25906
+        },
+        "estimated_cny": [
+          0.7214914,
+          1.4429828
+        ],
+        "stages": {
+          "plan": {
+            "requests": 271,
+            "elapsed_s": 145.0157,
+            "input_tokens": 695018,
+            "cached_input_tokens": 195584,
+            "output_tokens": 10446
+          },
+          "answer": {
+            "requests": 67,
+            "elapsed_s": 99.1955,
+            "input_tokens": 109162,
+            "cached_input_tokens": 69248,
+            "output_tokens": 15041
+          },
+          "review": {
+            "requests": 68,
+            "elapsed_s": 31.8304,
+            "input_tokens": 97809,
+            "cached_input_tokens": 25088,
+            "output_tokens": 419
+          }
+        },
+        "reviews": {
+          "passed": 64,
+          "revised": 2,
+          "unknown": 1
+        },
+        "progress_limits": {
+          "stagnant_rounds": 4
+        }
+      },
+      "all": {
+        "total": 80,
+        "delivered": 78,
+        "em": 27,
+        "passed": 18,
+        "limit": 0,
+        "direct": 0,
+        "requests": 490,
+        "located_both": 68,
+        "read_both": 58,
+        "evidence_both": 58,
+        "cited_both": 51,
+        "stage_counts": {
+          "plan": 331,
+          "answer": 79,
+          "review": 80
+        },
+        "tool_calls": 368,
+        "elapsed_s": 542.433,
+        "terminal": {
+          "completed": 66,
+          "agent_invalid_plan": 1,
+          "agent_no_progress": 8,
+          "unknown": 1,
+          "no_tool_needed": 2,
+          "agent_planning_tokens_exhausted": 2
+        },
+        "evaluation_stops": {},
+        "located_but_incomplete": 10,
+        "no_support_read": 3,
+        "no_support_covered": 3,
+        "mean_f1": 0.4937211914117873,
+        "recovery": {
+          "recovered": 38,
+          "failed": 2
+        },
+        "errors": {},
+        "tokens": {
+          "input_tokens": 1100712,
+          "cached_input_tokens": 390656,
+          "output_tokens": 31839
+        },
+        "estimated_cny": [
+          0.84522512,
+          1.69045024
+        ],
+        "stages": {
+          "plan": {
+            "requests": 331,
+            "elapsed_s": 193.8306,
+            "input_tokens": 851611,
+            "cached_input_tokens": 287744,
+            "output_tokens": 12803
+          },
+          "answer": {
+            "requests": 79,
+            "elapsed_s": 120.8358,
+            "input_tokens": 131364,
+            "cached_input_tokens": 75904,
+            "output_tokens": 18557
+          },
+          "review": {
+            "requests": 80,
+            "elapsed_s": 38.0214,
+            "input_tokens": 117737,
+            "cached_input_tokens": 27008,
+            "output_tokens": 479
+          }
+        },
+        "reviews": {
+          "passed": 76,
+          "revised": 2,
+          "unknown": 2
+        },
+        "progress_limits": {
+          "stagnant_rounds": 8
+        }
+      },
+      "groups": {
+        "bridge_natural": {
+          "total": 20,
+          "delivered": 20,
+          "em": 9,
+          "passed": 6,
+          "limit": 0,
+          "direct": 0,
+          "requests": 123,
+          "located_both": 15,
+          "read_both": 12,
+          "evidence_both": 12,
+          "cited_both": 12,
+          "stage_counts": {
+            "plan": 83,
+            "answer": 20,
+            "review": 20
+          },
+          "tool_calls": 84,
+          "elapsed_s": 139.815,
+          "terminal": {
+            "completed": 16,
+            "agent_no_progress": 3,
+            "agent_planning_tokens_exhausted": 1
+          },
+          "evaluation_stops": {},
+          "located_but_incomplete": 3,
+          "no_support_read": 0,
+          "no_support_covered": 0,
+          "mean_f1": 0.6790577843209423,
+          "recovery": {},
+          "errors": {}
+        },
+        "bridge_fault": {
+          "total": 20,
+          "delivered": 19,
+          "em": 7,
+          "passed": 5,
+          "limit": 0,
+          "direct": 0,
+          "requests": 137,
+          "located_both": 19,
+          "read_both": 13,
+          "evidence_both": 13,
+          "cited_both": 13,
+          "stage_counts": {
+            "plan": 97,
+            "answer": 20,
+            "review": 20
+          },
+          "tool_calls": 91,
+          "elapsed_s": 149.771,
+          "terminal": {
+            "completed": 17,
+            "agent_invalid_plan": 1,
+            "agent_no_progress": 2
+          },
+          "evaluation_stops": {},
+          "located_but_incomplete": 6,
+          "no_support_read": 0,
+          "no_support_covered": 0,
+          "mean_f1": 0.49287878787878797,
+          "recovery": {
+            "recovered": 20
+          },
+          "errors": {}
+        },
+        "comparison_natural": {
+          "total": 20,
+          "delivered": 19,
+          "em": 6,
+          "passed": 4,
+          "limit": 0,
+          "direct": 0,
+          "requests": 111,
+          "located_both": 16,
+          "read_both": 15,
+          "evidence_both": 15,
+          "cited_both": 12,
+          "stage_counts": {
+            "plan": 73,
+            "answer": 19,
+            "review": 19
+          },
+          "tool_calls": 98,
+          "elapsed_s": 142.947,
+          "terminal": {
+            "completed": 15,
+            "unknown": 1,
+            "agent_no_progress": 3,
+            "agent_planning_tokens_exhausted": 1
+          },
+          "evaluation_stops": {},
+          "located_but_incomplete": 1,
+          "no_support_read": 1,
+          "no_support_covered": 1,
+          "mean_f1": 0.44526315789473686,
+          "recovery": {},
+          "errors": {}
+        },
+        "comparison_fault": {
+          "total": 20,
+          "delivered": 20,
+          "em": 5,
+          "passed": 3,
+          "limit": 0,
+          "direct": 0,
+          "requests": 119,
+          "located_both": 18,
+          "read_both": 18,
+          "evidence_both": 18,
+          "cited_both": 14,
+          "stage_counts": {
+            "plan": 78,
+            "answer": 20,
+            "review": 21
+          },
+          "tool_calls": 95,
+          "elapsed_s": 109.9,
+          "terminal": {
+            "completed": 18,
+            "no_tool_needed": 2
+          },
+          "evaluation_stops": {},
+          "located_but_incomplete": 0,
+          "no_support_read": 2,
+          "no_support_covered": 2,
+          "mean_f1": 0.3576850355526826,
+          "recovery": {
+            "recovered": 18,
+            "failed": 2
+          },
+          "errors": {}
+        }
+      },
+      "rows": [
+        {
+          "index": 0,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 11590,
+            "cached_input_tokens": 4352,
+            "output_tokens": 382
+          },
+          "elapsed_s": 7.834,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 1,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 0,
+          "em": false,
+          "f1": 0.10526315789473684,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13927,
+            "cached_input_tokens": 2816,
+            "output_tokens": 340
+          },
+          "elapsed_s": 7.912,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 2,
+          "kind": "bridge",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13557,
+            "cached_input_tokens": 5120,
+            "output_tokens": 262
+          },
+          "elapsed_s": 7.985,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 3,
+          "kind": "comparison",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11396,
+            "cached_input_tokens": 3072,
+            "output_tokens": 289
+          },
+          "elapsed_s": 5.521,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 4,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 12420,
+            "cached_input_tokens": 4480,
+            "output_tokens": 199
+          },
+          "elapsed_s": 4.649,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 5,
+          "kind": "comparison",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13989,
+            "cached_input_tokens": 2816,
+            "output_tokens": 276
+          },
+          "elapsed_s": 4.791,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 6,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 13965,
+            "cached_input_tokens": 5120,
+            "output_tokens": 346
+          },
+          "elapsed_s": 7.111,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 7,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11638,
+            "cached_input_tokens": 3328,
+            "output_tokens": 297
+          },
+          "elapsed_s": 6.236,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 8,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.4,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 27859,
+            "cached_input_tokens": 10880,
+            "output_tokens": 558
+          },
+          "elapsed_s": 9.009,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 9,
+          "kind": "comparison",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 12439,
+            "cached_input_tokens": 5632,
+            "output_tokens": 228
+          },
+          "elapsed_s": 4.504,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 10,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 9,
+          "stage_counts": {
+            "plan": 7,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 20432,
+            "cached_input_tokens": 7808,
+            "output_tokens": 1107
+          },
+          "elapsed_s": 12.389,
+          "terminal": "agent_invalid_plan",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 11,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 10984,
+            "cached_input_tokens": 2944,
+            "output_tokens": 459
+          },
+          "elapsed_s": 6.055,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 12,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.9090909090909091,
+          "recovery": null,
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 16046,
+            "cached_input_tokens": 6528,
+            "output_tokens": 271
+          },
+          "elapsed_s": 6.171,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 13,
+          "kind": "comparison",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 11524,
+            "cached_input_tokens": 5120,
+            "output_tokens": 230
+          },
+          "elapsed_s": 11.266,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 14,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 8,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 2
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 14844,
+            "cached_input_tokens": 6144,
+            "output_tokens": 699
+          },
+          "elapsed_s": 9.19,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "revised",
+          "evaluation_stop": null
+        },
+        {
+          "index": 15,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.3076923076923077,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11076,
+            "cached_input_tokens": 3072,
+            "output_tokens": 345
+          },
+          "elapsed_s": 6.712,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 16,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 15958,
+            "cached_input_tokens": 9728,
+            "output_tokens": 457
+          },
+          "elapsed_s": 14.314,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 17,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": false,
+          "located": 2,
+          "read": 0,
+          "evidence": 0,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 1,
+          "stage_counts": {
+            "plan": 1,
+            "answer": 0,
+            "review": 0
+          },
+          "tool_calls": 2,
+          "tokens": {
+            "input_tokens": 1815,
+            "cached_input_tokens": 1536,
+            "output_tokens": 66
+          },
+          "elapsed_s": 2.192,
+          "terminal": "unknown",
+          "progress_limit": null,
+          "review": "unknown",
+          "evaluation_stop": null
+        },
+        {
+          "index": 18,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 12437,
+            "cached_input_tokens": 3456,
+            "output_tokens": 169
+          },
+          "elapsed_s": 5.268,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 19,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 10763,
+            "cached_input_tokens": 2688,
+            "output_tokens": 333
+          },
+          "elapsed_s": 5.473,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 20,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.21052631578947367,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 9,
+          "tokens": {
+            "input_tokens": 20202,
+            "cached_input_tokens": 7424,
+            "output_tokens": 1139
+          },
+          "elapsed_s": 12.061,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 21,
+          "kind": "comparison",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 14192,
+            "cached_input_tokens": 2816,
+            "output_tokens": 294
+          },
+          "elapsed_s": 5.54,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 22,
+          "kind": "bridge",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 18127,
+            "cached_input_tokens": 10112,
+            "output_tokens": 329
+          },
+          "elapsed_s": 7.821,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 23,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.23529411764705882,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11119,
+            "cached_input_tokens": 2944,
+            "output_tokens": 314
+          },
+          "elapsed_s": 6.248,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 24,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.4,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 11492,
+            "cached_input_tokens": 4224,
+            "output_tokens": 284
+          },
+          "elapsed_s": 5.234,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 25,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 12123,
+            "cached_input_tokens": 5120,
+            "output_tokens": 273
+          },
+          "elapsed_s": 4.689,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 26,
+          "kind": "bridge",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 18543,
+            "cached_input_tokens": 5632,
+            "output_tokens": 285
+          },
+          "elapsed_s": 6.478,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 27,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.2857142857142857,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 2
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11577,
+            "cached_input_tokens": 2944,
+            "output_tokens": 283
+          },
+          "elapsed_s": 5.83,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "revised",
+          "evaluation_stop": null
+        },
+        {
+          "index": 28,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.4,
+          "recovery": null,
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 16061,
+            "cached_input_tokens": 4992,
+            "output_tokens": 525
+          },
+          "elapsed_s": 7.516,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 29,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 7,
+          "tokens": {
+            "input_tokens": 22835,
+            "cached_input_tokens": 6272,
+            "output_tokens": 1238
+          },
+          "elapsed_s": 11.967,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 30,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11872,
+            "cached_input_tokens": 2944,
+            "output_tokens": 291
+          },
+          "elapsed_s": 5.554,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 31,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 0,
+          "read": 0,
+          "evidence": 0,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "failed",
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 2,
+          "tokens": {
+            "input_tokens": 6792,
+            "cached_input_tokens": 1408,
+            "output_tokens": 189
+          },
+          "elapsed_s": 4.42,
+          "terminal": "no_tool_needed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 32,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13104,
+            "cached_input_tokens": 2944,
+            "output_tokens": 321
+          },
+          "elapsed_s": 5.21,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 33,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 14394,
+            "cached_input_tokens": 4992,
+            "output_tokens": 281
+          },
+          "elapsed_s": 11.103,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 34,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13229,
+            "cached_input_tokens": 8704,
+            "output_tokens": 799
+          },
+          "elapsed_s": 9.303,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 35,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 10744,
+            "cached_input_tokens": 3328,
+            "output_tokens": 267
+          },
+          "elapsed_s": 5.543,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 36,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 11712,
+            "cached_input_tokens": 5376,
+            "output_tokens": 239
+          },
+          "elapsed_s": 4.398,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 37,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 11438,
+            "cached_input_tokens": 3840,
+            "output_tokens": 975
+          },
+          "elapsed_s": 8.307,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 38,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": false,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 5,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 0
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 9625,
+            "cached_input_tokens": 2688,
+            "output_tokens": 1126
+          },
+          "elapsed_s": 8.987,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "unknown",
+          "evaluation_stop": null
+        },
+        {
+          "index": 39,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 10817,
+            "cached_input_tokens": 2688,
+            "output_tokens": 279
+          },
+          "elapsed_s": 5.402,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 40,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.6666666666666666,
+          "recovery": null,
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 14182,
+            "cached_input_tokens": 8960,
+            "output_tokens": 267
+          },
+          "elapsed_s": 6.274,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 41,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.4,
+          "recovery": null,
+          "requests": 10,
+          "stage_counts": {
+            "plan": 8,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 9,
+          "tokens": {
+            "input_tokens": 28748,
+            "cached_input_tokens": 12288,
+            "output_tokens": 525
+          },
+          "elapsed_s": 11.616,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 42,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 15675,
+            "cached_input_tokens": 9728,
+            "output_tokens": 1074
+          },
+          "elapsed_s": 11.38,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 43,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.6666666666666666,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11303,
+            "cached_input_tokens": 2944,
+            "output_tokens": 274
+          },
+          "elapsed_s": 5.292,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 44,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 20477,
+            "cached_input_tokens": 9728,
+            "output_tokens": 288
+          },
+          "elapsed_s": 7.997,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 45,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.6,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 11762,
+            "cached_input_tokens": 5376,
+            "output_tokens": 269
+          },
+          "elapsed_s": 5.008,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 46,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.4,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11562,
+            "cached_input_tokens": 3200,
+            "output_tokens": 427
+          },
+          "elapsed_s": 5.676,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 47,
+          "kind": "comparison",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11691,
+            "cached_input_tokens": 3968,
+            "output_tokens": 267
+          },
+          "elapsed_s": 5.494,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 48,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.46153846153846156,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 2,
+          "tokens": {
+            "input_tokens": 10227,
+            "cached_input_tokens": 3712,
+            "output_tokens": 171
+          },
+          "elapsed_s": 4.218,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 49,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 12642,
+            "cached_input_tokens": 4352,
+            "output_tokens": 253
+          },
+          "elapsed_s": 4.979,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 50,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.5,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11105,
+            "cached_input_tokens": 3712,
+            "output_tokens": 377
+          },
+          "elapsed_s": 5.496,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 51,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.3333333333333333,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 10803,
+            "cached_input_tokens": 2816,
+            "output_tokens": 317
+          },
+          "elapsed_s": 5.334,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 52,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 20784,
+            "cached_input_tokens": 5888,
+            "output_tokens": 633
+          },
+          "elapsed_s": 8.899,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 53,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.42857142857142855,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 14904,
+            "cached_input_tokens": 5120,
+            "output_tokens": 309
+          },
+          "elapsed_s": 6.022,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 54,
+          "kind": "bridge",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13385,
+            "cached_input_tokens": 4352,
+            "output_tokens": 247
+          },
+          "elapsed_s": 5.943,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 55,
+          "kind": "comparison",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11064,
+            "cached_input_tokens": 3584,
+            "output_tokens": 205
+          },
+          "elapsed_s": 4.827,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 56,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 10,
+          "stage_counts": {
+            "plan": 8,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 10,
+          "tokens": {
+            "input_tokens": 28867,
+            "cached_input_tokens": 10240,
+            "output_tokens": 552
+          },
+          "elapsed_s": 11.997,
+          "terminal": "agent_planning_tokens_exhausted",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 57,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 1,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 9,
+          "stage_counts": {
+            "plan": 7,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 10,
+          "tokens": {
+            "input_tokens": 29790,
+            "cached_input_tokens": 11264,
+            "output_tokens": 706
+          },
+          "elapsed_s": 11.213,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 58,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.3333333333333333,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 10701,
+            "cached_input_tokens": 3328,
+            "output_tokens": 289
+          },
+          "elapsed_s": 5.386,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 59,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11744,
+            "cached_input_tokens": 2816,
+            "output_tokens": 280
+          },
+          "elapsed_s": 5.275,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 60,
+          "kind": "bridge",
+          "fault": false,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 12709,
+            "cached_input_tokens": 6144,
+            "output_tokens": 242
+          },
+          "elapsed_s": 4.8,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 61,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 10,
+          "tokens": {
+            "input_tokens": 20401,
+            "cached_input_tokens": 8448,
+            "output_tokens": 620
+          },
+          "elapsed_s": 9.54,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 62,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.3333333333333333,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11476,
+            "cached_input_tokens": 2816,
+            "output_tokens": 308
+          },
+          "elapsed_s": 5.811,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 63,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 1,
+          "em": false,
+          "f1": 0.2,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 10753,
+            "cached_input_tokens": 2816,
+            "output_tokens": 356
+          },
+          "elapsed_s": 5.908,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 64,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 12840,
+            "cached_input_tokens": 3712,
+            "output_tokens": 262
+          },
+          "elapsed_s": 4.814,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 65,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13351,
+            "cached_input_tokens": 3712,
+            "output_tokens": 215
+          },
+          "elapsed_s": 4.5,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 66,
+          "kind": "bridge",
+          "fault": true,
+          "passed": true,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13412,
+            "cached_input_tokens": 5120,
+            "output_tokens": 247
+          },
+          "elapsed_s": 6.19,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 67,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11183,
+            "cached_input_tokens": 2944,
+            "output_tokens": 305
+          },
+          "elapsed_s": 4.857,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 68,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.8,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 12138,
+            "cached_input_tokens": 2944,
+            "output_tokens": 263
+          },
+          "elapsed_s": 4.92,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 69,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.5714285714285714,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 11347,
+            "cached_input_tokens": 5248,
+            "output_tokens": 253
+          },
+          "elapsed_s": 4.7,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 70,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.4,
+          "recovery": "recovered",
+          "requests": 7,
+          "stage_counts": {
+            "plan": 5,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 13147,
+            "cached_input_tokens": 4864,
+            "output_tokens": 231
+          },
+          "elapsed_s": 6.437,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 71,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 10513,
+            "cached_input_tokens": 2688,
+            "output_tokens": 252
+          },
+          "elapsed_s": 4.995,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 72,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": true,
+          "f1": 1.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 15735,
+            "cached_input_tokens": 5120,
+            "output_tokens": 292
+          },
+          "elapsed_s": 4.995,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 73,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.8,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 15159,
+            "cached_input_tokens": 2816,
+            "output_tokens": 810
+          },
+          "elapsed_s": 7.718,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 74,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 1,
+          "evidence": 1,
+          "cited": 1,
+          "em": false,
+          "f1": 0.8,
+          "recovery": "recovered",
+          "requests": 8,
+          "stage_counts": {
+            "plan": 6,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 6,
+          "tokens": {
+            "input_tokens": 15694,
+            "cached_input_tokens": 10624,
+            "output_tokens": 871
+          },
+          "elapsed_s": 11.084,
+          "terminal": "agent_no_progress",
+          "progress_limit": "stagnant_rounds",
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 75,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 0,
+          "read": 0,
+          "evidence": 0,
+          "cited": 0,
+          "em": false,
+          "f1": 0.0,
+          "recovery": "failed",
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 7033,
+            "cached_input_tokens": 1408,
+            "output_tokens": 264
+          },
+          "elapsed_s": 4.686,
+          "terminal": "no_tool_needed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 76,
+          "kind": "bridge",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.3333333333333333,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 3,
+          "tokens": {
+            "input_tokens": 9818,
+            "cached_input_tokens": 3584,
+            "output_tokens": 219
+          },
+          "elapsed_s": 4.505,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 77,
+          "kind": "comparison",
+          "fault": false,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.0,
+          "recovery": null,
+          "requests": 5,
+          "stage_counts": {
+            "plan": 3,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 4,
+          "tokens": {
+            "input_tokens": 11600,
+            "cached_input_tokens": 4096,
+            "output_tokens": 265
+          },
+          "elapsed_s": 5.38,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 78,
+          "kind": "bridge",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 2,
+          "em": false,
+          "f1": 0.09090909090909091,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11190,
+            "cached_input_tokens": 3072,
+            "output_tokens": 485
+          },
+          "elapsed_s": 6.282,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        },
+        {
+          "index": 79,
+          "kind": "comparison",
+          "fault": true,
+          "passed": false,
+          "delivered": true,
+          "located": 2,
+          "read": 2,
+          "evidence": 2,
+          "cited": 1,
+          "em": false,
+          "f1": 0.125,
+          "recovery": "recovered",
+          "requests": 6,
+          "stage_counts": {
+            "plan": 4,
+            "answer": 1,
+            "review": 1
+          },
+          "tool_calls": 5,
+          "tokens": {
+            "input_tokens": 11140,
+            "cached_input_tokens": 3072,
+            "output_tokens": 305
+          },
+          "elapsed_s": 5.792,
+          "terminal": "completed",
+          "progress_limit": null,
+          "review": "passed",
+          "evaluation_stop": null
+        }
+      ]
+    }
+  }
+}

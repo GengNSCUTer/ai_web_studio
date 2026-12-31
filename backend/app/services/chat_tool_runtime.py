@@ -18,6 +18,7 @@ from app.models.project import Project
 from app.models.message import Message
 from app.services.chat_tool_operations import WriteFence, find_operation, operations, replacement_fingerprint, save_operation, target_arguments
 from app.services.chat_agent_wait import wait_metadata, wait_states
+from app.services import goal_control
 from app.services.chat_run_service import ChatLeaseLost, ChatRunService
 from app.services.runtime_lease import aware, utcnow
 from app.services.tools import runtime_codec as codec
@@ -121,6 +122,7 @@ class ChatToolPersistence:
         with self.sessions() as db:
             chat = self._lock(db)
             progress = json.loads(chat.tool_progress_json or "{}")
+            self.goal_enabled = context.adaptive and goal_control.supported(chat)
             if "handoff" in json.loads(chat.request_json):
                 from app.services.research_scope import current_scope
                 scope = current_scope(db, chat.user_id, chat.project_id, chat.assistant_message_id)
@@ -140,7 +142,7 @@ class ChatToolPersistence:
             saved = budget.policy.to_public_dict()
             if (not _same_public_state(state.get("policy"), saved)
                     or "skill" not in state or not _same_public_state(state["skill"], self.skill)
-                    or not (_same_public_state(saved, self.policy) or _same_public_state(saved, current.legacy_public_dict()))):
+                    or not any(_same_public_state(saved, item) for item in current.compatible_public_policies())):
                 raise ChatToolStateUnavailable("工具策略、Skill 或预算已变化，不能继续旧计划")
             if saved != self.policy:
                 # 仅本次图使用旧硬限，调用方复用的服务仍按当前策略启动新任务。
@@ -151,6 +153,12 @@ class ChatToolPersistence:
             verify = self._evidence_verifier(db, chat, executor)
             sources = self._hydrate_evidence(state["sources"], verify, allow_stale=context.adaptive or next_node == "wait")
             executor.action_guard.remember_sources(sources)
+            control = progress.get("goal_control", {})
+            if protected := control.get("protected"):
+                executor.action_guard.protect_guidance(protected)
+            if (control.get("instruction") and control.get("pending")
+                    and state["agent_state"].get("guidance_revision") == control["instruction_revision"]):
+                executor.action_guard.protect_guidance([control["instruction"]])
             self._validate_plan(db, executor, state.get("plan"), state.get("tool_snapshots", {}))
             recover_evidence = []
             if executing and time.perf_counter() >= state["budget"].deadline:
@@ -252,6 +260,7 @@ class ChatToolPersistence:
             progress.setdefault("progress_markers", []).append(marker)
             from app.services.chat_handoff import remember_reads
             remember_reads(chat, progress, state, stage, self.skill)
+            goal_control.record(ChatRunService(db), chat, progress, state, stage)
             chat.tool_progress_json = json.dumps(progress)
             if stage in {"decided", "observed"}:
                 ChatRunService(db).progress(chat, step="确定下一步" if stage == "decided" else "核对工具结果")
@@ -259,13 +268,17 @@ class ChatToolPersistence:
             event = {"type": "tool_agent_progress", "stage": stage, "round": state["round_index"],
                 "action": getattr(state["plan"], "agent_action", None), "tool_calls": state["budget"].tool_calls_used,
                 "observed_sources": len(state["sources"]), "compactions": agent["compactions"],
+                "progress_signal": agent.get("progress_signal", "none"),
+                "stagnant_rounds": agent.get("stagnant_rounds", 0),
+                "limit_reason": agent.get("progress_limit") or (
+                    state["terminal_reason"] if state["terminal_reason"].endswith("_exhausted") else ""),
                 **goal_progress(agent.get("goal_steps", []))}
             if reason := agent.get("replan_reason"):
                 event["replan_reason"] = reason
             ChatRunService(db)._event(chat, event)
             db.commit()
 
-    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None):
+    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None, continuation=None):
         from app.services.tools.catalog import ToolCatalog
         with self.sessions() as db:
             chat = self._lock(db)
@@ -279,15 +292,20 @@ class ChatToolPersistence:
                             or current.description != expected.description):
                         raise ChatToolStateUnavailable("工具目录或权限已变化，请重新发起任务。")
             state = json.loads(chat.tool_progress_json or "{}")
-            if round_index is not None and state.get("plan_repair", {}).get("round") == round_index:
-                # 上一租约已发起本轮唯一纠正，接管不能再为同一轮发出模型请求。
+            repair = state.get("plan_repair", {})
+            if continuation is not None:
+                # 仅允许同一租约在已收到响应后继续修正。上次扣费值必须仍匹配，拒绝并发重放。
+                if (not repair_reason or repair.get("round") != round_index or repair.get("status") != "scheduled"
+                        or repair.get("reason") != repair_reason or state.get("planning_tokens") != continuation):
+                    raise ChatToolStateUnavailable("规划纠正状态已变化，无法安全继续。")
+            elif round_index is not None and repair.get("round") == round_index:
                 raise ChatToolStateUnavailable("本轮计划已请求纠正，无法安全重复提交。")
             total = state.get("planning_tokens", 0) + tokens
             if total > maximum:
                 return None
             self._charge(db, requests=1)
             state["planning_tokens"] = total
-            if repair_reason:
+            if repair_reason and continuation is None:
                 state["plan_repair"] = dict(round=round_index, reason=repair_reason, status="scheduled")
                 ChatRunService(db)._event(chat, {"type": "tool_agent_plan_repair", **state["plan_repair"]})
             chat.tool_progress_json = json.dumps(state)
@@ -785,6 +803,7 @@ class ChatToolPersistence:
             if chat.tool_finished_at is not None:
                 return
             chat.tool_finished_at = utcnow()
+            goal_control.close(ChatRunService(db), chat)
             self.clear_protected_arguments(chat)
             for operation in operations(chat):
                 if operation.status == "running":

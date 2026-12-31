@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 import logging
 import os
@@ -45,8 +45,10 @@ from app.models.chat_run import ChatRun, ChatRunEvent
 from app.models.knowledge import KnowledgeRetrievalLog
 from app.models.message import Message
 from app.services.chat_run_worker import ChatRunWorker
+from app.services.chat_run_service import PROVIDER_ERRORS, SUMMARY_BLOCK_CODES
 from app.services.tools.adapters import ToolAdapterRunner
 from app.services.tools.schemas import ToolExecutionFeedbackError
+from scripts.evaluation_budget import EvaluationBudget, add_budget_arguments, parse_budget
 from scripts.auto_tasks import TASKS, seed
 from scripts.auto_holdout import HOLDOUT
 from scripts.auto_recovery import RECOVERY
@@ -56,7 +58,6 @@ from scripts.followup_experiment import isolated_workspace
 
 PREFIX = "workspace.files."
 TOKENS = ("input_tokens", "cached_input_tokens", "output_tokens")
-REQUEST_LIMIT = 7
 
 
 def offline_reply(task, step, review=False):
@@ -93,12 +94,13 @@ def invalid_usage(calls):
 
 
 class AutoProbe(OfficialFlash):
-    def __init__(self, task, key, *, thinking=False):
-        super().__init__(key if key is not None else "offline", limit=REQUEST_LIMIT)
+    def __init__(self, task, key, *, thinking=False, budget=EvaluationBudget()):
+        super().__init__(key if key is not None else "offline", limit=budget.max_requests)
         if task not in TASKS + HOLDOUT + RECOVERY:
             raise ValueError("仅允许内置任务")
         self.live = key is not None
-        self.local_request_limit = False
+        self.budget = budget
+        self.refusal = None
         self.task = task
         self.thinking = thinking
         self.final = ""
@@ -110,6 +112,19 @@ class AutoProbe(OfficialFlash):
         self.feedback = set()
         self.planned = set()
         self.expected = None
+
+    @property
+    def local_request_limit(self):
+        return self.refusal is not None
+
+    def measurements(self):
+        # 只导出探针本地产生的字段。模拟 token 不参与用量统计。
+        calls = [{k: v for k, v in c.items() if k not in TOKENS or self.live and type(v) is int}
+                 for c in self.calls]
+        return dict(budget=asdict(self.budget), evaluation_stop=self.refusal, calls=calls,
+                    stage_counts={stage: sum(c["stage"] == stage for c in calls)
+                                  for stage in ("plan", "answer", "review")},
+                    tool_calls=len(self.trace))
 
     def _verify_provider(self, options):
         if (options["provider_type"] != "openai-compatible" or options["base_url"] != self.endpoint
@@ -126,6 +141,7 @@ class AutoProbe(OfficialFlash):
     async def _openai_client(self, **options):
         # SDK 会把请求钩子的拒绝包装成连接错误。仅让本地额度拒绝绕开父类的整批中止标记。
         async with super()._openai_client(**options) as client:
+            start, count = perf_counter(), len(self.calls)
             try:
                 yield client
             except APIConnectionError as exc:
@@ -133,6 +149,9 @@ class AutoProbe(OfficialFlash):
                     raise
             else:
                 return
+            finally:
+                if len(self.calls) > count:
+                    self.calls[-1]["elapsed_s"] = round(perf_counter() - start, 4)
         raise LocalRequestLimit()
 
     async def _authorize(self, request):
@@ -150,8 +169,8 @@ class AutoProbe(OfficialFlash):
                      and b["temperature"] == 0 and b["top_p"] == .1 and 0 < b["max_tokens"] <= 2048
                      and [m["role"] for m in messages] == ["system", "user"]
                      and json.loads(messages[1]["content"]).get("task" if stage == "plan" else "request") == self.task.query)
-        if (self.failure or self.limit != REQUEST_LIMIT or messages != self.expected or request.method != "POST" or not valid
-                or str(request.url) != self.endpoint + "/chat/completions" or len(request.content) > 20000
+        if (self.failure or self.limit != self.budget.max_requests or messages != self.expected or request.method != "POST" or not valid
+                or str(request.url) != self.endpoint + "/chat/completions"
                 or b["model"] != self.model or b["thinking"] != {"type": thinking}):
             self.failure = "request"
             raise RuntimeError(self.failure)
@@ -159,8 +178,11 @@ class AutoProbe(OfficialFlash):
         if self.live and invalid_usage(self.calls):
             self.failure = "usage"
             raise RuntimeError(self.failure)
-        if len(self.calls) >= self.limit:
-            self.local_request_limit = True
+        reason = self.budget.refusal(len(self.calls), len(request.content))
+        if reason or self.refusal:
+            # Worker 可能捕获异常后尝试降级。以首次本地拒绝为准，此后不再外发。
+            if not self.refusal:
+                self.refusal = dict(reason=reason, stage=stage, request_bytes=len(request.content))
             raise LocalRequestLimit()
         if stream:
             self.final = "\n".join(m["content"] for m in messages)
@@ -333,23 +355,54 @@ def answer_diagnostics(task, answer):
                 wrapper_only=strict_text != task.answer and plain == task.answer, value_match=value == task.answer)
 
 
-def diagnostics(task, message, events, review):
+def job_diagnostics(job):
+    """即使图未提交终止事件，也能区分 Worker 失败和未获终态。"""
+    statuses = ("succeeded", "failed", "expired", "cancelled", "interrupted", "waiting_approval", "running")
+    codes = (*PROVIDER_ERRORS, *SUMMARY_BLOCK_CODES, "worker_interrupted", "prepare_or_worker_error",
+             "tool_state_unavailable", "tool_runtime_changed", "tool_wait_interrupted", "run_total_timeout",
+             "first_token_timeout", "stream_idle_timeout", "stream_total_timeout", "provider_error",
+             "output_budget_exhausted", "output_token_limit", "answer_review_budget_exhausted",
+             "branch_budget_exhausted", "context_budget_exceeded", "schedule_scope_changed",
+             "memory_scope_changed", "knowledge_scope_changed")
+    return dict(job_status=job.status if job.status in statuses else "unknown",
+                error_code=job.error_code if job.error_code is None or job.error_code in codes else "unknown")
+
+
+def product_diagnostics(events, review):
     last = next((e for e in reversed(events) if e["type"] == "tool_task_completion"), {})
     completion = last.get("status")
     requirements = last.get("agent_requirements")
-    terminal = next((e.get("reason") for e in reversed(events) if e["type"] == "tool_agent_terminal"), None)
+    event = next((e for e in reversed(events) if e["type"] == "tool_agent_terminal"), {})
+    terminal = event.get("reason")
+    progress = next((e for e in reversed(events) if e["type"] == "tool_agent_progress"), {})
+    limit = progress.get("limit_reason")
+    budget = event.get("budget") or {}
+    fields = ("planning_rounds_used", "tool_calls_used", "replans_used", "elapsed_ms",
+              "max_planning_rounds", "max_total_tool_calls", "max_replans", "max_wall_clock_seconds",
+              "target_planning_rounds", "target_tool_calls", "target_wall_clock_seconds", "granted_seconds",
+              "effective_wall_clock_seconds")
+    usage = {k: budget[k] for k in fields if isinstance(budget, dict) and type(budget.get(k)) is int}
     # 仅保留本地状态枚举和合并后接受的声明数量，不复制锚点、计划或纠错文本。
     reasons = ("completed", "no_tool_needed", "agent_invalid_plan", "agent_clarify", "agent_no_progress",
                "task_evidence_incomplete", "action_scope_denied", "tool_planning_unavailable",
-               "tool_wall_clock_budget_exhausted", "agent_planning_tokens_exhausted")
+               "tool_wall_clock_budget_exhausted", "agent_planning_tokens_exhausted",
+               "agent_required_context_exhausted", "tool_call_budget_exhausted", "tool_round_budget_exhausted",
+               "tool_replan_budget_exhausted", "tool_cancelled", "dependency_blocked", "waiting_approval",
+               "tool_confirmation_resolved")
     repairs = [e["status"] for e in events if e["type"] == "tool_agent_plan_repair"
                and e.get("status") in ("scheduled", "repaired", "exhausted")]
-    return dict(answer=answer_diagnostics(task, message.content or ""),
+    return dict(tool_budget=usage,
+                progress_limit=limit if limit in ("duplicate_calls", "stagnant_rounds", "insufficient_round_time",
+                                                  "no_progress_at_target") else None,
                 terminal=terminal if terminal in reasons else "unknown", repairs=repairs,
                 accepted_requirements=len(requirements) if isinstance(requirements, list) and len(requirements) <= 12 else None,
                 completion=completion if completion in ("complete", "partial", "clarify", "blocked", "not_assessed") else "unknown",
                 review=review if review in ("passed", "revised", "unavailable", "unsupported", "budget_exhausted")
                 else "unknown")
+
+
+def diagnostics(task, message, events, review):
+    return dict(answer=answer_diagnostics(task, message.content or ""), **product_diagnostics(events, review))
 
 
 def score(probe, job, message, events, log, review, *, detailed=False):
@@ -404,7 +457,7 @@ def summary(calls, live):
                 tokens=totals if live else None, estimated_cny=cost)
 
 
-async def evaluate(key=None, *, thinking=False, suite="known"):
+async def evaluate(key=None, *, thinking=False, suite="known", budget=EvaluationBudget()):
     tasks = {"known": TASKS, "holdout": HOLDOUT, "recovery": RECOVERY}[suite]
     rows, calls = [], []
     live = key is not None
@@ -414,7 +467,7 @@ async def evaluate(key=None, *, thinking=False, suite="known"):
             rows.append(dict(task=task.name, group=task.group, passed=False, failures=["stopped"],
                              elapsed_s=0, diagnostics={}, checks={}, trajectory=[], calls=[], **summary([], live)))
             continue
-        probe = AutoProbe(task, key, thinking=thinking)
+        probe = AutoProbe(task, key, thinking=thinking, budget=budget)
         start = perf_counter()
         diagnosis = {}
         checks = {}
@@ -423,24 +476,23 @@ async def evaluate(key=None, *, thinking=False, suite="known"):
             checks = score(probe, *result, detailed=True)
             failures = [name for name, ok in checks.items() if not ok]
             _, message, events, _, review = result
-            diagnosis = diagnostics(task, message, events, review)
+            diagnosis = dict(**diagnostics(task, message, events, review), **job_diagnostics(result[0]))
         except LocalRequestLimit:
             failures = [] if probe.local_request_limit else ["runtime"]
         except Exception:
             failures = ["runtime"]
         if probe.local_request_limit:
-            failures.append("local_request_limit")
+            failures.append("local_request_limit" if probe.refusal["reason"] == "request_count" else "request_size")
         if live and invalid_usage(probe.calls):
             failures.append("usage")
         if probe.failure == "unexpected_tool":
             failures.append("unexpected_tool")
         stopped = live and (bool(probe.failure) or "runtime" in failures or "usage" in failures)
         calls.extend(probe.calls)
-        details = [{k: v for k, v in c.items() if k not in TOKENS or live and type(v) is int} for c in probe.calls]
         rows.append(dict(task=task.name, group=task.group, passed=not failures, failures=failures,
                          elapsed_s=round(perf_counter() - start, 3), checks=checks, diagnostics=diagnosis,
-                         trajectory=probe.trace, calls=details, **summary(probe.calls, live)))
-    return dict(suite=suite, elapsed_s=round(sum(r["elapsed_s"] for r in rows), 3),
+                         trajectory=probe.trace, **probe.measurements(), **summary(probe.calls, live)))
+    return dict(suite=suite, budget=asdict(budget), elapsed_s=round(sum(r["elapsed_s"] for r in rows), 3),
                 mode="deepseek" if live else "offline", model=OfficialFlash.model, thinking=thinking, total=len(rows),
                 passed=sum(r["passed"] for r in rows), rows=rows, **summary(calls, live))
 
@@ -448,13 +500,14 @@ async def evaluate(key=None, *, thinking=False, suite="known"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("known", "holdout", "recovery"), default="known")
-    parser.add_argument("--deepseek", action="store_true", help="显式确认使用官方付费 API，每题最多 7 次")
+    add_budget_arguments(parser)
+    parser.add_argument("--deepseek", action="store_true", help="显式确认使用官方付费 API")
     parser.add_argument("--thinking", action="store_true", help="仅最终生成启用思考，单独使用时仍离线")
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)
     try:
         report = asyncio.run(evaluate(os.environ["DEEPSEEK_API_KEY"] if args.deepseek else None,
-                                      thinking=args.thinking, suite=args.suite))
+                                      thinking=args.thinking, suite=args.suite, budget=parse_budget(args)))
     except Exception as exc:
         raise SystemExit(f"评测中止，异常类型为 {type(exc).__name__}") from None
     print(json.dumps(report, ensure_ascii=False))

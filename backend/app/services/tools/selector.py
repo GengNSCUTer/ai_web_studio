@@ -116,25 +116,53 @@ class ToolCandidateSelector:
                 or self._category_hint(tool.category, query)]
 
     @staticmethod
-    def disclose(eligible, ranked, *, focus, limit=4):
-        """先限制可发现范围，再按标识或排序选择本轮可直接调用的定义。"""
+    def requested_keys(focus, visible):
+        """显式发现只接受当前可见的完整标识，未知名称不能扩大范围。"""
+        return list(dict.fromkeys(key.strip() for key in focus.split(",") if key.strip() in visible))
+
+    @staticmethod
+    def focused_tools(eligible, ranked, focus, remembered):
+        """只在原请求已授权的范围内查找能力描述，补足普通召回的词表和粗排缺口。"""
+        from app.services.tools.search_index import search_terms
+
+        terms = set(search_terms(focus))
+        order = {tool.tool_key: i for i, tool in enumerate(ranked)}
+        matches = []
+        best = (0, False)
+        for tool in eligible:
+            summary = " ".join((tool.tool_key, tool.display_name, tool.category, tool.description,
+                                *tool.when_to_use))
+            overlap = len(terms.intersection(search_terms(summary)))
+            # 仅有类别通用词的命中不应挤掉完整描述。同分优先已有专用规则支持的候选。
+            score = (overlap, tool.tool_key in order)
+            if not overlap or score < best:
+                continue
+            if score > best:
+                matches.clear()
+                best = score
+            matches.append(tool)
+        seen = set(remembered)
+        matches.sort(key=lambda tool: (tool.tool_key in seen, order.get(tool.tool_key, len(order))))
+        return matches
+
+    @classmethod
+    def disclose(cls, eligible, ranked, *, focus):
+        """只负责授权范围内的排序。最终披露规模由本轮消息和原生定义的实际开销决定。"""
         visible = {item.tool_key: item for item in eligible}
-        requested = [key.strip() for key in focus.split(",") if key.strip()]
-        exact = requested and len(requested) <= limit and all(key in visible for key in requested)
-        order = requested if exact else [tool.tool_key for tool in ranked]
-        keys = list(dict.fromkeys(key for key in order if key in visible))[:limit]
-        # 模型可按精确标识申请本轮没有展开的公开能力。目录不传原始 schema。
-        other = [key for key in dict.fromkeys([*order, *sorted(visible)]) if key in visible and key not in keys]
-        return [visible[key] for key in keys], [ToolCatalog.discovery_summary(visible[key]) for key in other[:24]]
+        requested = cls.requested_keys(focus, visible)
+        keys = dict.fromkeys([*requested, *(tool.tool_key for tool in ranked if tool.tool_key in visible)])
+        return ([visible[key] for key in keys],
+                [ToolCatalog.discovery_summary(visible[key]) for key in sorted(visible.keys() - keys.keys())])
 
     async def select_async(self, *, query: str, enabled: bool,
                            allowed_tool_keys: set[str] | None = None,
-                           recent_messages: list[object] | None = None) -> tuple[list[ToolDefinition], dict]:
+                           recent_messages: list[object] | None = None,
+                           auto: bool = False) -> tuple[list[ToolDefinition], dict]:
         """先硬过滤和有界粗召回，再精排；仅最终候选的Schema交给Planner。"""
         start = time.perf_counter()
         def rule_fallback(diagnostics):
             tools, trace = self.select(query=query, enabled=enabled, allowed_tool_keys=allowed_tool_keys,
-                                       recent_messages=recent_messages)
+                                       recent_messages=recent_messages, auto=auto)
             trace['retrieval'] = diagnostics
             return tools, trace
         if not enabled or self._skip(query):
@@ -174,14 +202,14 @@ class ToolCandidateSelector:
             coarse_keys = sorted(semantic, key=lambda key: (-semantic[key], key))[:30]
         coarse_keys = list(dict.fromkeys(key for key in coarse_keys if key in by_key))[:30]
         diagnostics['coarse_tool_keys'] = coarse_keys
-        if allowed_tool_keys is not None and len(definitions) <= self.max_candidates:
+        if not auto and allowed_tool_keys is not None and len(definitions) <= self.max_candidates:
             # 明确审核的小Skill保留全部已过滤能力；语义排序不能丢掉后续读取。
             tools, trace = self.select(query=query, enabled=enabled, allowed_tool_keys=allowed_tool_keys,
                 recent_messages=recent_messages)
             return tools, {**trace, "retrieval": {**diagnostics, "explicit_skill_bounded":True}}
         pool = [by_key[key] for key in coarse_keys]
         scored = [self._score_tool(tool=tool, query=query, file_hint=file_hint,
-                                  skill_scope=allowed_tool_keys is not None) for tool in pool]
+                                  skill_scope=not auto and allowed_tool_keys is not None) for tool in pool]
         lexical = sorted((c for c in scored if c.score > 0), key=lambda c: (-c.score, c.definition.tool_key))
         rule_ranks = {c.definition.tool_key: rank for rank, c in enumerate(lexical, 1)}
         semantic_order = sorted((key for key, value in semantic.items() if value >= self.SEMANTIC_MIN),
@@ -198,7 +226,7 @@ class ToolCandidateSelector:
                 fused.append(ToolCandidate(candidate.definition, score,
                     candidate.reasons + ([f'semantic_rank:{semantic_ranks[key]}'] if key in semantic_ranks else [])))
         fused.sort(key=lambda c: (-c.score, c.definition.tool_key))
-        selected = fused[:self.max_candidates]
+        selected = fused if auto else fused[:self.max_candidates]
         if not selected:
             return rule_fallback({**diagnostics, 'fallback_reason': 'semantic_below_threshold'})
         result_trace = self._trace(query=query, candidates=selected, reason='ranked_by_rule_and_semantic_rrf',
@@ -219,6 +247,7 @@ class ToolCandidateSelector:
         enabled: bool,
         allowed_tool_keys: set[str] | None = None,
         recent_messages: list[object] | None = None,
+        auto: bool = False,
     ) -> tuple[list[ToolDefinition], dict]:
         definitions = self._rankable(query, allowed_tool_keys)
         if not enabled:
@@ -244,11 +273,13 @@ class ToolCandidateSelector:
 
         file_hint = self._file_hint(query=query, recent_messages=recent_messages or [])
         scored = [self._score_tool(tool=tool, query=query, file_hint=file_hint,
-                                   skill_scope=allowed_tool_keys is not None) for tool in definitions]
+                                   skill_scope=not auto and allowed_tool_keys is not None) for tool in definitions]
         scored.sort(key=lambda candidate: (-candidate.score, candidate.definition.tool_key))
 
         # 不预留供应商席位。零分的能力仅通过目录按需发现。
-        selected = [candidate for candidate in scored if candidate.score > 0][:self.max_candidates]
+        selected = [candidate for candidate in scored if candidate.score > 0]
+        if not auto:
+            selected = selected[:self.max_candidates]
 
         return [candidate.definition for candidate in selected], self._trace(
             query=query,

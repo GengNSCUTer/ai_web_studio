@@ -27,7 +27,9 @@ class AgentToolRoutingTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(initial["task"], query)
                 disclosed = initial["tools"] + initial.get("catalog", [])
                 self.assertIn(key, {row["tool_key"] for row in disclosed})
-                self.assertEqual([row["tool_key"] for row in after["tools"]], [key])
+                self.assertEqual(after["tools"][0]["tool_key"], key)
+                self.assertTrue({row["tool_key"] for row in initial["tools"]}.issubset(
+                    row["tool_key"] for row in after["tools"]))
                 for row in disclosed:
                     definition = service.registry.get(row["tool_key"])
                     self.assertFalse(service.executor.action_guard.is_network_tool(definition))

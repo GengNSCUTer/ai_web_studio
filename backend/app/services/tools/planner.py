@@ -20,7 +20,7 @@ from app.services.tools.completion_contract import augment_plan, infer_read_comp
 from app.services.tools.edit_preview_completion import PREVIEW_GUIDANCE, APPROVAL_GUIDANCE, missing_preview_tools, missing_approval_tools
 from app.services.tools.file_edit_intent import preview_requested, approval_requested
 from app.services.tools.literal_file_edit import parse_literal_edit, parse_edit_discovery, next_edit_step
-from app.services.tools.plan_input import PlanCallInput, PlanInput, safe_validation_error
+from app.services.tools.plan_input import AgentPlanCallInput, AgentPlanInput, PlanCallInput, PlanInput, safe_validation_error
 from app.services.tools.providers.amap import AmapToolProvider
 from app.services.tools.schemas import PlannedToolCall, ToolPlan, ToolResultBinding, redact_sensitive_arguments
 from app.services.tools.selector import ToolCandidateSelector
@@ -565,8 +565,10 @@ class LLMToolPlanner:
             ],
         )
 
-    def _parse_llm_plan(self, *, text: str, query: str, allowed_tool_keys: set[str] | None = None) -> ToolPlan:
-        data = PlanInput.model_validate(self._loads_json_object(text))
+    def _parse_llm_plan(self, *, text: str, query: str, allowed_tool_keys: set[str] | None = None,
+                        agent: bool = False) -> ToolPlan:
+        plan_model, call_model = (AgentPlanInput, AgentPlanCallInput) if agent else (PlanInput, PlanCallInput)
+        data = plan_model.model_validate(self._loads_json_object(text))
         if not data.should_use_tools and data.calls:
             raise ToolSchemaValidationError("计划声明不调用工具，但包含调用步骤。")
         calls: list[PlannedToolCall] = []
@@ -600,7 +602,7 @@ class LLMToolPlanner:
         seen_call_ids: set[str] = set()
         for raw_item in data.calls:
             try:
-                item = PlanCallInput.model_validate(raw_item)
+                item = call_model.model_validate(raw_item)
             except ValidationError as exc:
                 trace_events.append({"type": "tool_schema_validation", "status": "failed",
                                      "error": ", ".join(safe_validation_error(exc))})

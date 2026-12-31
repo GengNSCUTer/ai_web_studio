@@ -18,6 +18,7 @@ from app.models.observability import ChatRuntimeMetric
 from app.models.user_setting import UserSetting
 from app.repositories.message_repo import MessageGenerationConflict
 from app.services.chat_agent_wait import wait_metadata, wait_states
+from app.services import goal_control
 from app.services.chat_execution_service import ChatExecutionService
 from app.services.context_governance_service import ContextBudgetExceeded
 from app.services.resource_quota_service import exhausted, quota_lock
@@ -246,7 +247,7 @@ class ChatRunService:
     @staticmethod
     def snapshot(run):
         from app.services.chat_handoff import available
-        return {"handoff_available": available(run), "id": run.id, "conversation_id": run.conversation_id,
+        return {**goal_control.snapshot(run), "handoff_available": available(run), "id": run.id, "conversation_id": run.conversation_id,
             "execution_mode": run.execution_mode, "source": run.source, "schedule_id": run.schedule_id,
             "scheduled_at": aware(run.scheduled_at).isoformat() if run.scheduled_at else None,
             "parallel_analysis": run.branch_requests is not None,
@@ -422,7 +423,10 @@ class ChatRunService:
         for event in events:
             self._event(run, event)
         self._event(run, {"type": "run_status", "status": run.status, "run_id": run.id})
-        self.resume_waiting(run, now=now, waiting=waiting)
+        if goal_control.is_goal_pause(waiting, run.id):
+            goal_control.parked(self, run)
+        else:
+            self.resume_waiting(run, now=now, waiting=waiting)
         self.db.commit()
         return True
 
@@ -434,6 +438,9 @@ class ChatRunService:
             return True
         if self._reject_old_runtime(run):
             return True
+        if goal_control.is_goal_pause(waiting, run.id):
+            # 仅任务所有者能显式恢复。补偿扫描只处理取消与总超时。
+            return False
         states = wait_states(self.db, run, waiting["refs"], now)
         self.progress(run, waits=states)
         if not states or not all(item["ready"] for item in states):
@@ -673,6 +680,7 @@ class ChatRunService:
         run.finished_at, run.lease_owner, run.lease_expires_at = utcnow(), None, None
         from app.services.chat_tool_runtime import close_tool_run
         close_tool_run(self.db, run, status)
+        goal_control.close(self, run)
         if run.branch_requests is not None:
             from app.services.branch_service import cancel_children
             cancel_children(self.db, run, status)

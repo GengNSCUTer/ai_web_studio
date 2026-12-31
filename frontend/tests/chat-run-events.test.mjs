@@ -414,3 +414,19 @@ test("续办入口只接受服务端标记的终态普通对话任务", () => {
     { parallel_analysis: true }, { schedule_id: "s" }, { handoff_available: false },
   ]) assert.equal(canPreviewHandoff({ ...next, ...change }), false);
 });
+
+test("规划控制按版本合并，保留同版本的步骤进展，忽略其他运行和滞后快照", () => {
+  const goal = { phase: "active", revision: 2, turn: 1, step: 1, verified: 0, total: 3, pending: true };
+  const state = { id: "r", last_event_id: 1, goal_control: goal };
+  const event = { run_id: "r", event_id: 2, type: "goal_control", goal_control: { ...goal, step: 2, verified: 1 } };
+  assert.equal(updateProgress(state, { ...event, run_id: "other" }), state);
+  const advanced = updateProgress(state, event);
+  assert.equal(advanced.goal_control.verified, 1);
+  const delayed = updateProgress(advanced, { type: "run_snapshot", run_id: "r", event_id: 3,
+    run: { ...state, last_event_id: 3, goal_control: { ...goal, revision: 1 } } });
+  assert.equal(delayed.goal_control.step, 2);
+  const paused = updateProgress(delayed, { ...event, event_id: 4,
+    goal_control: { ...goal, phase: "paused", revision: 3 } });
+  assert.equal(paused.goal_control.phase, "paused");
+  assert.equal(updateProgress(paused, { ...event, event_id: 5 }).goal_control.phase, "paused");
+});

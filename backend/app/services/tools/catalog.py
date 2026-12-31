@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.models.tool_config import McpServer, McpTool
 from app.repositories.tool_config_repo import ToolConfigRepository
 from app.services.tools.evidence_projection_profile import (
+    valid_projection_name,
     validate_evidence_projection_profile,
 )
 from app.services.tools.quality import validate_quality_contract
@@ -23,11 +26,7 @@ from app.services.tools.schemas import ToolDefinition
 
 
 class ToolCatalog:
-    """Loads tool definitions from manifest files.
-
-    The catalog is intentionally read-only for now. Runtime enable/disable and
-    credentials still live in the DB-backed tool settings layer.
-    """
+    """读取清单与账号工具。受信运行器可为当前实例临时加入工具，不改数据库设置。"""
 
     def __init__(
         self,
@@ -70,6 +69,23 @@ class ToolCatalog:
                     if not available[provider]:
                         self._hidden.add(definition.tool_key)
 
+    def _add_extensions(self, tools: list[ToolDefinition]) -> dict[str, ToolDefinition]:
+        """仅由当前运行器安装，不能替换清单、用户 MCP 或其他扩展。"""
+        installed = {}
+        for tool in tools:
+            key = tool.tool_key
+            if not valid_projection_name(key, tool=True) or key in self._definitions or key in installed:
+                raise ValueError("工具标识无效或已存在")
+            # 和内置清单共用质量与观察投影校验，嵌套结构不与调用方共享。
+            installed[key] = self._parse_record(asdict(tool))
+        self._definitions.update(installed)
+        return installed
+
+    def _remove_extensions(self, tools: dict[str, ToolDefinition]):
+        for key, definition in tools.items():
+            if self._definitions.get(key) is definition:
+                del self._definitions[key]
+
     def visible_for_planning(self, key: str) -> bool:
         return key not in self._hidden
 
@@ -98,8 +114,6 @@ class ToolCatalog:
     @staticmethod
     def planner_schema(definition: ToolDefinition, skill=None) -> dict:
         """仅披露本次绑定的脚本入口。执行器仍按原始合同及实时权限复核。"""
-        from copy import deepcopy
-
         if definition.tool_key not in {"sandbox.execute", "skills.resources.read"}:
             return definition.input_schema
         result = deepcopy(definition.input_schema)

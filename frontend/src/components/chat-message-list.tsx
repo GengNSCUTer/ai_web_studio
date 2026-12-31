@@ -30,6 +30,7 @@ type ThreadMessage = {
   citationAudit?: CitationAudit | null;
   toolEvents?: ToolTraceEvent[];
   agentWaiting?: boolean;
+  agentPaused?: boolean;
   agentProgress?: { round: number; toolCalls: number; compactions: number };
   status: "done" | "streaming" | "failed" | "cancelled" | string;
   created_at: string;
@@ -331,8 +332,8 @@ function MessageItem({
     !isEditingThisUser;
   const messageStatus = message.status;
   const messageTime = formatMessageTime(message.created_at, uiLanguage);
-  const shouldShowWaitingPlaceholder = isWaitingAssistant && !message.agentWaiting && !message.agentProgress;
-  const shouldShowStreamingIndicator = Boolean(isStreamingAssistant && message.content.trim());
+  const shouldShowWaitingPlaceholder = isWaitingAssistant && !message.agentPaused && !message.agentWaiting && !message.agentProgress;
+  const shouldShowStreamingIndicator = Boolean(isStreamingAssistant && !message.agentPaused && message.content.trim());
   const isHighlighted = highlightedMessageId === message.id;
 
   return (
@@ -475,7 +476,11 @@ function MessageItem({
         />
       ) : null}
 
-      {isStreamingAssistant && message.agentWaiting ? (
+      {isStreamingAssistant && message.agentPaused ? (
+        <p role="status" className="mt-2 text-xs text-[var(--ink-muted)]">
+          {uiLanguage === "zh-CN" ? "规划已暂停，可在运行进度中恢复。" : "Planning paused. Resume it in the progress panel."}
+        </p>
+      ) : isStreamingAssistant && message.agentWaiting ? (
         <p role="status" className="mt-2 text-xs text-[var(--ink-muted)]">
           {uiLanguage === "zh-CN" ? "等待工具审批或沙箱执行结果，完成后将继续当前任务。" : "Waiting for tool approval or sandbox output. This task will resume automatically."}
         </p>

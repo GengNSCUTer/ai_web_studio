@@ -7,6 +7,8 @@ import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -59,6 +61,25 @@ def conversation_runs(conversation_id: str, db=Depends(get_db), user=Depends(get
 @router.get("/{run_id}")
 def get_chat_run(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
     return ChatRunService.snapshot(ChatRunService(db).owned(run_id, user.id))
+
+
+class GoalCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["pause", "resume", "steer"]
+    revision: int = Field(strict=True, ge=0)
+    instruction: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+@router.get("/{run_id}/goal")
+def get_goal(run_id: str, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.goal_control import access
+    return access(db, user.id, run_id)
+
+
+@router.post("/{run_id}/goal")
+def control_goal(run_id: str, payload: GoalCommand, db=Depends(get_db), user=Depends(get_current_user)):
+    from app.services.goal_control import access
+    return access(db, user.id, run_id, payload)
 
 
 class HandoffConfirmation(BaseModel):

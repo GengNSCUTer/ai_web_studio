@@ -11,7 +11,28 @@ export type RunProgress = {
   artifact_ids: string[];
   usage: { input_tokens?: number; output_tokens?: number; estimated?: boolean };
 };
+export type GoalControl = {
+  revision: number;
+  phase: "active" | "pausing" | "paused" | "closed";
+  turn: number;
+  step: number;
+  verified: number;
+  total: number;
+  pending: boolean;
+  deadline_at?: string | null;
+};
+
+export function latestGoal(current?: GoalControl, next?: GoalControl) {
+  if (!current) return next;
+  if (!next || next.revision < current.revision) return current;
+  if (next.revision === current.revision && (current.phase === "closed" ||
+      next.turn < current.turn || (next.turn === current.turn && next.step < current.step)))
+    return current;
+  return next;
+}
+
 export type ChatRunSnapshot = {
+  goal_control?: GoalControl;
   handoff_available?: boolean;
   parallel_analysis?: boolean;
   execution_mode?: "interactive" | "background";
@@ -88,6 +109,7 @@ export type ProgressView = Pick<
   | "context_info"
   | "error_code"
   | "source"
+  | "goal_control"
   | "handoff_available"
   | "parallel_analysis"
   | "execution_mode"
@@ -115,8 +137,15 @@ export function updateProgress(
     Number(event.event_id) < current.last_event_id
   )
     return current;
-  if (event.type === "run_snapshot") return event.run as ChatRunSnapshot;
+  if (event.type === "run_snapshot") {
+    const snapshot = event.run as ChatRunSnapshot;
+    return current.goal_control
+      ? { ...snapshot, goal_control: latestGoal(current.goal_control, snapshot.goal_control) }
+      : snapshot;
+  }
   const next = { ...current, last_event_id: Number(event.event_id) };
+  if (event.type === "goal_control")
+    next.goal_control = latestGoal(current.goal_control, event.goal_control as GoalControl);
   if (event.type === "context_info")
     next.context_info = event.info as ContextGovernanceInfo;
   if (

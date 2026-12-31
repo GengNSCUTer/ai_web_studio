@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import logging
 import os
@@ -17,6 +17,11 @@ from time import perf_counter
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from scripts.evaluation_budget import EvaluationBudget, add_budget_arguments, parse_budget
+
 CACHE = ROOT / ".runtime/public-hotpot"
 MANIFEST = ROOT / "backend/evals/public/hotpot.json"
 REVISION = "1908d6afbbead072334abe2965f91bd2709910ab"
@@ -235,23 +240,15 @@ def offline(task, step, review=False):
         usage=dict(prompt_tokens=11, prompt_cache_hit_tokens=0, completion_tokens=2, total_tokens=13)))
 
 
-async def evaluate(task, key):
+async def evaluate(task, key, *, budget=EvaluationBudget()):
     from scripts import evaluate_auto_deepseek as auto
 
     start = perf_counter()
     trace = Trace(task)
     # 仅本进程本题注册已按公开清单构造的任务，保留原探针的请求校验。
     with patch.object(auto, "TASKS", (task,)):
-        probe = auto.AutoProbe(task, key, thinking=True)
-    authorize = probe._authorize
-    oversized = False
-
-    async def check_size(request):
-        nonlocal oversized
-        oversized |= len(request.content) > 20000
-        await authorize(request)
-
-    probe._authorize = check_size
+        probe = auto.AutoProbe(task, key, thinking=True, budget=budget)
+    diagnosis = auto.product_diagnostics([], None)
     probe._measure_suggestion = trace.capture(probe)
     live = key is not None
     result = dict(passed=False, delivered=False, located=0, read=0, evidence=0, cited=0,
@@ -259,7 +256,10 @@ async def evaluate(task, key):
     try:
         with (patch.object(auto.ToolAdapterRunner, "run", trace.observe(auto.ToolAdapterRunner.run, probe, auto)),
               patch.object(auto, "offline_reply", offline)):
-            result = score(probe, trace, *await auto.run(probe, live))
+            outcome = await auto.run(probe, live)
+            diagnosis = auto.product_diagnostics(outcome[2], outcome[4])
+            diagnosis.update(auto.job_diagnostics(outcome[0]))
+            result = score(probe, trace, *outcome)
     except auto.LocalRequestLimit:
         result["limit"] = True
     except Exception:
@@ -269,18 +269,36 @@ async def evaluate(task, key):
     if task.fault and not result["recovery"]:
         result["recovery"] = "interrupted" if trace.blocked else "untriggered"
     if probe.local_request_limit:
-        result.update(limit=True, passed=False)
+        result["passed"] = False
+        if probe.refusal["reason"] == "request_size":
+            result["error"] = "request_size"
     if probe.failure == "unexpected_tool":
         result.update(blocked_tool=True, passed=False)
     if probe.failure not in (None, "", "unexpected_tool") or live and auto.invalid_usage(probe.calls):
         result.update(error="provider" if probe.failure else "usage", passed=False)
-    if oversized:
-        result.update(error="request_size", passed=False)
     trajectory = [dict(r, hits=len(r["hits"])) for r in trace.rows]
     result["direct"] = not trajectory and any(c["stage"] == "answer" for c in probe.calls)
-    result["limit"] = probe.local_request_limit
+    # 沿用历史 limit 仅统计次数拒绝的口径，字节拒绝单列。
+    result["limit"] = bool(probe.refusal and probe.refusal["reason"] == "request_count")
     return dict(**result, elapsed_s=round(perf_counter() - start, 3), trajectory=trajectory,
-                stages=[c["stage"] for c in probe.calls], **auto.summary(probe.calls, live))
+                stages=[c["stage"] for c in probe.calls], diagnostics=diagnosis,
+                **probe.measurements(), **auto.summary(probe.calls, live))
+
+
+def selected_indices(args):
+    if args.indices is not None:
+        if any(v is not None for v in (args.start, args.stop, args.stride)):
+            raise ValueError("不可同时指定索引和范围")
+        indices = args.indices
+    else:
+        start, stop, stride = (default if value is None else value
+                               for value, default in zip((args.start, args.stop, args.stride), (0, 80, 1)))
+        if not (0 <= start < stop <= 80 and stride > 0):
+            raise ValueError("样本范围无效")
+        indices = list(range(start, stop, stride))
+    if not indices or len(indices) != len(set(indices)) or any(not 0 <= i < 80 for i in indices):
+        raise ValueError("索引越界或重复")
+    return indices
 
 
 async def main(args):
@@ -289,6 +307,9 @@ async def main(args):
     sys.addaudithook(auto.restrict_network)
     key = None
     if args.deepseek:
+        args.run_dir.mkdir(parents=True, exist_ok=True)
+        if any((args.run_dir / f"{i}.{ext}").exists() for i in args.selected for ext in ("started", "json")):
+            raise ValueError("输出目录中已有所选题目的运行记录")
         fd = args.credential_fd
         if fd is None or fd <= 2 or not stat.S_ISFIFO(os.fstat(fd).st_mode):
             raise ValueError("需要匿名管道")
@@ -298,18 +319,18 @@ async def main(args):
             raise ValueError("缺少凭据")
     sample_rows = json.loads((CACHE / "sample.json").read_text())
     specs = json.loads(MANIFEST.read_text())["rows"]
-    for index in range(args.start, args.stop, args.stride):
+    for index in args.selected:
         spec = specs[index]
         task = example(sample_rows[spec["id"]], spec)
         if key:
-            (CACHE / f"{index}.started").touch(exist_ok=False)
-        row = await evaluate(task, key)
+            (args.run_dir / f"{index}.started").touch(exist_ok=False)
+        row = await evaluate(task, key, budget=args.limits)
         row.update(index=index, id=spec["id"], kind=spec["kind"], fault=spec["fault"])
         if key:
-            with (CACHE / f"{index}.json").open("x") as f:
+            with (args.run_dir / f"{index}.json").open("x") as f:
                 json.dump(row, f)
         print(json.dumps(row), flush=True)
-        if key and row.get("error") not in (None, "request_size"):
+        if key and (row.get("blocked_tool") or row.get("error") not in (None, "request_size")):
             raise RuntimeError("评测中止")
 
 
@@ -317,6 +338,12 @@ def summary(rows):
     counts = {k: sum(r[k] for r in rows) for k in ("delivered", "em", "passed", "limit", "direct", "requests")}
     pairs = {k + "_both": sum(r[k] == 2 for r in rows) for k in ("located", "read", "evidence", "cited")}
     return dict(total=len(rows), **counts, **pairs,
+                stage_counts=dict(Counter(stage for row in rows for stage in row.get("stages", []))),
+                tool_calls=sum(len(row.get("trajectory", [])) for row in rows),
+                elapsed_s=round(sum(row.get("elapsed_s", 0) for row in rows), 3),
+                terminal=dict(Counter(row.get("diagnostics", {}).get("terminal", "unknown") for row in rows)),
+                evaluation_stops=dict(Counter(row["evaluation_stop"]["reason"] for row in rows
+                                              if row.get("evaluation_stop"))),
                 located_but_incomplete=sum(r["located"] == 2 and r["read"] < 2 for r in rows),
                 no_support_read=sum(r["read"] == 0 for r in rows),
                 no_support_covered=sum(r["evidence"] == 0 for r in rows),
@@ -325,40 +352,55 @@ def summary(rows):
                 errors=dict(Counter(r["error"] for r in rows if r.get("error"))))
 
 
-def report():
+def report(args):
     specs = json.loads(MANIFEST.read_text())["rows"]
     rows = []
     preflight = []
-    for index, spec in enumerate(specs):
-        row = json.loads((CACHE / f"{index}.json").read_text())
+    for index in args.selected:
+        spec = specs[index]
+        row = json.loads((args.run_dir / f"{index}.json").read_text())
+        budget = EvaluationBudget(**row["budget"]) if "budget" in row else EvaluationBudget()
+        if budget != args.limits:
+            raise ValueError("运行预算不符")
         if (row["index"] != index or any(row[k] != spec[k] for k in ("id", "kind", "fault"))
-                or not 0 < row["requests"] == len(row["stages"]) <= 7 or row["simulated_requests"]
+                or not 0 <= row["requests"] == len(row["stages"]) <= budget.max_requests
+                or (not row["requests"] and row.get("error") != "request_size") or row["simulated_requests"]
                 or any(type(v) is not int or v < 0 for v in row["tokens"].values())):
             raise ValueError("题目或用量不符")
+        if "calls" in row:
+            if ([c["stage"] for c in row["calls"]] != row["stages"]
+                    or any(not 0 < c["request_bytes"] <= budget.max_request_bytes for c in row["calls"])
+                    or any(sum(c[k] for c in row["calls"]) != value for k, value in row["tokens"].items())):
+                raise ValueError("请求明细与汇总不符")
         # 报告只存每次命中数量。不同调用可能重复命中，故校验并集的上下界。
         for key in ("located", "read"):
             hits = [t["hits"] for t in row["trajectory"] if (t["op"] == "read") == (key == "read")]
             if not max(hits, default=0) <= row[key] <= min(sum(hits), 2):
                 raise ValueError("汇总与工具轨迹不符")
         rows.append(row)
-        original = CACHE / f"preflight-{index}.json"
+        original = args.run_dir / f"preflight-{index}.json"
         if original.exists():
             prior = json.loads(original.read_text())
             if prior["requests"] or prior["stages"] or prior["id"] != spec["id"]:
                 raise ValueError("预检记录不符")
             preflight.append(dict(id=spec["id"], index=index, requests=0, reason="trailing_whitespace"))
-    groups = {kind + ("_fault" if fault else "_natural"):
-              summary([r for r in rows if r["kind"] == kind and r["fault"] == fault])
-              for kind in KINDS for fault in (False, True)}
-    groups.update({name: summary([r for r in rows if r["fault"] == fault])
-                   for name, fault in (("natural", False), ("fault", True))})
+    groups = {}
+    for fault, name in ((False, "natural"), (True, "fault")):
+        group = [r for r in rows if r["fault"] == fault]
+        if group:
+            groups[name] = summary(group)
+        for kind in KINDS:
+            subset = [r for r in group if r["kind"] == kind]
+            if subset:
+                groups[kind + "_" + name] = summary(subset)
     tokens = {key: sum(r["tokens"][key] for r in rows) for key in rows[0]["tokens"]}
-    costs = [round(sum(r["estimated_cny"][i] for r in rows), 8) for i in range(2)]
+    costs = [round(sum(r["estimated_cny"][i] for r in rows if r["requests"]), 8) for i in range(2)]
     result = dict(suite="hotpot", revision=REVISION, seed=SEED, mode="deepseek", thinking=True,
-                  **summary(rows), tokens=tokens, estimated_cny=costs, groups=groups, preflight=preflight, rows=rows)
-    path = ROOT / "backend/evals/results/public/hotpot.json"
-    path.parent.mkdir(exist_ok=True, parents=True)
-    path.write_text(json.dumps(result, indent=2) + "\n")
+                  budget=asdict(args.limits), **summary(rows), tokens=tokens, estimated_cny=costs,
+                  groups=groups, preflight=preflight, rows=rows)
+    with (args.run_dir / "report.json").open("x") as output:
+        json.dump(result, output, indent=2)
+        output.write("\n")
 
 
 if __name__ == "__main__":
@@ -367,17 +409,25 @@ if __name__ == "__main__":
     mode.add_argument("--report", action="store_true")
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--deepseek", action="store_true")
+    add_budget_arguments(parser)
     parser.add_argument("--credential-fd", type=int)
-    parser.add_argument("--start", type=int, default=0)
-    parser.add_argument("--stop", type=int, default=80)
-    parser.add_argument("--stride", type=int, default=1)
+    parser.add_argument("--run-dir", type=Path, default=CACHE, help="付费结果及汇总目录，样本仍读固定缓存")
+    parser.add_argument("--indices", nargs="+", type=int, help="零起算的题号，以空格分隔")
+    parser.add_argument("--start", type=int)
+    parser.add_argument("--stop", type=int)
+    parser.add_argument("--stride", type=int)
     args = parser.parse_args()
+    try:
+        args.selected = selected_indices(args)
+        args.limits = parse_budget(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.report:
-        report()
+        report(args)
     elif args.prepare:
         prepare()
     else:
-        if not (0 <= args.start < args.stop <= 80 and args.stride > 0 and os.getenv("APP_ENV") == "test"):
+        if os.getenv("APP_ENV") != "test":
             parser.error("需要测试环境和合法样本范围")
         os.environ["PYTHON_DOTENV_DISABLED"] = "1"
         logging.disable(logging.CRITICAL)

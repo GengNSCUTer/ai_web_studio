@@ -79,6 +79,23 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
         limited = await self.request(query=kwargs["query"], keys=[listing], ledger=ledger, sources=[found])
         self.assertNotIn("file_goal_hint", limited)
 
+    async def test_search_batch_groups_by_visible_file_and_skips_already_read(self):
+        search = "workspace.files.search"
+        sources = [ExternalSource("workspace_file_search", "workspace", "定位", "命中",
+            metadata={"tool_key": search, "file_id": key, "call_id": "same"})
+            for key in ("a", "b", "c", "d", "e", "f", "a", "id-done", "bad/path")]
+        sources.append(read("done"))
+        payload = await self.request(query="请核对工作区资料", keys=[READ, search], sources=sources,
+                                     agent={"stagnant_rounds": 1, "recent_call_ids": ["same"]})
+        hint = payload["file_goal_hint"]
+        self.assertIn("避免仅改写检索词", hint)
+        self.assertNotIn("bad/path", hint)
+        self.assertNotIn("id-done", hint)
+        self.assertEqual(hint.count('"a":'), 1)
+        for key in "abcdef":
+            self.assertIn(f'"{key}":', hint)
+        self.assertNotIn("id-done", self.messages[0]["content"])
+
     async def test_generic_decision_has_exact_non_call_actions(self):
         await self.request(query="解释比例的概念", keys=["workspace.files.list"])
         system = self.messages[0]["content"]
@@ -253,13 +270,13 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
         query = "读取" + "、".join(f"file{i}.md" for i in range(36))
         full = await self.request(query=query)
         self.assertEqual(full["goal_counts"], {"total": 36, "unverified": 36})
-        self.assertEqual(len(full["requirements"]), 12)
+        self.assertEqual(len(full["requirements"]), 36)
         full.pop("file_goal_hint")
         limit = len(self.messages[0]["content"]) + len(json.dumps(full, ensure_ascii=False, separators=(",", ":"))) - 1
         narrowed = await self.request(query=query, max_chars=limit)
         self.assertEqual(narrowed["task"], query)
         self.assertEqual(narrowed["goal_counts"], full["goal_counts"])
-        self.assertEqual(len(narrowed["requirements"]), 1)
+        self.assertEqual(len(narrowed["requirements"]), 35)
         self.assertLessEqual(sum(len(m["content"]) for m in self.messages), limit)
         cost = TokenizerEstimator(model_name="test").estimate_messages_tokens(self.messages, image_equiv_tokens=0)
         self.assertEqual(self.diagnostics["planner_input_tokens"], cost)
