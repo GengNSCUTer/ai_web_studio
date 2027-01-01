@@ -4,7 +4,7 @@
 
 ## 安装与配置
 
-使用 Linux、Python 3.11 和 Node.js 22.18+。参考 [后端示例](../backend/.env.example) 和 [前端示例](../frontend/.env.local.example) 分别配置 `backend/.env`、`frontend/.env.local`，保留已有值。先准备 PostgreSQL/pgvector 和 Redis，核对 `POSTGRES_*`、`KNOWLEDGE_REDIS_URL`、`UPLOAD_DIR` 和 `KNOWLEDGE_INDEX_DIR`。跨进程使用一致的绝对数据目录。
+使用 Linux、Python 3.11 和 Node.js 24。参考 [后端示例](../backend/.env.example) 和 [前端示例](../frontend/.env.local.example) 分别配置 `backend/.env`、`frontend/.env.local`，保留已有值。先准备 PostgreSQL/pgvector 和 Redis，核对 `POSTGRES_*`、`KNOWLEDGE_REDIS_URL`、`UPLOAD_DIR` 和 `KNOWLEDGE_INDEX_DIR`。跨进程使用一致的绝对数据目录。
 
 ```bash
 python3.11 -m venv backend/.venv
@@ -41,6 +41,25 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 - [巡检脚本](check_services.py) 要求 `backend`、`frontend`、`agent-worker`、`knowledge-worker`、`memory-worker`、`summary-worker` 均为 RUNNING。知识索引、记忆和摘要只检查进程状态。可选 Redis 和沙箱需另查，探针不调用模型或工具。
 
 用 `bash deploy/run_services.sh ctl restart backend` 重启单个角色，也可按需将 `restart` 换成 `stop` 或 `start`。出现 FATAL 时查 `AIWS_RUN_DIR`（默认 `.runtime`）下的 `supervisor.log` 和角色日志。强杀 Worker 无法保证撤销已发出的第三方调用。
+
+## 本机更新
+
+此入口只适用于已有的用户级 `aiws.service`，由同一 Supervisor 管理六个必需角色、本机 Redis 和沙箱。使用与单元相同的 Node.js 24、npm 和 `.runtime/python311-agent/bin/python`（Python 3.11）。确认 PostgreSQL 客户端版本匹配，默认使用主工作树上级目录的 `conda_envs/pgvector_runtime/bin`，其他位置设置 `AIWS_PG_BIN`。新建部署、角色或单元配置变化时按[升级](#升级)处理。
+
+先确认旧版可恢复、在途任务和审批已收口、没有额外写入者或同职责进程。发布期间暂停新请求和其他发布操作。核实已测试的提交已推送到 `master`，从该提交所在工作树根目录运行。
+
+```bash
+bash deploy/update_local.sh "$(git rev-parse HEAD)"
+```
+
+[更新脚本](update_local.sh)从 Git 公共目录定位主工作树，只接受干净的主工作树，支持主工作树已在 `master` 或分离在祖先提交。要求目标等于本地 `master` 和 `origin/master`，不会拉取、重置或清理目录。它复用原控制端、端口、配置和数据，保留 Redis 在线。先从目标提交在 `.runtime/release-*` 安装依赖并构建前端，原 `.next` 继续服务。随后停写，调用[备份脚本](data_backup.py)生成 `$HOME/aiws-backups/release-*`，切换代码、解释器和前端产物，执行迁移及版本检查，再启动原角色。[只读检查](local_release.py)与[巡检](check_services.py)核对 API 提交、迁移头、实际库版本、前端构建、转发、依赖和 Worker。通过后再开放请求。
+
+**故障恢复。** 检查脚本输出的阶段和 `ctl status`。候选目录的 `versions` 依次记录原运行提交、原磁盘提交、目标提交、备份及配置路径。当前解释器可能链接到某次发布的 `venv`，不要直接清理发布目录。
+
+- 预检或构建失败时服务未停。运行版本缺失时先从原发布记录和进程启动时间核实旧包，按[升级](#升级)人工处理，不能用当前磁盘提交冒充旧版本。
+- 停写途中失败时先核对各角色。备份阶段失败且磁盘仍是原运行版本、工作树干净、托管实例未变时，脚本尝试恢复原角色。核对健康和版本后再开放请求。
+- 切换中断但尚未迁移时，保持停写，核对数据库版本未变。将已替换的新产物移到单独位置，从候选目录 `previous/` 逐项移回原 `.runtime/python311-agent`、`frontend/node_modules` 和 `frontend/.next`。在干净的主工作树用 `git switch --detach --no-overwrite-ignore <原运行提交>` 恢复匹配的代码。执行迁移 `check` 后按[升级](#升级)启动并巡检。
+- 进入迁移、启动或验证阶段后失败，暂停已启动的写入角色，先核对库版本和新增写入。优先在当前版本修复并检查。必须回退时按[恢复演练与回退](#恢复演练与回退)恢复到隔离目标，确认与原代码和数据匹配后再切回。禁止直接启动旧应用或覆盖现库。
 
 ## 升级
 

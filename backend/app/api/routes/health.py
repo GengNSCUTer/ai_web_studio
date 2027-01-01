@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.services.health_service import readiness, worker_readiness
+from app.services.personal_health import runtime
 
 router = APIRouter(tags=["health"])
 
@@ -35,5 +36,4 @@ async def worker_readiness_check() -> JSONResponse:
 
 @router.get("/health/runtime")
 def runtime_check() -> JSONResponse:
-    from app.services.personal_health import runtime
     return JSONResponse(runtime(), headers={"Cache-Control": "no-store"})
