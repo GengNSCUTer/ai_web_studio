@@ -575,6 +575,69 @@ class MemoryRetrievalTest(unittest.TestCase):
         self.assertEqual(result.records[0]["id"], dual)
         self.assertEqual(result.records[0]["reason"], "hybrid")
 
+    def test_invalid_copies_cannot_hide_active_fact_or_fill_distinct_slots(self):
+        now = datetime.now(timezone.utc)
+        body = "orchard harvest count 12.5"
+        active = self.memory(title="本季产量", content=body, updated_at=now - timedelta(days=3))
+        for changes in (dict(status="revoked"), dict(is_enabled=False), dict(expires_at=now - timedelta(days=1)),
+                        dict(source="auto_confirmed", source_message_ids="dangling"), dict(project_id=self.b)):
+            self.memory(title="本季产量", content=body, updated_at=now, **changes)
+        result = self.retrieve("orchard harvest")
+        self.assertEqual([row["id"] for row in result.records], [active])
+        self.assertEqual(len(self.adapter.embed_texts.call_args.kwargs["texts"]), 2)
+
+    def test_repeated_fact_does_not_displace_new_values_sources_or_dates(self):
+        with self.sessions.begin() as db:
+            conv = Conversation(user_id=self.user, project_id=self.a, title="另一会话", model_name="test")
+            db.add(conv)
+            db.flush()
+            other = conv.id
+        now = datetime.now(timezone.utc)
+        body = "orchard harvest count 12.5"
+        for i in range(10):
+            self.memory(title=f"副本{i}", content=body, created_at=now)
+        distinct = {self.memory(title="其他来源", source_conversation_id=other, content=body, created_at=now),
+                    self.memory(title="前日", content=body, created_at=now - timedelta(days=1)),
+                    self.memory(title="另一批", content="orchard harvest count 125", created_at=now)}
+        self.adapter.embed_texts.side_effect = lambda **kw: [V] * len(kw["texts"])
+        result = self.retrieve("orchard harvest count")
+        self.assertEqual(result.count, 4)
+        self.assertTrue(distinct <= {r["id"] for r in result.records})
+        self.assertEqual(result.context_text.count(body), 3)
+
+    def test_one_hop_requires_a_current_direct_fact_and_does_not_recurse(self):
+        direct = self.memory(title="线索", content="orchard manager owns purple satin umbrella birch handle")
+        linked = self.memory(title="关联", content="purple satin umbrella birch handle stored beside bronze river lantern")
+        self.memory(title="间接", content="bronze river lantern belongs to a museum")
+        self.memory(title="弱重叠", content="purple satin used for a handmade gift")
+        self.memory(title="偏好", memory_type="profile", content="purple satin umbrella")
+        async def embed(**kwargs):
+            close = [.65, .759934] + [0.] * 126
+            weak = [.51, .860174] + [0.] * 126
+            return [V, *[close if "orchard" in text else weak for text in kwargs["texts"][1:]]]
+        self.adapter.embed_texts.side_effect = embed
+        result = self.retrieve("orchard manager")
+        self.assertEqual([r["id"] for r in result.records], [direct, linked])
+        self.assertEqual(result.records[1]["reason"], "linked")
+        self.assertEqual(result.records[1]["lexical_score"], 0)
+        with self.sessions.begin() as db:
+            db.get(UserMemory, direct).is_enabled = False
+        self.assertFalse(self.retrieve("orchard manager").records)
+
+    def test_similar_session_facts_leave_room_for_complementary_evidence(self):
+        with self.sessions.begin() as db:
+            sources = [Conversation(user_id=self.user, project_id=self.a, title=str(i), model_name="test")
+                       for i in range(2)]
+            db.add_all(sources)
+            db.flush()
+            first, second = (source.id for source in sources)
+        for i in range(4):
+            self.memory(title=f"本次{i}", source_conversation_id=first, content=f"orchard yield apple batch {i}")
+        other = self.memory(title="上次", source_conversation_id=second, content="orchard yield orange batch")
+        self.adapter.embed_texts.side_effect = lambda **kw: [V] * len(kw["texts"])
+        result = self.retrieve("orchard yield apple orange")
+        self.assertIn(other, [r["id"] for r in result.records[:2]])
+
     def test_extra_slots_require_several_independent_matches_and_share_budget(self):
         query = "orchard harvest"
         ids = set()

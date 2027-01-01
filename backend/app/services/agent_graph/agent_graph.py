@@ -1,6 +1,7 @@
 """统一 Agent 图负责交互式工具循环、依赖波次和固定后台调用。"""
 
 import asyncio
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
@@ -16,7 +17,7 @@ from langgraph.types import Command, interrupt
 from langsmith import tracing_context
 
 from app.services import agent_plugins
-from app.services.agent_graph import tool_rounds
+from app.services.agent_graph import checkpoint_layout, tool_rounds
 from app.services.agent_graph.tool_progress import begin_turn
 from app.services import goal_control
 from app.services.chat_agent_wait import ChatAgentWait
@@ -240,7 +241,11 @@ async def _plan(state, runtime: Runtime[AgentGraphContext]):
     if "pending_context_read" in values:
         from app.services.agent_graph.context_reads import apply_read
         with agent_plugins.lifecycle("context_read", "context_read_finish") as outcome:
-            added = await apply_read(context, values)
+            if context.team_member:
+                from app.services.agent_team.resources import apply_read as apply_member_read
+                added = await apply_member_read(context, values)
+            else:
+                added = await apply_read(context, values)
             outcome.status = "added" if added else "empty"
         tool_rounds._agent_continue(values, context, "context", added)
     _record(values, "plan")
@@ -286,7 +291,8 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
     if not agent_plugins.restrict("tool", frozenset((call.tool_key,))):
         raise agent_plugins.AgentPolicyError("生命周期策略拒绝工具调用")
     try:
-        with agent_plugins.lifecycle("tool_start", "tool_finish", count=key[0]) as outcome:
+        replay = context.team_member and context.team_member.reply
+        with (nullcontext() if replay else agent_plugins.lifecycle("tool_start", "tool_finish", count=key[0])) as outcome:
             async with budget:
                 if context.persistence is not None:
                     checkpoint = partial(context.persistence.checkpoint_reply, expected=executor, round_index=key[0],
@@ -295,11 +301,13 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
                         sessions=context.persistence.sessions, checkpoint=checkpoint)
                 else:
                     if context.team_member:
-                        await context.team_member.authorize(call=call, tools=1)
-                    response, events = await ToolInvocationRuntime.execute_scoped(call, executor=executor)
+                        from app.services.agent_team import session
+                        response, events = await session.execute(context.team_member, call, key, executor)
+                    else:
+                        response, events = await ToolInvocationRuntime.execute_scoped(call, executor=executor)
                     reply = InvocationReceipt(response=response, events=events)
             response = reply.get("response")
-            if response is not None and not is_usable_tool_result(response):
+            if outcome and response is not None and not is_usable_tool_result(response):
                 outcome.status = "unusable"
         return {"key": key, **({"timed_out": True} if budget.expired() else reply)}
     except TimeoutError:
@@ -473,13 +481,17 @@ async def _background_wave(state, runtime: Runtime[AgentGraphContext]):
         return Command(goto="background_wave", update={"background_steps": steps})
     if not ready:
         return Command(goto="background_wait", update={"background_wake_at": min(future)})
-    return Command(goto="background_execute", update={"background_batch": ready[:BACKGROUND_PARALLELISM]})
+    limit = agent_plugins.restrict("parallel", BACKGROUND_PARALLELISM)
+    return Command(goto="background_execute", update={"background_batch": ready[:limit]})
 
 
 async def _background_execute(state, runtime: Runtime[AgentGraphContext]):
     # 固定成员后并行调用，同一原生 Task 协议返回业务回执。
     context = runtime.context
     steps = dict(state["background_steps"])
+    agent_plugins.emit("pre_step", count=len(state["background_batch"]))
+    if not agent_plugins.restrict("pre_step", True, count=len(state["background_batch"])):
+        raise agent_plugins.AgentPolicyError("生命周期策略拒绝后台步骤")
     batch = [(key, _execute_tool_call(None, [steps[key]["id"], steps[key]["attempt"]], context.deadline,
                 background=(steps[key], steps))) for key in state["background_batch"]]
     replies = [(key, await task_result) for key, task_result in batch]
@@ -566,7 +578,7 @@ def checkpoint_snapshot(db, thread_id):
 
 def checkpoint_values(db, thread_id):
     checkpoint = checkpoint_snapshot(db, thread_id)
-    return checkpoint.checkpoint["channel_values"] if checkpoint else None
+    return checkpoint_layout.channels(checkpoint) if checkpoint else None
 
 
 async def run_background_graph(bind, identity, invocation, steps, deadline):
@@ -623,9 +635,7 @@ async def _invoke_chat(graph, config, context, initial):
             # 输入已落盘但 START 尚未展开时，公开通道仍为空。沿用原始预算和截止时间。
             if previous.next == (START,):
                 checkpoint = await graph.checkpointer.aget_tuple(previous.config)
-                values = checkpoint.checkpoint["channel_values"][START]
-                if not isinstance(values, dict):
-                    raise ChatToolStateUnavailable("工具图缺少初始输入")
+                values = checkpoint_layout.initial_input(checkpoint)
             elif previous.metadata is None and not previous.next:
                 values = None
             else:
@@ -636,13 +646,12 @@ async def _invoke_chat(graph, config, context, initial):
         pending_sources, pending_artifacts = [], []
         if values and node == "wave" and time.perf_counter() >= values["budget"].deadline:
             checkpoint = await graph.checkpointer.aget_tuple(config)
-            for _, channel, reply in checkpoint.pending_writes:
-                if channel == "__return__" and isinstance(reply, dict) and reply.get("key", [None])[0] == values["round_index"]:
-                    response = reply.get("response")
-                    if response is not None and is_usable_tool_result(response):
-                        pending_sources.extend(response.sources)
-                    elif reply.get("large_read"):
-                        pending_artifacts.append(reply["artifact_id"])
+            for reply in checkpoint_layout.task_returns(checkpoint, round_index=values["round_index"]):
+                response = reply.get("response")
+                if response is not None and is_usable_tool_result(response):
+                    pending_sources.extend(response.sources)
+                elif reply.get("large_read"):
+                    pending_artifacts.append(reply["artifact_id"])
         context.accounted_planning_tokens, context.deadline_evidence = await asyncio.to_thread(
             persistence.validate_state, values, context, next_node=node, pending_sources=pending_sources,
             pending_artifacts=pending_artifacts)
@@ -651,6 +660,10 @@ async def _invoke_chat(graph, config, context, initial):
     if values and values.get("agent_state", {}).get("context_reads"):
         from app.services.agent_graph.context_reads import restore
         await restore(context, values)
+    if values and (team := values.get("agent_state", {}).get("team_state")):
+        from app.services.agent_team.board import unseal
+        from app.services.agent_team.resources import review
+        await review(context, unseal(persistence.claim.run_id, team), restoring=True)
     graph_input = None
     if values is None:
         graph_input = _changes({}, initial, context)

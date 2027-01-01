@@ -19,6 +19,7 @@ from app.schemas.plugins import PluginManifestCreate, PluginReviewUpdate
 from app.schemas.schedule import MethodSelection
 from app.services import followup_service, schedule_service
 from app.services.followup_context import readable_sources
+from app.services.followup_patterns import recommend
 from app.services.personal_tasks import lock_owner, now
 from app.services.personal_threads import safe_summary
 from app.services.plugin_market import PluginMarketError
@@ -274,6 +275,7 @@ def _describe(db, task, state):
             sources=pub.followup_sources["sources"] if available else [], available=available, **preview,
             in_use=[dict(task_id=t.id, title=safe_summary(t.title)) for t in used],
             rollback_version=previous.version if previous and _publication(service, uid, previous) else None))
+    result["recommendation"] = recommend(db, task, state, result["corrections"], result["methods"])
     return result
 
 

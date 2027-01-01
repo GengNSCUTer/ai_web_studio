@@ -117,11 +117,13 @@ async def generate_summary(provider, runtime, *, existing, rows, facts, timeout)
             try:
                 from app.services.chat_tool_runtime import charge_auxiliary_request
                 await charge_auxiliary_request()
-                text = await provider.complete_chat(
-                    provider_type=runtime.provider_type, base_url=runtime.base_url, api_key=runtime.provider_api_key,
-                    model_name=runtime.resolved_model, messages=messages, temperature=.2, top_p=.9,
-                    max_tokens=output_limit,
-                )
+                from app.services.agent_plugins import lifecycle
+                with lifecycle("summary_request", "summary_request_finish", count=attempt + 1):
+                    text = await provider.complete_chat(
+                        provider_type=runtime.provider_type, base_url=runtime.base_url, api_key=runtime.provider_api_key,
+                        model_name=runtime.resolved_model, messages=messages, temperature=.2, top_p=.9,
+                        max_tokens=output_limit,
+                    )
                 return validate_summary(text, facts, runtime)
             except (InvalidSummary, ProviderOutputLimit) as exc:
                 reason = exc.args[0] if isinstance(exc, InvalidSummary) else "summary_output_budget_exceeded"

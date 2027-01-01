@@ -21,7 +21,8 @@ _ERRORS = ("provider_empty_response", "provider_refused", "provider_busy", "prov
            "provider_stream_invalid", "output_token_limit", "worker_lease_expired", "run_total_timeout",
            "queue_timeout", "output_budget_exhausted", "context_budget_exceeded", "memory_scope_changed",
            "knowledge_scope_changed", "tool_state_unavailable", "schedule_scope_changed",
-           "tool_runtime_changed", "branch_budget_exhausted", "answer_review_budget_exhausted")
+           "tool_runtime_changed", "branch_budget_exhausted", "answer_review_budget_exhausted",
+           "team_budget_exhausted", "agent_policy_denied")
 _TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens")
 _GOALS = ("resource", "preview", "approval", "artifact", "date_coverage", "page_coverage",
           "group_count", "group_evidence", "tool")
@@ -52,6 +53,29 @@ def _goals(event):
     return {"goal_steps": visible, "goal_steps_total": total, "goal_steps_verified": verified}
 
 
+def _team(board):
+    # 每次都是当前快照。成员任务完成、独立核查和最终证据核验使用不同的计数。
+    tasks = board.get("tasks") if isinstance(board, dict) else None
+    states = ("queued", "running", "completed", "failed", "blocked", "cancelled")
+    if not isinstance(tasks, list) or not tasks or any(
+            not isinstance(row, dict) or row.get("status") not in states for row in tasks):
+        return None
+    item = dict(type="team_board", team_total=len(tasks),
+                team_completed=sum(row["status"] == "completed" for row in tasks))
+    for key, statuses in (("team_running", ("running",)), ("team_issues", ("failed", "blocked")),
+                          ("team_cancelled", ("cancelled",))):
+        if count := sum(row["status"] in statuses for row in tasks):
+            item[key] = count
+    for key in ("pending_verify_count", "recheck_read_count"):
+        values = [row[key] for row in tasks if key in row]
+        if values and all(type(n) is int and n >= 0 for n in values) and 0 < sum(values) < 2**31:
+            item[key] = sum(values)
+    work = board.get("work_counts")
+    if isinstance(work, dict) and len(checked := _counts(work, "in_progress", "completed")) == 2:
+        item.update(work_claimed=checked["in_progress"], work_checked=checked["completed"])
+    return item
+
+
 def _project(event):
     kind = event.get("type")
     status, reason = event.get("status"), event.get("reason")
@@ -63,6 +87,8 @@ def _project(event):
         if status in ("expired", "failed", "interrupted") and event.get("error_code") in _ERRORS:
             return {"type": status, "error_code": event["error_code"]}
         return {"type": status}
+    if kind == "team_board":
+        return _team(event.get("team_board"))
     if kind == "run_phase" and event.get("phase") in ("generate", "review"):
         return {"type": event["phase"]}
     if kind == "run_mode" and event.get("execution_mode") == "background":
@@ -70,9 +96,13 @@ def _project(event):
     if kind == "tool_agent_progress" and event.get("stage") in ("decided", "observed", "resolved"):
         item = {"type": event["stage"], **_counts(event, "round", "compactions", "tool_calls", "observed_sources"),
                 **_goals(event)}
+        if event.get("limit_reason") in ("stagnant_rounds", "no_progress_at_target", "duplicate_calls",
+                "insufficient_round_time", "tool_wall_clock_budget_exhausted", "tool_round_budget_exhausted",
+                "tool_call_budget_exhausted", "tool_replan_budget_exhausted"):
+            item["limit_reason"] = event["limit_reason"]
         if event.get("replan_reason") in _REPLAN:
             item["replan_reason"] = event["replan_reason"]
-        if event["stage"] == "decided" and event.get("action") in ("call", "inspect", "finish", "clarify", "discover"):
+        if event["stage"] == "decided" and event.get("action") in ("call", "inspect", "finish", "clarify", "discover", "team", "context"):
             item["action"] = event["action"]
         return item
     # 最终清单由实际发给模型的证据生成，旧版任务结论和工具执行进度不能代替它。

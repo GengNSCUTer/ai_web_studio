@@ -46,6 +46,8 @@ bash deploy/run_services.sh ctl tail -f agent-worker
 
 此入口只适用于已有的用户级 `aiws.service`，由同一 Supervisor 管理六个必需角色、本机 Redis 和沙箱。使用与单元相同的 Node.js 24、npm 和 `.runtime/python311-agent/bin/python`（Python 3.11）。确认 PostgreSQL 客户端版本匹配，默认使用主工作树上级目录的 `conda_envs/pgvector_runtime/bin`，其他位置设置 `AIWS_PG_BIN`。新建部署、角色或单元配置变化时按[升级](#升级)处理。
 
+本机主工作树的 `backend/.venv` 指向 `../.runtime/python311-agent`，与用户服务共用解释器，发布后一起切换。不要在此环境中试装、升级或卸载包。开发和测试请在独立工作树或 `.runtime/` 下另建 Python 3.11 虚拟环境。
+
 先确认旧版可恢复、在途任务和审批已收口、没有额外写入者或同职责进程。发布期间暂停新请求和其他发布操作。核实已测试的提交已推送到 `master`，从该提交所在工作树根目录运行。
 
 ```bash

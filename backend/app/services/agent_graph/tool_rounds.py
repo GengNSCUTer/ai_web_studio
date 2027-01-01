@@ -375,6 +375,9 @@ def _process_agent_decision(state, context):
         from app.services.agent_team.work import handed_off
         if handed_off(context.team_member, agent["requirements"], agent["requirement_report"], state["sources"]):
             missing = []
+    # 显式带缺口的结束申请沿用已有纠偏预算，不能把已读文件当作已证实前提。
+    if action == "finish":
+        missing.extend("待核实前提 " + item["anchor"] for item in agent.get("evidence_needs", ()))
     state["events"].append(ToolTraceEvent("tool_agent_decision", {"round": state["round_index"], "action": action,
         "planning_tokens_reserved": agent["planning_tokens"], "compactions": agent["compactions"],
         "requirements": agent["requirement_report"]}))

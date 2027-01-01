@@ -1,7 +1,7 @@
 """独立Chat Worker：浏览器只读事件，生成、心跳和收口由本进程拥有。"""
 
 import asyncio
-from contextlib import ExitStack, aclosing
+from contextlib import aclosing
 import json
 import logging
 import os
@@ -63,13 +63,33 @@ class ChatRunWorker:
         claim = await asyncio.to_thread(self._call, "claim_next", self.owner, execution_mode)
         if not claim:
             return False
+        try:
+            with agent_plugins.run_scope(resumed=claim.version > 1) as outcome:
+                outcome.status = "interrupted"
+                return await self._run_claim(claim, outcome)
+        except agent_plugins.AgentPolicyError:
+            await asyncio.to_thread(self._call, "finish", claim, status="failed", error_code="agent_policy_denied")
+            return True
+
+    async def _commit(self, method, claim, *args, **kwargs):
+        with agent_plugins.lifecycle("commit", "commit_finish") as commit:
+            saved = await asyncio.to_thread(self._call, method, claim, *args, **kwargs)
+            if not saved:
+                commit.status = "interrupted"
+            elif method == "park_for_tools":
+                commit.status = "waiting"
+            elif method == "interrupt":
+                commit.status = "interrupted"
+            return saved
+
+    async def _run_claim(self, claim, outcome):
         if self.stop.is_set():
-            await asyncio.to_thread(self._call, "interrupt", claim, error_code="worker_stopped_before_start")
+            await self._commit("interrupt", claim, error_code="worker_stopped_before_start")
             return True
         # 首次领取确定截止时间，工具唤醒和故障接管沿用原期限，不能等待下一次心跳才停止。
         remaining = (claim.deadline_at - utcnow()).total_seconds() if claim.deadline_at else 0
         if remaining <= 0:
-            await asyncio.to_thread(self._call, "finish", claim, status="expired", error_code="run_total_timeout")
+            await self._commit("finish", claim, status="expired", error_code="run_total_timeout")
             return True
         partial = {"content": None, "reasoning": None}
         task = asyncio.create_task(self._execute(claim, partial))
@@ -80,14 +100,16 @@ class ChatRunWorker:
         try:
             await asyncio.wait_for(task, timeout=remaining)
         except ChatAgentWait as wait:
-            if not await asyncio.to_thread(self._call, "park_for_tools", claim, wait):
-                await asyncio.to_thread(self._call, "interrupt", claim, error_code="tool_wait_interrupted")
+            outcome.status = "waiting"
+            if not await self._commit("park_for_tools", claim, wait):
+                await self._commit("interrupt", claim, error_code="tool_wait_interrupted")
         except asyncio.TimeoutError:
-            await asyncio.to_thread(self._call, "finish", claim, status="expired", error_code="run_total_timeout",
+            await self._commit("finish", claim, status="expired", error_code="run_total_timeout",
                 content=partial["content"], reasoning=partial["reasoning"])
         except asyncio.CancelledError:
+            outcome.status = "cancelled"
             # 主动取消优先；有恢复记录的停机可重新排队，不把旧半截正文拼到新回答。
-            await asyncio.to_thread(self._call, "interrupt", claim, error_code="worker_interrupted",
+            await self._commit("interrupt", claim, error_code="worker_interrupted",
                 content=partial["content"], reasoning=partial["reasoning"])
         except Exception as exc:
             from app.services.branch_service import BranchBudgetExceeded
@@ -102,12 +124,14 @@ class ChatRunWorker:
                 code = "output_budget_exhausted"
             elif isinstance(exc, KnowledgeScopeChanged):
                 code = "knowledge_scope_changed"
+            elif isinstance(exc, agent_plugins.AgentPolicyError):
+                code = "agent_policy_denied"
             elif isinstance(exc, ChatToolStateUnavailable):
                 code = "tool_state_unavailable"
             else:
                 code = "prepare_or_worker_error"
             logger.warning("ChatRun执行失败，异常类型：%s", type(exc).__name__)
-            await asyncio.to_thread(self._call, "finish", claim, status="failed", error_code=code,
+            await self._commit("finish", claim, status="failed", error_code=code,
                 content=partial["content"], reasoning=partial["reasoning"])
         finally:
             heartbeat_stop.set()
@@ -167,7 +191,7 @@ class ChatRunWorker:
                     break
                 context.history_messages = messages
                 stats['prompt_total_tokens'] += tokens
-        await asyncio.to_thread(self._call, 'finish', claim, status=status, error_code=error_code,
+        await self._commit('finish', claim, status=status, error_code=error_code,
             followup=result, metric={'provider_type': context.provider_type,
                 'model_name': context.resolved_model, 'stats': context.context_stats})
 
@@ -180,18 +204,13 @@ class ChatRunWorker:
         persistence_token = current_tool_persistence.set(persistence)
         retry_token = None
         try:
-            await asyncio.to_thread(persistence.verify)
-            with self.sessions() as db, ExitStack() as scopes:
+            await asyncio.to_thread(persistence.verify, bind_plugins=True)
+            with self.sessions() as db:
                 run = db.get(ChatRun, claim.run_id)
                 if not run:
                     return
                 envelope = json.loads(run.request_json)
                 request = envelope["payload"]
-                outcome = None
-                if request.get("tool_run_mode") == "auto":
-                    outcome = scopes.enter_context(agent_plugins.run_scope(resumed=claim.version > 1))
-                    # 以提交的实际终态为准。失去租约或提前返回不能算作成功。
-                    outcome.status = "interrupted"
                 if (envelope.get("kind") == "new" and run.source == "chat" and not run.schedule_id
                         and run.execution_mode == "interactive" and not request.get("team_mode")
                         and not request.get("parallel_analysis") and not request.get("skill_key")
@@ -227,10 +246,11 @@ class ChatRunWorker:
                 options = {name: request.get(name) for name in (
                     "model_name", "system_prompt", "thinking_enabled", "thinking_budget", "web_search_enabled",
                     "knowledge_base_id", "knowledge_base_ids", "skill_key", "tool_run_mode")}
-                context = await service.prepare_existing_turn_execution(ExistingTurnExecutionInput(
-                    conversation=conversation, history_rows=history, user_message=user_message,
-                    assistant_message=assistant, history_mode=request.get("history_mode", "complete"),
-                    output_token_limit=run.max_output_tokens, schedule_id=run.schedule_id, **options))
+                with agent_plugins.lifecycle("assemble", "assemble_finish"):
+                    context = await service.prepare_existing_turn_execution(ExistingTurnExecutionInput(
+                        conversation=conversation, history_rows=history, user_message=user_message,
+                        assistant_message=assistant, history_mode=request.get("history_mode", "complete"),
+                        output_token_limit=run.max_output_tokens, schedule_id=run.schedule_id, **options))
                 context.context_stats.update(chat_run_id=claim.run_id, chat_run_lease_version=claim.version,
                                              chat_run_output_token_limit=context.max_tokens)
                 if getattr(context, 'followup', None) is not None:
@@ -241,8 +261,7 @@ class ChatRunWorker:
                     from app.services.branch_service import prepare_branches
                     verify_parent(db, run, context=context)
                     if persistence.parallel and prepare_branches(db, run, context, claim):
-                        if outcome:
-                            outcome.status = "waiting"
+                        agent_plugins.record_status("waiting")
                         return
                     guard_generation(self.sessions, claim.run_id, context)
                 if not await asyncio.to_thread(self._call, "start_generation", claim,
@@ -274,7 +293,7 @@ class ChatRunWorker:
                     await flush()
                     audit = _stream_citation_audit(context, content=content, status_value=status_value)
                     code = _public_stream_error(error)[0] if error else None
-                    return await asyncio.to_thread(self._call, "finish", claim,
+                    return await self._commit("finish", claim,
                         status="succeeded" if status_value == "done" else "failed",
                         content=content, reasoning=reasoning, sources=context.external_sources, knowledge_review=knowledge,
                         question_history=history,

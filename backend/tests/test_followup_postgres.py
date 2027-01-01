@@ -242,6 +242,28 @@ class FollowupWorkerTests(schedules.Fixture):
         self.assertEqual(len(recent), 1)
         self.assertIn('新增中文表格', recent[0])
 
+    def test_followup_lifecycle_only_reports_started_requests(self):
+        from app.services.agent_plugins import AgentPlugin
+        from backend.tests.test_agent_plugins import installed
+
+        seen = []
+        with installed(AgentPlugin("sample", "1", seen.append)):
+            rid = self.enqueue()
+            self.execute()
+            self.verify(rid, "notify")
+            self.assertEqual([event.stage for event in seen if event.stage.startswith("followup_request")],
+                             ["followup_request", "followup_request_finish"])
+            self.assertNotIn("body-selected", str(seen))
+            self.assertEqual(seen[-1].status, "completed")
+            seen.clear()
+            with self.sessions.begin() as db:
+                db.get(ProjectFile, "selected").parsed_text = " "
+            empty = self.enqueue("empty")
+            self.execute()
+            self.verify(empty, "incomplete")
+            self.assertFalse(any("request" in event.stage for event in seen))
+            self.assertEqual(seen[-1].status, "completed")
+
     def test_incomplete_and_stale_inputs_skip_model(self):
         with self.sessions.begin() as db:
             db.get(ProjectFile, 'selected').parsed_text = ' '

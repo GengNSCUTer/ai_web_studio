@@ -19,6 +19,16 @@ def verify_locators(db, run, catalog, locators, scope):
     if not locators:
         return
     denied = InvocationRuntimeError("artifact_scope_changed", "团队资料或读取权限已变化。")
+    knowledge = [ref for ref in locators if ref.get("kind") == "knowledge_chunk"]
+    if knowledge:
+        from app.services.agent_team.knowledge import resolve
+        try:
+            resolve(db, run, knowledge)
+        except Denied as exc:
+            raise denied from exc
+        locators = [ref for ref in locators if ref.get("kind") != "knowledge_chunk"]
+        if not locators:
+            return
     keys = {"workspace.files.read"}
     revisions = {}
     for ref in locators:

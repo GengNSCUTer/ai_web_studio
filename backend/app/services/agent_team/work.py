@@ -347,7 +347,7 @@ def apply(member, work, decision, sources, db, run, catalog):
     return result(item)
 
 
-def review_counts(run_id, progress, tasks, limit):
+def review_counts(run_id, progress, tasks, limit, *, public=False):
     """只从同一运行的本轮回执投影计数，不向终审核验模型披露查证对象。"""
     from app.services.agent_team.board import unseal
     from app.services.chat_tool_runtime import ChatToolStateUnavailable
@@ -363,6 +363,7 @@ def review_counts(run_id, progress, tasks, limit):
     reconcile(pool, tasks)
     current = {row["id"]: row for row in tasks}
     counts = dict(completed=0, pending=0)
+    claimed = 0
     for item in pool:
         if item["status"] == "cancelled":
             continue
@@ -372,10 +373,16 @@ def review_counts(run_id, progress, tasks, limit):
                 if (not row or not 0 < address["attempt"] <= row["attempt"]
                         or address["attempt"] == row["attempt"] and address["member"] != row["member"]):
                     raise ChatToolStateUnavailable("共享查证归属无效")
-        if item["status"] == "completed":
+        if item["status"] in {"completed", "in_progress"}:
             if not item.get("owner") or item["creator"]["member"] == item["owner"]["member"]:
                 raise ChatToolStateUnavailable("共享查证缺少独立查读")
+        if item["status"] == "completed":
             counts["completed"] += 1
-        else:
+        elif item["status"] in {"pending", "in_progress"}:
             counts["pending"] += 1
+            claimed += int(item["status"] == "in_progress")
+        else:
+            raise ChatToolStateUnavailable("共享查证状态无效")
+    if public:
+        return dict(completed=counts["completed"], in_progress=claimed)
     return counts if any(counts.values()) else {}

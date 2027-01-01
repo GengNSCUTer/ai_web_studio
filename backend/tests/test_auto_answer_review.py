@@ -48,7 +48,7 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
         self.rows[-1].content = self.query
         self.rows[0].content = self.messages[0]["content"] = "长" * 1001
         self.assertFalse(review_previous_turn(self.query, self.rows, self.messages))
-        self.assertEqual(auto_answer_guidance("概括文档"), "")
+        self.assertEqual(auto_answer_guidance("概括文档"), auto_answer_guidance("Which came first?"))
 
     async def test_prior_user_only_and_second_review(self):
         mock = AsyncMock(side_effect=['{"supported":false,"revision":"修订"}', '{"supported":true}'])
@@ -97,6 +97,10 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
         return dict(rows=[dict(label="[T1]", terms=[12.3, -2.1], total=10.2),
                           dict(label="[T2]", terms=[9.4, -0.1], total=9.3)], spread=0.9)
 
+    def checked(self, *, supported, **fields):
+        return dict(supported=supported, check=dict(expected=None, exact=False, labels=["[T1]", "[T2]"],
+                    verdict="match" if supported else "conflict"), **fields)
+
     async def test_comparison_checks_and_rechecks_independent_revision(self):
         arithmetic = self.comparison_files()
         self.query = "先列出工作区文件再搜索。" + self.query
@@ -105,8 +109,8 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
                 citation_label=f"[T{index}]", display_text="定位结果", used_in_prompt=True))
         correct = "甲 0.90升[T1][T2]"
         result = await self.check_file_answer(
-            dict(supported=False, revision=correct, arithmetic=arithmetic),
-            dict(supported=True, arithmetic=arithmetic), draft="乙 2升[T1][T2]")
+            self.checked(supported=False, revision=correct, arithmetic=arithmetic),
+            self.checked(supported=True, arithmetic=arithmetic), draft="乙 2升[T1][T2]")
         self.assertEqual(result, (correct, "revised"))
         self.assertEqual(self.provider.await_count, 2)
         for call in self.provider.await_args_list:
@@ -123,8 +127,8 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("arithmetic", str(self.ctx.context_stats))
         self.assertNotIn("12.3", str(self.ctx.context_stats))
         rejected = await self.check_file_answer(
-            dict(supported=False, revision="甲 1.9升[T1][T2]", arithmetic=arithmetic),
-            dict(supported=True, arithmetic=arithmetic), draft="错误[T1][T2]")
+            self.checked(supported=False, revision="甲 1.9升[T1][T2]", arithmetic=arithmetic),
+            self.checked(supported=True, arithmetic=arithmetic), draft="错误[T1][T2]")
         self.assertEqual(rejected, (None, "unsupported"))
         self.assertEqual(self.provider.await_count, 2)
 
@@ -142,7 +146,7 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
             (first, 0.9, "乙 -0.9升[T1][T2]"),
         ]:
             with self.subTest(answer=answer):
-                result = await self.check_file_answer(dict(supported=True,
+                result = await self.check_file_answer(self.checked(supported=True,
                     arithmetic=dict(rows=[row, second], spread=gap)), draft=answer)
                 self.assertEqual(result, (None, "unsupported"))
                 self.assertEqual(self.provider.await_count, 1)
@@ -158,25 +162,26 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(terms=terms):
                 check["rows"][0].update(terms=terms, total=sum(terms))
                 self.assertEqual(await self.check_file_answer(
-                    dict(supported=True, arithmetic=check), draft="甲[T1][T2]"), (None, "unsupported"))
+                    self.checked(supported=True, arithmetic=check), draft="甲[T1][T2]"), (None, "unsupported"))
         check["rows"][0].update(terms=[12], total=12)
         self.assertEqual(await self.check_file_answer(
-            dict(supported=True, arithmetic=check), draft="甲[T1][T2]"), ("甲[T1][T2]", "passed"))
+            self.checked(supported=True, arithmetic=check), draft="甲[T1][T2]"), ("甲[T1][T2]", "passed"))
 
     async def test_arithmetic_bounds_and_budget(self):
         check = self.comparison_files()
         for values in [[True], ["12.3-2.1"], [1e40], [1e-200], [10**120], [float("inf")], [1]*17]:
             check["rows"][0]["terms"] = values
-            self.assertEqual(await self.check_file_answer(dict(supported=True, arithmetic=check)),
+            self.assertEqual(await self.check_file_answer(self.checked(supported=True, arithmetic=check)),
                              (None, "unavailable"))
         self.ctx.context_stats["model_context_window"] = 64
-        self.assertEqual(await self.check_file_answer(dict(supported=True)), (None, "budget_exhausted"))
+        self.assertEqual(await self.check_file_answer(self.checked(supported=True)), (None, "budget_exhausted"))
         self.provider.assert_not_called()
 
     async def test_comparison_optional_and_scoped_to_complete_auto_files(self):
         self.comparison_files()
         self.query = "比较两篇记录的语言风格"
-        self.assertEqual(await self.check_file_answer(dict(supported=True)), ("初稿[T1]", "passed"))
+        self.assertEqual(await self.check_file_answer(self.checked(supported=True), draft="初稿[T1][T2]"),
+                         ("初稿[T1][T2]", "passed"))
         self.ctx.context_details["review_previous_turn"] = False
         for change in [dict(knowledge_sources=[{}]), dict(auto_file_answer=False),
                        dict(review_attachment_context="附件"), dict(tool_task_completion={"status":"partial"})]:
@@ -188,8 +193,105 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
                 await self.check_file_answer(dict(supported=True))
                 self.assertNotIn("arithmetic", str(self.provider.await_args))
         self.query = "概括内容"
-        await self.check_file_answer(dict(supported=True))
-        self.assertNotIn("arithmetic", str(self.provider.await_args))
+        await self.check_file_answer(self.checked(supported=True), draft="摘要[T1][T2]")
+        self.assertIn("arithmetic", str(self.provider.await_args))
+
+    async def test_multifile_rederivation_distinguishes_links_distractors_and_equal_meanings(self):
+        self.comparison_files()
+        self.ctx.context_details["review_previous_turn"] = False
+        self.query = "Which opened earlier, the gallery founded by Ada or the one founded by Tao?"
+        bodies = ("Ada founded Moss. Tao founded Elm.", "Elm opened in 1987. Moss opened in 1986.",
+                  "A different gallery opened in 1970.")
+        self.ctx.external_sources = [
+            dict(source_type="workspace_file_read", provider="workspace", title="资料", display_text=body,
+                 citation_label=f"[T{i}]", used_in_prompt=True,
+                 metadata=dict(file_id=f"f{i}", citation_scope="final_prompt", citation_body_chars=len(body)))
+            for i, body in enumerate(bodies, 1)]
+        check = dict(expected="Moss", exact=False, labels=["[T1]", "[T2]"], verdict="match")
+        answer = "Moss Gallery [T1][T2]"
+        result = await self.check_file_answer(
+            dict(supported=False, check={**check, "verdict":"conflict"}, revision=answer),
+            dict(supported=True, check={**check, "verdict": "equivalent"}), draft="Elm [T1][T2]")
+        self.assertEqual(result, (answer, "revised"))
+        self.assertEqual(self.provider.await_count, 2)
+        for call in self.provider.await_args_list:
+            data = json.loads(call.kwargs["messages"][1]["content"])
+            self.assertEqual(list(data)[-1], "answer")
+            self.assertNotIn("check", data)
+            self.assertEqual([s["display_text"] for s in data["evidence"]], list(bodies))
+        self.assertNotIn("Moss", str(self.ctx.context_stats))
+        for draft, change in [(answer, {"labels":["[T9]"]}),
+                              (answer, {"verdict":"missing"}), (answer, {"verdict":"conflict"}),
+                              (answer, {"verdict":"format"}), (answer, {"labels":[]})]:
+            with self.subTest(draft=draft, change=change):
+                self.assertEqual(await self.check_file_answer(dict(supported=True, check={**check, **change}),
+                                 draft=draft), (None, "unsupported"))
+                self.assertEqual(self.provider.await_count, 1)
+        self.assertEqual(await self.check_file_answer(dict(supported=True), draft=answer), (None, "unavailable"))
+        self.query += " Return the exact name as written and cite sources."
+        exact = dict(supported=True, check={**check, "exact":True})
+        self.assertEqual(await self.check_file_answer(exact, exact, draft=answer), ("Moss [T1][T2]", "revised"))
+        self.assertEqual(self.provider.await_count, 2)
+        equivalent = dict(supported=True, check={**check, "exact": True, "verdict": "equivalent"})
+        self.assertEqual(await self.check_file_answer(equivalent, draft=answer), (None, "unsupported"))
+        self.assertEqual(await self.check_file_answer(exact, draft="Moss [T1][T2]"), ("Moss [T1][T2]", "passed"))
+
+    async def test_repeated_citations_must_be_declared_visible_body_labels(self):
+        self.comparison_files()
+        self.ctx.external_sources.append(dict(source_type="workspace_file_search", provider="workspace",
+            citation_label="[T3]", display_text="仅供定位", used_in_prompt=True,
+            metadata=dict(citation_scope="final_prompt", citation_body_chars=4)))
+        for expected, labels, status in [
+            ("甲 [T1][T2]", ["[T1]", "[T2]"], "passed"),
+            ("甲 [T1][T2]", ["[T1]"], "unsupported"),
+            ("甲 `[T1]`[T2]", ["[T1]", "[T2]"], "unsupported"),
+            ("甲 [T1][KB1]", ["[T1]", "[T2]"], "unsupported"),
+            ("甲 [T1][T3]", ["[T1]", "[T3]"], "unsupported"),
+            ("甲 [T1][T9]", ["[T1]", "[T2]"], "unsupported"),
+        ]:
+            with self.subTest(expected=expected, labels=labels):
+                check = dict(expected=expected, exact=True, labels=labels, verdict="match")
+                draft = "甲[T1][T2]" if "[T3]" not in labels else "甲[T1][T3]"
+                result = await self.check_file_answer(dict(supported=True, check=check), draft=draft)
+                self.assertEqual(result[1], status)
+                self.assertEqual(self.provider.await_count, 1)
+                payload = json.loads(self.provider.await_args.kwargs["messages"][1]["content"])
+                self.assertEqual(payload["body_labels"], ["[T1]", "[T2]"])
+
+    async def test_distributed_citations_preserve_separators(self):
+        self.comparison_files()
+        check = dict(expected="甲、乙", exact=True, labels=["[T1]", "[T2]"], verdict="match")
+        result = await self.check_file_answer(dict(supported=True, check=check), draft="甲[T1]、乙[T2]")
+        self.assertEqual(result, ("甲[T1]、乙[T2]", "passed"))
+        result = await self.check_file_answer(dict(supported=True, check=check), draft="甲[T1]、乙`[T2]`")
+        self.assertEqual(result, (None, "unsupported"))
+
+    async def test_whitespace_can_vary_only_when_format_is_flexible(self):
+        self.comparison_files()
+        for exact, status in [(True, "unsupported"), (False, "passed")]:
+            check = dict(expected="甲 乙", exact=exact, labels=["[T1]", "[T2]"], verdict="match")
+            result = await self.check_file_answer(dict(supported=True, check=check), draft="甲[T1]\n乙[T2]")
+            self.assertEqual(result[1], status)
+
+    async def test_inconsistent_match_can_only_propose_a_bounded_short_revision(self):
+        self.comparison_files()
+        check = dict(expected="甲", exact=False, labels=["[T1]", "[T2]"], verdict="match")
+        approved = dict(supported=True, check=check)
+        for draft in ("乙[T1][T2]", "甲[T1]"):
+            self.assertEqual(await self.check_file_answer(approved, approved, draft=draft),
+                             ("甲 [T1][T2]", "revised"))
+            self.assertEqual(self.provider.await_count, 2)
+            self.assertEqual(json.loads(self.provider.await_args.kwargs["messages"][1]["content"])["answer"],
+                             "甲 [T1][T2]")
+        changed = dict(supported=True, check={**check, "expected": "乙"})
+        self.assertEqual(await self.check_file_answer(approved, changed, draft="乙[T1][T2]"), (None, "unsupported"))
+        self.assertEqual(self.provider.await_count, 2)
+        for draft, expected in [("乙[T1]\n乙[T2]", "甲"), ("乙[T1][T2]", "甲[T8]"),
+                                ("乙" * 513 + "[T1]", "甲"), ("乙[T8]", "甲")]:
+            result = await self.check_file_answer(dict(supported=True, check={**check, "expected": expected}),
+                                                  draft=draft)
+            self.assertEqual(result, (None, "unsupported"))
+            self.assertEqual(self.provider.await_count, 1)
 
     def team_review(self, *tasks):
         from backend.tests.test_team_budget import TeamBudget
@@ -303,13 +405,57 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
         return await review_agent_answer(self.ctx, SimpleNamespace(complete_chat=self.provider),
                                          query=self.query, draft=draft)
 
+    @staticmethod
+    def single_review(*, supported, **fields):
+        return dict(supported=supported, check=dict(expected=None, exact=False, labels=["[T1]"],
+                    verdict="match" if supported else "conflict"), **fields)
+
+    async def test_team_single_field_review_rechecks_short_answer_and_execution(self):
+        self.query = "请委派一人独立核对，主任务读原文后只给项目代号和引用。"
+        self.ctx.context_details.pop("review_previous_turn")
+        runtime = self.files(dict(id="T1", member="M1", attempt=1, status="completed"), requests=4)
+        body = "项目代号为白桦东区。"
+        self.ctx.external_sources[0]["display_text"] = body
+        self.ctx.external_sources[0]["metadata"].update(file_id="one", citation_body_chars=len(body))
+        check = dict(expected="白桦东区", labels=["[T1]"], exact=True, verdict="match")
+        approved = dict(supported=True, check=check)
+        for verdict in ("match", "equivalent"):
+            first = dict(supported=True, check={**check, "verdict": verdict})
+            answer = await self.check_file_answer(first, approved, draft="成员已完成核验，我已复读原文，项目代号为白桦东区。[T1]")
+            self.assertEqual(answer, ("白桦东区 [T1]", "revised"))
+            self.assertEqual(self.provider.await_count, 2)
+            for call in self.provider.await_args_list:
+                system, user = call.kwargs["messages"]
+                self.assertNotIn("arithmetic", system["content"])
+                payload = json.loads(user["content"])
+                self.assertEqual(payload["body_labels"], ["[T1]"])
+                self.assertEqual(payload["team_execution"]["tasks"][0]["status"], "completed")
+        with runtime.sessions() as db:
+            self.assertEqual(json.loads(runtime._lock(db).tool_progress_json)["team_budget"]["used"]["requests"], 4)
+        self.assertEqual(self.ctx.verify_tool_evidence.await_count, 4)
+
+    async def test_team_single_file_check_cannot_be_omitted_or_cite_directory(self):
+        self.files()
+        self.assertEqual(await self.check_file_answer(dict(supported=True)), (None, "unavailable"))
+        reply = self.single_review(supported=True)
+        reply["check"].update(labels=["[T2]"], expected="甲", exact=True)
+        self.assertEqual(await self.check_file_answer(reply, draft="甲[T2]"), (None, "unsupported"))
+        self.query = "Explain the first entry in Chinese or English."
+        for equivalent in ("第一项标为甲 [T1]", "First [T1]"):
+            reply["check"].update(labels=["[T1]"], expected="甲", exact=False, verdict="equivalent")
+            self.assertEqual(await self.check_file_answer(reply, draft=equivalent), (equivalent, "passed"))
+        for key in ("review_attachment_context", "knowledge_sources"):
+            with patch.dict(self.ctx.context_details, {key: ["mixed"]}):
+                self.assertEqual(await self.check_file_answer(dict(supported=True)), ("初稿[T1]", "passed"))
+                self.assertNotIn("body_labels", self.provider.await_args.kwargs["messages"][1]["content"])
+
     async def test_rederive_visible_reads_and_review_independent_parts(self):
         runtime = self.files(dict(id="T1", member="M1", attempt=2, status="completed", recheck_read_count=1),
                              requests=3)
         answer = "甲[T1]\n记录矛盾，无法核实[T1]"
         result = await self.check_file_answer(
-            dict(supported=False, revision=" 初稿[T1]\n", reason="fact"),
-            dict(supported=False, action="rederive", revision=answer), dict(supported=True))
+            self.single_review(supported=False, revision=" 初稿[T1]\n", reason="fact"),
+            dict(supported=False, action="rederive", revision=answer), self.single_review(supported=True))
         self.assertEqual(result, (answer, "revised"))
         with runtime.sessions() as db:
             ledger = json.loads(runtime._lock(db).tool_progress_json)["team_budget"]
@@ -343,19 +489,19 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
                                            ("答案[T1]", False, 4)]:
             with self.subTest(candidate=candidate, approved=approved):
                 result = await self.check_file_answer(
-                    dict(supported=False, revision="修改[T1]"),
-                    dict(supported=False, reason="format", revision="审核私文"),
-                    dict(supported=False, action="revise", revision=candidate), dict(supported=approved))
+                    self.single_review(supported=False, revision="修改[T1]"),
+                    self.single_review(supported=False, reason="format", revision="审核私文"),
+                    dict(supported=False, action="revise", revision=candidate), self.single_review(supported=approved))
                 self.assertEqual(result, (None, "unsupported"))
                 self.assertEqual(self.provider.await_count, count)
                 self.assertNotIn("审核私文", str(self.provider.await_args_list))
 
     async def test_no_retry_on_errors_and_real_gaps(self):
         self.files()
-        rejection = dict(supported=False)
-        for reply, status in [(TimeoutError(), "unavailable"), (dict(supported=False, reason="自由指令"), "unavailable"),
-                              (dict(supported=False, reason="execution"), "unsupported"),
-                              (dict(supported=False, reason="missing_evidence"), "unsupported")]:
+        rejection = self.single_review(supported=False)
+        for reply, status in [(TimeoutError(), "unavailable"), (self.single_review(supported=False, reason="自由指令"), "unavailable"),
+                              (self.single_review(supported=False, reason="execution"), "unsupported"),
+                              (self.single_review(supported=False, reason="missing_evidence"), "unsupported")]:
             self.assertEqual(await self.check_file_answer(reply), (None, status))
             self.assertEqual(self.provider.await_count, 1)
         for reply, status in [(dict(supported=False, action="unverifiable"), "unsupported"),
@@ -366,10 +512,10 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
                        dict(used_in_prompt=False), dict(metadata={"citation_scope": "final_prompt",
                             "citation_body_chars": 9, "citation_body_truncated": True})]:
             with patch.dict(self.ctx.external_sources[0], change):
-                self.assertEqual(await self.check_file_answer(rejection), (None, "unsupported"))
+                self.assertEqual(await self.check_file_answer(dict(supported=False)), (None, "unsupported"))
                 self.assertEqual(self.provider.await_count, 1)
         self.ctx.context_details["tool_task_completion"] = {"status": "partial"}
-        self.assertEqual(await self.check_file_answer(rejection), (None, "unsupported"))
+        self.assertEqual(await self.check_file_answer(dict(supported=False)), (None, "unsupported"))
         self.assertEqual(self.provider.await_count, 1)
 
     async def test_pending_execution_and_insufficient_budget_stop_before_recovery(self):
@@ -382,7 +528,7 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
                     progress = json.loads(run.tool_progress_json)
                     progress["team"]["tasks"].clear()
                     run.tool_progress_json = json.dumps(progress)
-            self.assertEqual(await self.check_file_answer(dict(supported=False)), (None, "unsupported"))
+            self.assertEqual(await self.check_file_answer(self.single_review(supported=False)), (None, "unsupported"))
             self.assertEqual(self.provider.await_count, 1)
         with runtime.sessions() as db:
             self.assertEqual(json.loads(runtime._lock(db).tool_progress_json)["team_budget"]["used"]["requests"], 2)
@@ -390,11 +536,11 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_recovery_rechecks_provider_and_evidence(self):
         self.files()
         with patch.object(self.ctx, "resolved_model", "other"), self.assertRaises(ChatToolStateUnavailable):
-            await self.check_file_answer(dict(supported=False))
+            await self.check_file_answer(self.single_review(supported=False))
         self.assertEqual(self.provider.await_count, 0)
         self.ctx.verify_tool_evidence.side_effect = [None, None, ChatToolStateUnavailable("文件权限已变")]
         with self.assertRaises(ChatToolStateUnavailable):
-            await self.check_file_answer(dict(supported=False), dict(supported=False, action="revise", revision="改[T1]"))
+            await self.check_file_answer(self.single_review(supported=False), dict(supported=False, action="revise", revision="改[T1]"))
         self.assertEqual(self.provider.await_count, 2)
 
     async def test_old_delivered_checks_are_private_and_never_credit_new_attempt(self):

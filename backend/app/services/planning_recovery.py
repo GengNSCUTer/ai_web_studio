@@ -18,14 +18,12 @@ def _reject():
 
 
 def _checkpoint(db, chat, round_index):
+    from app.services.agent_graph import checkpoint_layout
     from app.services.agent_graph.agent_graph import checkpoint_snapshot
     saved = checkpoint_snapshot(db, f"chat-run:{chat.id}")
     if not saved:
         return None
-    values = saved.checkpoint["channel_values"]
-    if values.get("round_index") != round_index or "branch:to:plan" not in values:
-        return None
-    return saved.checkpoint["id"]
+    return checkpoint_layout.planning_id(saved, round_index)
 
 
 def _identity(store, chat, receipt, request, disclosures):

@@ -50,6 +50,9 @@ def knowledge_reader(assembly, sessions, user_id):
         with sessions() as db:
             result = await KnowledgeContextService(db=db, user_id=user_id).build_context(
                 knowledge_base_id=None, knowledge_base_ids=ids, query=text)
+        return await merge(result)
+
+    async def merge(result, *, retained_ids=False):
         previous = assembly.knowledge_context_result
         sources = {}
         for source in [*previous.sources, *result.sources]:
@@ -83,12 +86,19 @@ def knowledge_reader(assembly, sessions, user_id):
         try:
             await verify(merged)
         except KnowledgeScopeChanged:
+            if retained_ids:
+                raise
             return 0
         assembly.retrieval_log_ids = logs
         assembly.knowledge_context_result = merged
+        if retained_ids:
+            return {source.metadata["chunk_id"] for source in retained}
         return added
 
-    return ContextReader("补查本轮已选知识库。引用留给回答阶段核验。", read, preview=preview)
+    from app.services.agent_team.knowledge import LocalKnowledge
+    from app.services.agent_team.resources import TeamReader
+    return TeamReader("补查本轮已选知识库。引用留给回答阶段核验。", read, preview=preview,
+                      local=LocalKnowledge(tuple(ids)), merge=lambda result: merge(result, retained_ids=True))
 
 
 def build_readers(assembly, db, user_id):

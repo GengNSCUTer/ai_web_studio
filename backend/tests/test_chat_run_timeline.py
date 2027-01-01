@@ -120,6 +120,30 @@ class TimelineTests(unit.Fixture):
         self.assertNotIn("private", str(data))
         self.assertNotIn("delay_seconds", str(data))
 
+    def test_team_snapshot_does_not_expose_members_or_imply_final_verification(self):
+        event = dict(type="tool_agent_progress", stage="decided", private="private")
+        board = dict(tasks=[dict(status="completed", member="private", recheck_read_count=2),
+                            dict(status="running", goal="private", pending_verify_count=3)],
+                     work_counts=dict(in_progress=2, completed=1))
+        self.append(dict(event, action="team"), dict(type="team_board", team_board=board),
+                    dict(event, action="context", limit_reason="stagnant_rounds"),
+                    dict(type="team_board", team_board=dict(board, work_counts=dict(in_progress=True, completed=8))),
+                    dict(type="team_board", team_board=dict(tasks=[dict(status="private")])),
+                    dict(type="run_status", status="failed", error_code="team_budget_exhausted"),
+                    dict(type="run_status", status="failed", error_code="agent_policy_denied"))
+        items = self.page()["items"]
+        self.assertNotIn("private", str(items))
+        self.assertEqual([r["action"] for r in items if "action" in r], ["team", "context"])
+        first, legacy = [r for r in items if r["type"] == "team_board"]
+        self.assertEqual((first["team_total"], first["team_completed"], first["team_running"]), (2, 1, 1))
+        self.assertEqual((first["work_claimed"], first["work_checked"]), (2, 1))
+        self.assertEqual((first["pending_verify_count"], first["recheck_read_count"]), (3, 2))
+        self.assertNotIn("goal_steps_verified", first)
+        self.assertNotIn("work_checked", legacy)
+        self.assertEqual([r["error_code"] for r in items if "error_code" in r],
+                         ["team_budget_exhausted", "agent_policy_denied"])
+        self.assertIn("stagnant_rounds", str(items))
+
     def test_owner_conversation_and_workspace_are_all_required(self):
         self.uid = "other"
         self.assertEqual(self.client.get(self.path).status_code, 404)

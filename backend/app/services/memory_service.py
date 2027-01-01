@@ -18,6 +18,7 @@ from app.services.memory_conflict_policy import (
     load_review, validate_review, coexist_ids, has_structured_conflict, structured_fact_key, CONFIDENCE_MIN,
 )
 from app.services.memory_injection_policy import lexical_evidence, memory_query_terms, SEMANTIC_MIN, QUERY_LIMIT
+from app.services.memory_coverage import rank_facts
 from app.services.memory_source_service import source_bound, source_issues
 
 
@@ -27,6 +28,7 @@ class MemoryContextSelection:
 
     memories: list[UserMemory]
     relevant_count: int
+    linked: frozenset[str] = frozenset()
 
 
 class MemoryService:
@@ -546,6 +548,7 @@ class MemoryService:
             )
 
         relevant: list[tuple[UserMemory, float]] = []
+        scores = {}
         query_terms = memory_query_terms(normalized_query, self._search_terms)
         for memory in memories:
             relevance = (lexical_scores.get(memory.id, 0.) if lexical_scores is not None else
@@ -555,9 +558,15 @@ class MemoryService:
             if semantic >= SEMANTIC_MIN:
                 relevance = max(relevance, semantic)
             score = self._memory_rank_score(memory, (ranking_scores or {}).get(getattr(memory, "id", ""), relevance))
-            if relevance > 0:
+            if semantic_scores and lexical_scores:
+                scores[memory.id] = score
+            elif relevance > 0:
                 relevant.append((memory, score))
 
+        if scores:
+            selected, linked = rank_facts(memories, scores, semantic_scores, lexical_scores,
+                                          normalized_query, self._search_terms, max_memories)
+            return MemoryContextSelection(memories=selected, relevant_count=len(selected), linked=linked)
         relevant.sort(key=lambda item: item[1], reverse=True)
         selected = [memory for memory, _ in relevant[:max_memories]]
         return MemoryContextSelection(memories=selected, relevant_count=len(selected))

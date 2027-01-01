@@ -21,6 +21,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, TimeoutError as PoolTimeo
 import psycopg
 from sqlalchemy.orm import Session
 
+from app.services import agent_plugins
 from app.models.agent_runtime import AgentRunAuditEvent, AgentOutboxEvent, AgentRun
 from app.models.conversation import Conversation
 from app.services.agent_artifact_store import AgentArtifactStore
@@ -948,11 +949,18 @@ class BackgroundAgentWorker:
             return DurableToolRunService(db).renew_claim(claim=claim)
 
     async def execute_run(self, claim):
+        with agent_plugins.run_scope(resumed=claim.version > 1, role="background") as outcome:
+            outcome.status = "interrupted"
+            await self._execute_graph(claim, outcome)
+
+    async def _execute_graph(self, claim, outcome):
         from app.services.agent_graph.agent_graph import run_background_graph
 
         runtime = BackgroundToolInvocation(self.sessions, claim, self.executor_factory)
-        bind, state, steps = await asyncio.to_thread(runtime.load)
+        with agent_plugins.lifecycle("assemble", "assemble_finish"):
+            bind, state, steps = await asyncio.to_thread(runtime.load)
         if state.get("runtime_engine") != ENGINE:
+            outcome.status = "failed"
             await asyncio.to_thread(self._fail_or_retry, claim, "unsupported_runtime_version")
             return
         deadline = aware(datetime.fromisoformat(state["deadline_at"]))
@@ -961,14 +969,21 @@ class BackgroundAgentWorker:
         budget = asyncio.timeout(limit)
         try:
             async with budget:
-                wake_at, steps = await run_background_graph(bind, identity, runtime, steps, time.perf_counter() + limit)
+                with agent_plugins.lifecycle("execution", "execution_finish"):
+                    wake_at, steps = await run_background_graph(bind, identity, runtime, steps, time.perf_counter() + limit)
         except TimeoutError:
             if not budget.expired():
                 raise
+            outcome.status = "expired"
             await asyncio.to_thread(self._fail_or_retry, claim, "background_deadline_exceeded")
             return
-        await asyncio.to_thread(self._release, claim,
-            datetime.fromtimestamp(wake_at, timezone.utc) if wake_at is not None else None, steps)
+        with agent_plugins.lifecycle("commit", "commit_finish") as commit:
+            status = await asyncio.to_thread(self._release, claim,
+                datetime.fromtimestamp(wake_at, timezone.utc) if wake_at is not None else None, steps)
+            if status:
+                outcome.status = {"queued": "waiting", "succeeded": "completed"}.get(status, "failed")
+            else:
+                commit.status = "interrupted"
 
     def _fail_or_retry(self, claim, code, *, retryable=False):
         with self.sessions() as db:
@@ -1042,7 +1057,9 @@ class BackgroundAgentWorker:
                 event.error_code = None
                 self._finish_run(db, run, event, status)
             event.lease_owner = event.lease_expires_at = None
+            status = run.status
             db.commit()
+            return status
 
     def _finish_run(self, db, run, event, status):
         run.status = event.status = status
@@ -1164,7 +1181,12 @@ class BackgroundToolInvocation:
     def load(self):
         with self.sessions() as db:
             run, _ = DurableToolRunService(db).locked_claim(self.claim)
-            return db.get_bind(), DurableToolRunService._safe_json(run.planner_state_json), DurableToolRunService.initial_calls(run)
+            state = DurableToolRunService._safe_json(run.planner_state_json)
+            steps = DurableToolRunService.initial_calls(run)
+            if agent_plugins.bind_versions(state, resumed=self.claim.version > 1):
+                run.planner_state_json = DurableToolRunService._json(state)
+                db.commit()
+            return db.get_bind(), state, steps
 
     def _prepare(self, step, steps):
         with self.sessions() as db:
@@ -1302,13 +1324,20 @@ class BackgroundToolInvocation:
             metadata=item.get("metadata") or {}) for item in payload["sources"]]
 
     async def checkpoint_reply(self, step, steps):
+        if not agent_plugins.restrict("tool", frozenset((step["tool_key"],))):
+            raise agent_plugins.AgentPolicyError("生命周期策略拒绝后台工具")
         async with self.write_lock:
             prepared = await asyncio.to_thread(self._prepare, step, steps)
         if "call" not in prepared:
             return prepared
         call = prepared["call"]
-        result, events = await ToolInvocationRuntime.execute_scoped(call, sessions=self.sessions,
-            factory=lambda db: self._executor(db, prepared, self.executor_factory))
+        if call.tool_key != step["tool_key"]:
+            raise agent_plugins.AgentPolicyError("后台工具身份已变化")
+        with agent_plugins.lifecycle("tool_start", "tool_finish", count=prepared["step"]["attempt"]) as outcome:
+            result, events = await ToolInvocationRuntime.execute_scoped(call, sessions=self.sessions,
+                factory=lambda db: self._executor(db, prepared, self.executor_factory))
+            if result.status != "success":
+                outcome.status = "failed"
         async with self.write_lock:
             return await asyncio.to_thread(self._commit, prepared["step"], steps, self._result_outcome(call, result, events))
 

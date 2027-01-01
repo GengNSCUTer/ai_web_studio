@@ -420,6 +420,27 @@ def exercise_learning(page, second, model):
     revise(current_text, plan_only=False)
     assert '可在本工作区选作提炼方法的来源' in messages[-1]
     panel.locator('summary').first.click()
+    # 相近措辞仅用于找证据，预览必须留空共同条件。两类建议都不自动调用模型。
+    calls = model.call_count
+    tip = panel.locator('aside[aria-label=纠正建议]')
+    expect(tip).to_contain_text("意思可能不同")
+    click_post(page, "一起核对这两条", "/methods")
+    expect(panel.get_by_role("textbox", name="共同条件")).to_have_value("")
+    expect(button(page, "保存方法")).to_be_disabled()
+    button(page, "放弃候选").click()
+    revise("只看稳定版的识别改进。")
+    expect(tip).to_contain_text("相同条件")
+    page.remove_listener('dialog', accept_dialog)
+    page.once('dialog', lambda dialog: dialog.dismiss())
+    button(page, "带入重复条件预览").click()
+    page.on('dialog', accept_dialog)
+    expect(button(page, "保存方法")).to_have_count(0)
+    click_post(page, "带入重复条件预览", "/methods")
+    expect(panel.get_by_role("textbox", name="共同条件")).to_have_value("只看稳定版的识别改进。")
+    button(page, "放弃候选").click()
+    assert model.call_count == calls
+    revise(current_text)
+    expect(tip).to_contain_text("意思可能不同")
     choices = panel.get_by_role('checkbox')
     expect(choices).to_have_count(2)
     expect(panel).not_to_contain_text('只看稳定版。')

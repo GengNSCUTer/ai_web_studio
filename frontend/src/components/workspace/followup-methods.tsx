@@ -31,7 +31,11 @@ type Method = Draft & {
   rollback_version: string | null;
   available: boolean;
 };
+type Recommendation =
+  | { kind: "repeat" | "related"; sources: Source[] }
+  | { kind: "reuse"; release_id: string };
 type Methods = {
+  recommendation?: Recommendation | null;
   version: number;
   method_release_id: string | null;
   corrections: Correction[];
@@ -168,14 +172,18 @@ export function FollowupMethods({
     edit(input);
   }
 
-  async function act(action: string, body: object, message?: string) {
+  async function act(action: string, body: object, message?: string, condition?: string) {
     if (busy) return;
     lock(true);
     fail("");
     const payload = { action, expected_version: version, ...body };
     try {
       if (action === "preview") {
-        start(await request<Draft>(url, payload));
+        const preview = await request<Draft>(url, payload);
+        if (condition !== undefined) {
+          preview.selection = { ...preview.selection, scope: "custom", user_condition: condition };
+        }
+        start(preview);
         return;
       }
       const next = await request<Methods>(url, payload);
@@ -255,6 +263,13 @@ export function FollowupMethods({
   const selected = sources.flatMap((s) =>
     data.corrections.filter((c) => c.run_id === s.run_id && c.version === s.version),
   );
+  const tip = canLearn && !release ? data.recommendation : null;
+  const reuse = tip?.kind === "reuse" ? tip.release_id : null;
+  const suggestions = tip && tip.kind !== "reuse" ? tip.sources : [];
+  const evidence = suggestions.flatMap((s) =>
+    data.corrections.filter((c) => c.run_id === s.run_id && c.version === s.version),
+  );
+  const repeated = tip?.kind === "repeat";
   const history = data.corrections.length > 0 && (
     <details>
       <summary>查看可复用的纠正与权限（{data.corrections.length}）</summary>
@@ -294,6 +309,11 @@ export function FollowupMethods({
             : release
               ? "需核对"
               : "未使用"}
+          {tip && !draft && (
+            <span className="tag ml-2">
+              {reuse ? "已有相同条件" : repeated ? "发现重复条件" : "有相关纠正"}
+            </span>
+          )}
         </summary>
         <div className="grid min-w-0 gap-3 text-[var(--ink-strong)]">
           <small>仅在本工作区使用，当前提醒条件优先。方法不会增加联网、工具或写入权限。</small>
@@ -354,8 +374,39 @@ export function FollowupMethods({
             </div>
           ) : (
             <>
+              {evidence.length >= 2 && evidence.length === suggestions.length && (
+                <aside className="grid gap-2 rounded-xl bg-[var(--soft-bg)] p-4" aria-label="纠正建议">
+                  <strong>
+                    {repeated
+                      ? `有 ${evidence.length} 次检查写下了相同条件`
+                      : "本计划有两次纠正措辞相近，意思可能不同"}
+                  </strong>
+                  {evidence.map((item) => (
+                    <div key={item.run_id} className="[overflow-wrap:anywhere]">
+                      <small>{sourceLabel(item)}</small>
+                      <p>{item.criteria}</p>
+                    </div>
+                  ))}
+                  <small>
+                    仅在本地核对。请排除临时安排、他人要求和相互冲突的条件。
+                    {repeated ? "确认以后仍适用，再带入原文。" : "请自行归纳共同条件，或另外确认后交给模型提炼。"}
+                  </small>
+                  <button
+                    onClick={() => {
+                      if (repeated && !confirm("确认这是你以后仍适用的要求？只带入预览，不会发送或保存。")) return;
+                      select(suggestions);
+                      void act("preview", { sources: suggestions }, undefined, repeated ? evidence[0].criteria : "");
+                    }}
+                  >
+                    {repeated ? "带入重复条件预览" : "一起核对这两条"}
+                  </button>
+                </aside>
+              )}
               {data.methods.map((method) => (
                 <div className="entry grid min-w-0 gap-2" key={method.release_id}>
+                  {reuse === method.release_id && method.available && (
+                    <strong>当前纠正与这个方法的共同条件完全相同，可核对后直接复用。</strong>
+                  )}
                   {method.available ? (
                     <>
                       <MethodText draft={method} version={method.version} />

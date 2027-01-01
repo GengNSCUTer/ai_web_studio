@@ -73,3 +73,14 @@ test("重新规划只解释已知原因，超长清单以完整计数为准", ()
   assert.doesNotMatch(describe({ ...item, replan_reason: "私有" }), /私有/);
   assert.equal(latestGoals([{ ...item, goal_steps: [{ kind: "__proto__", status: "verified" }] }]), null);
 });
+
+test("协作轨迹分开显示成员执行与独立核查，不采信事件中的私有文本", () => {
+  assert.match(describe({ type: "decided", action: "team" }), /协作分工/);
+  assert.match(describe({ type: "decided", action: "context" }), /补查上下文/);
+  const text = describe({ type: "team_board", team_total: 3, team_completed: 1,
+    work_claimed: 2, work_checked: 0, reason: "私有", member: "私有", limit_reason: "私有" });
+  assert.match(text, /子任务 3.*已完成 1.*已领取待查 2.*已独立核查 0/);
+  assert.doesNotMatch(text, /私有|已核验/);
+  assert.match(describe({ type: "failed", error_code: "agent_policy_denied" }), /执行策略/);
+  assert.match(describe({ type: "observed", limit_reason: "stagnant_rounds" }), /未取得进展/);
+});

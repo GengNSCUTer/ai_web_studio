@@ -836,7 +836,10 @@ class ChatRunService:
             self._requeue(run, error_code)
         else:
             self._terminal(run, "interrupted", error_code)
+        status = run.status
         self.db.commit()
+        from app.services.agent_plugins import record_status
+        record_status({"cancelled": "cancelled", "expired": "expired"}.get(status, "interrupted"))
         return True
 
     def prune_events(self):

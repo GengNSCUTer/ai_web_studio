@@ -14,6 +14,7 @@ const labels: Record<string, string> = {
   generate: "开始生成回答",
   review: "开始复核回答",
   decided: "确定下一步",
+  team_board: "协作进度",
   observed: "核对工具结果",
   resolved: "核对等待结果",
   final: "核对最终保留的证据",
@@ -59,6 +60,8 @@ const reasons: Record<string, string> = {
 
 const actions: Record<string, string> = {
   call: "调用工具",
+  team: "安排协作分工",
+  context: "补查上下文",
   inspect: "检查资料",
   discover: "查找工具",
   finish: "结束规划",
@@ -69,9 +72,30 @@ const interruptions: Record<string, string> = {
   worker_lease_expired: "执行租约失效",
   run_total_timeout: "超过总时限",
   queue_timeout: "排队超时",
+  agent_policy_denied: "执行策略未允许本次操作",
+};
+
+const limits: Record<string, string> = {
+  stagnant_rounds: "连续多轮未取得进展",
+  no_progress_at_target: "达到常规目标后未取得新进展",
+  duplicate_calls: "重复调用且没有新进展",
+  insufficient_round_time: "剩余时间不足以继续一轮",
+  tool_wall_clock_budget_exhausted: "工具执行时间已用完",
+  tool_round_budget_exhausted: "工具轮数已用完",
+  tool_call_budget_exhausted: "工具调用次数已用完",
+  tool_replan_budget_exhausted: "重新规划次数已用完",
 };
 
 const counts = {
+  team_total: "子任务",
+  team_completed: "已完成",
+  team_running: "执行中",
+  team_issues: "失败或阻断",
+  team_cancelled: "已取消",
+  work_claimed: "已领取待查",
+  work_checked: "已独立核查",
+  pending_verify_count: "待复核线索",
+  recheck_read_count: "独立补查",
   elapsed_ms: "耗时",
   sources_count: "来源",
   tool_calls: "累计调用",
@@ -92,6 +116,7 @@ type Item = {
   error_code?: string;
   round?: number;
   replan_reason?: string;
+  limit_reason?: string;
   goal_steps?: { kind: string; status: "verified" | "unverified" }[];
   goal_steps_total?: number;
   goal_steps_verified?: number;
@@ -122,6 +147,8 @@ export function describe(item: Item) {
     parts.push(`已核验 ${item.goal_steps_verified}/${item.goal_steps_total}`);
   if (item.replan_reason && Object.hasOwn(replans, item.replan_reason))
     parts.push(`重新规划（${replans[item.replan_reason]}）`);
+  if (item.limit_reason && Object.hasOwn(limits, item.limit_reason))
+    parts.push(limits[item.limit_reason]);
   return parts.join(" · ");
 }
 

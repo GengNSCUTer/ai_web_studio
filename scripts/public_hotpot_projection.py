@@ -42,7 +42,7 @@ def fixture(task, step, review=False):
         decision = dict(action="call", calls=[dict(tool_key="workspace.files.list", arguments={})])
     else:
         decision = dict(action="finish")
-    message = dict(role="assistant", content=json.dumps(dict(supported=True) if review else decision))
+    message = dict(role="assistant", content=json.dumps(review or decision))
     return httpx.Response(200, json=dict(id="fixture", model="deepseek-flash", object="chat.completion",
         created=1, choices=[dict(index=0, message=message, finish_reason="stop")],
         usage=dict(prompt_tokens=11, prompt_cache_hit_tokens=0, completion_tokens=2, total_tokens=13)))

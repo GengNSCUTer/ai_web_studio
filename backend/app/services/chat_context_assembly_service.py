@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
+from app.services import agent_plugins
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.message_repo import ContextHistory, MessageRepository
 from app.repositories.tool_trace_repo import ToolTraceRepository
@@ -242,7 +243,12 @@ class ChatContextAssemblyService:
         await self.summary_preflight(assembly)
         assembly.phases.append("summary_preflight")
         # 召回各用独立会话。共享会话的阶段仍顺序执行，并保留原始异常类型。
-        tasks = [asyncio.create_task(operation(assembly)) for operation in (self.retrieve_memory, self.retrieve_knowledge)]
+        async def retrieve(stage, operation):
+            with agent_plugins.lifecycle(stage, stage + "_finish"):
+                await operation(assembly)
+
+        tasks = [asyncio.create_task(retrieve("memory", self.retrieve_memory)),
+                 asyncio.create_task(retrieve("knowledge", self.retrieve_knowledge))]
         try:
             await asyncio.gather(*tasks)
         finally:
@@ -251,7 +257,8 @@ class ChatContextAssemblyService:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
         assembly.phases.extend(("memory", "rag"))
-        await self.execute_tools(assembly)
+        with agent_plugins.lifecycle("execution", "execution_finish"):
+            await self.execute_tools(assembly)
         assembly.phases.append("tools")
         await self.refresh_summary(assembly)
         assembly.phases.append("summary")
@@ -879,7 +886,8 @@ class ChatContextAssemblyService:
             question_history=assembly.question_history if assembly.question_history and assembly.question_history.matches else None,
             knowledge_review=(KnowledgeReview(self.db.get_bind(), self.user_id, context_details["knowledge_sources"],
                 assembly.knowledge_context_result.bindings,
-                citation_only=_knowledge_only(assembly, context_details) and _complete_knowledge(assembly, context_details))
+                citation_only=agent_plugins.restrict("citation_only",
+                    _knowledge_only(assembly, context_details) and _complete_knowledge(assembly, context_details)))
                 if context_details["knowledge_sources"] else None),
             verify_memory=memory_guard(self.db, user_id=self.user_id, conversation_id=assembly.conversation.id,
                 project_id=assembly.project_id, injected=assembly.memory_diagnostics.get("injected", [])),

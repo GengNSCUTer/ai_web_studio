@@ -123,8 +123,9 @@ class WorkerAndGraph(unittest.IsolatedAsyncioTestCase):
                 await ChatRunWorker(session_factory=self.sessions, provider_factory=Provider).run_once()
             snapshot = self.snapshot(rid)
             self.assertEqual((snapshot["status"], snapshot["model_attempts"]), ("failed", 1))
-            self.assertEqual([e.stage for e in seen], ["start", "answer_request", "answer_request_finish", "finish"])
-            self.assertEqual((seen[-2].status, seen[-1].status), ("empty", "failed"))
+            self.assertEqual([e.stage for e in seen], ["start", "assemble", "assemble_finish", "answer_request",
+                "answer_request_finish", "commit", "commit_finish", "finish"])
+            self.assertEqual((seen[4].status, seen[-1].status), ("empty", "failed"))
             self.assertNotIn("private-error", str(snapshot))
 
     async def test_review_cannot_be_approved_by_observer(self):
@@ -205,8 +206,9 @@ class WorkerAndGraph(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(started.wait(), 5)
             worker.request_stop()
             await asyncio.wait_for(task, 5)
-        self.assertEqual([(e.stage, e.status) for e in seen[-2:]],
-                         [("answer_request_finish", "cancelled"), ("finish", "cancelled")])
+        self.assertEqual([(e.stage, e.status) for e in seen[-4:]],
+                         [("answer_request_finish", "cancelled"), ("commit", ""),
+                          ("commit_finish", "interrupted"), ("finish", "interrupted")])
         self.assertEqual(closed, [True])
 
     async def test_real_graph_filters_before_planning_and_executes_only_permitted_read(self):
@@ -291,3 +293,92 @@ class MemberScope(unittest.TestCase):
         self.assertEqual(events.count("member_finish"), 2)
         self.assertEqual(events.count("tool_start"), 2)
         self.assertEqual(roles, ["member", "member"])
+
+
+class QuickChatLifecycle(unittest.IsolatedAsyncioTestCase):
+    setUp = chat.ChatRunTest.setUp
+    tearDown = chat.ChatRunTest.tearDown
+    create = chat.ChatRunTest.create
+    snapshot = chat.ChatRunTest.snapshot
+    knowledge_run = chat.ChatRunTest.knowledge_run
+    offline_settings = staticmethod(chat.ChatRunTest.offline_settings)
+
+    async def test_knowledge_review_policy_on_quick_chat(self):
+        seen = []
+        with installed(hooks.AgentPlugin("sample", "1", seen.append), names="sample,require_knowledge_review"):
+            snap, _, calls = await self.knowledge_run("回答[KB1]")
+        self.assertEqual(calls, ["draft", "review"])
+        self.assertEqual(snap["citation_audit"]["answer_review_status"], "passed")
+        stages = [e.stage for e in seen]
+        for name in ("assemble", "memory", "knowledge", "execution", "answer_request", "review", "commit"):
+            self.assertLess(stages.index(name), stages.index(name + "_finish"))
+        self.assertLess(stages.index("review_finish"), stages.index("commit"))
+        self.assertEqual(seen[-1].status, "completed")
+        self.assertNotIn("测试用私有片段", str(seen))
+        self.assertEqual(hooks.versions(), [])
+
+    async def test_resume_without_original_plugin_fails_before_assembly(self):
+        from app.services.chat_tool_runtime import ChatToolPersistence
+        from app.services.chat_run_service import ChatRunService
+        rid = self.create(tool_run_mode="quick_chat")
+        with self.sessions() as db:
+            claim = ChatRunService(db).claim_next("first")
+        with installed(sample_plugin()), hooks.run_scope(resumed=False):
+            ChatToolPersistence(self.sessions, claim).verify(bind_plugins=True)
+        with self.sessions() as db:
+            self.assertTrue(ChatRunService(db).interrupt(claim))
+        seen = []
+        with installed(hooks.AgentPlugin("sample", "2", seen.append)):
+            await ChatRunWorker(session_factory=self.sessions).run_once()
+        self.assertEqual(self.snapshot(rid)["error_code"], "agent_policy_denied")
+        self.assertEqual([event.stage for event in seen], ["resume", "commit", "commit_finish", "finish"])
+
+
+class BackgroundLifecycle(unittest.TestCase):
+    from backend.tests.test_durable_tool_runtime import DurableToolRuntimeTest as _fixture
+    setUp = _fixture.setUp
+    tearDown = _fixture.tearDown
+    _enqueue = _fixture._enqueue
+
+    def test_fixed_steps_under_policy(self):
+        from backend.tests import test_durable_tool_runtime as durable
+        seen = []
+        worker = durable.BackgroundAgentWorker(session_factory=self.SessionLocal,
+                                                executor_factory=durable.SuccessfulExecutor)
+        for deny in (False, True):
+            seen.clear()
+            rid = self._enqueue([dict(call_id="denied" if deny else "only", tool_key="workspace.files.list", arguments={})])
+            def restrict(event, value):
+                return frozenset() if deny and event.stage == "tool" else value
+            with installed(hooks.AgentPlugin("sample", "1", seen.append, restrict)):
+                self.assertTrue(asyncio.run(worker.run_once()))
+            with self.SessionLocal() as db:
+                self.assertEqual(db.get(durable.AgentRun, rid).status, "failed" if deny else "succeeded")
+            self.assertTrue(all(event.role == "background" for event in seen))
+            self.assertEqual(seen[-1].status, "failed" if deny else "completed")
+            self.assertEqual([event.stage for event in seen if event.stage.startswith("tool_")],
+                             [] if deny else ["tool_start", "tool_finish"])
+
+        rid = self._enqueue([dict(call_id="resume", tool_key="workspace.files.list", arguments={})])
+        claim = worker._claim()
+        with installed(sample_plugin()), hooks.run_scope(resumed=False):
+            durable.BackgroundToolInvocation(self.SessionLocal, claim, durable.SuccessfulExecutor).load()
+        worker._release(claim, durable.utcnow())
+        seen.clear()
+        with installed(hooks.AgentPlugin("sample", "2", seen.append)):
+            self.assertTrue(asyncio.run(worker.run_once()))
+        self.assertFalse(any(event.stage == "tool_start" for event in seen))
+        self.assertEqual(seen[-1].status, "failed")
+        with self.SessionLocal() as db:
+            self.assertEqual(db.get(durable.AgentRun, rid).status, "failed")
+
+
+class CheckpointLayout(unittest.TestCase):
+    def test_unknown_layout_refuses_recovery(self):
+        from types import SimpleNamespace
+        from app.services.agent_graph import checkpoint_layout as layout
+        with self.assertRaises(ChatToolStateUnavailable):
+            layout.channels(SimpleNamespace(checkpoint={"channels": {}}))
+        for writes in (None, [(1, "partial")], [(1, "__return__", None)], [(1, "__return__", {"key": []})]):
+            with self.assertRaises(ChatToolStateUnavailable):
+                list(layout.task_returns(SimpleNamespace(pending_writes=writes), round_index=1))

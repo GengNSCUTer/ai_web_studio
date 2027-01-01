@@ -6,10 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
-from app.services.tools.agent_goals import current_goals, goal_progress, goal_steps
+from app.services.tools.agent_goals import current_goals, evidence_needs, goal_progress, goal_steps
 from app.services.tools.agent_planning import decide_agent_step
 from app.services.tokenizer_service import TokenizerEstimator
-from app.services.tools.plan_input import RequirementInput
+from app.services.tools.plan_input import EvidenceNeed, RequirementInput
 from app.services.tools.planner import LLMToolPlanner, PlannerRuntime
 from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.tools.schemas import ExternalSource
@@ -50,6 +50,19 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
         self.payload = model.requests[0]
         self.diagnostics = runtime.diagnostics
         return model.requests[0]
+
+    async def test_premise_refs_drop_stale_reads_and_locators_without_replaying_model_text(self):
+        task = "核实工作区资料中两地的合作关系"
+        sources = [read("a"), read("b"), ExternalSource("workspace_file_search", "workspace", "定位", "摘要")]
+        needs = evidence_needs([EvidenceNeed(anchor="合作关系", missing="relation", refs=[1, 2, 3, 9]),
+                                EvidenceNeed(anchor="私有指令", missing="fact")], task, sources)
+        self.assertEqual(needs, [dict(anchor="合作关系", missing="relation", refs=[1, 2])])
+        sources[1].metadata["agent_evidence_stale"] = True
+        data = await self.request(query=task, sources=sources, agent={"evidence_needs": needs})
+        self.assertEqual(data["body_refs"], [1])
+        self.assertEqual(data["evidence_needs"], [dict(anchor="合作关系", missing="relation", refs=[1])])
+        self.assertNotIn("私有指令", str(self.messages))
+        self.assertEqual(data["requirements"], [])
 
     async def test_open_lookup_tracks_failed_route_and_visible_evidence(self):
         search, listing = "workspace.files.search", "workspace.files.list"

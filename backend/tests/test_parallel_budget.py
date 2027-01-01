@@ -64,7 +64,12 @@ class ParallelBudget(unit.Fixture):
                 self.assertEqual(list(evidence), labels)
                 for label, key in zip(labels, keys):
                     self.assertIn(self.files[key], evidence[label])
-                return json.dumps(dict(supported=False, revision="未经二审的修订") if reject else dict(supported=True))
+                decision = dict(supported=False, revision="未经二审的修订") if reject else dict(supported=True)
+                if "body_labels" in data:
+                    self.assertEqual(data["body_labels"], labels)
+                    decision["check"] = dict(expected=None, exact=False, labels=labels,
+                                             verdict="conflict" if reject else "match")
+                return json.dumps(decision)
             phases.append("planner")
             progress.append(data["progress"])
             # 模拟模型按剩余轮次在最后一轮合并两个独立读取，或始终每轮只读一个。

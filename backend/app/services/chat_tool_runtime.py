@@ -179,12 +179,20 @@ class ChatToolPersistence:
             raise ChatToolStateUnavailable("自主协作授权已变化")
         return chat
 
-    def verify(self):
+    def verify(self, *, bind_plugins=False):
         from app.services.chat_handoff import recheck
         with self.sessions() as db:
             chat = self._lock(db)
             self.team_mode = json.loads(chat.request_json)["payload"].get("team_mode") is True
             self.handoff = recheck(db, chat)
+            if bind_plugins:
+                from app.services.agent_plugins import bind_versions, versions
+                if not versions() and '"agent_plugins"' not in (chat.tool_progress_json or ""):
+                    return
+                progress = json.loads(chat.tool_progress_json or "{}")
+                if bind_versions(progress, resumed=self.claim.version > 1):
+                    chat.tool_progress_json = json.dumps(progress)
+                    db.commit()
 
     def charge_review_recovery(self, context):
         from app.services.team_budget import charge_review_recovery
@@ -1334,7 +1342,8 @@ def invocation_snapshot(db, chat):
     checkpoint = checkpoint_snapshot(db, f"chat-run:{chat.id}")
     if checkpoint is None:
         return list(rows.values())
-    state = checkpoint.checkpoint["channel_values"]
+    from app.services.agent_graph import checkpoint_layout
+    state = checkpoint_layout.channels(checkpoint)
     counts = {}
     for key, count in json.loads(chat.tool_progress_json or "{}").get("read_attempts", {}).items():
         call_id = key.partition(":")[2].rsplit(":sha256:", 1)[0]
@@ -1353,9 +1362,7 @@ def invocation_snapshot(db, chat):
             add_read(event.payload.get("call_id"), event.payload.get("tool_key"),
                      event.payload.get("execution_status") or "skipped")
     # 并行节点尚未完成时，已持久化的 Task 仍可投影状态。
-    for _, channel, reply in checkpoint.pending_writes:
-        if channel != "__return__" or not isinstance(reply, dict):
-            continue
+    for reply in checkpoint_layout.task_returns(checkpoint):
         if isinstance(response := reply.get("response"), ToolCallResult):
             add_read(response.call.call_id, response.call.tool_key, InvocationOutcome.from_result(response).step_status)
         elif large_read := reply.get("large_read"):

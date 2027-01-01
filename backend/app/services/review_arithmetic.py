@@ -9,8 +9,6 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 
 INSTRUCTIONS = (
-    '只输出一个 JSON 对象，依次写 arithmetic、supported，否决时加 revision。'
-    '先按 request 和适用的上轮条件独立核对 evidence，计算完再看最后的 answer。'
     '同单位、每个对象对应不同正文引用的直接取值或加减题，必须填写 arithmetic。'
     '按用户定义逐份计算目标量，不得用原始数字或候选答案代替。'
     '每个对象一行，label 用实际正文引用标签，terms 填正文的有符号数值项（减项取负），'
@@ -19,9 +17,9 @@ INSTRUCTIONS = (
     'spread 只填依据正文算出的差额。另看 answer 中实际写出的数值，逐一对照，不能把算对视为候选答对。'
     '只有候选的数值、对象、方向、单位及其他要求全部正确时 supported 才为 true，此时不写 revision。'
     '任何不符都应设 supported 为 false，用 revision 提交符合用户格式和引用要求的完整修订。'
-    '例如只问两组和的差额，候选写 3 而正文算出 4，必须否决并修订：'
-    '{"arithmetic":{"rows":[{"label":"[T1]","terms":[8,4],"total":12},'
-    '{"label":"[T2]","terms":[5,3],"total":8}],"spread":4},"supported":false,"revision":"4 [T1][T2]"}。'
+    'arithmetic 示例：{"rows":[{"label":"[T1]","terms":[8,4],"total":12},'
+    '{"label":"[T2]","terms":[5,3],"total":8}],"spread":4}。'
+    '若候选差额为 3，应在其余字段后写 "supported":false,"revision":"4 [T1][T2]"。'
     '修订中不得包含审核字段。不要写公式、分析过程或代码。'
 )
 

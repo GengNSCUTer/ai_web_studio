@@ -92,6 +92,25 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("短事务", result.context_text)
         return result.diagnostics
 
+    async def test_open_premise_survives_inspection_and_cannot_self_certify(self):
+        _, _, persistence = self.fixture()
+        need = dict(anchor="短事务", missing="relation", refs=[1])
+        task = "请读取工作区文件 notes.txt，核对短事务与重试的关系。"
+        model = ScriptedModel(plan_call("workspace.files.read", {"file_id": "f"}),
+                              dict(action="finish", evidence_needs=[need]),
+                              dict(action="inspect", refs=[1]),
+                              dict(action="finish", evidence_needs=[]))
+        result = await self.run_agent(persistence, model, task)
+        self.assertEqual(len(model.requests), 4)
+        for request in model.requests[2:]:
+            self.assertEqual(request["evidence_needs"], [need])
+            self.assertEqual(request["body_refs"], [1])
+            self.assertIn("短事务", request["execution"]["observations"][0]["excerpt"])
+        self.assertIn("missing_evidence", model.requests[2]["replan_hint"])
+        self.assertEqual(result.diagnostics["external_tool_run_budget"]["tool_calls_used"], 1)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "completed")
+        self.assertNotIn("evidence_needs", str(result.details))
+
     async def test_model_can_finish_after_verifying_file_at_call_target(self):
         _, _, persistence = self.fixture()
         policy = replace(resolve_tool_run_policy("auto"), target_tool_calls=1, max_total_tool_calls=2,

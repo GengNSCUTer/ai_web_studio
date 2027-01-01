@@ -1,14 +1,14 @@
-"""成员独立运行无持久化 Auto 图。只有父运行拥有租约、检查点和账本。"""
+"""成员独立运行可恢复的只读 Auto 图。父运行持有租约、加密回执和共享账本。"""
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import time
 
 from langsmith import tracing_context
 
 from app.services import team_budget
-from app.services.agent_team import exchange, work
+from app.services.agent_team import exchange, resources, session, work
 from app.services.agent_team.access import Denied, verify_locators
 from app.services.agent_team.board import seal, unseal
 from app.services.evidence_validation import workspace_page_range
@@ -79,8 +79,13 @@ class Member:
     step: int = 0
     rechecks: tuple = ()
     work_notified: bool = False
+    reply: dict | None = None
+    resources: dict = field(default_factory=dict)
+    history: list = field(default_factory=list)
+    excerpt_budget: int = 0
 
-    def _authorize(self, *, sources=(), disclosures=(), call=None, planning_scope=None, decision=None, settle=False, **charge):
+    def _authorize(self, *, sources=(), disclosures=(), call=None, planning_scope=None, decision=None,
+                   settle=False, restore=False, checkpoint=None, reply=None, replay=None, **charge):
         fresh = False
         work_result = None
         with self.persistence.sessions() as db:
@@ -108,6 +113,11 @@ class Member:
                 if tool_execution_snapshot(catalog.get(expected.tool_key)) != tool_execution_snapshot(expected):
                     raise Denied()
             verify_locators(db, run, catalog, self.hints["locators"], self.guard.scope.file_scope)
+            for source in sources:
+                meta = source.metadata
+                entries = meta.get("raw", {}).get("files", ()) if source.source_type == "workspace_file_list" else [meta]
+                if any(not self.guard.scope.file_scope.permits(item) for item in entries):
+                    raise Denied()
             ToolInvocationRuntime.validate_sources(db, run, sources, check_revision=True)
             if self.peers:
                 tasks = board["tasks"]
@@ -117,6 +127,22 @@ class Member:
                 saved = unseal(run.id, progress["team_receipt"])
                 if saved["round"] != self.step:
                     raise Denied()
+                entry = saved.get("sessions", {}).get(self.task_id)
+                if restore:
+                    if not session.recover(saved, row):
+                        raise Denied()
+                    fresh = entry
+                    self.history = entry.get("history", [])
+                resources.refresh(self, db, run)
+                if entry:
+                    if restore or call:
+                        for key, snapshot in entry.get("tools", {}).items():
+                            current = catalog.get_or_none(key)
+                            if not current or not catalog.visible_for_planning(key) or tool_execution_snapshot(current) != snapshot:
+                                raise Denied()
+                    session.dispatch(entry, catalog, charge, call, reply, replay)
+                    if checkpoint:
+                        session.record(entry, self, checkpoint, catalog)
                 messages = saved.setdefault("messages", [])
                 pool = saved.setdefault("work", [])
                 work.reconcile(pool, tasks)
@@ -143,9 +169,9 @@ class Member:
                     work_result = work.apply(self, pool, decision, sources, db, run, catalog)
                     charge["tools"] = 1
                 # 在本次模型调用之前保存前一轮实际读取，丢租约也不得丢掉父级复核义务。
-                if planning_scope or decision:
+                changed = bool(checkpoint or reply or charge or confirming)
+                if planning_scope or decision or checkpoint:
                     reads = saved.setdefault("reads", {}).setdefault(self.task_id, [])
-                    changed = confirming or bool(charge.get("tools"))
                     pages = [source for source in sources if workspace_page_range(source)]
                     for ref in locators(pages, own.scope):
                         if ref["kind"] == "workspace_file_read" and ref not in reads:
@@ -153,12 +179,19 @@ class Member:
                             changed = True
                     if changed:
                         saved.setdefault("readers", {})[self.task_id] = own.address
-                        progress["team_receipt"] = seal(run.id, saved)
-                        run.tool_progress_json = json.dumps(progress)
+                if work_result:
+                    board["version"] += 1
+                if changed:
+                    progress["team_receipt"] = seal(run.id, saved)
+                    run.tool_progress_json = json.dumps(progress)
             if time.perf_counter() >= self.deadline:
                 raise TimeoutError()
             if charge:
                 team_budget.charge_child(run, **charge)
+            if work_result:
+                from app.services.agent_team.board import public_board
+                from app.services.chat_run_service import ChatRunService
+                ChatRunService(db)._event(run, {"type": "team_board", "team_board": public_board(run)})
             if charge or db.is_modified(run):
                 db.commit()
             if decision:
@@ -183,7 +216,7 @@ class Member:
         async with self.persistence.write_lock:
             fresh = await asyncio.to_thread(self._authorize, **kwargs)
             if not decision:
-                return None
+                return fresh if kwargs.get("restore") else None
             if decision.action == "relay":
                 if waiting := self.peers[decision.to].waiting:
                     waiting.set()
@@ -227,17 +260,24 @@ async def investigate(parent, state, row, task_id, previous):
             local = resolve_file_scope(parse_file_intent(goal), db=db, user_id=executor.user_id,
                                        project_id=executor.project_id, constrain_targets=True)
             scope = intersect(scope, local, row["file_ids"])
-        if scope.ambiguous or scope.ids.allow == frozenset():
+        available = resources.readers(parent)
+        assigned = {key: available[key].local for key in row.get("resources", ()) if key in available}
+        if len(assigned) != len(row.get("resources", ())):
+            raise Denied()
+        if scope.ambiguous or scope.ids.allow == frozenset() and not assigned:
             raise Denied()
         release_read_transaction(db)
         guard = ToolActionGuard(replace(executor.action_guard.scope, file_scope=scope, allow_external=False))
         service.executor.action_guard = guard
         hints = {"member": row["member"], "guidance": row["guidance"],
-                 "locators": [ref for ref in previous if scope.permits(ref)]}
+                 "locators": [ref for ref in previous if not ref.get("resource") and scope.permits(ref)]}
+        if assigned:
+            hints["resources"] = list(assigned)
         deadline = state["budget"].deadline
         member = Member(parent.persistence, task_id, row["attempt"], guard, hints, deadline,
                         state["team_peers"], state["round_index"],
-                        tuple(row.get("pending_verifications", ())))
+                        tuple(row.get("pending_verifications", ())), resources=assigned,
+                        excerpt_budget=min(parent.max_chars, policy.max_evidence_chars))
         context = graph.AgentGraphContext(service=service, query=query, max_chars=parent.max_chars,
             planner_runtime=replace(runtime, history_sequences=(), diagnostics={}, constraints=""),
             task_spec=build_task_spec(query=query, skill_context=None, auto=True),
@@ -246,11 +286,11 @@ async def investigate(parent, state, row, task_id, previous):
         initial = tool_rounds.initial_state(context, ToolRunBudget(policy))
         initial["agent_state"]["file_read_only"] = True
         async with asyncio.timeout(max(0, deadline - time.perf_counter())):
-            result = await graph._ainvoke(graph.build_agent_graph(), initial, context,
-                                           {"recursion_limit": graph._chat_recursion_limit(policy)})
+            result = await session.run(context, initial, graph)
             sources = tool_rounds._usable(result["sources"])
             await member.authorize(sources=sources)
         refs = locators(sources, scope, candidate_limit=policy.max_calls_per_plan)
+        refs.extend(ref for item in member.history for ref in item["refs"])
         reason = result["terminal_reason"]
         if refs and reason == "completed":
             return dict(status="completed", locators=refs, reason="")

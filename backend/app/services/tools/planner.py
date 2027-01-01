@@ -191,19 +191,21 @@ class LLMToolPlanner:
             if getattr(runtime, "diagnostics", None) is not None:
                 runtime.diagnostics.update(planner_input_tokens=prompt_tokens, planner_output_reserved=output_tokens,
                                            planner_window=runtime.max_input_tokens)
-            text = await asyncio.wait_for(
-                self.chat_provider.complete_chat(
-                    provider_type=runtime.provider_type,
-                    base_url=runtime.base_url,
-                    api_key=runtime.api_key,
-                    model_name=runtime.model_name,
-                    messages=messages,
-                    temperature=0.0,
-                    top_p=0.1,
-                    max_tokens=output_tokens,
-                ),
-                timeout=self.planner_timeout_seconds,
-            )
+            from app.services.agent_plugins import lifecycle
+            with lifecycle("plan_request", "plan_request_finish"):
+                text = await asyncio.wait_for(
+                    self.chat_provider.complete_chat(
+                        provider_type=runtime.provider_type,
+                        base_url=runtime.base_url,
+                        api_key=runtime.api_key,
+                        model_name=runtime.model_name,
+                        messages=messages,
+                        temperature=0.0,
+                        top_p=0.1,
+                        max_tokens=output_tokens,
+                    ),
+                    timeout=self.planner_timeout_seconds,
+                )
             failure_stage = "parse_and_validate"
             plan = self._parse_llm_plan(text=text, query=query, allowed_tool_keys={tool.tool_key for tool in candidate_tools})
             # 只读预览不能被旧Skill的精确替换补全分支升级成apply_edit。

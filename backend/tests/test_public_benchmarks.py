@@ -12,13 +12,27 @@ from scripts import public_benchmarks as suite
 class PublicBenchmarksTest(unittest.TestCase):
     def setUp(self):
         self.manifests = {k: suite.read(suite.EVALS / f"public/{k}.json") for k in suite.GROUPS}
-        self.reports = {k: suite.read(suite.EVALS / f"results/public/{k}.json")
-                        for k in (*suite.GROUPS, "rag_answer")}
+        self.reports = suite.load_reports(previous=True)
 
     def test_offline_totals(self):
         lines = suite.audit(self.manifests, self.reports)
         self.assertEqual(sum("总计" in line for line in lines), 6)
         self.assertEqual(sum(len(suite.specs(k, m)) for k, m in self.manifests.items()), 300)
+
+    def test_latest_reports_match_the_same_manifest_and_reject_missing_rows(self):
+        latest = suite.load_reports()
+        self.assertEqual(len(suite.audit(self.manifests, latest)), len(suite.audit(self.manifests, self.reports)))
+        latest["rag_answer"]["rows"].pop()
+        with self.assertRaisesRegex(ValueError, "缺题"):
+            suite.audit(self.manifests, latest)
+
+    def test_report_groups_never_fall_back_to_another_batch(self):
+        with patch.object(suite, "read", side_effect=lambda path: path.stem):
+            current = suite.load_reports()
+            previous = suite.load_reports(previous=True)
+        self.assertEqual(set(current), set(previous))
+        self.assertTrue(set(current.values()).isdisjoint(previous.values()))
+        self.assertEqual(set(previous.values()), {*suite.GROUPS, "rag_answer"})
 
     def test_missing_duplicate_and_mismatch(self):
         for name, rows, field, value in [

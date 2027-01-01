@@ -20,6 +20,7 @@ class Assignment(BaseModel):
     goal: str = Field(default="", max_length=600)
     depends_on: list[CallId] = Field(default_factory=list)
     file_ids: list[CallId] = Field(default_factory=list)
+    resources: list[Literal["knowledge"]] = Field(default_factory=list, max_length=1)
 
 
 class TeamDecisionInput(AgentDecisionInput):
@@ -123,12 +124,27 @@ def project(board):
 
 
 def public_board(run):
-    board = json.loads(run.tool_progress_json or "{}").get("team", {"version": 0, "tasks": []})
-    return {"version": board["version"], "tasks": [
+    from app.services.agent_team.work import review_counts
+    from app.services.chat_tool_runtime import ChatToolStateUnavailable
+    from app.services.tools.run_policy import resolve_tool_run_policy
+
+    progress = json.loads(run.tool_progress_json or "{}")
+    board = progress.get("team", {"version": 0, "tasks": []})
+    result = {"version": board["version"], "tasks": [
         {key: row[key] for key in ("id", "member", "depends_on", "status", "reason", "attempt", "evidence_count",
                                        "sent_count", "delivered_count", "unconfirmed_count", "peer_read_count",
                                        "pending_verify_count", "recheck_read_count") if key in row}
         for row in board["tasks"]]}
+    if "team_receipt" in progress:
+        # 回执缺失或解密失败不妨碍用户查看进度和取消任务。终审仍单独严格验证。
+        try:
+            limit = resolve_tool_run_policy("auto").max_total_tool_calls
+            counts = review_counts(run.id, progress, board["tasks"], limit, public=True)
+        except (ChatToolStateUnavailable, KeyError, TypeError, ValueError):
+            counts = {}
+        if counts:
+            result["work_counts"] = counts
+    return result
 
 
 def planner_view(board, *, limit=1):
@@ -147,7 +163,9 @@ def planner_view(board, *, limit=1):
             **({"work": list(view(board["work"]))} if board.get("work") else {}),
             **({"exchanges": board["exchanges"]} if board.get("exchanges") else {}),
             "tasks": [
-        {**{key: row[key] for key in ("id", "member", "depends_on", "status", "attempt", "reason", "locators")},
+        {**{key: row[key] for key in ("id", "member", "depends_on", "status", "attempt", "reason")},
+         "locators": [dict(kind=ref["kind"], retained=ref in board.get("verified_resources", ()))
+                      if ref.get("resource") else ref for ref in row["locators"]],
          **{key: status[key] for key in ("pending_verify_count", "recheck_read_count") if key in status}}
         for row, status in zip(board["tasks"], public, strict=True)]}
 
@@ -171,7 +189,7 @@ def propose(board, decision, policy):
         if len(set(item.depends_on)) != len(item.depends_on):
             raise ToolSchemaValidationError("依赖 ID 不得重复。")
         if item.op in {"cancel", "status"}:
-            if item.member or item.goal or item.depends_on or item.file_ids:
+            if item.member or item.goal or item.depends_on or item.file_ids or item.resources:
                 raise ToolSchemaValidationError("状态查询和中止只需要 op 与 id。")
             if item.op == "cancel" and row["status"] != "completed":
                 row.update(status="cancelled", reason="cancelled")
@@ -188,6 +206,10 @@ def propose(board, decision, policy):
             row = rows[item.id] = dict(id=item.id, attempt=0, depends_on=item.depends_on, file_ids=[],
                                         locators=[], goal=item.goal)
             new["tasks"].append(row)
+        if item.resources and item.op != "delegate":
+            raise ToolSchemaValidationError("仅首次委派可选择成员资源。")
+        if item.resources:
+            row["resources"] = item.resources
         if item.file_ids:
             if row["file_ids"] and not set(item.file_ids) <= set(row["file_ids"]):
                 raise ToolSchemaValidationError("后续指引不能扩大文件范围。")
@@ -297,7 +319,11 @@ def missing_checks(board, sources):
     read = {file_id for file_id, _ in pages}
     gaps = []
     for index, row in enumerate(board["tasks"], 1):
-        refs = row["locators"]
+        resources = [ref for ref in row["locators"] if ref.get("resource")]
+        if row.get("status") != "cancelled" and any(ref not in board.get("verified_resources", ()) for ref in resources):
+            gaps.append(f"T{index}")
+            continue
+        refs = [ref for ref in row["locators"] if not ref.get("resource")]
         checked = [ref for ref in refs if ref["kind"] == "workspace_file_read"]
         if any(not covered(pages, ref) for ref in checked) or (
                 not checked and refs and not any(ref["file_id"] in read for ref in refs)):

@@ -22,7 +22,13 @@ class SummaryOutputTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_format_and_length_allow_one_retry_without_cutting_last_section(self):
         provider = SimpleNamespace(complete_chat=AsyncMock(side_effect=[summary("正文" * 3000), summary("后续事项")]))
-        value, _ = await generate_summary(provider, self.runtime, existing=None, rows=[], facts=[], timeout=2)
+        from app.services import agent_plugins
+        from backend.tests.test_agent_plugins import installed
+        seen = []
+        with installed(agent_plugins.AgentPlugin("sample", "1", seen.append)), agent_plugins.run_scope(resumed=False):
+            value, _ = await generate_summary(provider, self.runtime, existing=None, rows=[], facts=[], timeout=2)
+        self.assertEqual([(item.stage, item.count) for item in seen[1:-1]],
+                         [(stage, n) for n in (1, 2) for stage in ("summary_request", "summary_request_finish")])
         self.assertEqual(value, summary("后续事项"))
         self.assertEqual(provider.complete_chat.await_count, 2)
         provider = SimpleNamespace(complete_chat=AsyncMock(return_value="缺少小节"))

@@ -74,3 +74,25 @@ def goal_progress(steps):
 def planner_goals(spec, requirements, sources):
     verdict, report = current_goals(spec, requirements, sources)
     return _goals(spec, verdict, requirements, report)
+
+
+def body_refs(sources):
+    """可供推断的工作区正文，最终引用仍以进入回答提示的部分为准。"""
+    return {i for i, source in enumerate(sources, 1)
+            if source.provider == "workspace" and source.source_type == "workspace_file_read"
+            and source.metadata.get("tool_key") == "workspace.files.read"
+            and not source.metadata.get("agent_evidence_stale") and usable_evidence(source)}
+
+
+def evidence_needs(items, query, sources):
+    """参考 DeepSeek Harness 的 todo 整表替换。规划假设不参与目标验收或进展计数。"""
+    bodies = body_refs(sources)
+    needs = []
+    for item in items:
+        anchor = item.anchor.strip()
+        if not anchor or anchor not in query:
+            continue
+        row = {"anchor": anchor, "missing": item.missing, "refs": sorted(bodies.intersection(item.refs))}
+        if row not in needs:
+            needs.append(row)
+    return needs

@@ -22,16 +22,13 @@ htmlcov/
 
 # ---------- Backend runtime ----------
 backend/uploads/
-backend/.venv/
+backend/.venv
 .runtime/
 backend/*.db
 backend/*.sqlite
 backend/*.sqlite3
 
 # ---------- Frontend ----------
-frontend/node_modules/
-frontend/.next/
-frontend/out/
 frontend/.turbo/
 
 # ---------- Logs ----------

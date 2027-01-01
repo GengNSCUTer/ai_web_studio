@@ -1,4 +1,4 @@
-"""团队父级在真实 Worker 里补查选定库；成员仅见自己的文件任务。"""
+"""真实 Worker 验证选定库补查和显式委派，默认文件分工不接触知识正文。"""
 
 import asyncio
 from collections import defaultdict
@@ -14,7 +14,8 @@ from app.models.user_setting import UserSetting
 from app.services.chat_handoff import available as handoff_available
 from app.services.chat_provider_service import ChatStreamEvent
 from app.services.chat_run_worker import ChatRunWorker
-from app.services.knowledge_index_service import RetrievalResult
+from app.services.knowledge_index_service import KnowledgeLexicalStore, RetrievalResult
+from app.services.workspace_file_provenance import content_hash
 from app.services.knowledge_retrieval_pipeline import KnowledgeRetrievalPipeline
 from app.services.tools.selector import ToolCandidateSelector
 from backend.tests import test_agent_team as team_unit, test_workspace_schedules as fixtures
@@ -43,7 +44,7 @@ class TeamContextReads(fixtures.Fixture):
             db.add(doc)
             db.flush()
             chunks = [KnowledgeChunk(user_id="owner", knowledge_base_id=base.id, document_id=doc.id,
-                chunk_index=i, vector_id=i, content=body, content_hash="test"+str(i), char_count=len(body),
+                chunk_index=i, vector_id=i, content=body, content_hash=content_hash(body), char_count=len(body),
                 token_estimate=10) for i, body in enumerate(("Redis私有片段", "Memcached补查片段"))]
             db.add_all(chunks)
         self.chunks = chunks
@@ -157,3 +158,90 @@ class TeamContextReads(fixtures.Fixture):
 
     def test_revoke_knowledge_before_publication(self):
         self.exercise(False, revoke=True)
+
+    def test_explicit_member_knowledge_and_parent_reread(self):
+        self.member_knowledge()
+
+    def test_member_document_revoked_after_read(self):
+        self.member_knowledge(revoke=True)
+
+    def test_member_knowledge_takeover_after_local_query(self):
+        self.member_knowledge(takeover=True)
+
+    def member_knowledge(self, *, revoke=False, takeover=False):
+        from tempfile import TemporaryDirectory
+        from app.services.agent_team import knowledge
+        from app.services.agent_team.board import unseal
+
+        self.revoke = False
+        async def decide(**kwargs):
+            body = json.loads(kwargs["messages"][-1]["content"])
+            if "execution" not in body:
+                return '{"supported":true}'
+            name = body.get("member", {}).get("member", "parent")
+            self.seen[name].append(body)
+            turn = len(self.seen[name])
+            if name == "parent" and turn == 1:
+                return json.dumps(team_unit.team(dict(id="kb", member="kb", op="delegate",
+                    goal="查明 Memcached 资料", resources=["knowledge"])))
+            if name == "kb" and turn == 1:
+                return json.dumps(dict(action="context", resource="knowledge", focus="Memcached"))
+            if name == "kb" and turn == 2 and revoke:
+                with self.sessions.begin() as db:
+                    db.get(KnowledgeDocument, self.chunks[-1].document_id).document_version += 1
+            if name == "parent" and turn == 2:
+                return json.dumps(plan_call("workspace.files.read", {"file_id": "selected"}))
+            return '{"action":"finish"}'
+
+        self.complete_chat = decide
+        reply = self.client.post("/chat/runs", json=dict(conversation_id="source",
+            content="结合工作区文件和知识库对比Redis和Memcached", client_request_id="member-kb",
+            tool_run_mode="auto", team_mode=True, knowledge_base_ids=[self.base]))
+        self.assertEqual(reply.status_code, 202, reply.text)
+        root = self.enterContext(TemporaryDirectory())
+        store = KnowledgeLexicalStore(index_root=root)
+        store.rebuild(knowledge_base_id=self.base, chunks=self.chunks)
+        first = [RetrievalResult(self.chunks[0], .9, {"document_version": 1})]
+        from app.services.agent_team.member import Member
+        original = Member.authorize
+        async def stop(member, **kwargs):
+            outcome = await original(member, **kwargs)
+            if member.history and kwargs.get("checkpoint"):
+                raise asyncio.CancelledError()
+            return outcome
+
+        with patch.object(store, "search", wraps=store.search) as local, \
+             patch.object(knowledge, "KnowledgeLexicalStore", return_value=store), \
+             patch.object(KnowledgeRetrievalPipeline, "_retrieve_async", side_effect=[first, first]) as retrieve, \
+             patch("app.services.tools.planner.ChatProviderService", return_value=self):
+            if takeover:
+                with patch.object(Member, "authorize", stop):
+                    asyncio.run(ChatRunWorker(session_factory=self.sessions, provider_factory=lambda: self).run_once())
+            asyncio.run(ChatRunWorker(session_factory=self.sessions, provider_factory=lambda: self).run_once())
+        self.assertEqual(retrieve.await_count, 2 if takeover else 1)
+        self.assertEqual(local.call_count, 1)
+        with self.sessions() as db:
+            run = db.get(ChatRun, reply.json()["id"])
+            progress = json.loads(run.tool_progress_json)
+            self.assertEqual(len(self.seen["kb"]), 2, (run.error_code, self.seen.keys(), progress.get("team")))
+            self.assertNotIn("Memcached补查片段", str(self.seen["kb"][0]))
+            self.assertIn("Memcached补查片段", str(self.seen["kb"][1]))
+            self.assertNotIn("Redis私有片段", str(self.seen["kb"]))
+            self.assertNotIn(self.base, str(self.seen))
+            self.assertNotIn("Memcached补查片段", str(self.seen["parent"]))
+            self.assertNotIn("Memcached补查片段", str(progress))
+            if revoke:
+                self.assertEqual(progress["team"]["tasks"][0]["reason"], "access_denied")
+                self.assertNotIn("Memcached补查片段", str(self.drafts))
+                return
+            self.assertEqual(run.status, "succeeded", run.error_code)
+            self.assertEqual(progress["team"]["tasks"][0]["status"], "completed")
+            self.assertEqual(progress["team_budget"]["used"]["tools"], 3)
+            self.assertIn("Memcached补查片段", str(self.drafts))
+            self.assertEqual(self.seen["parent"][1]["team"]["tasks"][0]["locators"],
+                             [{"kind": "knowledge_chunk", "retained": True}])
+            receipt = unseal(run.id, progress["team_receipt"])
+            self.assertEqual(receipt["sessions"], {})
+            sources = json.loads(db.get(Message, run.assistant_message_id).external_sources or "[]")
+            self.assertEqual([s["citation_label"] for s in sources if s["source_type"] == "knowledge"],
+                             ["[KB1]", "[KB2]"])

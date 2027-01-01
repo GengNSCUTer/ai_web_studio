@@ -20,7 +20,7 @@
 | Compaction、Spill、Session Reference | [上下文](chat.md)按完整轮次压缩，缺口显式保留。大结果按引用回读，读取时再检查权限。跨会话[长期记忆](memory.md)有单独的来源和审核规则。 |
 | Approval、Session Projection、Deliverables | 将审批决定、运行事件和[实际交付](tools.md#查看成果和写回原件)分开保存。页面从快照和后续事件恢复进度，下载和写回各有凭据。 |
 | Schedule、Subagent | [计划](assistant.md)每次触发都记录运行和计划时刻。[并行审阅](chat.md#什么时候使用并行分析)按父任务已有证据分派摘录，父任务停放并在恢复后复核来源。 |
-| Team | [自主协作](chat.md#在工作区使用自主协作)由[父图](../backend/app/services/agent_team/runner.py)按依赖调度独立只读成员，共用父任务租约和预算。接管时恢复任务板与已提交的定位线索。派发后失去回执的成员标为中断，由父任务决定是否重派。引用前仍需父任务核验原文。 |
+| Team | [自主协作](chat.md#在工作区使用自主协作)由[父图](../backend/app/services/agent_team/runner.py)按依赖调度独立只读成员，共用父任务租约和预算。[成员图](../backend/app/services/agent_team/session.py)按尝试保存当前决策、工具回执和工作进度。接管时重核授权及版本，延续已确认的步骤和通信。已派发却缺少回执的请求标为中断，由父任务决定是否重派。父任务须复读原文后方可引用。 |
 
 ## 请求经过哪些进程
 
@@ -78,11 +78,15 @@ Auto 将原始问题和预算内的会话历史交给模型。普通模式保留
 2. 第三方包在 `pyproject.toml` 的 `[project.entry-points."aiws.tools"]` 中声明入口，例如 `sample = "my_package.tools:create_plugin"`。无参工厂返回 [TrustedToolPlugin](../backend/app/services/tools/trusted_plugins.py)，入口名、插件名和适配器名一致，限 64 位小写英文字母、数字或下划线，首位为字母。实现变化时更新版本号，例如 `1.0.1`。参照统计插件的封闭参数结构和异步处理器签名。将同一审核版本安装到各角色的 Python 环境，在白名单中用逗号分隔入口名。缺包、重名、定义无效或与已有工具冲突时，目录会拒绝加载。
 3. 升级或回滚前先结束在途任务，统一切换到目标包和白名单并重启相关进程。停用时从白名单移除。恢复时重新核验插件名、版本、工具合同及当前授权，变更后不复用不匹配的旧结果。排查时可对照[发现、执行与接管测试](../backend/tests/test_trusted_tool_plugins.py)。
 
-**部署 Auto 生命周期插件**。在所有 Chat Worker 的 [环境配置](../backend/.env.example) 中设置 `AIWS_TRUSTED_AGENT_PLUGINS=serial_tools` 并重启，可把每轮工具波次的并发上限降到 1。此设置不改变成员槽位和总调用额度。默认留空，不扫描入口。插件拥有宿主进程权限，部署前须审核代码和依赖，禁止阻塞、访问凭据或自行发起请求。
+**部署生命周期插件**。在所有 [Chat Worker](../backend/app/services/chat_run_worker.py) 和[固定步骤后台 Worker](../backend/app/services/durable_tool_runtime.py) 的[环境配置](../backend/.env.example)中设置 `AIWS_TRUSTED_AGENT_PLUGINS=serial_tools,require_knowledge_review` 并重启。可以只选其中一项。默认留空，不扫描入口。插件拥有宿主进程权限，部署前须审核代码和依赖，禁止阻塞、访问凭据或自行发起请求。
 
-1. 在 Python 包的 `[project.entry-points."aiws.agent_plugins"]` 声明入口，如 `sample = "my_package.policy:create_plugin"`。沿用上面的白名单命名规则，按逗号分隔的配置顺序加载。只接受运维指定的已安装入口。每次领取 Auto 任务时调用无参工厂，返回 [AgentPlugin](../backend/app/services/agent_plugins.py)，包含同名标识、独立版本和同步回调。父任务、并发成员共用本次实例。本次执行结束时按逆序调用 `close()`，等待后重新领取会创建新实例。升级或停用前排空在途任务，行为变化须更新版本。恢复时插件名称、顺序或版本不符会拒绝旧图，仍会检查工具授权和执行快照。
-2. `observe(event)` 可观察启动或恢复、成员、步骤、规划和上下文压缩、上下文读取、模型请求和结束、工具调用、观察、等待结果、回答复核及领取结束。事件只有阶段、父任务或成员角色、固定状态及计数。返回值忽略，异常隔离。每次实际尝试单独报告，重放已保存的回执不会重发模型或工具请求事件。
-3. `restrict(event, value)` 接收上一策略的结果。保留原值或进一步限制。`candidates` 缩小规划可见工具集合，`tool` 在主调用和备用调用执行前核对单项集合，返回空集拒绝执行。两处均使用 `frozenset`。要封禁某个工具，应同时限制这两处。`parallel` 和 `context_percent` 只能降低正整数上限，后者以 100 为起点，试排时可多次调用。`pre_step` 可拒绝进入下一步，`plan_retry`、`answer_retry`、`review_recovery` 可否决宿主允许的补试或恢复。策略应保持确定性，异常或越权会阻止相应操作。不能改写模型选择、实参、证据和审批结果，取消优先。接入与故障示例见[生命周期测试](../backend/tests/test_agent_plugins.py)。
+- `serial_tools` 把工具波次并发上限降到 1，仍沿用原成员槽位和总调用额度。`require_knowledge_review` 禁用知识库回答仅检查引用的快速路径。即使普通聊天已获得完整证据，也要接受回答审核，可能增加模型请求。它不会启用知识库、变更选库或授予外发权限。
+- 作用域从成功领取到本次执行退出，覆盖交互、后台聊天、定时跟进和固定步骤任务。独立的索引构建、定时调度、审批接口和脱离 Worker 的直接调用不在其中。固定步骤后台任务只观察自身的装配、执行、工具和提交等阶段。失败后的队列重排和租约清理由宿主负责。
+- 例如普通聊天启用知识库审核时，`start` 后进入 `assemble`，其中 `memory` 与 `knowledge` 可交错，随后进入 `execution`。装配完成后依次经过 `answer_request`、`review`、`commit`，各阶段在退出时发出对应的 `_finish` 事件，最后发出 `finish`。召回阶段可能因未启用而立即返回。接管时起始事件为 `resume`。这些进程内通知不持久化，异常退出可能缺少结束通知，恢复判断仍以业务回执和[检查点布局](../backend/app/services/agent_graph/checkpoint_layout.py)为准。
+
+1. 在 Python 包的 `[project.entry-points."aiws.agent_plugins"]` 声明入口，如 `sample = "my_package.policy:create_plugin"`。沿用上面的白名单命名规则，按逗号分隔的配置顺序加载。只接受运维指定的已安装入口。每次领取任务时调用无参工厂，返回 [AgentPlugin](../backend/app/services/agent_plugins.py)，包含同名标识、独立版本和同步回调。父任务、并发成员共用本次实例。本次执行结束时按逆序调用 `close()`，等待后重新领取会创建新实例。升级或停用前排空在途任务，行为变化须更新版本。首次执行前在租约锁内登记配置。接管时名称、顺序或版本变化即拒绝继续，缺失登记的旧任务只允许在无插件时恢复。工具授权和执行快照仍需核验。
+2. `observe(event)` 可观察启动或恢复、成员、步骤、规划和上下文压缩、上下文读取、模型请求和结束、工具调用、观察、等待结果、回答复核及领取结束。事件只有阶段、父任务、成员或固定步骤后台角色、固定状态及计数。返回值忽略，异常隔离。每次实际尝试单独报告，重放已保存的回执不会重发模型或工具请求事件。
+3. `restrict(event, value)` 接收上一策略的结果。保留原值或进一步限制。`candidates` 缩小规划可见工具集合，`tool` 在主调用和备用调用执行前核对单项集合，返回空集拒绝执行。两处均使用 `frozenset`。要封禁某个工具，应同时限制这两处。`parallel` 和 `context_percent` 只能降低正整数上限，后者以 100 为起点，试排时可多次调用。`pre_step` 可拒绝进入下一步，`plan_retry`、`answer_retry`、`review_recovery` 可否决宿主允许的补试或恢复。`citation_only` 只能关闭仅检查引用的路径。策略应保持确定性，异常或越权会阻止相应操作。不能改写模型选择、实参、证据和审批结果，取消优先。接入与故障示例见[生命周期测试](../backend/tests/test_agent_plugins.py)。
 
 [自动工具规划](../backend/app/services/tools/agent_planning.py)借鉴 DSH 的[参数错误识别](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-deepseek/src/translate.ts#L92-L105)和[重试边界](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-retry/README.md)，复用[结构化解析](../backend/app/services/structured_output.py)校验完整 JSON。混杂说明、代码围栏、重复键或非有限数值都会使本次决策无效。原生函数调用必须各有唯一 ID，不能同时附带非空白正文。批次中任何一项不合规，整批都不执行。
 

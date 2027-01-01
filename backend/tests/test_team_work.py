@@ -203,6 +203,16 @@ class WorkWorker(WorkerFixture):
 
         public = self.exercise(respond)
         self.assertNotIn("work", public)
+        from sqlalchemy import select
+        from app.models.chat_run import ChatRunEvent
+        with self.sessions() as db:
+            events = [json.loads(item) for item in db.scalars(select(ChatRunEvent.event_json)
+                      .filter_by(run_id=self.rid).order_by(ChatRunEvent.sequence))]
+        boards = [event["team_board"] for event in events if event["type"] == "team_board"]
+        self.assertNotIn("work_counts", boards[0])
+        self.assertIn(dict(in_progress=1, completed=0), [board.get("work_counts") for board in boards])
+        self.assertEqual(boards[-1]["work_counts"], dict(in_progress=0, completed=1))
+        self.assertNotIn("locator", str(boards))
         result = self.seen["parent"][2]["team"]["work"][0]
         self.assertEqual((result["status"], result["revision"], result["owner"]["id"]), ("completed", 5, "T3"))
         self.assertEqual(result["locator"]["file_id"], "selected")

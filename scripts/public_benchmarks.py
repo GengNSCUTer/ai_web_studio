@@ -9,6 +9,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 EVALS = ROOT / "backend/evals"
 RUNTIME = ROOT / ".runtime"
+LATEST = {"bfcl": "bfcl_planning", "hotpot": "hotpot_review", "memory": "memory_coverage",
+          "rag": "rag_retrieval", "rag_answer": "rag_extractive"}
 GROUPS = {
     "bfcl": dict.fromkeys(("simple_python", "multiple", "parallel", "parallel_multiple", "irrelevance"), 24),
     "hotpot": {f"{kind}_{mode}": 20 for kind in ("bridge", "comparison") for mode in ("natural", "fault")},
@@ -196,16 +198,23 @@ def materialize(manifests, base):
     save("rag", manifests["rag"]["authors"], retrieval())
 
 
+def load_reports(*, previous=False):
+    # 两批共用题本和核对规则。缺报告时直接失败，不能用另一批填空。
+    return {name: read(EVALS / "results/public" / f"{name if previous else filename}.json")
+            for name, filename in LATEST.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export", action="store_true", help="从已准备的公开缓存重建本地题本")
+    parser.add_argument("--previous", action="store_true", help="核对上一组固定报告，默认核对最新复测")
     args = parser.parse_args()
     manifests = {k: read(EVALS / f"public/{k}.json") for k in GROUPS}
-    reports = {k: read(EVALS / f"results/public/{k}.json") for k in (*GROUPS, "rag_answer")}
     try:
-        lines = audit(manifests, reports)
-    except (KeyError, TypeError, ValueError) as exc:
+        lines = audit(manifests, load_reports(previous=args.previous))
+    except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.error(f"公开题核对失败 {exc}")
+    print("上一组固定报告" if args.previous else "最新复测报告")
     print(*lines, sep="\n")
     print("Agent 240 题，RAG 60 题，共 300 题。同题多模式只计一次。")
     if args.export:

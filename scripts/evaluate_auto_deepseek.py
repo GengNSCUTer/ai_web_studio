@@ -60,6 +60,18 @@ PREFIX = "workspace.files."
 TOKENS = ("input_tokens", "cached_input_tokens", "output_tokens")
 
 
+def offline_review(messages):
+    """按本次实际审核输入模拟协议，取真实入选的正文标签，仅用于断网预演。"""
+    data = json.loads(messages[1]["content"])
+    result = dict(supported=True)
+    if "body_labels" in data:
+        labels = [row["citation_label"] for row in data["evidence"] if row["source_type"] == "workspace_file_read"]
+        if labels != data["body_labels"]:
+            raise ValueError("离线审核的正文标签与实际证据不符")
+        result["check"] = dict(expected=None, exact=False, labels=labels, verdict="match")
+    return result
+
+
 def offline_reply(task, step, review=False):
     if task.fault and step < 2:
         op = task.fault if step == 0 else ("list" if task.fault == "search" else "search")
@@ -76,7 +88,7 @@ def offline_reply(task, step, review=False):
         filename = task.files[0][0] + ".md"
         decision["requirements"] = [dict(kind="resource", anchor=filename, target=filename)]
     if review:
-        decision = dict(supported=True)
+        decision = review
     message = dict(role="assistant", content=json.dumps(decision))
     return httpx.Response(200, json=dict(id="fixture", model=OfficialFlash.model, object="chat.completion", created=1,
         choices=[dict(index=0, message=message, finish_reason="stop")],
@@ -246,7 +258,8 @@ async def run(probe, live):
             finally:
                 _sending.clear()
         if probe.calls[-1]["stage"] != "answer":
-            return offline_reply(task, len(probe.calls) - 1, probe.calls[-1]["stage"] == "review")
+            review = offline_review(probe.expected) if probe.calls[-1]["stage"] == "review" else False
+            return offline_reply(task, len(probe.calls) - 1, review)
         labels = re.findall(r"(\[T\d+\]) 类型：workspace_file_read", probe.final)
         return simulated_stream(task.answer + " " + "".join(labels) + ("[KB1]" if task.knowledge else ""))
 

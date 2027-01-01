@@ -66,12 +66,23 @@ class RequirementInput(BaseModel):
 AgentAction = Literal["call", "discover", "inspect", "clarify", "finish", "context"]
 
 
+class EvidenceNeed(BaseModel):
+    """模型尚待核对的前提。只能引用原任务及已有证据编号。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    anchor: str = Field(min_length=1, max_length=120)
+    missing: Literal["fact", "relation", "constraint", "conflict"]
+    refs: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=6)
+
+
 class AgentDecisionInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     action: AgentAction
     resource: str = Field(default="", max_length=32)
     calls: list[AgentPlanCallInput] = Field(default_factory=list, max_length=MAX_CALLS_PER_PLAN)
+    evidence_needs: list[EvidenceNeed] | None = Field(default=None, max_length=6)
     requirements: list[RequirementInput] = Field(default_factory=list)
     focus: str = Field(default="", max_length=300)
     refs: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list)

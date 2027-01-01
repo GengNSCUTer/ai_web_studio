@@ -184,7 +184,7 @@ class MemoryRetrievalService:
                              and not requests_no_persistence(turn_query)
                              and redact_source(query) == query and redact_source(turn_query) == turn_query)
             key = self.read_cache.key(db, user_id, project_id) if cache_allowed else None
-            field = json.dumps(["on_demand_v3", query, turn_query, max_chars, setting.memory_max_chars,
+            field = json.dumps(["on_demand_v4", query, turn_query, max_chars, setting.memory_max_chars,
                                 self.signature(config)], ensure_ascii=False) if key else None
             indexed = db.get_bind().dialect.name == "postgresql"
             metadata = repo.retrieval_metadata(user_id, project_id) if key or indexed else None
@@ -359,14 +359,15 @@ class MemoryRetrievalService:
             limit = max(0, min(max_chars, setting.memory_max_chars, 20000))
             keys = applicable_behavior_keys(turn_query or query)
             behavior, _ = self._select_behavior(service, user_id, project_id, keys) if limit and keys else ([], 0)
-            supported = self._supported_facts(selection.memories, lexical, semantic)
+            supported = self._supported_facts(selection.memories, lexical, semantic, selection.linked)
             context, records, behavior_text, applied_behavior = self._render_for_chat(
                 service, selection.memories, behavior, limit, supported=supported)
             for record in records:
                 row = next(item for item in selection.memories if item.id == record["id"])
                 record["project_id"] = service._memory_scope(row, user_id)
                 record.update(reason="hybrid" if lexical[row.id] > 0 and semantic.get(row.id, 0) >= SEMANTIC_MIN else
-                    "semantic" if semantic.get(row.id, 0) >= SEMANTIC_MIN else "lexical",
+                    "semantic" if semantic.get(row.id, 0) >= SEMANTIC_MIN else
+                    "linked" if row.id in selection.linked and not lexical[row.id] else "lexical",
                     lexical_score=lexical[row.id], semantic_score=round(semantic.get(row.id, 0), 4))
             if (cache_state and not hit and cache_state.get("key") and not diagnostics.get("fallback_reason")
                     and not diagnostics.get("embedding_deferred")
@@ -413,12 +414,13 @@ class MemoryRetrievalService:
         return {row.id: lexical_evidence(row, query, MemoryService._search_terms, terms) for row in rows}
 
     @staticmethod
-    def _supported_facts(rows, lexical, semantic):
-        """只给词法、语义均支持且与最强匹配接近的不同事实增加名额。"""
+    def _supported_facts(rows, lexical, semantic, linked):
+        """仅允许强直接命中和本轮有交叉依据的事实使用额外名额。"""
         best = max((semantic.get(row.id, 0.) for row in rows), default=0.)
         threshold = max(SEMANTIC_MIN, best - .10)
         return {row.id for row in rows if row.memory_type not in PREFERENCE_TYPES
-                and lexical[row.id] > 0 and semantic.get(row.id, 0.) >= threshold}
+                and ((lexical[row.id] > 0 and semantic.get(row.id, 0.) >= threshold)
+                     or row.id in linked)}
 
     @staticmethod
     def _render_for_chat(service, facts, behavior, limit, *, supported=()):

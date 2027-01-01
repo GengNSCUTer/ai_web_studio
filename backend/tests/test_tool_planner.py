@@ -531,16 +531,21 @@ class ToolPlannerTest(unittest.TestCase):
                 )
             )
 
-            plan = await planner.plan(
-                query="美国现任总统是谁",
-                enabled=True,
-                runtime=PlannerRuntime(
-                    provider_type="openai-compatible",
-                    base_url="https://example.test/v1",
-                    api_key="sk-test",
-                    model_name="deepseek-ai/DeepSeek-V4-Flash",
-                ),
-            )
+            from app.services import agent_plugins
+            from backend.tests.test_agent_plugins import installed
+            seen = []
+            with installed(agent_plugins.AgentPlugin("sample", "1", seen.append)), agent_plugins.run_scope(resumed=False):
+                plan = await planner.plan(
+                    query="美国现任总统是谁",
+                    enabled=True,
+                    runtime=PlannerRuntime(
+                        provider_type="openai-compatible",
+                        base_url="https://example.test/v1",
+                        api_key="sk-test",
+                        model_name="deepseek-ai/DeepSeek-V4-Flash",
+                    ),
+                )
+            self.assertEqual([event.stage for event in seen[1:-1]], ["plan_request", "plan_request_finish"])
 
             self.assertEqual(plan.router, "llm_tool_planner_v1")
             self.assertEqual(plan.calls[0].tool_key, "web.tavily.search")

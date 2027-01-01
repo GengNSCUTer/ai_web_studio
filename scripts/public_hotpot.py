@@ -234,7 +234,7 @@ def offline(task, step, review=False):
     elif step == 1 + bool(task.fault):
         calls = [dict(tool_key=auto.PREFIX + "read", arguments=dict(file_id=d)) for d in task.facts]
     decision = dict(action="call", calls=calls) if calls else dict(action="finish")
-    message = dict(role="assistant", content=json.dumps(dict(supported=True) if review else decision))
+    message = dict(role="assistant", content=json.dumps(review or decision))
     return httpx.Response(200, json=dict(id="fixture", model=auto.OfficialFlash.model, object="chat.completion",
         created=1, choices=[dict(index=0, message=message, finish_reason="stop")],
         usage=dict(prompt_tokens=11, prompt_cache_hit_tokens=0, completion_tokens=2, total_tokens=13)))

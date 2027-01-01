@@ -6,7 +6,7 @@ import json
 import time
 
 from app.services import agent_plugins
-from app.services.agent_team import work
+from app.services.agent_team import resources, session, work
 from app.services.agent_team.board import covered, project, public_board, seal, unseal
 from app.services.agent_team.member import Denied, investigate
 from app.services.agent_team.exchange import Peer
@@ -106,11 +106,14 @@ def _sync(persistence, board, step, *, resume=False, settle=False):
             if saved["round"] != step:
                 raise ChatToolStateUnavailable("团队恢复轮次不匹配")
             if resume:
-                # 写入已派发状态后才启动成员。进程丢失时宁可明确重派，也不猜测请求是否送达。
-                for row, result in zip(board["tasks"], saved["results"], strict=True):
+                # 未发出请求或已有完整回执时继续原尝试。只有尚无结果的在途请求需要人工或父级重新判断。
+                for row, result, public in zip(board["tasks"], saved["results"], prior["tasks"], strict=True):
                     row.update(result)
-                    if row["status"] == "running":
+                    if row["status"] == "running" and not session.recover(saved, public):
                         row.update(status="failed", reason="interrupted")
+                        entry = saved.get("sessions", {}).get(public["id"], {})
+                        for item in entry.get("history", ()):
+                            row["locators"].extend(ref for ref in item["refs"] if ref not in row["locators"])
             for row, public in zip(board["tasks"], prior["tasks"], strict=True):
                 if public["status"] == "cancelled":
                     row.update(status="cancelled", reason="cancelled")
@@ -129,6 +132,7 @@ def _sync(persistence, board, step, *, resume=False, settle=False):
         changed = work.reconcile(pool, public["tasks"])
         if pool:
             board["work"] = pool
+        changed = session.track(saved, public) or changed
         if public == prior:
             # 单项取消先更新公开状态。单独保存由此释放的归属，不额外产生公开版本。
             if changed:
@@ -193,11 +197,15 @@ async def _schedule(context, state, board, sync):
              for row in project(board)["tasks"]}
     state = {**state, "team_peers": peers}
     jobs = {}
+    resumed = [i for i, row in enumerate(rows) if row["status"] == "running"]
     try:
         while True:
-            ready = _claim_ready(rows, by_id, jobs.values(), capacity, state["budget"].deadline)
+            ready = resumed[:capacity - len(jobs)]
+            del resumed[:len(ready)]
+            if not ready:
+                ready = _claim_ready(rows, by_id, jobs.values(), capacity, state["budget"].deadline)
             if ready:
-                # 先持久化派发意图并合并外部取消，接管时绝不重放已经派发的成员。
+                # 派发前落盘并合并外部取消。恢复中的成员沿用原尝试和账本。
                 await sync()
                 for index in ready:
                     row = rows[index]
@@ -256,6 +264,7 @@ async def run_batch(state, context):
     seen = set(board.get("seen", []))
     observed = {json.dumps(ref, sort_keys=True) for row in rows for ref in row["locators"]}
     board["seen"] = sorted(seen | observed)
+    await resources.review(context, board)
     agent["team_state"] = seal(persistence.claim.run_id, board)
     # 下一次规划直接使用最新缺项，不能等父级先做一次决策才刷新。
     from app.services.agent_graph.tool_rounds import update_team_gaps
