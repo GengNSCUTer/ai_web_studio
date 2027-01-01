@@ -45,16 +45,45 @@ def summarize(rows):
                                             for category in sorted({r["category"] for r in rows})})
 
 
-def verify(report, manifest, *, files_only=False):
+def execution_diagnostics(rows):
+    """只复核同参标记与实际工具次数相容。历史报告没有参数，无法补算。"""
+    same_write, first_flags = Counter(), Counter()
+    carried = 0
+    for row in rows:
+        scores = row["scores"]
+        first = next((t for t in scores if not t["passed"]), None)
+        if first:
+            first_flags.update(first["flags"])
+        carried += sum(not a["state_ok"] and b["flags"] == ["state"] for a, b in zip(scores, scores[1:]))
+        for turn in scores:
+            repeated = turn.get("same_write")
+            actual = Counter(turn["actual"])
+            if not isinstance(repeated, list) or any(
+                    key not in WRITES or count >= actual[key] for key, count in Counter(repeated).items()):
+                raise ValueError("BFCL 同参重复写记录与实际调用不符")
+            same_write.update(repeated)
+    return dict(same_write=dict(same_write), first_flags=dict(first_flags), carried=carried)
+
+
+def verify(report, manifest, *, files_only=False, holdout_of=None):
     rows = report["rows"]
     domains = ("GorillaFileSystem",) if files_only else ("GorillaFileSystem", "VehicleControlAPI")
     selected = [r for r in manifest["rows"] if r["domain"] in domains]
+    groups = {(domain, category): 4 for domain in domains for category in ("base", "miss_func", "miss_param")}
+    if holdout_of is not None:
+        ordered = [("GorillaFileSystem", "base"), ("VehicleControlAPI", "base"),
+                   *(("VehicleControlAPI", category) for category in ("miss_func", "miss_param") for _ in range(2))]
+        groups = Counter(ordered)
+        combined = holdout_of["rows"] + manifest["rows"]
+        if (files_only or manifest["revision"] != holdout_of["revision"]
+                or len(holdout_of["rows"]) != 24 or len({r["id"].split("_")[-1] for r in combined}) != 30
+                or [(r["domain"], r["category"]) for r in manifest["rows"]] != ordered
+                or sum(r["turns"] for r in selected) != 18):
+            raise ValueError("BFCL 独立组版本、顺序、分层或场景不符")
     if (report["benchmark"] != "BFCL_v4_multi_turn" or report["revision"] != manifest["revision"]
             or report["model"] != "deepseek-flash" or report["max_rounds"] != 4 or report["max_tokens"] != 1024
-            or len({r["id"] for r in rows}) != 12 * len(domains)
-            or Counter((r["domain"], r["category"]) for r in rows) != {
-                (domain, category): 4 for domain in domains
-                for category in ("base", "miss_func", "miss_param")}):
+            or len({r["id"] for r in rows}) != sum(groups.values())
+            or Counter((r["domain"], r["category"]) for r in rows) != groups):
         raise ValueError("BFCL 多轮版本、分层或请求设置不符")
     requests = 0
     for row, meta in zip(rows, selected, strict=True):

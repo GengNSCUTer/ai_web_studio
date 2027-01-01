@@ -120,7 +120,7 @@ def _count_stalls(db, run, attempts):
 
     progress = json.loads(run.tool_progress_json or "{}")
     reads = progress.get("read_attempts", {})
-    if not reads:
+    if not reads and "team_receipt" not in progress:
         return attempts
     prior = progress.get("worker_progress", {})
     if prior and (type(prior.get("attempt")) is not int or not 0 < prior["attempt"] < attempts
@@ -143,8 +143,48 @@ def _count_stalls(db, run, attempts):
             confirmed.add(fingerprint)
     if not seen.issubset(confirmed):
         return attempts
+    parent = attempts - prior.get("attempt", 0)
     if confirmed - seen:
         progress["worker_progress"] = dict(attempt=attempts, reads=sorted(seen | confirmed))
+        parent = 0
+    member = _team_stalls(db, run, attempts, progress, state) if "team_receipt" in progress else attempts
+    if not parent or not member:
         run.tool_progress_json = json.dumps(progress)
-        return 0
-    return attempts - prior.get("attempt", 0)
+    return min(parent, member)
+
+
+def _team_stalls(db, run, attempts, progress, state):
+    """不同成员跨尝试读取同一页只抵扣一次。按当前回执核验，不解包成员图或工具正文。"""
+    from app.services import team_budget
+    from app.services.agent_team.access import verify_locators
+    from app.services.agent_team.board import add_locator_page, covered, locator_pages, seal, unseal
+    from app.services.tools.catalog import ToolCatalog
+
+    if not team_budget.enabled(run):
+        return attempts
+    saved = unseal(run.id, progress["team_receipt"])
+    if saved["round"] != progress["team_round"] or saved["round"] > state["round_index"]:
+        return attempts
+    history = unseal(run.id, progress["team_worker_progress"]) if "team_worker_progress" in progress else None
+    last, seen = (history["attempt"], history["pages"]) if history else (0, [])
+    if type(last) is not int or not 0 <= last < attempts or (last and not seen):
+        return attempts
+    current = [{key: row[key] for key in ("id", "member", "attempt")} for row in progress["team"]["tasks"]
+               if row["status"] in {"running", "completed"}]
+    used = progress["team_budget"]["used"]["tools"]
+    pages = locator_pages(seen)
+    fresh = []
+    for item in saved.get("worker_reads", ()):
+        ref = item["page"]
+        if (item["lease"] == run.lease_version and item["reader"] in current
+                and type(used) is int and 0 < item["debit"] <= used and not covered(pages, ref)):
+            fresh.append(ref)
+            add_locator_page(pages, ref)
+    if not fresh:
+        return attempts - last
+    if state["round_index"] != saved["round"] or not state["agent_state"].get("team_proposal"):
+        return attempts - last
+    catalog = ToolCatalog(db=db, user_id=run.user_id, project_id=run.project_id)
+    verify_locators(db, run, catalog, fresh, None)
+    progress["team_worker_progress"] = seal(run.id, dict(attempt=attempts, pages=seen + fresh))
+    return 0

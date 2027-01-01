@@ -153,6 +153,16 @@ class WorkerAndGraph(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen[-1], hooks.Event("finish", "parent", "completed"))
 
     async def test_cancel_at_commit_takes_precedence_over_model_completion(self):
+        await self.check_terminal_commit("cancelled")
+
+    async def test_deadline_at_commit_reports_expired(self):
+        await self.check_terminal_commit("expired")
+
+    async def check_terminal_commit(self, expected):
+        from datetime import timedelta
+        from app.models.chat_run import ChatRun
+        from app.services.runtime_lease import utcnow
+
         rid = self.create(tool_run_mode="auto")
         seen = []
 
@@ -164,16 +174,20 @@ class WorkerAndGraph(unittest.IsolatedAsyncioTestCase):
         worker = ChatRunWorker(session_factory=self.sessions, provider_factory=Provider)
         original = worker._call
 
-        def cancel_before_commit(method, *args, **kwargs):
+        def before_commit(method, *args, **kwargs):
             if method == "finish":
-                original("cancel", rid, "u")
+                if expected == "cancelled":
+                    original("cancel", rid, "u")
+                else:
+                    with self.sessions.begin() as db:
+                        db.get(ChatRun, rid).deadline_at = utcnow() - timedelta(seconds=1)
             return original(method, *args, **kwargs)
 
         with installed(hooks.AgentPlugin("sample", "1", seen.append)), self.fake_prepare(), \
-                patch.object(worker, "_call", cancel_before_commit):
+                patch.object(worker, "_call", before_commit):
             await worker.run_once()
-        self.assertEqual(self.snapshot(rid)["status"], "cancelled")
-        self.assertEqual(seen[-1], hooks.Event("finish", "parent", "cancelled"))
+        self.assertEqual(self.snapshot(rid)["status"], expected)
+        self.assertEqual(seen[-1], hooks.Event("finish", "parent", expected))
 
     async def test_cancel_wins_over_listener_retry(self):
         def cancel(event, value):

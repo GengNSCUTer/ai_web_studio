@@ -149,19 +149,66 @@ def public_board(run):
     return result
 
 
+def _continue_options(board, public, limit):
+    if limit <= 0:
+        return {}
+    rows = {row["id"]: row for row in board["tasks"]}
+    ready = {key for key, row in rows.items() if row["status"] == "completed"}
+    checks = {row["id"] for row, status in zip(board["tasks"], public, strict=True)
+              if row["status"] in {"completed", "failed"} and row["reason"] != "access_denied"
+              and any(item["sender"]["member"] != status["member"] for item in row.get("pending_verifications", ()))}
+    # 同批可先继续上游，再让依赖它的旧尝试重新取证。普通失败、取消和失权不能解锁后代。
+    repairs = []
+    for row in _dependency_order(rows):
+        if len(repairs) >= limit:
+            break
+        if (row["status"] == "failed" and row["reason"] == "dependency_changed"
+                and row["depends_on"] and ready.issuperset(row["depends_on"])):
+            repairs.append(row["id"])
+            ready.add(row["id"])
+
+    def option(keys):
+        tasks = []
+        for key in keys:
+            goal = "上游已变更，请按原目标依据最新上游线索重新核实。" if key in repairs else ""
+            if key in checks:
+                goal += "请独立查读 member.rechecks 中的原文区间，核实后结束，不重复发送。"
+            tasks.append(dict(op="continue", id=key, goal=goal))
+        return dict(action="team", version=board["version"], tasks=tasks)
+
+    # 核对与修复分开供父级选择，不能假设另一选项也会执行。
+    verify = [key for key, row in rows.items() if key in checks and row["reason"] != "dependency_changed"
+              and all(rows[parent]["status"] == "completed" for parent in row["depends_on"])][:limit]
+    return {name: option(keys) for name, keys in (("continue_option", verify), ("repair_option", repairs)) if keys}
+
+
+def replanning_hint(team):
+    """根据本轮可执行选项重算缺口，不复述旧版本的纠偏记录。"""
+    stale = [row["id"] for row in team["tasks"] if row["reason"] == "dependency_changed"]
+    if not stale and not team.get("pending_verifications"):
+        return ""
+    if offer := team.get("repair_option"):
+        action = "下游旧结论已失效。若仍需原分工，优先原样提交 team.repair_option 让成员重新核实，再复核原文。"
+    elif offer := team.get("continue_option"):
+        action = "成员尚未独立核对原文。可提交 team.continue_option 补查，或重派给发送人之外的成员。"
+    else:
+        targets = stale or [item["task_id"] for item in team["pending_verifications"]]
+        action = "没有可直接继续的选项。先检查上游状态、权限和额度，不能重跑已取消或失权的任务。"
+    if offer:
+        targets = [item["id"] for item in offer["tasks"]]
+    hint = (f"team.version={team['version']}，未完成任务 {', '.join(targets)}。{action}"
+            "父级读取不能代替成员查证，直接 finish 仍有缺口。")
+    return hint + ("已无需该分工时可显式取消。" if stale else "")
+
+
 def planner_view(board, *, limit=1):
     from app.services.agent_team.work import view
 
     pending = [dict(task_id=row["id"], **item) for row in board["tasks"]
                for item in row.get("pending_verifications", ())]
     public = project(board)["tasks"]
-    choices = [dict(op="continue", id=row["id"], goal="请独立查读 member.rechecks 中的原文区间，核实后结束，不重复发送。")
-               for row, status in zip(board["tasks"], public, strict=True)
-               if row["status"] in {"completed", "failed"} and any(
-                   item["sender"]["member"] != status["member"] for item in row.get("pending_verifications", ()))]
-    option = dict(action="team", version=board["version"], tasks=choices[:limit])
     return {"version": board["version"], **({"pending_verifications": pending} if pending else {}),
-            **({"continue_option": option} if option["tasks"] else {}),
+            **_continue_options(board, public, limit),
             **({"work": list(view(board["work"]))} if board.get("work") else {}),
             **({"exchanges": board["exchanges"]} if board.get("exchanges") else {}),
             "tasks": [
@@ -190,27 +237,31 @@ def dependency_owners(row, rows):
     return {key: [rows[key]["member"], rows[key]["attempt"]] for key in row["depends_on"]}
 
 
-def validate_dependencies(rows):
-    """按拓扑顺序复查完整任务图。已完成任务不能仅凭上游再次完成而恢复有效。"""
-    pending = set(rows)
+def _dependency_order(rows):
+    pending = dict(rows)
     while pending:
-        ready = {key for key in pending if set(rows[key]["depends_on"]) <= rows.keys() - pending}
+        resolved = rows.keys() - pending.keys()
+        ready = [key for key, row in pending.items() if resolved.issuperset(row["depends_on"])]
         if not ready:
             raise ToolSchemaValidationError("依赖不存在或成环。")
         for key in ready:
-            row = rows[key]
-            if row["status"] in {"queued", "blocked"} and any(
-                    rows[parent]["status"] == "cancelled"
-                    or rows[parent]["reason"] in {"access_denied", "dependency_revoked"}
-                    for parent in row["depends_on"]):
-                row.update(status="blocked", reason="dependency_revoked")
-            if not row["depends_on"] or row["status"] not in {"completed", "running"}:
-                continue
-            if (row.get("dependency_owners") != dependency_owners(row, rows)
-                    or any(rows[parent]["status"] != "completed" for parent in row["depends_on"])):
-                _archive_reads(row)
-                row.update(status="failed", reason="dependency_changed")
-        pending -= ready
+            yield pending.pop(key)
+
+
+def validate_dependencies(rows):
+    """按拓扑顺序复查完整任务图。已完成任务不能仅凭上游再次完成而恢复有效。"""
+    for row in _dependency_order(rows):
+        if row["status"] in {"queued", "blocked"} and any(
+                rows[parent]["status"] == "cancelled"
+                or rows[parent]["reason"] in {"access_denied", "dependency_revoked"}
+                for parent in row["depends_on"]):
+            row.update(status="blocked", reason="dependency_revoked")
+        if not row["depends_on"] or row["status"] not in {"completed", "running"}:
+            continue
+        if (row.get("dependency_owners") != dependency_owners(row, rows)
+                or any(rows[parent]["status"] != "completed" for parent in row["depends_on"])):
+            _archive_reads(row)
+            row.update(status="failed", reason="dependency_changed")
 
 
 def propose(board, decision, policy):
@@ -334,6 +385,22 @@ def _covers(pages, ref):
             return True
         cursor = max(cursor, end)
     return False
+
+
+def add_locator_page(pages, ref):
+    from bisect import insort
+
+    start = ref["line_start"], ref["start_char"]
+    end = ref.get("next_line"), ref.get("next_char")
+    group = pages.setdefault((ref["file_id"], ref["revision_id"]), [])
+    insort(group, (start, end), key=lambda pair: pair[0])
+
+
+def locator_pages(refs):
+    pages = {}
+    for ref in refs:
+        add_locator_page(pages, ref)
+    return pages
 
 
 def read_pages(sources):

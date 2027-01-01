@@ -191,7 +191,7 @@ class MemoryRetrievalService:
                              and not requests_no_persistence(turn_query)
                              and redact_source(query) == query and redact_source(turn_query) == turn_query)
             key = self.read_cache.key(db, user_id, project_id) if cache_allowed else None
-            field = json.dumps(["on_demand_v4", query, turn_query, max_chars, setting.memory_max_chars,
+            field = json.dumps(["on_demand_v5", query, turn_query, max_chars, setting.memory_max_chars,
                                 self.signature(config)], ensure_ascii=False) if key else None
             indexed = db.get_bind().dialect.name == "postgresql"
             metadata = repo.retrieval_metadata(user_id, project_id) if key or indexed else None
@@ -379,10 +379,13 @@ class MemoryRetrievalService:
             if (cache_state and not hit and cache_state.get("key") and not diagnostics.get("fallback_reason")
                     and not diagnostics.get("embedding_deferred")
                     and not cache_state.get("index_backlog_may_remain")):
-                ids = [row.id for row in selection.memories]
+                # 一跳线索和词频取决于复排的完整候选集。只缓存已核权且版本不变的候选，
+                # 上限为混合与词法两路各 RECALL_LIMIT 条，命中后照常从数据库复核。
+                ranked = selection.candidate_ids or tuple(row.id for row in selection.memories)
+                ids = [key for key in ranked if key in valid_ids]
                 value = dict(
                     metadata=cache_state["metadata"], ids=ids,
-                    hashes={row.id: text_hash(row) for row in selection.memories},
+                    hashes={key: snapshot_hashes[key] for key in ids},
                     semantic={key: value for key, value in semantic.items() if key in ids},
                     ranking={key: value for key, value in ranking.items() if key in ids},
                     mode=diagnostics["mode"])

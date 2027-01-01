@@ -509,6 +509,22 @@ class ToolRunCallLedger:
 
     _blockers_by_fingerprint: dict[str, ToolStepOutcome] = field(default_factory=dict)
 
+    # 仅保留业务变更的工具标识和最终参数指纹。执行器返回不等于业务目标已满足。
+    _returned_writes: list[tuple[str, str]] = field(default_factory=list)
+
+    def returned_writes(self, visible: set[str]) -> list[dict]:
+        return [{"receipt": i, "tool_key": key} for i, (key, _) in enumerate(self._returned_writes, 1)
+                if key in visible]
+
+    def has_returned_write(self, receipt: int, tool_key: str) -> bool:
+        """只有规划前已返回、仍在当前候选范围内的最后一次变更可以被引用。"""
+        return bool(self._returned_writes and len(self._returned_writes) == receipt
+                    and self._returned_writes[-1][0] == tool_key)
+
+    def repeats_write(self, fingerprint: str, repeat_of: int | None) -> bool:
+        return bool(self._returned_writes and self._returned_writes[-1][1] == fingerprint
+                    and repeat_of != len(self._returned_writes))
+
     def blocking_outcome_for(self, *, fingerprint: str) -> ToolStepOutcome | None:
         return self._blockers_by_fingerprint.get(fingerprint)
 
@@ -518,7 +534,9 @@ class ToolRunCallLedger:
                 if step.execution_status == "failed" and not step.retryable
                 and step.error_category in {"tool_execution_failed", "executor_exception"}}
 
-    def record(self, outcome: ToolStepOutcome) -> None:
+    def record(self, outcome: ToolStepOutcome, *, business_write: bool = False) -> None:
+        if business_write and outcome.unlocks_strict_dependents:
+            self._returned_writes.append((outcome.tool_key, outcome.call_fingerprint))
         if self._is_reexecution_blocker(outcome):
             self._blockers_by_fingerprint.setdefault(outcome.call_fingerprint, outcome)
 
@@ -571,7 +589,7 @@ def _record_outcome(wave, call_ledger, outcome: ToolStepOutcome, *, index_for_de
     result.step_outcomes.append(outcome)
     if index_for_dependencies:
         wave["terminal_by_call_id"].setdefault(outcome.call_id, outcome)
-    call_ledger.record(outcome)
+    call_ledger.record(outcome, business_write=outcome.tool_key in wave.get("agent_write_keys", ()))
     feedback = ToolWorkflowFeedback.from_outcome(outcome)
     if feedback:
         result.feedback.append(feedback)
@@ -614,6 +632,9 @@ class ToolWorkflowService:
         started = time.time()
         result = ToolWorkflowResult(selected_tool=plan.calls[0].category if plan.calls else "none")
         effective_max_tool_calls = self._effective_max_tool_calls(max_tool_calls)
+        if plan.agent_write_keys and effective_max_tool_calls < len(plan.calls):
+            # 规划后共享额度仍可能收缩，不能只执行含变更批次的前半段。
+            effective_max_tool_calls = 0
         effective_max_parallel_calls = self._effective_max_parallel_calls(
             max_parallel_calls=max_parallel_calls,
             max_tool_calls=effective_max_tool_calls,
@@ -626,7 +647,7 @@ class ToolWorkflowService:
             max_tool_calls=effective_max_tool_calls,
         )
         pending = {}
-        wave = {"started": started, "result": result, "pending": pending,
+        wave = {"started": started, "result": result, "pending": pending, "agent_write_keys": plan.agent_write_keys,
                 "fallback_call_ids": sorted(fallback_call_ids), "limit": effective_max_parallel_calls,
                 "terminal_by_call_id": {}, "sources_by_call_id": {}, "emitted_states": {},
                 "seen_fingerprints": [], "step": 0}
@@ -856,6 +877,14 @@ class ToolWorkflowService:
 
             fingerprint = self.call_fingerprint_for(call)
             prior_outcome = call_ledger.blocking_outcome_for(fingerprint=fingerprint)
+            # 绑定后再比较。显式重复只适用于最近一次有效返回，不能解除原有失败、审批等阻断。
+            if (not prior_outcome and call.tool_key in plan.agent_write_keys
+                    and call_ledger.repeats_write(fingerprint, plan.agent_repeat_of)):
+                outcome = self._blocked_outcome(call=call, error_category="already_returned",
+                    next_action="replan", reasons=("already_returned",))
+                _record_outcome(wave, call_ledger, outcome)
+                pending.pop(call.call_id, None)
+                continue
             if prior_outcome:
                 next_action = "clarify" if prior_outcome.execution_status == "waiting_approval" else "replan"
                 outcome = self._blocked_outcome(

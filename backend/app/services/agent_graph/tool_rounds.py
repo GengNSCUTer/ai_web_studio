@@ -298,7 +298,11 @@ def _targets(state, context):
         board = unseal(context.persistence.claim.run_id, agent["team_state"])
         update_team_gaps(agent, board, state["sources"])
         missing.extend("待复核成员线索 " + key for key in agent["team_unverified"])
-        missing.extend("待成员独立补查 " + key for key in agent["team_pending"])
+        for index, row in enumerate(board["tasks"], 1):
+            if row["reason"] == "dependency_changed":
+                missing.append(f"上游已变化，待重新核实或取消 T{index}")
+            if row.get("pending_verifications"):
+                missing.append(f"待成员独立补查 T{index}")
     verified = sum(item["status"] == "verified" for item in report)
     verified += len(verdict.satisfied) if verdict else 0
     return verified, missing

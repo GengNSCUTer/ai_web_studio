@@ -624,6 +624,55 @@ class MemoryRetrievalTest(unittest.TestCase):
             db.get(UserMemory, direct).is_enabled = False
         self.assertFalse(self.retrieve("orchard manager").records)
 
+    def test_weak_neighbor_requires_rare_clues_and_current_scoped_anchor(self):
+        direct = self.memory(title="直接依据", content="orchard manager purple satin umbrella")
+        fact = self.memory(title="事实", content="purple satin umbrella beside bronze river lantern")
+        self.memory(title="其他项目", content="purple satin umbrella outside", project_id=self.b)
+        self.memory(title="个人偏好", memory_type="profile", content="purple satin umbrella preference")
+        self.memory(title="二跳", content="bronze river lantern on the shelf")
+        self.memory(title="秘密", sensitivity="sensitive", content="purple satin umbrella secret")
+
+        def embed(**kw):
+            def vector(text):
+                sim = .58 if "orchard" in text else .41
+                return [sim, (1 - sim**2)**.5] + [0.] * 126
+            return [V, *(vector(t) for t in kw["texts"][1:])]
+
+        self.adapter.embed_texts.side_effect = embed
+        first = self.retrieve("orchard manager")
+        self.assertEqual([r["id"] for r in first.records], [direct, fact])
+        self.assertEqual(first.records[-1]["reason"], "linked")
+        self.memory(title="共同用语", content="orchard manager purple satin umbrella report")
+        self.assertNotIn(fact, [r["id"] for r in self.retrieve("orchard manager").records])
+        with self.sessions.begin() as db:
+            for row in db.scalars(select(UserMemory).where(UserMemory.title.in_(["直接依据", "共同用语"]))):
+                row.is_enabled = False
+        self.assertFalse(self.retrieve("orchard manager").records)
+
+    def test_cache_replays_authorized_reranking_inputs_not_just_winners(self):
+        from app.services.memory_read_cache import MemoryReadCache
+        from backend.tests.test_chat_memory_capacity import FakeRedis
+
+        anchor = self.memory(title="直接依据", content="orchard harvest pricing season")
+        backup = self.memory(title="备用候选", content="harvest calendar")
+        self.memory(title="无权候选", content="harvest confidential", project_id=self.b)
+        self.memory(title="敏感候选", content="harvest personal", sensitivity="sensitive")
+        self.service.read_cache = MemoryReadCache(FakeRedis(), enabled=True)
+        self.service.read_cache.key = lambda *args: "test"
+        self.adapter.embed_texts.side_effect = lambda **kw: [
+            V, *(V if "orchard" in t else ORTHOGONAL for t in kw["texts"][1:])]
+        query = "orchard harvest pricing season"
+        first = self.retrieve(query)
+        again = self.retrieve(query)
+        self.assertEqual(again.diagnostics["read_cache"], "hit")
+        self.assertEqual(first.records, again.records)
+        self.assertEqual([r["id"] for r in first.records], [anchor])
+        values = self.service.read_cache.client.data["test"].values()
+        cached = json.loads(next(iter(values)))
+        self.assertEqual(set(cached["ids"]), {anchor, backup})
+        self.assertEqual(set(cached["hashes"]), {anchor, backup})
+        self.assertNotIn("calendar", json.dumps(cached))
+
     def test_similar_session_facts_leave_room_for_complementary_evidence(self):
         with self.sessions.begin() as db:
             sources = [Conversation(user_id=self.user, project_id=self.a, title=str(i), model_name="test")

@@ -45,7 +45,11 @@ Auto 的 `AUTO_TARGET_ROUNDS`、`AUTO_TARGET_CALLS`、`AUTO_CALLS_PER_PLAN`、`A
 
 [计划解析](../backend/app/services/tools/planner.py)不会因为工具声明了 `query` 就复制整句任务。参数来自模型显式提交、适配器配置的默认值与固定值或已声明的结果绑定。缺少模型决策时，按候选列表兜底仅限获准的内置工作区文件列表，不按排列顺序试调插件。已有的规则检索路由仍可使用原问题。
 
-[参数校验](../backend/app/services/tools/validation.py)保留合法的空数组、可空值和原始字符串。非法枚举、越界数字、非整数小数和布尔值不能靠改默认值或截断变成合法整数。高德距离工具仍可将多个字符串起点按接口约定拼接。Auto 只向模型反馈已披露的字段名和受控错误类别。缺少必要参数时优先查证可用的前置信息，否则应请求澄清。状态变更前应核对授权和已有回执，空回执不表示操作失败，避免重复提交。见[规划测试](../backend/tests/test_tool_planner.py)和[绑定及校验测试](../backend/tests/test_tool_argument_validation.py)。
+[参数校验](../backend/app/services/tools/validation.py)保留合法的空数组、可空值和原始字符串。非法枚举、越界数字、非整数小数和布尔值不能靠改默认值或截断变成合法整数。高德距离工具仍可将多个字符串起点按接口约定拼接。Auto 只向模型反馈已披露的字段名和受控错误类别。见[规划测试](../backend/tests/test_tool_planner.py)和[绑定及校验测试](../backend/tests/test_tool_argument_validation.py)。
+
+Auto 处理有状态工具时，模型可在同次决策中用 `preflight` 声明剩余目标所需的工具和缺失条件。[规划器](../backend/app/services/tools/agent_planning.py)发现缺用户输入、缺必要能力或目标工具未加载时拒绝整批调用，要求澄清、查目录或结束。能通过只读查询补齐条件时，该批只能查询。已知参数的顺序操作可设 `ordered=true`，系统会补入 `depends_on`，前一步未通过则阻断后续步骤。仍需按回执判断的操作应分开规划。旧式调用可省略声明，系统无法据此识别所有未说明的条件。
+
+同一次 Auto 运行中，最近一笔通过执行和质量校验的变更会保留回执。只读核验不会清除它。再次提交相同工具和最终参数会被拦截，用户确实要求重复时可用 `preflight.repeat_of` 引用上一笔回执。其他变更可能已改变状态，因此系统只比较最近一笔。引用回执不会解除权限、审批或不可重试的失败。空回执不能证明操作失败，工具返回也不能证明业务目标已经达成。见[前置条件与回执测试](../backend/tests/test_agent_preflight.py)。
 
 每次请求都计入实际提示、原生工具定义和预留输出的估算 Token。Auto 常规规划额度为原输入预算的四倍。若剩余额度不足两轮平均成本，且上轮获得新证据、核实目标或解决审批，系统按两轮平均成本追加额度，最多到 `AGENT_PLANNER_TOTAL_TOKEN_LIMIT`。仅浏览目录或反复查看证据不会追加。单次上下文仍受模型窗口约束。若 `agent_required_context_exhausted`，请精简本轮问题或缩小所选 Skill 范围。若 `agent_planning_tokens_exhausted`，请检查累计规划用量和任务进展。
 
@@ -59,7 +63,7 @@ Auto 的 `AUTO_TARGET_ROUNDS`、`AUTO_TARGET_CALLS`、`AUTO_CALLS_PER_PLAN`、`A
 
 成员默认只有工作区读取权限。用户明确选库且本轮允许补查时，主任务可在首次分工中指定 `resources=["knowledge"]`。成员可从原题、目标或已读摘录中选择线索，按需检索[本地 BM25 索引](../backend/app/services/agent_team/knowledge.py)。缺少索引时不会自动重建或调用外部检索。分块定位只保存在加密回执内，其他成员不接收正文。主任务按账号、选库、索引代际、文档版本和内容复读，只有进入回答预算并通过最终核验的资料才能引用。成员查询和主任务复读分别消耗共享工具额度。
 
-上游继续或重派后，已依赖旧尝试的下游会显示 `failed`，原因为 `dependency_changed`。即使上游再次完成，下游也要由主任务显式继续、重派或取消。上游取消或失权导致的 `blocked` 项标记为 `dependency_revoked`，不能自动重跑。新尝试只接收当前上游的线索。历史读页仍计入线索数，主任务须按原文核验。共享查证有自己的归属和完成记录，不能代替重新分工。
+上游继续或重派后，已依赖旧尝试的下游会显示 `failed`，原因为 `dependency_changed`。即使上游再次完成，下游也要由主任务显式继续、重派或取消。主任务可按当前任务板版本选用 `team.repair_option`，在本轮额度内按依赖顺序继续原分工。只有上游已完成或能在同批先行重查的任务才会列入。选项不自动执行，主任务复读原文也不能替代下游重查。上游取消或失权导致的 `blocked` 项标记为 `dependency_revoked`，不能自动重跑。新尝试只接收当前上游的线索。历史读页仍计入线索数，主任务须按原文核验。共享查证有自己的归属和完成记录，不能代替重新分工。
 
 任务板事件 `team_board.work_counts` 只报告已认领且进行中的数量和完成独立核查的数量，不包含查证摘要。旧事件没有该字段时，数量未知。
 

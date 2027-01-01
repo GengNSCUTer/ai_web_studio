@@ -1,5 +1,6 @@
 """模型只提交候选判断；证据核验、展示与状态更新留给服务端。"""
 
+from bisect import bisect_right
 import json
 import re
 import unicodedata
@@ -59,7 +60,7 @@ def instructions() -> str:
     return (
         '只返回一个 JSON 对象。先写 reason，向用户简述决定性条件和本轮事实（最多 400 字），再写 action 和 events。'
         'action 只选 quiet、prepare、notify。quiet 示例：{"reason":"资料没有说明必要条件是否满足","action":"quiet","events":[]}。'
-        '其余动作给 1 至 8 个完整事件。subject 沿用稳定名称，明确有发布版本才另填 version，照录完整原文，不填日期或编号。'
+        '其余动作给 1 至 8 个完整事件。subject 沿用稳定名称，明确有发布版本才另填 version，照录完整原文，不填日期或编号。多版本资料须逐项引用对应版本和事实所在的原句。'
         'next_step 只写在事件内。每项给 1 至 8 条本轮 label 和连续逐字引文（最多 240 字）。'
         '示例：{"reason":"新事实符合提醒条件","action":"notify","events":['
         '{"subject":"对象","fact":"变化","condition":"适用范围","impact":"对原判断的影响",'
@@ -72,7 +73,7 @@ def repair_instruction(issue: str) -> str:
     return {
         "format": "按原始资料重新判断。严格遵守 JSON 结构，next_step 仅在事件内，非 quiet 必须提供完整事件。",
         "evidence": "按原始资料重新判断。逐项核对本轮标签和连续逐字引文，缺少证据的事件不能提交。",
-        "version": "按原始资料重新判断。version 只能照录所引正文的完整发布版本。没有明确版本时省略该字段。",
+        "version": "按原始资料重新判断。version 只能照录各引文对应的完整发布版本，核对版本与事实在同一处。归属不明时省略该字段。",
     }[issue]
 
 
@@ -97,6 +98,53 @@ def _version_pattern(value: str) -> re.Pattern:
     return re.compile(r"(?<![a-z0-9_.])" + prefix + body + r"(?![a-z0-9_]|[.+-][a-z0-9])")
 
 
+def _release_label(clause: str, subject: str) -> bool:
+    """只把显式 v 标记或紧随对象名的点分编号当作冲突线索，保留普通计量小数。"""
+    for i, c in enumerate(clause[:-1]):
+        if c == "v" and clause[i + 1].isdigit():
+            if not i or not clause[i - 1].isascii() or not clause[i - 1].isalnum():
+                return True
+    if not clause.startswith(subject):
+        return False
+    major, _, rest = clause[len(subject):].lstrip().partition(".")
+    return major.isdecimal() and rest[:1].isdecimal()
+
+
+def _supports_version(text: str, quote: str, pattern: re.Pattern, subject: str) -> bool | None:
+    """按逐字引文定位。无版本的独立佐证不背书版本，明确冲突不能用其他引用抵消。"""
+    if not any(c.isalnum() for c in quote):
+        return False
+    boundaries = [0]
+    for i, c in enumerate(text):
+        if c in "。！？；，!?;,\r\n" or (c == "." and not text[i + 1:i + 2].isdigit()):
+            boundaries.append(i + 1)
+    boundaries.append(len(text))
+    subject = unicodedata.normalize("NFKC", subject).casefold()
+    matched = None
+    start = text.find(quote)
+    while start >= 0:
+        first = bisect_right(boundaries, start + len(quote) - len(quote.lstrip())) - 1
+        last = bisect_right(boundaries, start + len(quote.rstrip()) - 1)
+        # 在完整分句上校验，不能从引文边界截断预发布后缀。跨行引文保留中间原文。
+        clause = unicodedata.normalize("NFKC", text[boundaries[first]:boundaries[last]]).strip().casefold()
+        if _release_label(pattern.sub(" ", clause), subject):
+            return False
+        if pattern.search(clause):
+            matched = True
+        elif first and text[boundaries[first] - 1] not in "\r\n":
+            # 单一发布说明中的后一句可承接前一句的版本。
+            previous = unicodedata.normalize("NFKC", text[boundaries[first - 1]:boundaries[first]]).strip().casefold()
+            if pattern.match(previous) and _release_label(clause, ""):
+                # 两个分句均以编号起首，后一句不能承接前一句的发布编号。
+                return False
+            if _release_label(pattern.sub(" ", previous), subject):
+                return False
+            if pattern.search(previous):
+                matched = True
+        start = text.find(quote, boundaries[last])
+    return matched
+
+
 def _checked(data: dict, sources: list[dict]) -> tuple[dict, str | None]:
     documents = {}
     for item in sources:
@@ -117,8 +165,9 @@ def _checked(data: dict, sources: list[dict]) -> tuple[dict, str | None]:
             continue
         if event.version:
             pattern = _version_pattern(event.version)
-            if not any(pattern.search(unicodedata.normalize("NFKC", documents[ref.label]).casefold())
-                       for ref in event.evidence):
+            support = {_supports_version(documents[ref.label], ref.quote, pattern, event.subject)
+                       for ref in event.evidence}
+            if True not in support or False in support:
                 issue = issue or "version"
                 continue
         events.append(event.model_dump(exclude_none=True))

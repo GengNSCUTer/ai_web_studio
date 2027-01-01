@@ -65,6 +65,13 @@ class PublicBenchmarksTest(unittest.TestCase):
             with patch.dict(rows[0], change), self.assertRaises(ValueError):
                 suite.audit(self.manifests, reports, names=("bfcl", "memory"))
 
+    def test_memory_evidence_and_injection_are_recomputed(self):
+        reports = suite.load_reports()
+        for field in ("hits", "evidence", "injected"):
+            summary = reports["memory"]["hybrid"]["summary"]
+            with patch.dict(summary, {field: summary[field] + 1}), self.assertRaisesRegex(ValueError, "汇总不符"):
+                suite.audit(self.manifests, reports, names=("memory",))
+
     def test_agent_entry_rejects_mislabeled_batch_without_loading_other_datasets(self):
         read = suite.read
 
@@ -90,6 +97,30 @@ class PublicBenchmarksTest(unittest.TestCase):
                                 (turn, {"passed": True})):
             with patch.dict(target, changes), self.assertRaises(ValueError):
                 verify(before, manifest)
+
+        independent = suite.read(suite.EVALS / "results/public/bfcl_multi_holdout.json")
+        holdout = independent["manifest"]
+        run = independent["runs"][0]
+        self.assertEqual(verify(run, holdout, holdout_of=manifest)["turns"], 18)
+        with self.assertRaises(ValueError):
+            verify(run, holdout)
+        for target, changes in ((holdout, {"revision": "other"}), (holdout["rows"][0], {"id": row["id"]}),
+                                (run, {"requests": 0}), (run, {"rows": run["rows"][::-1]})):
+            with patch.dict(target, changes), self.assertRaises(ValueError):
+                verify(run, holdout, holdout_of=manifest)
+
+    def test_multi_turn_diagnostics_separate_first_failure_and_later_state(self):
+        from scripts.public_bfcl_report import execution_diagnostics
+
+        first = dict(actual=["cd", "cd", "cd"], same_write=["cd"], flags=["state", "tool_error"],
+                     passed=False, state_ok=False)
+        later = dict(actual=[], same_write=[], flags=["state"], passed=False, state_ok=False)
+        rows = [dict(scores=[first, later])]
+        self.assertEqual(execution_diagnostics(rows), dict(
+            same_write={"cd": 1}, first_flags={"state": 1, "tool_error": 1}, carried=1))
+        for invalid in (["cd"] * 3, ["ls"], None):
+            with patch.dict(first, same_write=invalid), self.assertRaisesRegex(ValueError, "同参重复写"):
+                execution_diagnostics(rows)
 
     def test_followup_matches_ordered_cases_and_real_cards(self):
         dataset = suite.read(suite.EVALS / "personal_followup_v1.json")

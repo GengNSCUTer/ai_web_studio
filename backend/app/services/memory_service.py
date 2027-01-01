@@ -30,6 +30,7 @@ class MemoryContextSelection:
     memories: list[UserMemory]
     relevant_count: int
     linked: frozenset[str] = frozenset()
+    candidate_ids: tuple[str, ...] = ()
 
 
 class MemoryService:
@@ -592,7 +593,8 @@ class MemoryService:
         if scores:
             selected, linked = rank_facts(memories, scores, semantic_scores, lexical_scores,
                                           normalized_query, self._search_terms, max_memories)
-            return MemoryContextSelection(memories=selected, relevant_count=len(selected), linked=linked)
+            return MemoryContextSelection(memories=selected, relevant_count=len(selected), linked=linked,
+                                          candidate_ids=tuple(scores))
         relevant.sort(key=lambda item: item[1], reverse=True)
         selected = [memory for memory, _ in relevant[:max_memories]]
         return MemoryContextSelection(memories=selected, relevant_count=len(selected))

@@ -68,6 +68,7 @@ def record(entry, member, checkpoint, catalog):
 
 async def execute(member, call, key, executor):
     from app.services.tool_invocation_runtime import ToolInvocationRuntime
+    from app.services.tools.quality import is_usable_tool_result
 
     # 结果提交与图波次结算之间崩溃时，只重放已核权的返回值。
     if member.reply:
@@ -82,7 +83,9 @@ async def execute(member, call, key, executor):
     result, events = await agent_plugins.execute_tool(
         lambda: ToolInvocationRuntime.execute_scoped(call, executor=executor), key[0])
     await member.authorize(sources=result.sources, call=call,
-                           reply=dict(key=key, value=_pack((result, events))))
+                           reply=dict(key=key, value=_pack((result, events))),
+                           valid_read=(call.tool_key == "workspace.files.read" and result.quality_status == "valid"
+                                       and is_usable_tool_result(result)))
     return result, events
 
 

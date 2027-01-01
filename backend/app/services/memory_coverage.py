@@ -1,9 +1,10 @@
 """混合检索的事实覆盖。只对本轮已经过范围、来源和冲突核验的记忆排序。"""
 
 from collections import Counter
+from heapq import nlargest
 from math import log
 
-from app.services.memory_injection_policy import PREFERENCE_TYPES, SEMANTIC_MIN, memory_query_terms
+from app.services.memory_injection_policy import MULTI_FACT_LIMIT, PREFERENCE_TYPES, SEMANTIC_MIN, memory_query_terms
 
 
 def _terms(text, tokenize):
@@ -48,15 +49,34 @@ def rank_facts(rows, scores, semantic, lexical, query, tokenize, limit):
     best = max((semantic[i] for i in anchors), default=0.)
     # 只取一跳。词形吻合、多个锚点印证或多个低频词共同出现才可补充，不能递归扩大范围。
     linked = set()
+    corroborated = set()
     for i, terms in docs.items():
         if i in anchors or not anchors or semantic.get(i, 0.) < max(.45, best - .20):
             continue
         rare = {t for t in terms - targets if frequency[t] <= max(2, len(docs) // 4)}
         topic = terms & targets
         aligned = sum(len((terms & docs[a]) - targets) >= 4 for a in anchors)
+        if any(len(rare & docs[a]) >= 3 for a in anchors):
+            corroborated.add(i)
         if (topic and not lexical.get(i) and semantic[i] >= best - .12
-                or aligned >= 2 or any(len(rare & docs[a]) >= 3 for a in anchors)):
+                or aligned >= 2 or i in corroborated):
             linked.add(i)
+
+    # 语义前列仍可能缺少直接词法命中。仅在同一个强锚点印证多个低频词时补充。
+    # 词频按每个近邻单独加入原集合计算，避免靠新加入的事实继续扩展。
+    if anchors:
+        facts = (r for r in rows if r.memory_type not in PREFERENCE_TYPES and r.id in semantic)
+        rare_limit = max(2, (len(docs) + 1) // 4)
+        for row in nlargest(min(limit, MULTI_FACT_LIMIT), facts, key=lambda r: semantic[r.id]):
+            i = row.id
+            if i in docs or semantic[i] < best - .20:
+                continue
+            terms = _terms(row.content, tokenize)
+            rare = {t for t in terms - targets if frequency[t] + 1 <= rare_limit}
+            if any(len(rare & docs[a]) >= 3 for a in anchors):
+                docs[i] = terms
+                corroborated.add(i)
+        linked.update(corroborated)
 
     remaining = []
     for row in rows:
@@ -69,7 +89,8 @@ def rank_facts(rows, scores, semantic, lexical, query, tokenize, limit):
         remaining.append(row)
     chosen, covered, sessions, dates = [], set(), set(), set()
     # 分词和锚点关系在本轮不变。只在选入新事实时更新覆盖与重复度。
-    support = {i: sum(len((terms & docs[a]) - targets) >= 3 for a in anchors if a != i)
+    # 一组低频共现额外计一次支持，仍受相同的加分上限、重复度和来源惩罚约束。
+    support = {i: int(i in corroborated) + sum(len((terms & docs[a]) - targets) >= 3 for a in anchors if a != i)
                for i, terms in docs.items()}
     overlap = dict.fromkeys(docs, 0.)
 

@@ -24,7 +24,7 @@ from scripts.evaluate_planner_deepseek import LLMToolPlanner
 from scripts.public_bfcl import (
     AgentDecisionInput, PlannerRuntime, Probe, ProviderOutputLimit, REV, ROOT, TOK, WINDOW, _messages, _validate,
 )
-from scripts.public_bfcl_report import READS, summarize
+from scripts.public_bfcl_report import READS, WRITES, summarize
 from scripts.public_bfcl_world import World, dataset, grade, key, schema, sensitive, turns
 
 LIMIT = 4
@@ -164,7 +164,10 @@ async def conversation(case, provider=None):
         if any(e.failed or sensitive(e.response) for e in expected):
             raise ValueError("参考调用失败")
         result = grade(turn.events, expected, world.snapshot() == reference.snapshot(), action, issues)
-        scores.append(dict(result, rejected=turn.rejections, rounds=turn.state["round_index"]))
+        # 只留下同轮同参重复写的工具名，不保留实参。失败、重试也按实际调用计。
+        same_write = [e.name for i, e in enumerate(turn.events) if e.name in WRITES
+                      and any(prev.name == e.name and prev.args == e.args for prev in turn.events[:i])]
+        scores.append(dict(result, rejected=turn.rejections, rounds=turn.state["round_index"], same_write=same_write))
     return dict(meta, passed=all(s["passed"] for s in scores), scores=scores)
 
 

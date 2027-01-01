@@ -20,7 +20,7 @@
 | Compaction、Spill、Session Reference | [上下文](chat.md)按完整轮次压缩，缺口显式保留。大结果按引用回读，读取时再检查权限。跨会话[长期记忆](memory.md)有单独的来源和审核规则。 |
 | Approval、Session Projection、Deliverables | 将审批决定、运行事件和[实际交付](tools.md#查看成果和写回原件)分开保存。页面从快照和后续事件恢复进度，下载和写回各有凭据。 |
 | Schedule、Subagent | [计划](assistant.md)每次触发都记录运行和计划时刻。[并行审阅](chat.md#什么时候使用并行分析)按父任务已有证据分派摘录，父任务停放并在恢复后复核来源。 |
-| Team | [自主协作](chat.md#在工作区使用自主协作)由[父图](../backend/app/services/agent_team/runner.py)按依赖调度独立只读成员，共用父任务租约和预算。派发时记录各直接上游的任务、成员和尝试编号，按[完整依赖图](../backend/app/services/agent_team/board.py)复核，祖先换人或继续会使已完成的下游失效。[成员图](../backend/app/services/agent_team/session.py)按尝试保存当前决策、工具回执和工作进度。接管时重核授权及版本，延续已确认的步骤和通信。已派发却缺少回执的请求标为中断，由父任务决定是否重派。父任务须复读原文后方可引用。 |
+| Team | [自主协作](chat.md#在工作区使用自主协作)由[父图](../backend/app/services/agent_team/runner.py)按依赖调度独立只读成员，共用父任务租约和预算。派发时记录各直接上游的任务、成员和尝试编号，按[完整依赖图](../backend/app/services/agent_team/board.py)复核，祖先换人或继续会使已完成的下游失效。[成员图](../backend/app/services/agent_team/session.py)按尝试保存当前决策、工具回执和工作进度。接管时重核授权及版本，延续已确认的步骤和通信。[停滞判断](../backend/app/services/planning_recovery.py)只为已扣费、仍有权限且成功返回新原文区间的成员读取抵扣停滞次数。重复覆盖同一版本区间、回执重放或仅换人不会增加恢复机会，截止时间和共享额度不变。已派发却缺少回执的请求标为中断，由父任务决定是否重派。父任务须复读原文后方可引用。 |
 
 ## 请求经过哪些进程
 
@@ -85,7 +85,7 @@ Auto 将原始问题和预算内的会话历史交给模型。普通模式保留
 - 例如普通聊天启用知识库审核时，`start` 后进入 `assemble`，其中 `memory` 与 `knowledge` 可交错，随后进入 `execution`。装配完成后依次经过 `answer_request`、`review`、`commit`，各阶段在退出时发出对应的 `_finish` 事件，最后发出 `finish`。召回阶段可能因未启用而立即返回。接管时起始事件为 `resume`。这些进程内通知不持久化，异常退出可能缺少结束通知，恢复判断仍以业务回执和[检查点布局](../backend/app/services/agent_graph/checkpoint_layout.py)为准。
 
 1. 在 Python 包的 `[project.entry-points."aiws.agent_plugins"]` 声明入口，如 `sample = "my_package.policy:create_plugin"`。沿用上面的白名单命名规则，按逗号分隔的配置顺序加载。只接受运维指定的已安装入口。每次领取任务时调用无参工厂，返回 [AgentPlugin](../backend/app/services/agent_plugins.py)，包含同名标识、独立版本和同步回调。父任务、并发成员共用本次实例。本次执行结束时按逆序调用 `close()`，等待后重新领取会创建新实例。升级或停用前排空在途任务，行为变化须更新版本。首次执行前在租约锁内登记配置。接管时名称、顺序或版本变化即拒绝继续，缺失登记的旧任务只允许在无插件时恢复。工具授权和执行快照仍需核验。
-2. `observe(event)` 可观察启动或恢复、成员、步骤、规划和上下文压缩、上下文读取、模型请求和结束、工具调用、观察、等待结果、回答复核及领取结束。事件只有阶段、父任务、成员或固定步骤后台角色、固定状态及计数。返回值忽略，异常隔离。每次执行团队节点会有一对 `team_start`、`team_finish`，计数为父图轮次。批次退出不代表所有成员都成功，须看任务板。实际工具调用报告 `tool_start` 与 `tool_finish`，成功复用工具回执仅报告 `tool_reused`。参见[进程中断测试](../backend/tests/test_chat_tool_recovery_postgres.py)。
+2. `observe(event)` 可观察启动或恢复、成员、步骤、规划和上下文压缩、上下文读取、模型请求和结束、工具调用、观察、等待结果、回答复核及领取结束。事件只有阶段、父任务、成员或固定步骤后台角色、固定状态及计数。返回值忽略，异常隔离。每次执行团队节点会有一对 `team_start`、`team_finish`，计数为父图轮次。批次退出不代表所有成员都成功，须看任务板。旧 Worker 失去租约、提交被拒绝时，`commit_finish` 和领取的 `finish` 都报告 `interrupted`。是否取消或超时以持有租约的 Worker 提交的终态为准。实际工具调用报告 `tool_start` 与 `tool_finish`，成功复用工具回执仅报告 `tool_reused`。参见[进程中断测试](../backend/tests/test_chat_tool_recovery_postgres.py)。
 3. `restrict(event, value)` 接收上一策略的结果。保留原值或进一步限制。`candidates` 缩小规划可见工具集合，`tool` 在主调用和备用调用执行前核对单项集合，返回空集拒绝执行。两处均使用 `frozenset`。要封禁某个工具，应同时限制这两处。`parallel` 和 `context_percent` 只能降低正整数上限，后者以 100 为起点，试排时可多次调用。`pre_step` 可拒绝进入下一步，`plan_retry`、`answer_retry`、`review_recovery` 可否决宿主允许的补试或恢复。`citation_only` 只能关闭仅检查引用的路径。策略应保持确定性，异常或越权会阻止相应操作。不能改写模型选择、实参、证据和审批结果，取消优先。接入与故障示例见[生命周期测试](../backend/tests/test_agent_plugins.py)。
 4. `team` 可在 `plan` 隐藏分工入口，派发和接管时还要通过 `dispatch` 检查。`team_parallel` 单独降低并发成员数，最少为 1。尚未获槽的成员不会成为投递或等待目标。`resources` 收窄按需补查资源键的 `frozenset`，父任务和成员分别复核。此项只管补查及其委派，不影响用户选库后的初始检索。见[分工、接管与策略测试](../backend/tests/test_team_recovery.py)及[资源撤回测试](../backend/tests/test_team_context_reads.py)。
 

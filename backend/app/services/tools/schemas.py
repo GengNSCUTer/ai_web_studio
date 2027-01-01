@@ -292,6 +292,9 @@ class ToolPlan:
     agent_context: dict[str, Any] = field(default_factory=dict)
     agent_refs: list[int] = field(default_factory=list)
     agent_requirements: list[dict[str, Any]] = field(default_factory=list)
+    # 仅服务端保留 Auto 的业务写入标记，不随公开计划输出。
+    agent_write_keys: tuple[str, ...] = ()
+    agent_repeat_of: int | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         return {

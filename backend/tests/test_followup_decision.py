@@ -135,6 +135,49 @@ class DecisionTests(unittest.TestCase):
             with self.subTest(version=version, source=source):
                 self.assertEqual(synth(version, source)["outcome"], "incomplete")
 
+    def test_version_must_belong_to_the_quoted_change_at_generation_and_settlement(self):
+        from app.services.followup_decision import validated
+
+        quote = "新增中文表格离线识别"
+        for separator in ("。", "；", "; ", ". ", "\n", "，", ", "):
+            text = f"A v2.0 {quote}{separator}A v2.1 只调整菜单。"
+            sources = [{**SOURCE, "text": text}]
+            with self.subTest(separator=separator):
+                self.assertEqual(candidate(NOTICE, sources)["outcome"], "notify")
+                bad = {**EVENT, "version": "2.1"}
+                for refs in (bad["evidence"], [*bad["evidence"], dict(label="T1", quote="v2.1 只调整菜单")]):
+                    raw = {**NOTICE, "events": [{**bad, "evidence": refs}]}
+                    self.assertEqual(evaluate_candidate(json.dumps(raw), sources)[1], "version")
+                    self.assertEqual(validated(raw, sources)["outcome"], "incomplete")
+                mixed = candidate({**NOTICE, "events": [EVENT, bad]}, sources)
+                self.assertEqual(mixed["events"], [EVENT])
+                self.assertNotEqual(mixed["reason"], NOTICE["reason"])
+
+    def test_ambiguous_repeated_quote_and_unrelated_source_do_not_prove_version(self):
+        quote = EVENT["evidence"][0]["quote"]
+        text = f"A v2.0 {quote}。A v2.1 {quote}。"
+        self.assertEqual(candidate(NOTICE, [{**SOURCE, "text": text}])["outcome"], "incomplete")
+        event = {**EVENT, "evidence": [dict(label="T1", quote=f"v2.0 {quote}。")]}
+        self.assertEqual(candidate({**NOTICE, "events": [event]}, [{**SOURCE, "text": text}])["outcome"], "notify")
+        adjacent = f"A v2.1 发布。{quote}。A v2.0 只调整菜单。"
+        refs = [dict(label="T1", quote=quote), dict(label="T1", quote="A v2.0 只调整菜单")]
+        result = candidate({**NOTICE, "events": [{**EVENT, "evidence": refs}]}, [{**SOURCE, "text": adjacent}])
+        self.assertEqual(result["outcome"], "incomplete")
+        bare = f"2.0 只调整菜单。2.1 {quote}。"
+        self.assertEqual(candidate(NOTICE, [{**SOURCE, "text": bare}])["outcome"], "incomplete")
+        sources = [{**SOURCE, "text": f"A v2.0-beta {quote}。"}, dict(label="T2", text="v2.0 发布。")]
+        event["evidence"] = [dict(label="T1", quote="v2.0"), dict(label="T2", quote="v2.0 发布")]
+        self.assertEqual(candidate({**NOTICE, "events": [event]}, sources)["outcome"], "incomplete")
+
+    def test_multiline_version_measurements_and_independent_evidence(self):
+        quote = "A v2.0 发布。\n识别耗时 1.5 秒，误差 3.5%。"
+        sources = [{**SOURCE, "text": quote}, dict(label="T2", text="实验环境已断网。")]
+        refs = [dict(label="T1", quote=quote), dict(label="T2", quote="实验环境已断网")]
+        event = {**EVENT, "evidence": refs}
+        self.assertEqual(candidate({**NOTICE, "events": [event]}, sources)["outcome"], "notify")
+        self.assertEqual(candidate({**NOTICE, "events": [{**event, "evidence": refs[1:]}]}, sources)["outcome"],
+                         "incomplete")
+
     def test_shared_quote_does_not_merge_distinct_changes(self):
         quote = "车站 N 1.2 增设无障碍出口，取消夜间出口。"
         opening = {**EVENT, "subject": "车站 N", "version": "1.2", "fact": "增设无障碍出口", "condition": "乘客",

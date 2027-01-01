@@ -75,7 +75,9 @@ class ChatRunWorker:
         with agent_plugins.lifecycle("commit", "commit_finish") as commit:
             saved = await asyncio.to_thread(self._call, method, claim, *args, **kwargs)
             if not saved:
+                # 失租后旧 Worker 无法裁决运行终态，任务取消信号仅表示此次领取中断。
                 commit.status = "interrupted"
+                agent_plugins.record_status("interrupted")
             elif method == "park_for_tools":
                 commit.status = "waiting"
             elif method == "interrupt":

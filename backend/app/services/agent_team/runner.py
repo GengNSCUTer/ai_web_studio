@@ -7,7 +7,7 @@ import time
 
 from app.services import agent_plugins
 from app.services.agent_team import resources, session, work
-from app.services.agent_team.board import (covered, dependency_owners, parent_refs, project, public_board, seal,
+from app.services.agent_team.board import (covered, dependency_owners, locator_pages, parent_refs, project, public_board, seal,
                                            unseal, validate_dependencies)
 from app.services.agent_team.member import Denied, investigate
 from app.services.agent_team.exchange import Peer
@@ -28,16 +28,7 @@ def _merge_reads(row, refs):
 
 
 def _read_pages(saved):
-    pages = {}
-    for key, refs in saved.get("reads", {}).items():
-        groups = pages.setdefault(key, {})
-        for ref in refs:
-            start = ref["line_start"], ref["start_char"]
-            end = ref.get("next_line"), ref.get("next_char")
-            groups.setdefault((ref["file_id"], ref["revision_id"]), []).append((start, end))
-        for group in groups.values():
-            group.sort(key=lambda pair: pair[0])
-    return pages
+    return {key: locator_pages(refs) for key, refs in saved.get("reads", {}).items()}
 
 
 def _exchanges(saved, current):

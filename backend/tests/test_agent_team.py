@@ -74,6 +74,41 @@ class TeamRules(unittest.TestCase):
         declared = scope.declared([dict(kind="resource", target="candidate")])
         self.assertEqual(declared.ids.allow, {"ok"})
 
+    def test_repair_requires_every_parent_and_keeps_current_scope(self):
+        from app.services.agent_team.board import TeamDecisionInput, planner_view, propose
+        from app.services.tools.validation import ToolSchemaValidationError
+
+        policy = resolve_tool_run_policy("auto")
+        board = dict(version=7, tasks=[], members=list("abcd"))
+        for key, parents in [("c", ["b", "d"]), ("b", ["a"]), ("a", []), ("d", [])]:
+            board["tasks"].append(dict(id=key, depends_on=parents, member=key, attempt=1, locators=[],
+                                       file_ids=["selected"], goal="核对原件", guidance="",
+                                       status="failed" if parents else "completed",
+                                       reason="dependency_changed" if parents else ""))
+        c, b, a, d = board["tasks"]
+        c["pending_verifications"] = [dict(sender=dict(member="M1"))]
+        self.assertNotIn("repair_option", planner_view(board, limit=0))
+        self.assertEqual([t["id"] for t in planner_view(board)["repair_option"]["tasks"]], ["b"])
+        view = planner_view(board, limit=2)
+        self.assertNotIn("continue_option", view)
+        offer = view["repair_option"]
+        self.assertEqual([task["id"] for task in offer["tasks"]], ["b", "c"])
+        self.assertIn("member.rechecks", offer["tasks"][1]["goal"])
+        decision = TeamDecisionInput.model_validate(offer)
+        new = propose(board, decision, policy)
+        self.assertEqual([(r["member"], r["attempt"], r["file_ids"]) for r in new["tasks"][:2]],
+                         [("c", 2, ["selected"]), ("b", 2, ["selected"])])
+        with self.assertRaises(ToolSchemaValidationError):
+            propose(new, decision, policy)
+        d.update(status="failed", reason="interrupted")
+        self.assertEqual([t["id"] for t in planner_view(board, limit=2)["repair_option"]["tasks"]], ["b"])
+        for reason in ("access_denied", "interrupted", "planning_failed", "cancelled"):
+            a.update(status="cancelled" if reason == "cancelled" else "failed", reason=reason)
+            blocked = planner_view(board, limit=2)
+            self.assertNotIn("repair_option", blocked)
+            self.assertNotIn("continue_option", blocked)
+            self.assertEqual(b["attempt"], 1)
+
     def test_reject_stale_cyclic_and_cancelled_reassignment(self):
         from app.services.agent_team.board import TeamDecisionInput, propose
         from app.services.tools.validation import ToolSchemaValidationError

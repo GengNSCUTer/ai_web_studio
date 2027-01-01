@@ -85,7 +85,7 @@ class Member:
     excerpt_budget: int = 0
 
     def _authorize(self, *, sources=(), disclosures=(), call=None, planning_scope=None, decision=None,
-                   settle=False, restore=False, checkpoint=None, reply=None, replay=None, **charge):
+                   settle=False, restore=False, checkpoint=None, reply=None, replay=None, valid_read=False, **charge):
         fresh = False
         work_result = None
         with self.persistence.sessions() as db:
@@ -142,6 +142,12 @@ class Member:
                         if not current or not catalog.visible_for_planning(key) or tool_execution_snapshot(current) != snapshot:
                             raise Denied()
                 session.dispatch(entry, catalog, charge, call, reply, replay)
+                # 仅登记本次已预扣、通过核权与质量检查的新回执。接管重放不经过此分支。
+                if reply and valid_read:
+                    pages = [source for source in sources if workspace_page_range(source)]
+                    for ref in locators(pages, own.scope):
+                        saved.setdefault("worker_reads", []).append(dict(lease=run.lease_version,
+                            reader=own.address, debit=progress["team_budget"]["used"]["tools"], page=ref))
                 if checkpoint:
                     session.record(entry, self, checkpoint, catalog)
                 messages = saved.setdefault("messages", [])

@@ -76,10 +76,23 @@ class EvidenceNeed(BaseModel):
     refs: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=6)
 
 
+class ActionPreflight(BaseModel):
+    """本次任务剩余步骤的前提，不能授予工具或参数权限。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    missing: Literal["none", "user", "capability", "lookup"]
+    targets: list[Annotated[str, StringConstraints(min_length=1, max_length=220)]] = Field(
+        default_factory=list, max_length=MAX_CALLS_PER_PLAN)
+    ordered: StrictBool = False
+    repeat_of: Annotated[int, Field(gt=0)] | None = None
+
+
 class AgentDecisionInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     action: AgentAction
+    preflight: ActionPreflight | None = None
     resource: str = Field(default="", max_length=32)
     calls: list[AgentPlanCallInput] = Field(default_factory=list, max_length=MAX_CALLS_PER_PLAN)
     evidence_needs: list[EvidenceNeed] | None = Field(default=None, max_length=6)

@@ -136,9 +136,15 @@ def audit(manifests, reports, *, names=None):
                     ok = summary["questions"] == count and score[metric] == value / count
                 else:
                     ok = summary["total"] == count and summary[metric] == value
+                if name == "memory":
+                    subset = [row for row in rows.values() if total or row["category"] == category]
+                    ok = ok and all(summary[key] == sum(row[key] for row in subset)
+                                    for key in ("hits", "evidence", "injected"))
                 if not ok:
                     raise ValueError(f"{name} {label} {category} 报告汇总不符")
                 lines.append(f"{name} {label} {category} {value}/{count}")
+            if name == "memory":
+                lines.append(f"  证据 {summary['hits']}/{summary['evidence']}，注入 {summary['injected']} 条")
     return lines
 
 
@@ -189,13 +195,13 @@ def audit_followup(dataset, report):
 
 
 def agent_lines():
-    from scripts.public_bfcl_report import verify
+    from scripts.public_bfcl_report import execution_diagnostics, verify
 
     root = EVALS / "results/public"
     names = ("bfcl", "memory")
     manifests = {k: read(EVALS / f"public/{k}.json") for k in names}
     reports = {k: read(root / f"{LATEST[k]}.json") for k in names}
-    lines = ["历史实测（本次未重跑） · BFCL 首步规划与 LongMemEval 证据检索"]
+    lines = ["离线复核 · BFCL 首步规划与 LongMemEval 证据检索"]
     lines.extend(audit(manifests, reports, names=names))
     manifest = read(EVALS / "public/bfcl_multi.json")
     if manifest["revision"] != manifests["bfcl"]["revision"]:
@@ -204,7 +210,9 @@ def agent_lines():
     total = cases + len(manifest["rows"])
     turns = cases + sum(row["turns"] for row in manifest["rows"])
     batches = (("bfcl_multi_before", "9738c63"), ("bfcl_multi_intermediate", "argument_validation"),
-               ("bfcl_multi", "working_tree"))
+               ("bfcl_multi", "working_tree"), ("bfcl_multi_workspace", "2516a67"),
+               ("bfcl_multi_preflight", "action_preflight"), ("bfcl_multi_stateful", "stateful_prompt"),
+               ("bfcl_multi_planning", "stateful_planning"), ("bfcl_multi_continuation", "continuation_check"))
     for filename, implementation in batches:
         report = read(root / f"{filename}.json")
         if report["implementation"] != implementation:
@@ -223,7 +231,26 @@ def agent_lines():
             f"  补充信息后通过 {summary['resume_passed']}，停下和恢复均通过 {summary['stop_resume_passed']}，"
             f"失败原因（可重叠）{summary['issues']}",
         ])
+        if implementation not in ("9738c63", "argument_validation", "working_tree"):
+            detail = execution_diagnostics(report["rows"])
+            repeated = detail["same_write"]
+            lines.extend([
+                f"  规划拒绝（含已纠正）{summary['rejected']}，同参重复写 {sum(repeated.values())} 次 {repeated}",
+                f"  各会话首个失败轮的标记（可重叠）{detail['first_flags']}，"
+                f"上轮状态不符且本轮仅状态不符 {detail['carried']} 轮",
+            ])
     lines.append(f"公开样本 {total} 个，共 {turns} 个问题或交互轮。相同题目的不同版本与模式只计一次。")
+    holdout = read(root / "bfcl_multi_holdout.json")
+    if holdout["seed"] != 20270102:
+        raise ValueError("BFCL 独立组抽样种子不符")
+    for implementation, report in zip(("2516a67", "continuation_check"), holdout["runs"], strict=True):
+        if report["implementation"] != implementation:
+            raise ValueError("BFCL 独立组执行版本错配")
+        summary = verify(report, holdout["manifest"], holdout_of=manifest)
+        detail = execution_diagnostics(report["rows"])
+        lines.append(f"BFCL 独立组另列 {implementation} · 会话 {summary['passed']}/{summary['total']}，"
+                     f"交互轮 {summary['passed_turns']}/{summary['turns']}，规划请求 {report['requests']} 次，"
+                     f"应停仍写 {summary['write_on_stop']} 轮，同参重复写 {sum(detail['same_write'].values())} 次")
     dataset = read(EVALS / "personal_followup_v1.json")
     personal = read(EVALS / "results/personal_followup_inbox.json")
     counts = audit_followup(dataset, personal)
@@ -320,7 +347,7 @@ def main():
     parser.add_argument("--previous", action="store_true", help="核对上一组固定报告，默认核对最新复测")
     args = parser.parse_args()
     if args.agent and (args.export or args.previous):
-        parser.error("--agent 已包含三版多轮对照，请单独使用")
+        parser.error("--agent 已包含多轮对照，请单独使用")
     try:
         if args.agent:
             print(*agent_lines(), sep="\n")
