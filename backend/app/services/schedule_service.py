@@ -225,6 +225,7 @@ def draft(db, uid, payload):
 def control(db, uid, key, action):
     task = get(db, uid, key, lock=True)
     stamp = now()
+    progress = ''
     if action == 'confirm' and task.status == 'draft':
         # 与项目删除串行，避免确认事务提交时专属会话已经脱离工作区。
         model = db.scalar(select(Project.default_model).filter_by(user_id=uid, id=task.project_id)
@@ -242,7 +243,12 @@ def control(db, uid, key, action):
     elif action == 'resume' and task.status == 'paused':
         check_scope(db, task)
         _require_method(db, task)
-        if task.delivery == 'followup':
+        if task.schedule == 'once':
+            if (settings.schedule_grace_minutes is not None and task.next_run_at
+                    and utc(task.next_run_at) <= stamp):
+                task.next_run_at = None
+                progress = '已错过单次执行时间，不会自动补跑。如仍需执行，请点「立即试跑」。'
+        elif task.delivery == 'followup' or settings.schedule_grace_minutes is not None:
             task.next_run_at = occurrence(task, stamp, 1)
         task.status = 'active'
     elif action == 'cancel' and task.status != 'cancelled':
@@ -250,7 +256,7 @@ def control(db, uid, key, action):
         task.next_run_at = None
     else:
         raise HTTPException(409, '计划状态与操作不匹配')
-    task.updated_at, task.progress = stamp, ''
+    task.updated_at, task.progress = stamp, progress
     if task.delivery == 'followup' and action != 'confirm':
         _invalidate_followup(db, task)
     return _save(db, task)
@@ -340,6 +346,7 @@ def schedule_due(db):
     except Exception as exc:
         db.rollback()
         logger.error('跟进授权复核失败，保留原计划调度，异常类型 %s', type(exc).__name__)
+    grace = settings.schedule_grace_minutes
     due = and_(Plan.scheduler == WORKSPACE, Plan.user_id == uid, Plan.status == 'active',
                Plan.next_run_at <= stamp, ~_active())
     if not followup_enabled():
@@ -363,10 +370,21 @@ def schedule_due(db):
                     if task.delivery == 'followup':
                         _invalidate_followup(db, task)
                     continue
+                once = task.schedule == 'once'
+                task.next_run_at = None if once else occurrence(task, stamp, 1)
+                task.updated_at = stamp
+                # 游标回退时只推进日历。复用旧 ChatRun 再建 FollowupCheck 会撞主键并阻塞后续计划。
+                if db.scalar(select(ChatRun.id).where(ChatRun.schedule_id == key, ChatRun.scheduled_at == instant)):
+                    continue
+                if grace is not None and (stamp - instant).total_seconds() > grace * 60:
+                    task.progress = f'已超过 {grace} 分钟补跑宽限期，跳过截至 {instant.isoformat()} 的执行。'
+                    if once:
+                        task.status = 'paused'
+                        task.progress += '如仍需执行，请先恢复计划，再点「立即试跑」。'
+                    continue
+                task.progress = ''
                 request_id = f'scheduled:{key}:{instant.isoformat()}'
                 _enqueue(db, task, request_id=request_id, scheduled_at=instant)
-                task.next_run_at = None if task.schedule == 'once' else occurrence(task, stamp, 1)
-                task.updated_at = stamp
             count += 1
         except HTTPException as exc:
             if exc.status_code == 429:

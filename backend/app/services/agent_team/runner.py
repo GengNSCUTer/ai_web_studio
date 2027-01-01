@@ -7,11 +7,12 @@ import time
 
 from app.services import agent_plugins
 from app.services.agent_team import resources, session, work
-from app.services.agent_team.board import covered, project, public_board, seal, unseal
+from app.services.agent_team.board import (covered, dependency_owners, parent_refs, project, public_board, seal,
+                                           unseal, validate_dependencies)
 from app.services.agent_team.member import Denied, investigate
 from app.services.agent_team.exchange import Peer
 from app.services.chat_run_service import ChatRunService
-from app.services.chat_tool_runtime import ChatToolStateUnavailable
+from app.services.chat_tool_runtime import ChatToolStateUnavailable, _same_public_state
 from app.services.team_budget import MAX_PARALLEL, TeamBudgetExceeded
 from app.services.tool_invocation_runtime import InvocationRuntimeError
 
@@ -95,7 +96,7 @@ def _settle_verifications(board, saved, current):
                                                        delivered=msg["delivered"], locator=msg["locator"]))
 
 
-def _sync(persistence, board, step, *, resume=False, settle=False):
+def _sync(persistence, board, step, previous, capacity, *, resume=False, settle=False):
     with persistence.sessions() as db:
         run = work.lock_run(db, persistence)
         progress = json.loads(run.tool_progress_json)
@@ -105,6 +106,12 @@ def _sync(persistence, board, step, *, resume=False, settle=False):
             saved = unseal(run.id, progress["team_receipt"])
             if saved["round"] != step:
                 raise ChatToolStateUnavailable("团队恢复轮次不匹配")
+            identities = ("id", "member", "attempt", "depends_on")
+            proposed = project(board)["tasks"]
+            if len(proposed) != len(prior["tasks"]) or any(
+                    not _same_public_state(task[key], stored[key])
+                    for task, stored in zip(proposed, prior["tasks"]) for key in identities):
+                raise ChatToolStateUnavailable("团队成员或尝试归属已变化")
             if resume:
                 # 未发出请求或已有完整回执时继续原尝试。只有尚无结果的在途请求需要人工或父级重新判断。
                 for row, result, public in zip(board["tasks"], saved["results"], prior["tasks"], strict=True):
@@ -117,7 +124,12 @@ def _sync(persistence, board, step, *, resume=False, settle=False):
             for row, public in zip(board["tasks"], prior["tasks"], strict=True):
                 if public["status"] == "cancelled":
                     row.update(status="cancelled", reason="cancelled")
-                _merge_reads(row, saved.get("reads", {}).get(public["id"], []))
+                reads = saved.get("reads", {}).get(public["id"], ())
+                if reads and saved.get("readers", {}).get(public["id"]) != {
+                        key: public[key] for key in ("id", "member", "attempt")}:
+                    raise ChatToolStateUnavailable("团队读页与当前尝试不匹配")
+                _merge_reads(row, reads)
+            validate_dependencies({row["id"]: row for row in board["tasks"]})
             # 已收消息只表示对方作出了规划决策，不推断查证成功。
             if saved.get("messages"):
                 history = [m for m in board.get("exchanges", []) if m["round"] != step]
@@ -125,13 +137,18 @@ def _sync(persistence, board, step, *, resume=False, settle=False):
             if settle:
                 _settle_verifications(board, saved, project(board)["tasks"])
             board["version"] = prior["version"]
-        elif prior and prior["version"] not in {board["version"], board["version"] - 1}:
+        elif not _same_public_state(prior, previous):
             raise ChatToolStateUnavailable("团队任务版本已变化")
         public = project(board)
         pool = saved.setdefault("work", board.get("work", []))
         changed = work.reconcile(pool, public["tasks"])
         if pool:
             board["work"] = pool
+        # 同一批次的接管者可进一步降并发，不能放宽已登记的限制。
+        if "parallel" in saved:
+            capacity = min(capacity, saved["parallel"])
+            changed |= capacity != saved["parallel"]
+        saved["parallel"] = capacity
         changed = session.track(saved, public) or changed
         if public == prior:
             # 单项取消先更新公开状态。单独保存由此释放的归属，不额外产生公开版本。
@@ -139,15 +156,17 @@ def _sync(persistence, board, step, *, resume=False, settle=False):
                 progress["team_receipt"] = seal(run.id, saved)
                 run.tool_progress_json = json.dumps(progress)
                 db.commit()
-            return
+            return capacity
         if prior and board["version"] <= prior["version"]:
             board["version"] = public["version"] = prior["version"] + 1
-        results = [{key: row[key] for key in ("status", "reason", "locators")} for row in board["tasks"]]
+        results = [{key: row[key] for key in ("status", "reason", "locators", "dependency_owners") if key in row}
+                   for row in board["tasks"]]
         saved["results"] = results
         progress.update(team=public, team_round=step, team_receipt=seal(run.id, saved))
         run.tool_progress_json = json.dumps(progress)
         ChatRunService(db)._event(run, {"type": "team_board", "team_board": public_board(run)})
         db.commit()
+        return capacity
 
 
 async def _worker(context, state, row, public_id, refs):
@@ -175,25 +194,27 @@ def _claim_ready(rows, by_id, running, capacity, deadline):
     for index, row in enumerate(rows):
         if len(ready) >= free:
             break
-        if row["status"] not in {"queued", "blocked"} or row["member"] in busy:
+        if (row["status"] not in {"queued", "blocked"} or row["member"] in busy
+                or row.get("reason") == "dependency_revoked"):
             continue
         if not all(by_id[key]["status"] == "completed" for key in row["depends_on"]):
             continue
         if time.perf_counter() >= deadline:
             row.update(status="failed", reason="timeout")
             continue
+        if row["depends_on"]:
+            row["dependency_owners"] = dependency_owners(row, by_id)
         row.update(status="running", reason="")
         busy.add(row["member"])
         ready.append(index)
     return ready
 
 
-async def _schedule(context, state, board, sync):
+async def _schedule(context, state, board, sync, capacity):
     rows = board["tasks"]
     by_id = {row["id"]: row for row in rows}
-    capacity = min(MAX_PARALLEL, context.service.run_policy.max_parallel_calls)
     # 同一提案内任务和尝试编号固定。只建一次地址表，实际收件资格仍由持锁读取的运行状态决定。
-    peers = {row["id"]: Peer({k: row[k] for k in ("id", "member", "attempt")})
+    peers = {row["id"]: Peer({k: row[k] for k in ("id", "member", "attempt")}, accepting=False)
              for row in project(board)["tasks"]}
     state = {**state, "team_peers": peers}
     jobs = {}
@@ -211,8 +232,12 @@ async def _schedule(context, state, board, sync):
                     row = rows[index]
                     if row["status"] != "running":
                         continue
-                    refs = [*row["locators"], *(ref for other in rows if other["id"] in row["depends_on"]
-                                               for ref in other["locators"])]
+                    # 接管后并发可能收窄。尚未获槽的 running 任务不能收件或成为等待目标。
+                    peers[f"T{index + 1}"].accepting = True
+                    # 有依赖的重查不沿用自己上次基于旧上游产生的线索。
+                    refs = list(row["locators"]) if row["depends_on"] else parent_refs(row)
+                    for key in row["depends_on"]:
+                        refs.extend(by_id[key]["locators"])
                     # 清空继承的 LangGraph 配置、父 Task 回执和持久化 ContextVar。
                     job = asyncio.create_task(_worker(context, state, row, f"T{index + 1}", refs),
                                               context=agent_plugins.bind_member(Context()))
@@ -221,6 +246,7 @@ async def _schedule(context, state, board, sync):
                 for row in rows:
                     if row["status"] == "queued":
                         row.update(status="blocked", reason="dependency_failed")
+                validate_dependencies(by_id)
                 await sync(settle=True)
                 return
             for job, row in jobs.items():
@@ -233,9 +259,7 @@ async def _schedule(context, state, board, sync):
             for job in done:
                 row = jobs.pop(job)
                 if row["status"] != "cancelled":
-                    previous = row["locators"]
                     row.update(job.result())
-                    _merge_reads(row, previous)
             # 先确认完成与取消的竞态，再让下游任务消费结果。
             await sync()
     finally:
@@ -250,14 +274,24 @@ async def run_batch(state, context):
         raise ChatToolStateUnavailable("协作授权已变化")
     agent = state["agent_state"]
     board = unseal(persistence.claim.run_id, agent.pop("team_proposal"))
+    previous = project(unseal(persistence.claim.run_id, agent["team_state"])) if "team_state" in agent else None
+    if not agent_plugins.restrict("team", True, status="dispatch"):
+        raise agent_plugins.AgentPolicyError("生命周期策略拒绝协作派发")
+    requested = {key for row in board["tasks"] if row["status"] in {"queued", "blocked", "running"}
+                 for key in row.get("resources", ())}
+    if requested and not requested <= resources.readers(context).keys():
+        raise agent_plugins.AgentPolicyError("协作资源授权已变化")
+
+    limit = agent_plugins.restrict("team_parallel", min(MAX_PARALLEL, context.service.run_policy.max_parallel_calls))
 
     async def sync(*, resume=False, settle=False):
         async with persistence.write_lock:
-            await asyncio.to_thread(_sync, persistence, board, state["round_index"], resume=resume, settle=settle)
+            return await asyncio.to_thread(_sync, persistence, board, state["round_index"], previous, limit,
+                                           resume=resume, settle=settle)
 
     started = time.perf_counter()
-    await sync(resume=True)
-    await _schedule(context, state, board, sync)
+    capacity = await sync(resume=True)
+    await _schedule(context, state, board, sync, capacity)
     rows = board["tasks"]
     state["execution_elapsed_ms"] += int(1000 * (time.perf_counter() - started))
     # 新定位可以支持下一轮核验，不增加生产性证据或时间额度。

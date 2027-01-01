@@ -158,7 +158,7 @@ def run(provider, suite, rounds, answers=None, first_round=1):
                     batch = replay(dataset, "C", arm=arm, round_number=number)
                 rows.extend(batch)
                 counts.append(score(batch))
-        report = dict(dataset=dataset["name"], rounds=rounds, rows=rows, counts={"C": counts})
+        report = dict(dataset=dataset["name"], rounds=rounds, rows=rows, counts={"C": counts}, recheck=True)
     checked = (row for row in report["rows"] if row["run_status"] != "skipped")
     for row, replies in zip(checked, provider.checks, strict=True):
         cached = [a.get("cached_input_tokens") for a in row["attempts"]]

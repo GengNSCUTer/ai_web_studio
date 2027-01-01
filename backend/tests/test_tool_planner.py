@@ -385,7 +385,7 @@ class ToolPlannerTest(unittest.TestCase):
 
         asyncio.run(run_test())
 
-    def test_schema_validator_normalizes_array_and_enum_defaults(self) -> None:
+    def test_schema_validator_joins_map_origins_and_keeps_unconstrained_type(self) -> None:
         catalog = ToolCatalog()
         definition = catalog.get("amap.maps.distance")
 
@@ -482,6 +482,41 @@ class ToolPlannerTest(unittest.TestCase):
         )
 
         self.assertEqual(plan.calls[0].arguments, {"query": "x"})
+
+    def test_no_query_injection_in_explicit_plan_or_skill_fallback(self):
+        catalog = ToolCatalog()
+        planner = LLMToolPlanner(catalog=catalog)
+        for required, adapter, expected in [
+            ([], {}, [{}]),
+            (["query"], {}, []),
+            (["query"], {"default_arguments": {"query": "公开"}}, [{"query": "公开"}]),
+            (["query"], {"fixed_arguments": {"query": "固定"}}, [{}]),
+        ]:
+            tool = ToolDefinition("test.lookup", "test", "lookup", "查询", "测试", source_type="mcp",
+                input_schema={"type": "object", "properties": {"query": {"type": "string"}},
+                              "required": required}, adapter=adapter)
+            catalog._definitions[tool.tool_key] = tool
+            plan = planner._parse_llm_plan(
+                text='{"should_use_tools":true,"calls":[{"tool_key":"test.lookup","arguments":{}}]}',
+                query="私有任务", allowed_tool_keys={tool.tool_key})
+            self.assertEqual([call.arguments for call in plan.calls], expected)
+            fallback = planner._candidate_fallback_plan(query="私有任务", candidate_tools=[tool],
+                                                        allowed_tool_keys={tool.tool_key})
+            self.assertFalse(fallback.calls)
+
+    def test_fallback_does_not_run_zero_argument_plugins_or_writes(self):
+        planner = LLMToolPlanner()
+        listing = planner.catalog.get("workspace.files.list")
+        for tool in [replace(listing, read_only=False), replace(listing, provider="external"),
+                     replace(listing, tool_key="custom.plugin", adapter_type="custom")]:
+            plan = planner._candidate_fallback_plan(query="请求", candidate_tools=[tool],
+                                                    allowed_tool_keys={tool.tool_key})
+            self.assertFalse(plan.calls)
+
+    def test_deterministic_map_call_has_no_extra_query(self):
+        plan = DeterministicToolPlanner().plan(query="深圳和广州天气怎么样", enabled=True)
+        self.assertTrue(plan.calls)
+        self.assertTrue(all("query" not in c.arguments for c in plan.calls))
 
     def test_llm_planner_does_not_inject_query_into_strict_schema_without_query_field(self) -> None:
         definition = ToolDefinition(

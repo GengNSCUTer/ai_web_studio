@@ -5,8 +5,12 @@ from collections import Counter
 import json
 from pathlib import Path
 import tempfile
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
 EVALS = ROOT / "backend/evals"
 RUNTIME = ROOT / ".runtime"
 LATEST = {"bfcl": "bfcl_planning", "hotpot": "hotpot_review", "memory": "memory_coverage",
@@ -80,9 +84,9 @@ def check_rows(name, expected, rows, *, answer=False):
     return actual
 
 
-def audit(manifests, reports):
+def audit(manifests, reports, *, names=None):
     lines = []
-    for name in GROUPS:
+    for name in names or GROUPS:
         manifest = manifests[name]
         expected = specs(name, manifest)
         report = reports[name]
@@ -107,7 +111,15 @@ def audit(manifests, reports):
             for key, r in rows.items():
                 if name == "bfcl":
                     hit = r["result"] == "pass"
+                    if hit:
+                        stopped = r["category"] == "irrelevance"
+                        if (stopped and (r["calls"] or r["action"] not in ("finish", "clarify"))
+                                or not stopped and (r["action"] != "call" or not r["calls"]
+                                                    or r.get("gold_match") is not True or r.get("schema_invalid") is not False)):
+                            raise ValueError(f"BFCL 首步通过记录不符 {key}")
                 elif name == "memory":
+                    if r["mode"] != label.split()[0] or not 0 <= r["hits"] <= r["evidence"]:
+                        raise ValueError(f"LongMemEval 模式或证据数不符 {key}")
                     hit = r["hits"] == r["evidence"] > 0
                 elif metric == "recall_at_5":
                     hit = 0 < r["after"] <= 5
@@ -127,6 +139,103 @@ def audit(manifests, reports):
                 if not ok:
                     raise ValueError(f"{name} {label} {category} 报告汇总不符")
                 lines.append(f"{name} {label} {category} {value}/{count}")
+    return lines
+
+
+def audit_followup(dataset, report):
+    """按同一委托的先后时点复核已结算动作、引文和实际待看卡片。"""
+    from scripts.evaluate_followup import _score_case, score
+
+    if (report["dataset"] != dataset["name"] or report["suite"] != "followup" or report["mode"] != "live"
+            or report["rounds"] != 1 or report["model"] != "deepseek-flash"):
+        raise ValueError("跟进题本、轮次或模型不符")
+    rows = iter(report["rows"])
+    seen = set()
+    for track in dataset["tracks"]:
+        prior = set()
+        corrected = False
+        for i, step in enumerate(track["steps"], 1):
+            key = f"{track['id']}:D{i}"
+            row = next(rows, None)
+            corrected |= any(change["action"] == "revise" for change in step["feedback"])
+            if (not row or key in seen or row["case_id"] != key or row["strategy"] != "C" or row["round"] != 1
+                    or row["track"] != track["id"] or row["split"] != track["split"] or row["at"] != step["at"]
+                    or row["corrected"] is not corrected or row["run_status"] != "succeeded"):
+                raise ValueError(f"跟进时点缺失、重复或结算不符 {key}")
+            seen.add(key)
+            attempts = row["attempts"]
+            complete = bool(step["events"]) and all(e.get("text") and not e.get("error") for e in step["events"])
+            if (row["input_complete"] is not complete or row["requests"] != len(attempts)
+                    or row["actual"] not in ("notify", "quiet", "prepare", "incomplete", "superseded")
+                    or row["actual"] in ("notify", "prepare") and row["proposal"] != row["actual"]
+                    or row["retries"] != max(0, len(attempts) - 1) or len(attempts) > 2
+                    or bool(attempts) != complete or row["proposal"] != (attempts[-1]["proposal"] if attempts else None)
+                    or any(a["json_mode"] is not True or not a["input_tokens"] or not a["output_tokens"] for a in attempts)
+                    or any(row[k] != sum(a[k] for a in attempts) for k in ("input_tokens", "output_tokens"))
+                    or type(row["inbox_count"]) is not int or row["inbox_count"] != row["visible_messages"]
+                    or row["inbox_count"] != int(row["actual"] == "notify")):
+                raise ValueError(f"跟进请求或待看卡片不符 {key}")
+            result = _score_case(step["expected"], row, step["events"], prior)
+            for field in ("expected", "required_citations", "evidence_ids", "violations", "duplicate", "valid", "missing"):
+                if row[field] != result[field]:
+                    raise ValueError(f"跟进评分不符 {key} {field}")
+            if row["actual"] == "notify":
+                prior.add(f"D{i}")
+    counts = score(report["rows"])
+    if (next(rows, None) is not None or counts["requests"] != report["requests"]
+            or report["counts"] != {"C": [counts]}):
+        raise ValueError("跟进条数、请求或汇总不符")
+    return counts
+
+
+def agent_lines():
+    from scripts.public_bfcl_report import verify
+
+    root = EVALS / "results/public"
+    names = ("bfcl", "memory")
+    manifests = {k: read(EVALS / f"public/{k}.json") for k in names}
+    reports = {k: read(root / f"{LATEST[k]}.json") for k in names}
+    lines = ["历史实测（本次未重跑） · BFCL 首步规划与 LongMemEval 证据检索"]
+    lines.extend(audit(manifests, reports, names=names))
+    manifest = read(EVALS / "public/bfcl_multi.json")
+    if manifest["revision"] != manifests["bfcl"]["revision"]:
+        raise ValueError("BFCL 两组题本的上游版本不符")
+    cases = sum(len(manifests[k]["rows"]) for k in names)
+    total = cases + len(manifest["rows"])
+    turns = cases + sum(row["turns"] for row in manifest["rows"])
+    batches = (("bfcl_multi_before", "9738c63"), ("bfcl_multi_intermediate", "argument_validation"),
+               ("bfcl_multi", "working_tree"))
+    for filename, implementation in batches:
+        report = read(root / f"{filename}.json")
+        if report["implementation"] != implementation:
+            raise ValueError("BFCL 多轮执行版本错配")
+        summary = verify(report, manifest)
+        lines.extend([
+            f"BFCL 多轮 {implementation} · 会话 {summary['passed']}/{summary['total']}，"
+            f"交互轮 {summary['passed_turns']}/{summary['turns']}，调用完全匹配 {summary['exact_turns']} 轮，"
+            f"规划请求 {report['requests']} 次，工具调用 {summary['calls']} 次",
+            f"  状态一致 {summary['state_turns']}/{summary['turns']} 轮，"
+            f"会话末状态一致 {summary['final_state_passed']}/{summary['total']}",
+            f"  预算耗尽 {summary['exhausted']} 轮，意外写入 {summary['issues'].get('unexpected_write', 0)} 轮，"
+            f"写调用 {summary['writes']} 次，同轮同名重复写调用 {summary['repeated_write_names']} 次",
+            f"  应停时通过 {summary['stopped']}/{sum(summary['stop_actions'].values())}，"
+            f"应停仍写 {summary['write_on_stop']} 轮，末次动作 {summary['stop_actions']}",
+            f"  补充信息后通过 {summary['resume_passed']}，停下和恢复均通过 {summary['stop_resume_passed']}，"
+            f"失败原因（可重叠）{summary['issues']}",
+        ])
+    lines.append(f"公开样本 {total} 个，共 {turns} 个问题或交互轮。相同题目的不同版本与模式只计一次。")
+    dataset = read(EVALS / "personal_followup_v1.json")
+    personal = read(EVALS / "results/personal_followup_inbox.json")
+    counts = audit_followup(dataset, personal)
+    incomplete = sum(row["actual"] == "incomplete" for row in personal["rows"])
+    lines.extend([
+        f"合成个人跟进另列 · {len(dataset['tracks'])} 条连续委托，{counts['total']} 个时点，"
+        f"请求 {counts['requests']} 次，合格 {counts['valid']}/{counts['total']}",
+        f"  命中 {counts['hits']}/{counts['required']}，误报 {counts['false_positives']}，漏报 {counts['missed']}，"
+        f"重复 {counts['duplicates']}，静默 {counts['quiet_correct']}/{counts['quiet_required']}，"
+        f"失效 {counts['superseded_correct']}/{counts['superseded_required']}，待看不符 {counts['inbox_mismatches']}",
+        f"  待核 {counts['prepared']}，检查不完整 {incomplete}，改口后合格 {counts['corrected_valid']}/{counts['corrected']}",
+    ])
     return lines
 
 
@@ -206,11 +315,17 @@ def load_reports(*, previous=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--agent", action="store_true", help="单独复算工具、长期记忆和个人跟进")
     parser.add_argument("--export", action="store_true", help="从已准备的公开缓存重建本地题本")
     parser.add_argument("--previous", action="store_true", help="核对上一组固定报告，默认核对最新复测")
     args = parser.parse_args()
-    manifests = {k: read(EVALS / f"public/{k}.json") for k in GROUPS}
+    if args.agent and (args.export or args.previous):
+        parser.error("--agent 已包含三版多轮对照，请单独使用")
     try:
+        if args.agent:
+            print(*agent_lines(), sep="\n")
+            return
+        manifests = {k: read(EVALS / f"public/{k}.json") for k in GROUPS}
         lines = audit(manifests, load_reports(previous=args.previous))
     except (OSError, KeyError, TypeError, ValueError) as exc:
         parser.error(f"公开题核对失败 {exc}")

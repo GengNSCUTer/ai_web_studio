@@ -115,9 +115,16 @@ class MemoryRetrievalResult:
             service = MemoryService(UserMemoryRepository(db), ConversationRepository(db))
             versions = {record["id"]: record["version"] for record in self.records}
             rows = service.repo.list_for_retrieval(user_id, project_id, memory_ids=versions, include_vectors=False)
-            current = {row.id for row in service.valid_sources(rows) if row.version == versions[row.id]
-                       and service._memory_matches_project_scope(memory=row, user_id=user_id, project_id=project_id)
+            working = {record["id"]: record for record in self.records if record.get("reason") == "working_set"}
+            unchanged = [row for row in rows if row.version == versions[row.id]]
+            regular = [row for row in unchanged if row.id not in working]
+            current = {row.id for row in service.valid_sources(regular)
+                       if service._memory_matches_project_scope(memory=row, user_id=user_id, project_id=project_id)
                        and row.sensitivity != "sensitive" and not contains_credential(row.title, row.content)}
+            if working:
+                facts, _ = service.current_working_set(user_id, project_id, [row for row in unchanged if row.id in working])
+                current.update(row.id for row in facts
+                               if service._memory_scope(row, user_id) == working[row.id]["project_id"])
             self.records = [record for record in self.records if record["id"] in current]
         else:
             self.records = []
@@ -575,18 +582,18 @@ class MemoryRetrievalService:
 
 
 def memory_guard(db, *, user_id, conversation_id, project_id, injected):
-    """仅持有实际注入的 ID 和版本。每次外送使用独立短事务，不重查或保留其他记忆。"""
+    """仅持有实际注入的版本与范围。每次外送用独立短事务复核，续问需排除新增覆盖。"""
     if not injected:
         return None
-    versions = tuple((item["id"], item["version"]) for item in injected)
+    versions = [dict(id=item["id"], version=item["version"], reason=item.get("reason"),
+                     project_id=item.get("project_id"), line="") for item in injected]
     bind = db.get_bind()
 
     def verify():
         with Session(bind, autoflush=False) as session:
             visible = session.scalar(select(Conversation.id).where(Conversation.id == conversation_id,
                 Conversation.user_id == user_id, Conversation.project_id == project_id))
-            result = MemoryRetrievalResult(records=[{"id": key, "version": version, "line": ""}
-                                                     for key, version in versions])
+            result = MemoryRetrievalResult(records=versions.copy())
             result.recheck_for_prompt(session, user_id=user_id, project_id=project_id)
             if not visible or result.count != len(versions):
                 raise HTTPException(409, "长期记忆已变化")

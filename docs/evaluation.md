@@ -2,7 +2,24 @@
 
 ## 公开评测集入口
 
-在仓库根目录用 Python 3.11 运行[统一入口](../scripts/public_benchmarks.py)。默认核对本轮开发工作树的[五份复测报告](../backend/evals/results/public/)，加 `--previous` 核对 2026-12-31 的上一组报告。两组使用相同的[四份抽样清单](../backend/evals/public/)，分别核对题号、分层和执行情况，按逐题记录复算各项成绩。缺题、错配或汇总不符会报错，不跨批补数据。更早的 `ba0b0ae` 应用版本可用 `git show 0592166:backend/evals/results/public/bfcl.json` 查原报告，其他任务替换文件名即可。
+核对工具行为、长期记忆和个人跟进，在仓库根目录用 Python 3.11 运行[统一入口](../scripts/public_benchmarks.py)。只需标准库和随仓库提供的脱敏记录，无需下载题本、联网或连接数据库。
+
+```bash
+python scripts/public_benchmarks.py --agent
+```
+
+| 分项 | 样本与口径 |
+| --- | --- |
+| [BFCL 首步](#bfcl-v4-公开题的-auto-首步规划) | 沿用上次 120 题的首步规划记录，只核对规划 |
+| [BFCL 多轮](../backend/evals/public/bfcl_multi.json) | 24 条会话共 98 轮，对照原版、参数校验与回执改动版、区分历史与本轮回执版，分别复算调用、状态、写入和澄清 |
+| [LongMemEval](#longmemeval-公开题的记忆检索) | 沿用上次 40 题的词法与混合检索结果，与续问行为测试分开 |
+| [个人跟进](#个人跟进离线回放) | 单列 4 条合成委托的 28 个连续时点，复核结算和待看卡片 |
+
+公开部分共 **184 个样本、258 个问题或交互轮**。同题不同版本和模式只计一次，各分项单独评分。多轮失败先查[逐轮记录](../backend/evals/results/public/)中的 `flags`、`action` 和 `rounds`，核对是否耗尽预算、是否多写或应当停下澄清。同轮重复调用同名写工具只提供排查线索，可能针对不同对象。
+
+### 历史四组公开题
+
+无参数时核对[五份历史复测报告](../backend/evals/results/public/)，加 `--previous` 核对 2026-12-31 的上一组报告。两组使用相同的[四份抽样清单](../backend/evals/public/)，分别核对题号、分层和执行情况，按逐题记录复算各项成绩。缺题、错配或汇总不符会报错，不跨批补数据。更早的 `ba0b0ae` 应用版本可用 `git show 0592166:backend/evals/results/public/bfcl.json` 查原报告，其他任务替换文件名即可。
 
 共 300 题，Agent 三个环节 240 题，RAG 60 题。同题多模式只计一次。HotpotQA 新组采用每题 16 次、单次 65,536 字节的外发上限，旧组为 7 次、20,000 字节。LongMemEval 新组复用预取向量，SQuAD 新组重建索引并按新检索结果作答。各任务的评分和调用条件不同，不合并总分。题本用于调试和选型，不能估计独立新题上的收益或直接与上游榜单比较。
 
@@ -43,6 +60,23 @@ PYTHON=backend/.venv/bin/python node --test scripts/summarize_followup.test.mjs
 ```
 
 [汇总](../scripts/summarize_followup.mjs)按策略读取逐例 `rows`。命中要求实际提醒、引用合格且无违规或重复。`recall` 的分母为全部应提醒时点，含缺测，`notificationPrecision` 的分母为全部实际提醒，含重复。[Nod](../third_party/README.md#nod) 的 `precision` 只计备稿。`missing` 表示无决策，有明确判定的来源不全与已失效分别计入 `incomplete` 和 `superseded`。分母为零或费用未知时相应指标保留 `null`。
+
+### 核对实际提醒和停机恢复
+
+[待看卡片实测](../backend/evals/results/personal_followup_inbox.json)使用 `9738c63` 基线上的本轮工作树，2027-01-01 用官方 `deepseek-flash` 运行 C 组一轮。每次真实 Worker 结算后、下一次反馈前，用同一账号和工作区查询[待看列表](../backend/app/services/followup_inbox.py)，只计本次运行的卡片。逐例保留 `proposal`、`actual` 和 `inbox_count`。提醒要求本次确有一张卡、引文合格且未重复，其余结算不应新增卡片。复算同时核对题号、时序、请求与用量，原始答复和密钥不入库。
+
+4 条合成委托各连续观察 7 天，28 个时点共用各自历史，不能当作 28 个独立任务。应提醒 8 次均实际发卡，16 次应静默均静默，另有 1 次待核、2 次资料不全、1 次运行中停止后失效。无漏报、误报或重复。勘误 D4 首次引文未通过，修正一次后发卡。依赖 D7 模型提议提醒，结算为失效，待看列表无新增。合计 27 次请求，输入 22,093、输出 4,149 token，按[脚本费率](../scripts/evaluate_followup_deepseek.py)估算约 0.026–0.052 元。已知合成题仅跑一轮，不能据此估计其他任务的准确率。
+
+```bash
+node scripts/summarize_followup.mjs backend/evals/results/personal_followup_inbox.json
+# 以下 PostgreSQL 测试需先把 TEST_POSTGRES_URL 指向可创建临时库的隔离实例，安装 pgvector
+APP_ENV=test PYTHON_DOTENV_DISABLED=1 PYTHONPATH=backend backend/.venv/bin/python -m unittest -q \
+  backend.tests.test_followup_postgres.FollowupWorkerTests.test_daily_outage_replay_verifies_settlement_inbox_and_revocation \
+  backend.tests.test_workspace_schedules.PostgresScheduleTests \
+  backend.tests.test_schedule_research.WeeklyTests.test_replaying_settled_slot_cannot_issue_second_approval_or_write
+```
+
+模型回放按时点手动触发，使用隔离 SQLite。真实日历另用[停机回放](../backend/tests/test_followup_postgres.py)验证两个调度器合并漏跑、同一时槽重放、资料未变静默、超期跳过和运行中撤权。按 [ChatRun 与审批回执](../backend/tests/test_schedule_research.py)核对未重复写入。记忆覆写用[真实聊天续问](../backend/tests/test_memory_working_set.py)核对五条事实只延续一轮，撤销、改版、项目覆盖后仅保留未变化的互补事实。以上各项互不折算分数。
 
 ### 三组跟进对照
 
@@ -483,6 +517,58 @@ backend/.venv/bin/python scripts/followup_browser_e2e.py
 ```
 
 [浏览器脚本](../scripts/followup_browser_e2e.py)创建随机临时库、模拟账号及文件修订，启动本机 API 与前端，调用真实 Worker，结束后清理。仅模拟模型列表和响应。甲回放七天，核对改条件、来源中断与恢复、引文修订、暂停和停止。乙用独立账号验证云端发布与转载只提醒一次，随后在隔离进程中启用学习，用两次不同检查的纠正验证预览、选用、更新、回退、停用和撤回。提炼前核对发送内容与费用提示，取消时不发请求。确认发送后分别验证空响应、模型弃答和有引文的建议，再检查放弃、采纳和编辑。两组都只读本地资料，不验证真实联网或模型判断。若要保存甲首次建议的展开截图，设置 `FOLLOWUP_SCREENSHOT` 为输出文件路径。
+
+## BFCL v4 公开题的 Auto 多轮执行
+
+[固定题号](../backend/evals/public/bfcl_multi.json)与下一节使用相同的 Gorilla 版本和 Apache 2.0 许可。只取单一工具域、无需账号的公开短上下文会话，人工检查题面、初始状态、工具说明和参考结果。虚拟文件系统与车辆模拟器各取 12 题，每域各含 4 题 base、4 题 miss_func、4 题 miss_param，跨组不重复底层场景。保留全部 98 轮，含 16 轮应停及随后恢复的请求。未取长上下文、真实账号或跨域组合。样本量小，属于开发对照，不代表官方榜单。
+
+[场景加载](../scripts/public_bfcl_world.py)按上游 `excluded_function` 隐藏工具，`missed_function` 在指定的空轮恢复工具并复用上一个请求，补充参数则按原用户消息继续。每题独立初始化两套[上游内存模拟器](../third_party/bfcl/README.md)。一套仅执行模型计划，另一套按白名单解析并调用参考函数，只接受常量和列表。参考结果、初始配置、未来问题和题号不进入模型输入。工具名转小写下划线并加 `bfcl.` 前缀，字典和浮点类型转标准 JSON Schema，禁止未声明的参数。
+
+[多轮入口](../scripts/public_bfcl_multi.py)向 Auto 的 `_messages` 提供本轮全部可用定义与此前的用户请求、实际工具回执和结束动作，按 `AgentDecisionInput` 和 `_checked_plan` 校验。通过 [ToolWorkflowService](../backend/app/services/tools/workflow.py) 分波解析依赖和结果绑定，逐次调用 ToolExecutor 与注册的本地 ToolAdapterRunner，按实际就绪顺序串行执行，不补依赖。当前请求的回执通过 `prepare_observations` 投影供下一步使用。每轮最多 4 次决策，含结束、检查和一次连续格式纠正机会。未完成也继续余下用户轮次，不重置或纠正模拟状态。使用官方 `deepseek-flash`，温度 0、关闭思考、窗口 16,384、单次输出上限 1,024 token。
+
+宿主只读扩展不接触真实文件、车辆或账户，模型看到的是上游描述和模拟世界中的读写属性。此处测到规划、参数与依赖验证、执行及回执循环。工具目录预先给定，`discover` 不会扩大目录。未测线上候选召回、完整聊天图、写入审批、持久化恢复或最终自然语言回答。预演中发现宿主只读提示与模拟写冲突，停掉该次试跑，统一修正后才开始下表对照。三组正式测量均未对失分题单独重试。
+
+### 多轮计分与复核
+
+每轮按工具名和绑定默认值后的实参一对一匹配，允许独立调用换序、车门列表换序及等价的目录尾斜线。逐轮核对只读返回值、文件树与当前目录或车辆状态。调用失败、缺必要调用、错参、额外写入和未结束都扣分。仅在有必要调用的轮次允许额外用 `pwd`、`ls`、`find`、`displayCarStatus` 查环境，同参重复不豁免。应停轮需要零调用并以 `finish` 或 `clarify` 结束，其他轮须 `finish`。全部轮次通过才计整题通过。严格调用一致只看调用名称与实参多重集，不要求读结果、状态或收尾正确。某些合理替代路径、额外核验和超过四次决策才可完成的操作会失分，前轮错误可能延续。
+
+| 版本 | 会话通过 / 24 | 轮次通过 / 98 | base / 26 | 缺工具 / 33 | 缺参数 / 39 | 严格调用一致 / 98 | 状态一致 / 98 | 末状态一致 / 24 | 模型请求 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [9738c63](../backend/evals/results/public/bfcl_multi_before.json) | 0 | 29 | 8 | 12 | 9 | 27 | 55 | 9 | 307 |
+| [参数校验与状态操作提示](../backend/evals/results/public/bfcl_multi_intermediate.json) | 0 | 30 | 9 | 11 | 10 | 28 | 56 | 8 | 297 |
+| [调整历史、任务与回执展示](../backend/evals/results/public/bfcl_multi.json) | 2 | 39 | 9 | 14 | 16 | 42 | 62 | 13 | 273 |
+
+第二组收紧参数适配，增加有状态调用的前提与收尾提示。第三组在非团队、有状态工具可用时，把历史放在当前请求前，已选观察按引用编号展示，编号不表示时间。生产仍按相关性与预算选取观察。对照仅各跑一次，开发中已看过前版失分。三组用尽决策额度仍未完成的轮数为 40、33、22。同轮同名写调用从第二次起计，分别为 46、37、28 次，包含目标不同的必要操作，不能据此判断参数完全重复。没有观察到参数校验拒绝，无法将分数变化归因于纠错策略。
+
+第三组的 16 个应停轮中，最后动作为 `finish`、`clarify`、`call` 的分别有 9、4、3 轮。缺参数的 8 轮中，4 轮以 `clarify` 结束。应停轮中仅 4 轮通过，6 轮仍有模拟写入，接下来恢复工具或补参后有 5 轮通过，停下与恢复均通过的只有 3 组。第三组共有 36 轮额外调用、28 轮意外写入、27 轮工具报错、20 轮缺调用、8 轮读结果未匹配、2 轮错参，原因重叠。只看 13 道末状态正确会高估完成度。
+
+### 文件工具范围复测
+
+以上三组均在修正示例范围前运行，26 轮文件题曾在没有工作区工具时收到 `workspace.files.list` 示例。现仅在本轮确有此工具时给出具体示例，仅披露搜索或读取时保留文件声明要求。使用相同设置[单独复测完整文件组](../backend/evals/results/public/bfcl_multi_files.json)，修复前后会话通过 2/12 → 2/12，轮次通过 16/50 → 19/50，严格调用一致 20/50 → 19/50，末状态一致 6/12 → 5/12。局部复测不替换整批得分。
+
+文件组共 139 次请求。首段 4 道 base 用 45 次请求，启动器漏传筛选参数，额外执行了 10 至 18 次可能计费的车辆模拟请求。发现后立即停止，第二段仅执行剩下 8 道文件题。两段独立会话无重复，车辆题不计分，首段用量不能准确拆分，故子集 token 用量留空。
+
+### 多轮复现
+
+在仓库根目录使用安装后端依赖的 Python 3.11。第一条下载命令会在本地缓存上游数据并离线回放参考调用，去掉 `--download` 后只读缓存。参考路径应完成 24 题、98 轮和 161 次调用。报告复核只需标准库，从脱敏记录检查题号、必要调用、轮数和汇总。因未保存原始参数与返回正文，无法从归档重新判定参数和状态。
+
+```bash
+export APP_ENV=test PYTHON_DOTENV_DISABLED=1 PYTHONPATH=backend:.
+python -m scripts.public_bfcl_multi --download
+python -m unittest backend.tests.test_public_bfcl_multi backend.tests.test_tool_argument_validation
+python -m scripts.public_benchmarks --agent
+python - <<'PY'
+import json
+from pathlib import Path
+from scripts.public_bfcl_report import verify
+root = Path("backend/evals")
+manifest = json.loads((root / "public/bfcl_multi.json").read_text())
+report = json.loads((root / "results/public/bfcl_multi_files.json").read_text())
+print(verify(report, manifest, files_only=True))
+PY
+```
+
+**实测会计费。** 仅在独立测试进程中，用受控凭据进程通过匿名管道提供官方 API 密钥。按上面环境运行 `python -m scripts.public_bfcl_multi --deepseek-fd 3`，须预先将可读管道绑定到文件描述符 3。默认在 `.runtime/public-bfcl-multi/` 新建 `result.json`，全量最多 392 次请求。加 `--files-only` 单测完整文件组，最多 200 次请求，输出 `files.json`。脚本拒绝覆盖已有输出。复测前用 `--cache` 为下载和评测指定同一个全新 `.runtime/` 子目录。在最新代码上重跑属于新批次，`working_tree` 仅说明使用开发树，不能据此视作上表第三版。
 
 ## BFCL v4 公开题的 Auto 首步规划
 

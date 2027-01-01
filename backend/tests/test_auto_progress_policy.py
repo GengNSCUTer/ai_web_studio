@@ -112,6 +112,48 @@ class AutoProgressTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["previous_turn"]["reason"], "progress_at_target")
         self.assertEqual(model.requests[2]["progress"]["step"], 2)
 
+    async def test_repeated_success_advises_once_and_allows_a_new_route(self):
+        from app.services import agent_plugins
+        from backend.tests.test_agent_plugins import installed
+
+        _, _, store = self.fixture()
+        events = []
+
+        def change_route(request):
+            hint = request["progress"]["next_step"]
+            self.assertIn("工具和参数相同", hint)
+            self.assertNotIn("file_id", hint)
+            self.assertNotIn("sha256", hint)
+            return auto.plan_call("workspace.files.list", call_id="list")
+
+        model = auto.ScriptedModel(auto.plan_call("workspace.files.read", {"file_id": "f"}),
+                                   auto.plan_call("workspace.files.read", {"file_id": "f"}, "again"),
+                                   change_route, {"action": "finish"})
+        with installed(agent_plugins.AgentPlugin("sample", "1", events.append)), agent_plugins.run_scope(resumed=False):
+            await self.run_agent(store, model, "请读取工作区文件 notes.txt 并列出其他文件。")
+        self.assertEqual(len(model.requests), 4)
+        self.assertEqual(sum("工具和参数相同" in r["progress"].get("next_step", "") for r in model.requests), 1)
+        self.assertEqual(store.attempts_used(), 2)
+        self.assertEqual([e.stage for e in events if e.stage.startswith("tool_")],
+                         ["tool_start", "tool_finish", "tool_reused", "tool_start", "tool_finish"])
+
+    async def test_identical_search_with_new_match_is_progress(self):
+        _, _, store = self.fixture()
+
+        def add_file(request):
+            with self.sessions.begin() as db:
+                db.add(ProjectFile(id="g", file_name="next.txt", user_id="u", project_id="p", storage_key="tests/g",
+                                   kind="text", mime_type="text/plain", parsed_text="短事务需要核对执行结果。"))
+            return auto.plan_call("workspace.files.search", {"query": "短事务"}, "again")
+
+        model = auto.ScriptedModel(auto.plan_call("workspace.files.search", {"query": "短事务"}),
+                                   add_file, {"action": "finish"})
+        result = await self.run_agent(store, model, "请搜索工作区文件中提到短事务的资料。")
+        self.assertEqual({source.metadata["file_id"] for source in result.sources}, {"f", "g"})
+        self.assertEqual(store.attempts_used(), 2)
+        self.assertEqual(model.requests[-1]["progress"]["stagnant_rounds"], 0)
+        self.assertNotIn("next_step", model.requests[-1]["progress"])
+
     async def test_first_inspection_crosses_target_but_repeat_stops(self):
         _, _, store = self.fixture()
         model = auto.ScriptedModel(auto.plan_call("workspace.files.read", {"file_id": "f"}),

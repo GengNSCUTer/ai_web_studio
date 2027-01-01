@@ -369,6 +369,52 @@ class PostgresScheduleTests(Fixture):
             self.assertEqual((task.status, task.error_code), ('failed', 'schedule_scope_changed'))
             self.assertEqual(len(observed), 1)
 
+    @patch.dict(os.environ, AIWS_SCHEDULE_GRACE_MINUTES='15')
+    def test_expired_once_requires_explicit_manual_run_even_after_restart(self):
+        due = STAMP - timedelta(minutes=15, microseconds=1)
+        task = self.confirm(schedule='once', once_at=due.isoformat())
+        self.assertEqual(self.tick(), 0)
+        info = self.client.get(self.path).json()
+        self.assertEqual(info['status'], 'paused')
+        self.assertIsNone(info['next_run_at'])
+        self.assertIn('立即试跑', info['progress'])
+        self.assertEqual(self.manual().status_code, 409)
+        with patch.dict(os.environ, AIWS_SCHEDULE_GRACE_MINUTES=''):
+            self.assertEqual(self.client.post(self.path + '/resume').status_code, 200)
+            self.assertEqual(self.tick(), 0)
+        first = self.manual().json()
+        self.assertEqual(self.manual().json(), first)
+        with self.sessions() as db:
+            run = db.scalars(select(ChatRun)).one()
+            self.assertEqual((run.schedule_id, run.scheduled_at), (task['id'], None))
+
+    @patch.dict(os.environ, AIWS_SCHEDULE_GRACE_MINUTES='15')
+    def test_skip_missed_but_keep_future_calendar_and_grace_boundary(self):
+        plan = self.confirm(schedule='daily', at='09:00')
+        later = STAMP + timedelta(days=6)
+        with patch.object(plans, 'now', return_value=later):
+            self.assertEqual(self.tick(), 0)
+            info = self.client.get(self.path).json()
+            self.assertEqual(info['status'], 'active')
+            self.assertIn('跳过', info['progress'])
+            upcoming = later.replace(hour=1, minute=0) + timedelta(days=1)
+            self.assertEqual(datetime.fromisoformat(info['next_run_at']), upcoming)
+            self.assertEqual(self.tick(), 0)
+        with patch.object(plans, 'now', return_value=upcoming + timedelta(minutes=15)):
+            self.assertEqual(self.tick(), 1)
+            self.assertEqual(self.tick(), 0)
+        with self.sessions() as db:
+            run = db.scalars(select(ChatRun)).one()
+            self.assertEqual(run.scheduled_at, upcoming)
+            self.assertFalse(db.get(PersonalTask, plan['id']).progress)
+            ChatRunService(db).cancel(run.id, 'owner')
+        self.assertEqual(self.client.post(self.path + '/pause').status_code, 200)
+        with patch.object(plans, 'now', return_value=upcoming + timedelta(days=2, minutes=1)):
+            self.assertEqual(self.client.post(self.path + '/resume').status_code, 200)
+            self.assertEqual(self.tick(), 0)
+            with self.sessions() as db:
+                self.assertEqual(db.get(PersonalTask, plan['id']).next_run_at, upcoming + timedelta(days=3))
+
     def test_double_claim_missed_and_rollback(self):
         plan = self.confirm(schedule='daily', at='09:00')
         old = STAMP - timedelta(days=5)

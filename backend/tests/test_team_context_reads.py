@@ -168,7 +168,32 @@ class TeamContextReads(fixtures.Fixture):
     def test_member_knowledge_takeover_after_local_query(self):
         self.member_knowledge(takeover=True)
 
-    def member_knowledge(self, *, revoke=False, takeover=False):
+    def test_member_resource_revoked_between_claims(self):
+        from app.services.agent_plugins import AgentPlugin
+        from backend.tests.test_agent_plugins import installed
+
+        events = []
+
+        def restrict(event, value):
+            if event.stage == "resources" and event.role == "member" and any(e.stage == "resume" for e in events):
+                return frozenset()
+            return value
+
+        with installed(AgentPlugin("sample", "1", events.append, restrict)):
+            self.member_knowledge(takeover=True, denied=True)
+        self.assertEqual(sum(e.stage == "context_read" for e in events), 1)
+
+    def test_parent_hidden_resource_cannot_be_delegated(self):
+        from app.services.agent_plugins import AgentPlugin
+        from backend.tests.test_agent_plugins import installed
+
+        plugin = AgentPlugin("sample", "1", restrict=lambda e, v: frozenset() if e.stage == "resources" else v)
+        with installed(plugin):
+            self.member_knowledge(hidden=True)
+        self.assertTrue(self.seen["parent"])
+        self.assertTrue(all("context_resources" not in body for body in self.seen["parent"]))
+
+    def member_knowledge(self, *, revoke=False, takeover=False, denied=False, hidden=False):
         from tempfile import TemporaryDirectory
         from app.services.agent_team import knowledge
         from app.services.agent_team.board import unseal
@@ -219,10 +244,19 @@ class TeamContextReads(fixtures.Fixture):
                     asyncio.run(ChatRunWorker(session_factory=self.sessions, provider_factory=lambda: self).run_once())
             asyncio.run(ChatRunWorker(session_factory=self.sessions, provider_factory=lambda: self).run_once())
         self.assertEqual(retrieve.await_count, 2 if takeover else 1)
-        self.assertEqual(local.call_count, 1)
+        self.assertEqual(local.call_count, 0 if hidden else 1)
         with self.sessions() as db:
             run = db.get(ChatRun, reply.json()["id"])
             progress = json.loads(run.tool_progress_json)
+            if denied or hidden:
+                self.assertEqual(run.status, "succeeded", run.error_code)
+                self.assertNotIn("Memcached补查片段", str((self.seen, self.drafts)))
+                self.assertEqual(len(self.seen["kb"]), 0 if hidden else 1)
+                if denied:
+                    self.assertEqual(progress["team"]["tasks"][0]["reason"], "access_denied")
+                else:
+                    self.assertNotIn("team", progress)
+                return
             self.assertEqual(len(self.seen["kb"]), 2, (run.error_code, self.seen.keys(), progress.get("team")))
             self.assertNotIn("Memcached补查片段", str(self.seen["kb"][0]))
             self.assertIn("Memcached补查片段", str(self.seen["kb"][1]))

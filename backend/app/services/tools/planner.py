@@ -520,12 +520,10 @@ class LLMToolPlanner:
         for definition in candidate_tools:
             if definition.tool_key not in allowed_tool_keys:
                 continue
-            required = set(definition.input_schema.get("required") or [])
-            if not required:
-                arguments: dict[str, Any] = {}
-            elif required == {"query"}:
-                arguments = {"query": query}
-            else:
+            # 缺少模型决策时仅保留内置的工作区文件定位，不按顺序试用插件或外部服务。
+            if not (definition.tool_key == "workspace.files.list" and definition.provider == "workspace"
+                    and definition.source_type == "local_workspace" and definition.adapter_type == "workspace_file"
+                    and definition.read_only and not definition.input_schema.get("required")):
                 continue
             return ToolPlan(
                 plan_id=str(uuid4()),
@@ -540,8 +538,8 @@ class LLMToolPlanner:
                         category=definition.category,
                         display_name=definition.display_name,
                         confidence=0.6,
-                        reason="显式 Skill 要求获取工具证据，LLM 规划不可用时选择受限候选工具。",
-                        arguments=arguments,
+                        reason="规划不可用，仅列出已授权工作区的文件以定位资料。",
+                        arguments={},
                     )
                 ],
                 trace_events=[
@@ -624,11 +622,8 @@ class LLMToolPlanner:
                 continue
             arguments = dict(item.arguments)
             raw_arguments = dict(arguments)
-            # 只给显式声明 query 的工具补全原始问题。动态 MCP 工具可能使用
-            # additionalProperties=false，向其强塞 query 会把一个合法调用变成非法调用。
+            # 原始问题可能含私有信息，参数只取自显式计划、定义或上游绑定。
             properties = (definition.input_schema or {}).get("properties") or {}
-            if "query" in properties and not any(binding.target_argument == "query" for binding in item.result_bindings):
-                arguments.setdefault("query", query)
             defaults = dict(definition.adapter.get("default_arguments") or {})
             fixed_arguments = dict(definition.adapter.get("fixed_arguments") or {})
             result_bindings: list[ToolResultBinding] = []
@@ -707,6 +702,8 @@ class LLMToolPlanner:
                         "status": "failed",
                         "raw_arguments": redact_sensitive_arguments(raw_arguments),
                         "error": str(exc),
+                        "validation_category": exc.category,
+                        "validation_fields": list(exc.fields),
                     }
                 )
                 continue
@@ -944,9 +941,9 @@ class DeterministicToolPlanner:
             if definition.tool_key == "amap.maps.distance":
                 origins = AmapToolProvider.split_places(origin)
                 distance_type = {"straight": "0", "driving": "1", "walking": "3"}.get(mode, "1")
-                arguments = {"origins": origins or [origin], "destination": destination, "type": distance_type, "query": query}
+                arguments = {"origins": origins or [origin], "destination": destination, "type": distance_type}
             else:
-                arguments = {"origin": origin, "destination": destination, "query": query}
+                arguments = {"origin": origin, "destination": destination}
             return self._single_call_plan(
                 query=query,
                 definition=definition,
@@ -962,7 +959,7 @@ class DeterministicToolPlanner:
                 definition=definition,
                 confidence=0.88,
                 reason="确定性规划器识别到天气意图。",
-                arguments={"city": AmapToolProvider._extract_city(query), "query": query},
+                arguments={"city": AmapToolProvider._extract_city(query)},
             )
 
         if any(term in query for term in (*AmapToolProvider.ROUTE, *AmapToolProvider.DISTANCE,
@@ -974,7 +971,7 @@ class DeterministicToolPlanner:
                 definition=definition,
                 confidence=0.78,
                 reason="确定性规划器识别到地点、地址或周边搜索意图。",
-                arguments={"keywords": keyword, "query": query},
+                arguments={"keywords": keyword},
             )
 
         definition = self.catalog.get("web.tavily.search")
@@ -1003,7 +1000,7 @@ class DeterministicToolPlanner:
                     definition=definition,
                     confidence=0.86,
                     reason="兜底规划器识别到路线/预计耗时意图，调用高德路线工具。",
-                    arguments={"origin": origin, "destination": destination, "query": query},
+                    arguments={"origin": origin, "destination": destination},
                 )
             )
 
@@ -1015,7 +1012,7 @@ class DeterministicToolPlanner:
                             definition=definition,
                             confidence=0.78,
                             reason="兜底规划器识别到路线问题中附带天气意图，查询起终点天气。",
-                            arguments={"city": city, "query": query},
+                            arguments={"city": city},
                         )
                     )
 
@@ -1028,7 +1025,6 @@ class DeterministicToolPlanner:
                         reason="兜底规划器识别到沿途地点/服务区意图，调用高德关键词搜索。",
                         arguments={
                             "keywords": f"{origin}到{destination} 服务区",
-                            "query": query,
                         },
                     )
                 )
@@ -1053,7 +1049,7 @@ class DeterministicToolPlanner:
                             definition=definition,
                             confidence=0.82,
                             reason="兜底规划器识别到多个城市天气查询，拆分为多个天气工具调用。",
-                            arguments={"city": city, "query": query},
+                            arguments={"city": city},
                         )
                     )
 

@@ -254,12 +254,15 @@ def _call_limit(budget):
 
 def _messages(state, context, candidates, observation, tokenizer, input_limit, correction, *, runtime=None, schema_chars=0, catalog=(), goals=None, wall_clock_ms=None):
     intent = parse_file_intent(context.query)
-    candidate_task = bool(intent.candidates and not context.skill_context and not edit_requested(context.query))
+    # 文件名也可能指向外部服务的资源。仅在本轮披露工作区查阅工具时说明其声明要求。
+    lookup_keys = FILE_LOOKUP_TOOLS.intersection(t["tool_key"] for t in candidates)
+    candidate_task = bool(lookup_keys and intent.candidates and not context.skill_context
+                          and not edit_requested(context.query))
     example = (
         '例如任务“brief.txt 的核心取舍？”需正文但未知 ID 时，可提交 '
         '{"action":"call","requirements":[{"kind":"resource","anchor":"brief.txt","target":"brief.txt"}],'
         '"calls":[{"id":"locate","tool_key":"workspace.files.list","arguments":{}}]}。'
-        if candidate_task else
+        if candidate_task and "workspace.files.list" in lookup_keys else
         '调用格式：{"action":"call","calls":[{"id":"c1","tool_key":"工具标识","arguments":{}}]}。'
     )
     coordination = ""
@@ -440,13 +443,34 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
     needs = agent.get("evidence_needs", ())
     bodies = body_refs(state.get("sources", ())) if needs else set()
 
+    # 有状态任务先给出可复用前缀和旧对话，再给当前请求和本次执行记录。
+    stateful = not coordination and not member and any(t.get("read_only") is False for t in candidates)
+    if stateful:
+        system += (
+            "\nhistory 是旧对话，task 是本次请求，execution 是本次已执行的记录。只推进仍未满足的目标。"
+            "先确认授权、前置条件和必要参数。缺用户信息时 clarify，缺必要能力且无法完成时 finish，不先做局部变更。"
+            "已知参数且无需中途判断的步骤可用 depends_on 串联同批执行。"
+            "核对回执，区分报错和已生效的操作。失败条件未变不要重试，回执为空也不代表失败。"
+            "勿重复可能已生效的操作，确有必要才只读核验。目标已满足立即 finish。"
+        )
+
     def render(execution, history, file_hint=""):
         # 在每次试算时去重。若某条观察被预算裁掉，其原始索引仍能用于 inspect。
         if execution.get("index"):
             shown = {item["ref"] for item in execution["observations"]
                      if item.get("observation_kind") == "tool_evidence_projection"}
             execution = {**execution, "index": [row for row in execution["index"] if row["ref"] not in shown]}
-        data = {**base, "execution": execution}
+        data = dict(base)
+        if stateful:
+            task = data.pop("task")
+            if history:
+                data["history"] = history
+            data["task"] = task
+            # 预算与 inspect 仍按原相关性择取。仅将已选投影按引用编号展示，编号不代表执行时间。
+            records = execution.get("observations", [])
+            if records and all(type(row.get("ref")) is int for row in records):
+                execution = {**execution, "observations": sorted(records, key=lambda row: row["ref"])}
+        data["execution"] = execution
         if needs:
             visible = bodies.intersection(item.get("ref") for item in execution["observations"])
             data["evidence_needs"] = [{**item, "refs": sorted(visible.intersection(item["refs"]))}
@@ -454,7 +478,7 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             data["body_refs"] = sorted(visible)
         if file_hint:
             data["file_goal_hint"] = file_hint
-        if history:
+        if history and not stateful:
             data["history"] = history
         if offer_choices:
             data["decision_options"] = work.next_options(base["member"], execution, candidates, state["sources"])
@@ -812,21 +836,26 @@ def _native_decision(text, native, aliases):
 
 
 def _plan_correction(invalid, candidates):
-    """只回传当前已披露定义中的必填字段，其他参数、校验路径及响应正文均不回显。"""
+    """仅回传受控类别和本轮披露的字段，忽略异常正文与模型原始参数。"""
     schemas = {item["tool_key"]: item["input_schema"] for item in candidates}
+    labels = {"missing": "缺少必填参数", "type": "类型不符", "enum": "枚举值无效",
+              "minimum": "低于最小值", "maximum": "超过最大值", "unexpected": "含未声明参数"}
     failures = []
     for event in invalid[:3]:
         tool = event.get("tool_key")
-        if tool not in schemas:
+        category = event.get("validation_category")
+        if tool not in schemas or category not in labels:
             continue
-        prefix = f"{tool} 缺少必填参数："
-        error = event.get("error", "")
-        if error.startswith(prefix):
-            fields = error[len(prefix):].split(" 或 ")
-            properties = schemas[tool].get("properties", {})
-            if all(name in properties and len(name) <= 64 and name.isascii() and name.isidentifier() for name in fields):
-                failures.append(prefix + " 或 ".join(fields))
-    return "；".join(failures) or "请按本轮工具 Schema 修正 arguments 和调用依赖，重发完整决策。"
+        properties = schemas[tool].get("properties", {})
+        fields = event.get("validation_fields", [])
+        if not all(name in properties and len(name) <= 64 and name.isascii() and name.isidentifier()
+                   for name in fields):
+            continue
+        suffix = "：" + " 或 ".join(fields) if fields else ""
+        failures.append(f"{tool} {labels[category]}{suffix}")
+    if not failures:
+        return "请按本轮工具 Schema 修正 arguments 和调用依赖，重发完整决策。"
+    return "；".join(failures) + "。只按已知信息修正。缺必要信息时先查可用的前置工具，否则 clarify，不猜值。"
 
 
 def _independent_ids(calls):
@@ -1218,7 +1247,8 @@ async def decide_agent_step(planner, state, context, runtime):
                 if persist.team_mode and context.team_board:
                     scope = context.file_scope
                     rows = context.team_board["tasks"]
-                    refs = [ref for row in rows for ref in row["locators"]]
+                    from app.services.agent_team.board import parent_refs
+                    refs = [ref for row in rows for ref in parent_refs(row)]
                     refs.extend(item["locator"] for row in rows for item in row.get("pending_verifications", ()))
                     refs.extend(item["locator"] for item in context.team_board.get("work", ())
                                 if item["status"] != "cancelled")

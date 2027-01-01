@@ -267,3 +267,12 @@ class MemberLocators(unittest.TestCase):
             next_line=None, next_char=None, page_body_chars=2))
         self.assertEqual(missing_checks(board, []), ["T1"])
         self.assertEqual(missing_checks(board, [source]), [])
+        row = board["tasks"][0]
+        row["previous_reads"] = [dict(kind="workspace_file_read", file_id="b", revision_id="r",
+                                      line_start=2, start_char=0)]
+        row["locators"] = [dict(kind="workspace_file_search", file_id="a", revision_id="v")]
+        self.assertEqual(missing_checks(board, [source]), ["T1"])
+        row["locators"][0].update(file_id="b")
+        self.assertEqual(missing_checks(board, [source]), ["T1"])
+        row["locators"][0].update(revision_id="r")
+        self.assertEqual(missing_checks(board, [source]), [])

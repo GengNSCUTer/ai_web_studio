@@ -40,6 +40,8 @@ INSTRUCTIONS = (
     '按实际任务决定分工数量与目标。原生模式用 agent_control。按 team.version 提交，可同时声明父 requirements。'
     '任务 ID 唯一，依赖用 depends_on 指定任务 ID，依赖须完成。每个成员独立多轮只读 list/search/read，file_ids 为空时继承原问题许可范围，'
     '非空只取交集。不要授予额外文件。不要在目标或名称中复制正文或凭据。'
+    '上游换人或继续后，dependency_changed 表示旧尝试失效，dependency_revoked 表示上游取消或失权。'
+    '可显式继续、重派或取消受影响任务，不能沿用旧结论。previous_reads 是父级待核验的历史读页。'
     '已有任务可按 id 用 continue + goal 传新指引，reassign + 新 member + goal 重派，cancel 中止或 status 查看。'
     '定向传递已读定位用 relay，双方须同时运行，在各自 goal 写清谁发谁查。'
     '共享查证待办供其他成员主动认领。选择这种协作时，在寻源者 goal 明确要求搜索后用 create 发布命中再 finish，'
@@ -100,7 +102,7 @@ def project(board):
     public = {"version": board["version"], "tasks": [
         dict(id=ids[row["id"]], member=f"M{members.index(row['member']) + 1}",
              depends_on=[ids[key] for key in row["depends_on"]], status=row["status"],
-             attempt=row["attempt"], reason=row["reason"], evidence_count=len(row["locators"]))
+             attempt=row["attempt"], reason=row["reason"], evidence_count=len(parent_refs(row)))
         for row in board["tasks"]]}
     addresses = {row["id"]: {key: row[key] for key in ("id", "member", "attempt")} for row in public["tasks"]}
     completed = [addresses[r["id"]] for r in public["tasks"] if r["status"] == "completed"]
@@ -164,10 +166,51 @@ def planner_view(board, *, limit=1):
             **({"exchanges": board["exchanges"]} if board.get("exchanges") else {}),
             "tasks": [
         {**{key: row[key] for key in ("id", "member", "depends_on", "status", "attempt", "reason")},
+         **({"previous_reads": row["previous_reads"]} if row.get("previous_reads") else {}),
          "locators": [dict(kind=ref["kind"], retained=ref in board.get("verified_resources", ()))
                       if ref.get("resource") else ref for ref in row["locators"]],
          **{key: status[key] for key in ("pending_verify_count", "recheck_read_count") if key in status}}
         for row, status in zip(board["tasks"], public, strict=True)]}
+
+
+def parent_refs(row):
+    return [*row["locators"], *(ref for ref in row.get("previous_reads", ()) if ref not in row["locators"])]
+
+
+def _archive_reads(row):
+    # 历次查读仍由父级逐页核验，不能作为当前尝试对下游的交付。
+    reads = [ref for ref in parent_refs(row) if ref["kind"] == "workspace_file_read"]
+    if reads:
+        row["previous_reads"] = reads
+    row["locators"] = []
+    row.pop("recheck_read_count", None)
+
+
+def dependency_owners(row, rows):
+    return {key: [rows[key]["member"], rows[key]["attempt"]] for key in row["depends_on"]}
+
+
+def validate_dependencies(rows):
+    """按拓扑顺序复查完整任务图。已完成任务不能仅凭上游再次完成而恢复有效。"""
+    pending = set(rows)
+    while pending:
+        ready = {key for key in pending if set(rows[key]["depends_on"]) <= rows.keys() - pending}
+        if not ready:
+            raise ToolSchemaValidationError("依赖不存在或成环。")
+        for key in ready:
+            row = rows[key]
+            if row["status"] in {"queued", "blocked"} and any(
+                    rows[parent]["status"] == "cancelled"
+                    or rows[parent]["reason"] in {"access_denied", "dependency_revoked"}
+                    for parent in row["depends_on"]):
+                row.update(status="blocked", reason="dependency_revoked")
+            if not row["depends_on"] or row["status"] not in {"completed", "running"}:
+                continue
+            if (row.get("dependency_owners") != dependency_owners(row, rows)
+                    or any(rows[parent]["status"] != "completed" for parent in row["depends_on"])):
+                _archive_reads(row)
+                row.update(status="failed", reason="dependency_changed")
+        pending -= ready
 
 
 def propose(board, decision, policy):
@@ -220,17 +263,13 @@ def propose(board, decision, policy):
         if item.op == "reassign":
             row.setdefault("scope_goals", []).append(row["goal"])
             row["goal"] = item.goal
-        row.pop("recheck_read_count", None)
+        _archive_reads(row)
+        row.pop("dependency_owners", None)
         row.update(member=member, guidance=item.goal if item.op == "continue" else "", attempt=row["attempt"] + 1,
                    status="queued", reason="")
     if max(len(rows), len(new["members"])) > policy.max_total_tool_calls:
         raise ToolSchemaValidationError("任务或成员数量超出总工具预算。")
-    pending = set(rows)
-    while pending:
-        ready = {key for key in pending if set(rows[key]["depends_on"]) <= rows.keys() - pending}
-        if not ready:
-            raise ToolSchemaValidationError("依赖不存在或成环。")
-        pending -= ready
+    validate_dependencies(rows)
     if new != board:
         new["version"] += 1
     return new
@@ -323,9 +362,13 @@ def missing_checks(board, sources):
         if row.get("status") != "cancelled" and any(ref not in board.get("verified_resources", ()) for ref in resources):
             gaps.append(f"T{index}")
             continue
+        # 旧读页仍须覆盖，但不能替代本次只有检索线索时的独立核对。
         refs = [ref for ref in row["locators"] if not ref.get("resource")]
         checked = [ref for ref in refs if ref["kind"] == "workspace_file_read"]
-        if any(not covered(pages, ref) for ref in checked) or (
-                not checked and refs and not any(ref["file_id"] in read for ref in refs)):
+        if any(not covered(pages, ref) for ref in [*checked, *row.get("previous_reads", ())]):
+            gaps.append(f"T{index}")
+        elif not checked and refs and not any(
+                (ref["file_id"], ref["revision_id"]) in pages if ref.get("revision_id")
+                else ref["file_id"] in read for ref in refs):
             gaps.append(f"T{index}")
     return gaps

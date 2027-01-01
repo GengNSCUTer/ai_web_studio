@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
+from app.models.conversation import Conversation
 from app.models.user_memory import UserMemory
 from app.repositories.conversation_repo import ConversationRepository
 from app.repositories.memory_repo import UserMemoryRepository
@@ -493,27 +494,30 @@ class MemoryService:
             return value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
 
-    def select_memories_for_query(
-        self,
-        user_id: str,
-        *,
-        query: str | None,
-        project_id: str | None = None,
-        max_memories: int = QUERY_LIMIT,
-        semantic_scores: dict[str, float] | None = None,
-        ranking_scores: dict[str, float] | None = None,
-        candidate_memories: list[UserMemory] | None = None,
-        lexical_scores: dict[str, float] | None = None,
-        explicit_recall: bool = False,
-        turn_query: str | None = None,
-    ) -> MemoryContextSelection:
-        expire_due = getattr(self.repo, "expire_due", None)
-        if expire_due and candidate_memories is None:
-            expire_due(user_id)
-        scoped_reader = getattr(self.repo, "list_for_retrieval", None)
-        memories = candidate_memories if candidate_memories is not None else (
-            scoped_reader(user_id, project_id) if scoped_reader else self.repo.list_by_user(user_id, enabled_only=True))
-        language_override = requested_response_language(turn_query if turn_query is not None else query)
+    def current_working_set(self, user_id, project_id, rows, turn_query=None):
+        """同项新记录只能淘汰旧值，不能因此获得续问注入资格。"""
+        # 回答语言只按本轮偏好处理，即使历史记录被归类成事实也不沿用。
+        eligible = {row.id: memory_identity(row.memory_type, row.title, row.content).key for row in rows}
+        rows = [row for row in rows if eligible[row.id] != "response_language"]
+        if not rows:
+            return [], 0
+        ids = {row.id for row in rows}
+        keys = {eligible[key] for key in ids}
+        others = self.repo.competing_facts(user_id, project_id, keys, ids)
+        candidates = [*others, *rows]
+        inherited = [row for row in candidates if row.source_conversation_id and not row.project_id
+                     and not source_bound(row)]
+        if inherited:
+            scopes = dict(self.repo.db.execute(select(Conversation.id, Conversation.project_id).where(
+                Conversation.id.in_({row.source_conversation_id for row in inherited}),
+                Conversation.user_id == user_id)).all())
+            for row in inherited:
+                row._retrieval_scope = scopes.get(row.source_conversation_id, "__unresolved__")
+        current = self._current_memories(user_id, project_id, candidates, turn_query)
+        return [row for row in current if row.id in ids], len(others)
+
+    def _current_memories(self, user_id, project_id, memories, turn_query):
+        language_override = requested_response_language(turn_query)
         memories = [
             memory
             for memory in self.valid_sources(memories)
@@ -534,7 +538,29 @@ class MemoryService:
                         lifetime(value.title, value.content) == "temporary", recency)
             if previous is None or priority(item) > priority(previous):
                 current[key] = item
-        memories = list(current.values())
+        return list(current.values())
+
+    def select_memories_for_query(
+        self,
+        user_id: str,
+        *,
+        query: str | None,
+        project_id: str | None = None,
+        max_memories: int = QUERY_LIMIT,
+        semantic_scores: dict[str, float] | None = None,
+        ranking_scores: dict[str, float] | None = None,
+        candidate_memories: list[UserMemory] | None = None,
+        lexical_scores: dict[str, float] | None = None,
+        explicit_recall: bool = False,
+        turn_query: str | None = None,
+    ) -> MemoryContextSelection:
+        expire_due = getattr(self.repo, "expire_due", None)
+        if expire_due and candidate_memories is None:
+            expire_due(user_id)
+        scoped_reader = getattr(self.repo, "list_for_retrieval", None)
+        memories = candidate_memories if candidate_memories is not None else (
+            scoped_reader(user_id, project_id) if scoped_reader else self.repo.list_by_user(user_id, enabled_only=True))
+        memories = self._current_memories(user_id, project_id, memories, turn_query if turn_query is not None else query)
         max_memories = max(0, min(max_memories, 32))
         if not memories:
             return MemoryContextSelection(memories=[], relevant_count=0)

@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import time
 
-from app.services.agent_graph.tool_progress import assess_progress, can_correct_finish, control_signal, schedule_turn
+from app.services.agent_graph.tool_progress import (assess_progress, can_correct_finish, control_signal,
+                                                    remind_repeated_success, schedule_turn)
 from app.services.evidence_validation import usable_evidence
 from app.services.runtime_lease import utcnow
 from app.services.tools.agent_planning import (AgentPlanningBudgetExhausted, decide_agent_step,
@@ -281,7 +282,7 @@ def update_team_gaps(agent, board, sources):
 
     agent["team_unverified"] = missing_checks(board, _usable(sources))
     agent["team_pending"] = [f"T{i}" for i, row in enumerate(board["tasks"], 1)
-                             if row.get("pending_verifications")]
+                             if row.get("pending_verifications") or row["reason"] == "dependency_changed"]
 
 
 def _targets(state, context):
@@ -634,6 +635,7 @@ def observe_round(state, context, workflow_result) -> bool:
         workflow_action = _continue_action(state, context, workflow_action, count, repeated=repeated, advanced=advanced)
     if context.adaptive and workflow_action.action == "replan":
         agent = state["agent_state"]
+        remind_repeated_success(agent, steps, state["round_index"])
         if repeated or (not count and (duplicate_count or any(
                 item.get("type") == "tool_completed_target_reuse" for item in state["plan"].trace_events))):
             agent["replan_reason"] = "duplicate"

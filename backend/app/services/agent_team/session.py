@@ -9,6 +9,7 @@ import zlib
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
+from app.services import agent_plugins
 from app.services.agent_team.access import Denied
 from app.services.chat_tool_state import AgentGraphState
 from app.services.tools import runtime_codec as codec
@@ -78,7 +79,8 @@ async def execute(member, call, key, executor):
         member.reply = None
         return result, events
     await member.authorize(call=call, tools=1)
-    result, events = await ToolInvocationRuntime.execute_scoped(call, executor=executor)
+    result, events = await agent_plugins.execute_tool(
+        lambda: ToolInvocationRuntime.execute_scoped(call, executor=executor), key[0])
     await member.authorize(sources=result.sources, call=call,
                            reply=dict(key=key, value=_pack((result, events))))
     return result, events
@@ -144,6 +146,8 @@ async def run(context, initial, graph):
             own.close()
         member.reply = entry.get("reply")
         sources = list(evidence(initial))
+        for key in dict.fromkeys(source.metadata["tool_key"] for source in sources):
+            agent_plugins.require_tool(key)
         await member.authorize(sources=sources, planning_scope=own.scope)
         member.guard.remember_sources(sources)
     return await graph._ainvoke(_graph(target), initial, context,

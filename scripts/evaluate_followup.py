@@ -100,12 +100,15 @@ def _score_case(expected: dict, result: dict, events: list[dict], prior_notifica
     if not set(citations).issubset(visible):
         violations.append("unknown_citation")
     duplicate = actual == "notify" and expected.get("repeats") in prior_notifications
+    inbox_count = result.get("inbox_count")
+    if inbox_count is not None and inbox_count != int(actual == "notify"):
+        violations.append("inbox_mismatch")
     valid = actual == expected["action"] and not violations and not duplicate
     return {
         "expected": expected["action"], "required_citations": expected["required_citations"],
         "evidence_ids": visible, "citations": citations, "violations": violations,
         "proposal": result["proposal"], "actual": actual, "missing": actual is None,
-        "duplicate": duplicate, "valid": valid, "reason": result.get("reason"),
+        "duplicate": duplicate, "valid": valid, "inbox_count": inbox_count, "reason": result.get("reason"),
         "error": result.get("error"), "requests": result.get("requests", 0),
         "cost_usd": result.get("cost_usd"), "judge_cost_usd": result.get("judge_cost_usd"),
         "latency_ms": result.get("latency_ms"),
@@ -206,6 +209,12 @@ def score(rows: list[dict]) -> dict:
         "complete": sum(row["actual"] in DECISIONS for row in rows),
         "required": required, "notified": notified, "hits": hits, "missed": required - hits,
         "false_positives": notified - hits, "duplicates": sum(row["duplicate"] for row in rows),
+        "quiet_required": sum(row["expected"] == "quiet" for row in rows),
+        "quiet_correct": sum(row["expected"] == "quiet" and row["valid"] for row in rows),
+        "superseded_required": sum(row["expected"] == "superseded" for row in rows),
+        "superseded_correct": sum(row["expected"] == "superseded" and row["valid"] for row in rows),
+        "inbox_mismatches": (sum("inbox_mismatch" in row["violations"] for row in rows)
+                             if rows and all(row.get("inbox_count") is not None for row in rows) else None),
         "prepared": sum(row["actual"] == "prepare" for row in rows),
         "corrected": sum(row["corrected"] for row in rows),
         "corrected_valid": sum(row["corrected"] and row["valid"] for row in rows),

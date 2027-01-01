@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 from contextlib import contextmanager
 
@@ -241,11 +242,29 @@ class UserMemoryRepository:
             if not memory_ids:
                 return []
             stmt = stmt.where(UserMemory.id.in_(memory_ids))
+        return self._retrieval_rows(stmt, include_vectors)
+
+    def _retrieval_rows(self, stmt, include_vectors):
         if not include_vectors:
             stmt = stmt.options(defer(UserMemory.embedding_vector), defer(UserMemory.embedding_signature),
                                 defer(UserMemory.embedding_text_hash))
         stmt = stmt.order_by(UserMemory.updated_at.desc(), UserMemory.id).execution_options(populate_existing=True)
         return list(self.db.scalars(stmt))
+
+    def competing_facts(self, user_id, project_id, keys, exclude_ids):
+        """批量读取同项覆盖。无标识的旧行在库内按类型、归一标题粗筛，再由选择器复核。"""
+        legacy = []
+        for key in keys:
+            kind, _, title = key.partition(":")
+            # 与 memory_identity 的通用标题规则一致，输入始终按字面量转义。
+            words = r"\s+".join(re.escape(word) for word in title.split())
+            pattern = rf"(?i)^\s*{words}\s*(?:补充)?\s*$"
+            legacy.append(and_(UserMemory.memory_type == kind, UserMemory.title.regexp_match(pattern)))
+        stmt = select(UserMemory).where(
+            *self._retrieval_filter(user_id, project_id), UserMemory.sensitivity != "sensitive",
+            UserMemory.id.not_in(exclude_ids),
+            or_(UserMemory.fact_key.in_(keys), and_(UserMemory.fact_key.is_(None), or_(*legacy))))
+        return self._retrieval_rows(stmt, include_vectors=False)
 
     def list_preferences_for_recall(self, user_id: str, project_id: str | None, *, limit: int):
         if self.db.get_bind().dialect.name == "postgresql":

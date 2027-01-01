@@ -7,7 +7,7 @@ import time
 
 from langsmith import tracing_context
 
-from app.services import team_budget
+from app.services import agent_plugins, team_budget
 from app.services.agent_team import exchange, resources, session, work
 from app.services.agent_team.access import Denied, verify_locators
 from app.services.agent_team.board import seal, unseal
@@ -128,21 +128,22 @@ class Member:
                 if saved["round"] != self.step:
                     raise Denied()
                 entry = saved.get("sessions", {}).get(self.task_id)
+                if not entry or entry.get("attempt") != self.attempt:
+                    raise Denied()
                 if restore:
                     if not session.recover(saved, row):
                         raise Denied()
                     fresh = entry
                     self.history = entry.get("history", [])
                 resources.refresh(self, db, run)
-                if entry:
-                    if restore or call:
-                        for key, snapshot in entry.get("tools", {}).items():
-                            current = catalog.get_or_none(key)
-                            if not current or not catalog.visible_for_planning(key) or tool_execution_snapshot(current) != snapshot:
-                                raise Denied()
-                    session.dispatch(entry, catalog, charge, call, reply, replay)
-                    if checkpoint:
-                        session.record(entry, self, checkpoint, catalog)
+                if restore or call:
+                    for key, snapshot in entry.get("tools", {}).items():
+                        current = catalog.get_or_none(key)
+                        if not current or not catalog.visible_for_planning(key) or tool_execution_snapshot(current) != snapshot:
+                            raise Denied()
+                session.dispatch(entry, catalog, charge, call, reply, replay)
+                if checkpoint:
+                    session.record(entry, self, checkpoint, catalog)
                 messages = saved.setdefault("messages", [])
                 pool = saved.setdefault("work", [])
                 work.reconcile(pool, tasks)
@@ -213,6 +214,8 @@ class Member:
 
     async def authorize(self, *, round_cost_ms=0, **kwargs):
         decision = kwargs.get("decision")
+        if self.resources and agent_plugins.visible_resources(self.resources).keys() != self.resources.keys():
+            raise Denied()
         async with self.persistence.write_lock:
             fresh = await asyncio.to_thread(self._authorize, **kwargs)
             if not decision:

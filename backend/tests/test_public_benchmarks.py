@@ -58,6 +58,57 @@ class PublicBenchmarksTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "报告汇总"):
             suite.audit(self.manifests, self.reports)
 
+    def test_agent_audit_rejects_unverified_pass_or_mismatched_memory(self):
+        reports = suite.load_reports()
+        for rows, change in ((reports["bfcl"]["rows"], {"gold_match": False}),
+                             (reports["memory"]["hybrid"]["rows"], {"mode": "lexical"})):
+            with patch.dict(rows[0], change), self.assertRaises(ValueError):
+                suite.audit(self.manifests, reports, names=("bfcl", "memory"))
+
+    def test_agent_entry_rejects_mislabeled_batch_without_loading_other_datasets(self):
+        read = suite.read
+
+        def swapped(path):
+            self.assertNotIn(path.stem, {"rag", "hotpot", "hotpot_review", "rag_retrieval", "rag_extractive"})
+            data = read(path)
+            if path.stem == "bfcl_multi_before":
+                data["implementation"] = "working_tree"
+            return data
+
+        with patch.object(suite, "read", side_effect=swapped), self.assertRaisesRegex(ValueError, "执行版本错配"):
+            suite.agent_lines()
+
+    def test_multiturn_rejects_wrong_revision_missing_turn_and_false_success(self):
+        from scripts.public_bfcl_report import verify
+
+        manifest = suite.read(suite.EVALS / "public/bfcl_multi.json")
+        before = suite.read(suite.EVALS / "results/public/bfcl_multi_before.json")
+        row = before["rows"][0]
+        turn = next(t for r in before["rows"] for t in r["scores"] if t["flags"])
+        for target, changes in ((before, {"revision": "unrelated"}), (before, {"requests": before["requests"] - 1}),
+                                (row, {"scores": row["scores"][:-1]}), (row, {"id": before["rows"][1]["id"]}),
+                                (turn, {"passed": True})):
+            with patch.dict(target, changes), self.assertRaises(ValueError):
+                verify(before, manifest)
+
+    def test_followup_matches_ordered_cases_and_real_cards(self):
+        dataset = suite.read(suite.EVALS / "personal_followup_v1.json")
+        report = suite.read(suite.EVALS / "results/personal_followup_inbox.json")
+        rows = report["rows"]
+        counts = suite.audit_followup(dataset, report)
+        self.assertEqual(counts["total"], sum(len(track["steps"]) for track in dataset["tracks"]))
+        self.assertEqual(counts["notified"], sum(r["inbox_count"] for r in rows))
+        hit = next(r for r in rows if r["actual"] == "notify")
+        stopped = next(r for r in rows if r["actual"] == "superseded")
+        for target, changes in ((report, {"rows": rows[:-1]}), (report, {"dataset": "different"}),
+                                (report, {"requests": 0}), (report, {"rows": [rows[1], *rows[1:]]}),
+                                (hit, {"inbox_count": 0, "visible_messages": 0}), (hit, {"citations": []}),
+                                (hit, {"run_status": "failed"}), (stopped, {"inbox_count": 1, "visible_messages": 1}),
+                                (rows[0], {"attempts": [], "proposal": None, "requests": 0,
+                                           "input_tokens": 0, "output_tokens": 0})):
+            with patch.dict(target, changes), self.assertRaises(ValueError):
+                suite.audit_followup(dataset, report)
+
     def test_export_uses_only_public_inputs(self):
         from scripts import public_bfcl, public_memory
 

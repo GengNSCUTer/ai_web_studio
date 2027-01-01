@@ -94,6 +94,37 @@ class IndexedMemoryTest(unittest.TestCase):
         return asyncio.run(self.reader.retrieve(user_id=self.uid, project_id=project or self.a,
                                                query=query, max_chars=4000))
 
+    def test_working_set_guard_reads_only_same_key_and_detects_late_override(self):
+        from fastapi import HTTPException
+        from app.services.memory_retrieval_service import memory_guard
+
+        with self.sessions.begin() as db:
+            conversation = Conversation(user_id=self.uid, project_id=self.a, title="续问", model_name="test")
+            db.add(conversation)
+        mid = self.memory(project_id=None, title="PostgreSQL (PROD) 策略", content="保留十四天")
+        self.memory(title="PostgreSQL (PROD) 策略", project_id=self.b)
+        self.memory(title="PostgreSQL (PROD) 策略", sensitivity="sensitive")
+        self.memory(title="PostgreSQL PROD 策略")
+        self.memory(title="其他记录")
+        with self.sessions() as db:
+            guard = memory_guard(db, user_id=self.uid, conversation_id=conversation.id, project_id=self.a,
+                                 injected=[dict(id=mid, version=1, reason="working_set", project_id=None)])
+        loaded = []
+
+        def track(row, context):
+            loaded.append(row.id)
+
+        event.listen(UserMemory, "load", track)
+        self.addCleanup(event.remove, UserMemory, "load", track)
+        asyncio.run(guard())
+        self.assertEqual(loaded, [mid])
+        override = self.memory(title="PostgreSQL   (prod) 策略补充", content="新规定只保留一周")
+        with self.assertRaises(HTTPException) as rejected:
+            asyncio.run(guard())
+        self.assertEqual(rejected.exception.status_code, 409)
+        self.assertEqual(set(loaded), {mid, override})
+        self.embedding.embed_texts.assert_not_awaited()
+
     def test_source_edit_invalidates_cached_memory_without_changing_memory_revision(self):
         with self.sessions.begin() as db:
             conversation = Conversation(user_id=self.uid, project_id=self.a, title="来源", model_name="test")

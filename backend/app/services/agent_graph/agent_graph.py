@@ -1,7 +1,6 @@
 """统一 Agent 图负责交互式工具循环、依赖波次和固定后台调用。"""
 
 import asyncio
-from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
@@ -62,6 +61,8 @@ class AgentGraphContext:
     deadline: float | None = None
     team_board: dict | None = None
     team_member: object = None
+    # 仅本次图调用内标记已进入的 Task，原生缓存命中时不会进入 Task 函数。
+    entered_tasks: set = field(default_factory=set)
 
     @property
     def adaptive(self):
@@ -212,8 +213,10 @@ async def _request_tool_plan(state):
             and not ToolCandidateSelector._knowledge_only(context.query)
             and not context.skill_context and context.service.executor.project_id):
         from app.services.agent_team.board import unseal
-        context.team_board = (unseal(context.persistence.claim.run_id, agent["team_state"])
-                              if "team_state" in agent else {"version": 0, "tasks": [], "members": []})
+        context.team_board = None
+        if agent_plugins.restrict("team", True, status="plan"):
+            context.team_board = (unseal(context.persistence.claim.run_id, agent["team_state"])
+                                  if "team_state" in agent else {"version": 0, "tasks": [], "members": []})
     with agent_plugins.lifecycle("plan", "plan_finish", count=values["round_index"]) as outcome:
         reply = await tool_rounds.request_plan(values, context)
         if not reply.get("plan"):
@@ -268,7 +271,8 @@ async def _team(state, runtime: Runtime[AgentGraphContext]):
 
     context = runtime.context
     values = await _read_state(state, context, sources=True)
-    signal = await run_batch(values, context)
+    with agent_plugins.lifecycle("team_start", "team_finish", count=values["round_index"]):
+        signal = await run_batch(values, context)
     again = tool_rounds._agent_continue(values, context, "team", signal=signal)
     _record(values, "team")
     await asyncio.to_thread(context.persistence.record_agent_progress, values, "observed")
@@ -279,6 +283,7 @@ async def _team(state, runtime: Runtime[AgentGraphContext]):
 async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str], deadline=None, prior_sources=(), background=None):
     """每次主调用和备用调用各有自己的原生 Task 返回值。"""
     context = get_runtime(AgentGraphContext).context
+    context.entered_tasks.add(tuple(key))
     if context.background is not None:
         return {"key": key, **await context.background.checkpoint_reply(*background)}
     executor = context.workflow.executor
@@ -287,28 +292,22 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
     if remaining is not None and remaining <= 0:
         return {"key": key, "timed_out": True}
     budget = asyncio.timeout(remaining)
-    # 主调用、备用调用与接管后的未执行调用均在派发点重验。已持久化回执不重复派发。
-    if not agent_plugins.restrict("tool", frozenset((call.tool_key,))):
-        raise agent_plugins.AgentPolicyError("生命周期策略拒绝工具调用")
     try:
-        replay = context.team_member and context.team_member.reply
-        with (nullcontext() if replay else agent_plugins.lifecycle("tool_start", "tool_finish", count=key[0])) as outcome:
-            async with budget:
-                if context.persistence is not None:
-                    checkpoint = partial(context.persistence.checkpoint_reply, expected=executor, round_index=key[0],
-                        prior_sources=prior_sources)
-                    reply = await ToolInvocationRuntime.execute_scoped(call, executor=executor,
-                        sessions=context.persistence.sessions, checkpoint=checkpoint)
-                else:
-                    if context.team_member:
-                        from app.services.agent_team import session
-                        response, events = await session.execute(context.team_member, call, key, executor)
-                    else:
-                        response, events = await ToolInvocationRuntime.execute_scoped(call, executor=executor)
-                    reply = InvocationReceipt(response=response, events=events)
-            response = reply.get("response")
-            if outcome and response is not None and not is_usable_tool_result(response):
-                outcome.status = "unusable"
+        async with budget:
+            if context.persistence is not None:
+                checkpoint = partial(context.persistence.checkpoint_reply, expected=executor, round_index=key[0],
+                    prior_sources=prior_sources)
+                reply = await ToolInvocationRuntime.execute_scoped(call, executor=executor,
+                    sessions=context.persistence.sessions, checkpoint=checkpoint)
+            elif context.team_member:
+                from app.services.agent_team import session
+                replay = bool(context.team_member.reply)
+                response, events = await session.execute(context.team_member, call, key, executor)
+                reply = dict(response=response, events=events, reused=replay)
+            else:
+                response, events = await agent_plugins.execute_tool(
+                    lambda: ToolInvocationRuntime.execute_scoped(call, executor=executor), key[0])
+                reply = InvocationReceipt(response=response, events=events)
         return {"key": key, **({"timed_out": True} if budget.expired() else reply)}
     except TimeoutError:
         if budget.expired():
@@ -334,6 +333,8 @@ def _dispatch_tool(context, round_index, deadline, sources, call):
     key = [round_index, call.call_id, ToolWorkflowService.call_fingerprint_for(call)]
     prior = tuple(source for source in sources if source._checkpoint_access and
         source._checkpoint_access["fingerprint"] == key[2]) if call.tool_key == "workspace.files.read" else ()
+    # 在原生 Task 之外检查，缓存命中时同样受本次策略约束。
+    agent_plugins.require_tool(call.tool_key)
     task_result = _execute_tool_call(call, key, deadline, prior)
     return partial(_resolve_tool, context, call, key, task_result)
 
@@ -353,6 +354,9 @@ async def _resolve_tool(context, call, key, task_result):
         result, events = reply["response"], reply["events"]
     else:
         result, events = await asyncio.to_thread(context.persistence.read_checkpoint_reply, executor, call, reply, key[0])
+    if result.status == "success" and (tuple(key) not in context.entered_tasks or reply.get("reused")
+            or any(event.type == "tool_result_reused" for event in events)):
+        agent_plugins.emit("tool_reused", count=key[0])
     if hasattr(executor, "action_guard"):
         executor.action_guard.remember_sources(result.sources)
     return result, events
@@ -498,8 +502,13 @@ async def _background_execute(state, runtime: Runtime[AgentGraphContext]):
     for key, reply in replies:
         if reply.get("key") != [steps[key]["id"], steps[key]["attempt"]]:
             raise RuntimeError("后台工具调用回执与步骤不匹配")
+        replay = tuple(reply["key"]) not in context.entered_tasks
+        if replay:
+            agent_plugins.require_tool(steps[key]["tool_key"])
         outcome = {field: value for field, value in reply.items() if field != "key"}
         steps[key] = await asyncio.to_thread(context.background.read_checkpoint_reply, steps[key], outcome, steps)
+        if replay and steps[key]["status"] == "succeeded":
+            agent_plugins.emit("tool_reused", count=steps[key]["attempt"])
     return Command(goto="background_wave", update={"background_steps": steps, "background_batch": []})
 
 
@@ -657,6 +666,9 @@ async def _invoke_chat(graph, config, context, initial):
             pending_artifacts=pending_artifacts)
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ChatToolStateUnavailable(str(exc)) from exc
+    # 过期波次直接取已提交的正文，不经过 dispatch，也须服从当前工具策略。
+    for key in dict.fromkeys(source.metadata["tool_key"] for source in context.deadline_evidence):
+        agent_plugins.require_tool(key)
     if values and values.get("agent_state", {}).get("context_reads"):
         from app.services.agent_graph.context_reads import restore
         await restore(context, values)

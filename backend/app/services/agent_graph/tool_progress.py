@@ -38,6 +38,19 @@ def control_signal(agent, plan) -> str:
     return signal
 
 
+def remind_repeated_success(agent, steps, round_index):
+    """参照 DSH repeat-tool-reminder，只在相邻成功调用无进展时提示，不干预调度。"""
+    previous = agent.pop("successful_calls", None)
+    if not steps or any(step.execution_status != "succeeded" or not step.call_fingerprint for step in steps):
+        return
+    # 调用 ID 与并发完成次序无关。复用执行器已按实际参数计算的指纹，不向模型披露。
+    calls = sorted(step.call_fingerprint for step in steps)
+    agent["successful_calls"] = [round_index, calls]
+    if previous == [round_index - 1, calls] and agent.get("progress_signal") == "none":
+        agent["progress_hint"] = ("连续两轮工具和参数相同，调用成功但没有新增可用证据。"
+                                  "请先检查已有结果，仍有缺项时改用不同参数或其他获准途径，否则结束或澄清。")
+
+
 def can_correct_finish(agent, missing, first_gap: bool) -> bool:
     """再次纠正前要求仍缺的目标严格减少，不采信模型更换的锚点措辞。"""
     gaps = set(missing)

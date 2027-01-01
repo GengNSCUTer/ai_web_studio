@@ -1,6 +1,7 @@
 """真实PG及os._exit验证Chat工具图接管；故障仅发生于隔离测试数据库。"""
 
 from collections import Counter
+from contextlib import ExitStack
 import asyncio
 from datetime import timedelta
 import json
@@ -23,11 +24,13 @@ from app.models.user import User
 from app.services.chat_run_service import ChatClaim, ChatLeaseLost
 from app.services.chat_tool_runtime import ChatToolPersistence
 from app.services.chat_tool_checkpoint import ChatToolCheckpointIdentity, ChatToolPostgresSaver, CheckpointLeaseLost, chat_checkpointer
+from app.services import agent_plugins
 from app.services.agent_graph import agent_graph
 from app.services.runtime_lease import utcnow
 from app.services.tools.executor import ToolExecutor
 from app.services.tools.schemas import ToolTraceEvent
 from backend.tests import test_chat_tool_recovery as unit
+from backend.tests.test_agent_plugins import installed
 
 
 def crash_child(url, rid, claim, window):
@@ -86,7 +89,12 @@ def crash_child(url, rid, claim, window):
         calls[0] = harness.tool("A", "workspace.files.search")
         calls[0].arguments = {"query": "password=synthetic-private-marker"}
     planner = unit.FixedPlanner(calls)
-    with patch.object(ToolExecutor, "_execute", execute), patch.object(ChatToolPostgresSaver, "aput_writes", put_writes):
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(ToolExecutor, "_execute", execute))
+        stack.enter_context(patch.object(ChatToolPostgresSaver, "aput_writes", put_writes))
+        if window == "after_artifact":
+            stack.enter_context(installed(agent_plugins.AgentPlugin("sample", "1", observe=lambda e: None)))
+            stack.enter_context(agent_plugins.run_scope(resumed=False))
         asyncio.run(harness.context(persistence, planner))
 
 @unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需要真实PG隔离数据库")
@@ -343,9 +351,16 @@ class ChatToolRecoveryPostgresTest(unit.ChatToolRecoveryTest):
             self.assertEqual(AgentArtifactStore(db).for_run(db.get(ChatRun, rid)), [])
             self.assertEqual(db.scalar(text("SELECT count(*) FROM aiws_graph.checkpoint_writes WHERE channel='__return__'")), 2)
         second = self.expire_and_claim(rid)
+        events = []
+        plugin = agent_plugins.AgentPlugin("sample", "1", events.append)
+        veto = plugin._replace(restrict=lambda e, v: frozenset() if e.stage == "tool" else v)
         with patch.object(ToolExecutor, "_execute", side_effect=AssertionError("不得重做已提交工具")):
-            result = await self.context(second, unit.FixedPlanner([]))
+            with installed(veto), agent_plugins.run_scope(resumed=True), self.assertRaises(agent_plugins.AgentPolicyError):
+                await self.context(second, unit.FixedPlanner([]))
+            with installed(plugin), agent_plugins.run_scope(resumed=True):
+                result = await self.context(second, unit.FixedPlanner([]))
         self.assertIn("短事务", result.context_text)
+        self.assertEqual([e.stage for e in events if e.stage.startswith("tool_")], ["tool_reused"])
 
     async def test_process_exit_after_native_pending_plan_reuses_plan(self):
         rid, claim, first = self.fixture()

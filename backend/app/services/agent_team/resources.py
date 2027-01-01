@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from app.services import agent_plugins
 from app.services.agent_graph.context_reads import ContextReader
 from app.services.agent_team.access import Denied
 from app.services.knowledge_read_runtime import KnowledgeScopeChanged
@@ -25,8 +26,9 @@ class TeamReader(ContextReader):
 
 
 def readers(parent):
-    return {key: item for key, item in getattr(parent.service, "context_readers", {}).items()
-            if isinstance(item, TeamReader) and item.local}
+    local = {key: item for key, item in getattr(parent.service, "context_readers", {}).items()
+             if isinstance(item, TeamReader) and item.local}
+    return agent_plugins.visible_resources(local)
 
 
 def request(context, state, resource, focus):

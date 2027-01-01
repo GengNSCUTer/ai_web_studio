@@ -86,11 +86,12 @@ class WeeklyTests(unit.Fixture):
         return self.client.post(self.path + '/grants', json=dict(action='report.replace', resource_id='report',
             recipient='self', max_uses=1, expires_at=(utcnow() + timedelta(days=3)).isoformat()))
 
-    def execute(self, rounds, answer, key='manual', *, restart=False):
+    def execute(self, rounds, answer, key='manual', *, restart=False, rid=None):
         start = time.monotonic()
-        response = self.manual(key)
-        self.assertEqual(response.status_code, 200, response.text)
-        rid = response.json()['run_id']
+        if rid is None:
+            response = self.manual(key)
+            self.assertEqual(response.status_code, 200, response.text)
+            rid = response.json()['run_id']
         calls = []
         catalog = ToolCatalog()
         plans = iter(rounds)
@@ -130,6 +131,39 @@ class WeeklyTests(unit.Fixture):
                   [(r.get('gaps'), [d['status'] for d in r['deliveries']]) for r in rows])
             self.assertNotIn('body-unselected', str(self.messages))
             return next((r for r in rows if r['kind'] == 'attachment'), None)
+
+    def test_replaying_settled_slot_cannot_issue_second_approval_or_write(self):
+        from app.models.agent_runtime import AgentApproval, FileRevision
+        from app.models.personal import PersonalTask
+
+        plan = self.confirm(**REPORT, schedule='once', once_at=unit.STAMP.isoformat(), goal='替换项目报告前让我确认')
+        self.assertEqual(self.tick(), 1)
+        with self.sessions() as db:
+            rid = db.scalars(select(ChatRun.id)).one()
+        row = self.execute([[FILE]], '资料汇总 [T1]', rid=rid, restart=True)
+        approval, = row['deliveries']
+        self.assertEqual(approval['status'], 'pending')
+        for accepted in (False, True):
+            with self.sessions.begin() as db:
+                db.get(PersonalTask, plan['id']).next_run_at = unit.STAMP
+            self.assertEqual(self.tick(), 0)
+            with self.sessions() as db:
+                self.assertEqual(db.scalars(select(ChatRun.id)).one(), rid)
+                self.assertEqual(db.scalars(select(AgentApproval.id)).one(), approval['approval_id'])
+                self.assertIsNone(db.get(PersonalTask, plan['id']).next_run_at)
+                if not accepted:
+                    self.assertEqual(db.get(ProjectFile, 'report').parsed_text, '原报告')
+                    service = AgentRuntimeService(db)
+                    params = dict(user_id=self.uid, approval_id=approval['approval_id'])
+                    token = service.issue_approval_challenge(**params)
+                    service.apply_approved_file_edit(**params, approval_token=token)
+                saved, = deliveries(db, self.uid, run_id=rid)[-1]['deliveries']
+                self.assertEqual(saved['status'], 'verified')
+                revisions = list(db.scalars(select(FileRevision.id).filter_by(project_file_id='report')))
+                self.assertIn(saved['revision_id'], revisions)
+                if accepted:
+                    self.assertCountEqual(revisions, original)
+                original = revisions
 
     def test_pre_authorized_local(self):
         self.confirm(**REPORT, goal='根据所选文件生成报告，请勿联网')

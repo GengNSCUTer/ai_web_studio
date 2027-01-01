@@ -18,7 +18,7 @@ from app.models.project import Project
 from app.models.message import Message
 from app.services.chat_tool_operations import WriteFence, find_operation, operations, replacement_fingerprint, save_operation, target_arguments
 from app.services.chat_agent_wait import wait_metadata, wait_states
-from app.services import goal_control
+from app.services import agent_plugins, goal_control
 from app.services.chat_run_service import ChatLeaseLost, ChatRunService
 from app.services.runtime_lease import aware, utcnow
 from app.services.tools import runtime_codec as codec
@@ -244,7 +244,7 @@ class ChatToolPersistence:
         return {"tasks": tasks, **({"verify_history": verified} if verified else {}), **({"work": work} if work else {})}
 
     def _verify_team_checkpoint(self, progress, state, next_node):
-        from app.services.agent_team.board import project, unseal
+        from app.services.agent_team.board import project, unseal, validate_dependencies
 
         agent = (state or {}).get("agent_state", {})
         keys = {"team", "team_round", "team_receipt"}
@@ -261,6 +261,7 @@ class ChatToolPersistence:
         if not agent.get("team_state") or progress["team_round"] > state["round_index"]:
             raise ChatToolStateUnavailable("协作任务检查点缺少已派发的任务板")
         board = unseal(self.claim.run_id, agent["team_state"])
+        validate_dependencies({row["id"]: row for row in board["tasks"]})
         if not _same_public_state(project(board), progress["team"]):
             raise ChatToolStateUnavailable("协作任务检查点与已保存的进度不一致")
 
@@ -824,11 +825,11 @@ class ChatToolPersistence:
         async with self.write_lock:
             action, access = await asyncio.to_thread(self._prepare_native_read, executor, call, round_index, expected)
         if action == "reuse":
-            return access
+            return {**access, "reused": True}
         if action == "skip":
             response, events = executor._skipped(call, "该任务实际工具请求已达到重试或总预算。")
         else:
-            response, events = await executor._execute(call)
+            response, events = await agent_plugins.execute_tool(lambda: executor._execute(call), round_index)
             for source in response.sources:
                 source._checkpoint_access = access
                 source.metadata.setdefault("quality_status", response.quality_status)
@@ -1174,7 +1175,7 @@ class ChatToolPersistence:
             return executor._skipped(call, decision[1])
         token = current_business_invocation.set((self, decision[1], call.tool_key))
         try:
-            result = await execute(call)
+            result = await agent_plugins.execute_tool(lambda: execute(call), _task_round.get())
         except (Exception, asyncio.CancelledError):
             if executor.db is not None:
                 executor.db.rollback()

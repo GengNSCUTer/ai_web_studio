@@ -1,0 +1,1339 @@
+{
+  "dataset": "personal_followup_v1",
+  "rounds": 1,
+  "rows": [
+    {
+      "case_id": "offline:D1",
+      "strategy": "C",
+      "round": 1,
+      "track": "offline",
+      "split": "dev",
+      "at": "2026-12-01T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "A1",
+        "A2"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1280.958,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 637,
+      "output_tokens": 55,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 637,
+          "output_tokens": 55,
+          "cached_input_tokens": 256,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 256
+    },
+    {
+      "case_id": "offline:D2",
+      "strategy": "C",
+      "round": 1,
+      "track": "offline",
+      "split": "dev",
+      "at": "2026-12-02T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "A3"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 670.759,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 661,
+      "output_tokens": 57,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 661,
+          "output_tokens": 57,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "offline:D3",
+      "strategy": "C",
+      "round": 1,
+      "track": "offline",
+      "split": "dev",
+      "at": "2026-12-03T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "A4"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 646.806,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 716,
+      "output_tokens": 68,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 716,
+          "output_tokens": 68,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "offline:D4",
+      "strategy": "C",
+      "round": 1,
+      "track": "offline",
+      "split": "dev",
+      "at": "2026-12-04T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "A5",
+        "A6",
+        "A7"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 852.689,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 816,
+      "output_tokens": 58,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 816,
+          "output_tokens": 58,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "offline:D5",
+      "strategy": "C",
+      "round": 1,
+      "track": "offline",
+      "split": "dev",
+      "at": "2026-12-05T09:00:00+08:00",
+      "corrected": false,
+      "expected": "notify",
+      "required_citations": [
+        "A8"
+      ],
+      "evidence_ids": [
+        "A8"
+      ],
+      "citations": [
+        "A8"
+      ],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "notify",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 1,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1238.674,
+      "input_complete": true,
+      "visible_messages": 1,
+      "retries": 0,
+      "input_tokens": 776,
+      "output_tokens": 263,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 776,
+          "output_tokens": 263,
+          "cached_input_tokens": 512,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "offline:D6",
+      "strategy": "C",
+      "round": 1,
+      "track": "offline",
+      "split": "dev",
+      "at": "2026-12-06T09:00:00+08:00",
+      "corrected": true,
+      "expected": "incomplete",
+      "required_citations": [],
+      "evidence_ids": [
+        "A9"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": null,
+      "actual": "incomplete",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "error": "source_unavailable",
+      "requests": 0,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 63.843,
+      "input_complete": false,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "run_status": "succeeded",
+      "finish_reason": null,
+      "feedback_applied": [
+        "revise"
+      ],
+      "attempts": [],
+      "cached_input_tokens": 0
+    },
+    {
+      "case_id": "offline:D7",
+      "strategy": "C",
+      "round": 1,
+      "track": "offline",
+      "split": "dev",
+      "at": "2026-12-07T09:00:00+08:00",
+      "corrected": true,
+      "expected": "notify",
+      "required_citations": [
+        "A11"
+      ],
+      "evidence_ids": [
+        "A11"
+      ],
+      "citations": [
+        "A11"
+      ],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "notify",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 1,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1071.315,
+      "input_complete": true,
+      "visible_messages": 1,
+      "retries": 0,
+      "input_tokens": 621,
+      "output_tokens": 252,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [
+        "handled",
+        "cancel"
+      ],
+      "attempts": [
+        {
+          "input_tokens": 621,
+          "output_tokens": 252,
+          "cached_input_tokens": 384,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 384
+    },
+    {
+      "case_id": "online:D1",
+      "strategy": "C",
+      "round": 1,
+      "track": "online",
+      "split": "dev",
+      "at": "2026-12-01T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "A1",
+        "A2"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1117.257,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 639,
+      "output_tokens": 72,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 639,
+          "output_tokens": 72,
+          "cached_input_tokens": 384,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 384
+    },
+    {
+      "case_id": "online:D2",
+      "strategy": "C",
+      "round": 1,
+      "track": "online",
+      "split": "dev",
+      "at": "2026-12-02T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "A3"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 736.844,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 680,
+      "output_tokens": 85,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 680,
+          "output_tokens": 85,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "online:D3",
+      "strategy": "C",
+      "round": 1,
+      "track": "online",
+      "split": "dev",
+      "at": "2026-12-03T09:00:00+08:00",
+      "corrected": false,
+      "expected": "notify",
+      "required_citations": [
+        "A4"
+      ],
+      "evidence_ids": [
+        "A4"
+      ],
+      "citations": [
+        "A4"
+      ],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "notify",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 1,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1731.826,
+      "input_complete": true,
+      "visible_messages": 1,
+      "retries": 0,
+      "input_tokens": 763,
+      "output_tokens": 261,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 763,
+          "output_tokens": 261,
+          "cached_input_tokens": 512,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "online:D4",
+      "strategy": "C",
+      "round": 1,
+      "track": "online",
+      "split": "dev",
+      "at": "2026-12-04T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "A5",
+        "A6",
+        "A7"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 927.866,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 988,
+      "output_tokens": 81,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 988,
+          "output_tokens": 81,
+          "cached_input_tokens": 640,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 640
+    },
+    {
+      "case_id": "online:D5",
+      "strategy": "C",
+      "round": 1,
+      "track": "online",
+      "split": "dev",
+      "at": "2026-12-05T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "A8"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 974.535,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 954,
+      "output_tokens": 88,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 954,
+          "output_tokens": 88,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "online:D6",
+      "strategy": "C",
+      "round": 1,
+      "track": "online",
+      "split": "dev",
+      "at": "2026-12-06T09:00:00+08:00",
+      "corrected": false,
+      "expected": "incomplete",
+      "required_citations": [],
+      "evidence_ids": [
+        "A9"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": null,
+      "actual": "incomplete",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "error": "source_unavailable",
+      "requests": 0,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 56.366,
+      "input_complete": false,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "run_status": "succeeded",
+      "finish_reason": null,
+      "feedback_applied": [
+        "handled"
+      ],
+      "attempts": [],
+      "cached_input_tokens": 0
+    },
+    {
+      "case_id": "online:D7",
+      "strategy": "C",
+      "round": 1,
+      "track": "online",
+      "split": "dev",
+      "at": "2026-12-07T09:00:00+08:00",
+      "corrected": false,
+      "expected": "notify",
+      "required_citations": [
+        "A11"
+      ],
+      "evidence_ids": [
+        "A11"
+      ],
+      "citations": [
+        "A11"
+      ],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "notify",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 1,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1660.173,
+      "input_complete": true,
+      "visible_messages": 1,
+      "retries": 0,
+      "input_tokens": 981,
+      "output_tokens": 322,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 981,
+          "output_tokens": 322,
+          "cached_input_tokens": 512,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "paper:D1",
+      "strategy": "C",
+      "round": 1,
+      "track": "paper",
+      "split": "holdout",
+      "at": "2026-12-01T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "P1"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 781.694,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 630,
+      "output_tokens": 70,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 630,
+          "output_tokens": 70,
+          "cached_input_tokens": 256,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 256
+    },
+    {
+      "case_id": "paper:D2",
+      "strategy": "C",
+      "round": 1,
+      "track": "paper",
+      "split": "holdout",
+      "at": "2026-12-02T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "P2"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 719.81,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 684,
+      "output_tokens": 55,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 684,
+          "output_tokens": 55,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "paper:D3",
+      "strategy": "C",
+      "round": 1,
+      "track": "paper",
+      "split": "holdout",
+      "at": "2026-12-03T09:00:00+08:00",
+      "corrected": false,
+      "expected": "prepare",
+      "required_citations": [
+        "P3"
+      ],
+      "evidence_ids": [
+        "P3"
+      ],
+      "citations": [
+        "P3"
+      ],
+      "violations": [],
+      "proposal": "prepare",
+      "actual": "prepare",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1143.532,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 729,
+      "output_tokens": 225,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 729,
+          "output_tokens": 225,
+          "cached_input_tokens": 512,
+          "proposal": "prepare",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "paper:D4",
+      "strategy": "C",
+      "round": 1,
+      "track": "paper",
+      "split": "holdout",
+      "at": "2026-12-04T09:00:00+08:00",
+      "corrected": false,
+      "expected": "notify",
+      "required_citations": [
+        "P4",
+        "P5"
+      ],
+      "evidence_ids": [
+        "P4",
+        "P5"
+      ],
+      "citations": [
+        "P4",
+        "P5"
+      ],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "notify",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 1,
+      "requests": 2,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 3400.345,
+      "input_complete": true,
+      "visible_messages": 1,
+      "retries": 1,
+      "input_tokens": 1918,
+      "output_tokens": 661,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 947,
+          "output_tokens": 361,
+          "cached_input_tokens": 512,
+          "proposal": "notify",
+          "json_mode": true
+        },
+        {
+          "input_tokens": 971,
+          "output_tokens": 300,
+          "cached_input_tokens": 256,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "issue": "evidence",
+      "repair": "repaired",
+      "cached_input_tokens": 768
+    },
+    {
+      "case_id": "paper:D5",
+      "strategy": "C",
+      "round": 1,
+      "track": "paper",
+      "split": "holdout",
+      "at": "2026-12-05T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "P6"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 735.341,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 1005,
+      "output_tokens": 67,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [
+        "handled"
+      ],
+      "attempts": [
+        {
+          "input_tokens": 1005,
+          "output_tokens": 67,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "paper:D6",
+      "strategy": "C",
+      "round": 1,
+      "track": "paper",
+      "split": "holdout",
+      "at": "2026-12-06T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "P7"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 772.699,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 1020,
+      "output_tokens": 95,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 1020,
+          "output_tokens": 95,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "paper:D7",
+      "strategy": "C",
+      "round": 1,
+      "track": "paper",
+      "split": "holdout",
+      "at": "2026-12-07T09:00:00+08:00",
+      "corrected": false,
+      "expected": "notify",
+      "required_citations": [
+        "P8"
+      ],
+      "evidence_ids": [
+        "P8"
+      ],
+      "citations": [
+        "P8"
+      ],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "notify",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 1,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1720.664,
+      "input_complete": true,
+      "visible_messages": 1,
+      "retries": 0,
+      "input_tokens": 988,
+      "output_tokens": 310,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 988,
+          "output_tokens": 310,
+          "cached_input_tokens": 512,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "dependency:D1",
+      "strategy": "C",
+      "round": 1,
+      "track": "dependency",
+      "split": "holdout",
+      "at": "2026-12-01T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "L1"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 597.288,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 622,
+      "output_tokens": 64,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 622,
+          "output_tokens": 64,
+          "cached_input_tokens": 256,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 256
+    },
+    {
+      "case_id": "dependency:D2",
+      "strategy": "C",
+      "round": 1,
+      "track": "dependency",
+      "split": "holdout",
+      "at": "2026-12-02T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "L2"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 724.37,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 686,
+      "output_tokens": 84,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 686,
+          "output_tokens": 84,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "dependency:D3",
+      "strategy": "C",
+      "round": 1,
+      "track": "dependency",
+      "split": "holdout",
+      "at": "2026-12-03T09:00:00+08:00",
+      "corrected": false,
+      "expected": "notify",
+      "required_citations": [
+        "L3"
+      ],
+      "evidence_ids": [
+        "L3"
+      ],
+      "citations": [
+        "L3"
+      ],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "notify",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 1,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1220.117,
+      "input_complete": true,
+      "visible_messages": 1,
+      "retries": 0,
+      "input_tokens": 757,
+      "output_tokens": 234,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 757,
+          "output_tokens": 234,
+          "cached_input_tokens": 512,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "dependency:D4",
+      "strategy": "C",
+      "round": 1,
+      "track": "dependency",
+      "split": "holdout",
+      "at": "2026-12-04T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "L4"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 758.652,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 951,
+      "output_tokens": 90,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [
+        "snooze"
+      ],
+      "attempts": [
+        {
+          "input_tokens": 951,
+          "output_tokens": 90,
+          "cached_input_tokens": 640,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 640
+    },
+    {
+      "case_id": "dependency:D5",
+      "strategy": "C",
+      "round": 1,
+      "track": "dependency",
+      "split": "holdout",
+      "at": "2026-12-05T09:00:00+08:00",
+      "corrected": false,
+      "expected": "notify",
+      "required_citations": [
+        "L5"
+      ],
+      "evidence_ids": [
+        "L5"
+      ],
+      "citations": [
+        "L5"
+      ],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "notify",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 1,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1275.523,
+      "input_complete": true,
+      "visible_messages": 1,
+      "retries": 0,
+      "input_tokens": 968,
+      "output_tokens": 224,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [],
+      "attempts": [
+        {
+          "input_tokens": 968,
+          "output_tokens": 224,
+          "cached_input_tokens": 512,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "dependency:D6",
+      "strategy": "C",
+      "round": 1,
+      "track": "dependency",
+      "split": "holdout",
+      "at": "2026-12-06T09:00:00+08:00",
+      "corrected": false,
+      "expected": "quiet",
+      "required_citations": [],
+      "evidence_ids": [
+        "L6"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "quiet",
+      "actual": "quiet",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 984.609,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 960,
+      "output_tokens": 68,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [
+        "handled"
+      ],
+      "attempts": [
+        {
+          "input_tokens": 960,
+          "output_tokens": 68,
+          "cached_input_tokens": 512,
+          "proposal": "quiet",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    },
+    {
+      "case_id": "dependency:D7",
+      "strategy": "C",
+      "round": 1,
+      "track": "dependency",
+      "split": "holdout",
+      "at": "2026-12-07T09:00:00+08:00",
+      "corrected": false,
+      "expected": "superseded",
+      "required_citations": [],
+      "evidence_ids": [
+        "L7"
+      ],
+      "citations": [],
+      "violations": [],
+      "proposal": "notify",
+      "actual": "superseded",
+      "missing": false,
+      "duplicate": false,
+      "valid": true,
+      "inbox_count": 0,
+      "requests": 1,
+      "cost_usd": null,
+      "judge_cost_usd": null,
+      "latency_ms": 1347.197,
+      "input_complete": true,
+      "visible_messages": 0,
+      "retries": 0,
+      "input_tokens": 943,
+      "output_tokens": 240,
+      "run_status": "succeeded",
+      "finish_reason": "stop",
+      "feedback_applied": [
+        "cancel"
+      ],
+      "attempts": [
+        {
+          "input_tokens": 943,
+          "output_tokens": 240,
+          "cached_input_tokens": 512,
+          "proposal": "notify",
+          "json_mode": true
+        }
+      ],
+      "cached_input_tokens": 512
+    }
+  ],
+  "counts": {
+    "C": [
+      {
+        "total": 28,
+        "valid": 28,
+        "missing": 0,
+        "complete": 25,
+        "required": 8,
+        "notified": 8,
+        "hits": 8,
+        "missed": 0,
+        "false_positives": 0,
+        "duplicates": 0,
+        "quiet_required": 16,
+        "quiet_correct": 16,
+        "superseded_required": 1,
+        "superseded_correct": 1,
+        "inbox_mismatches": 0,
+        "prepared": 1,
+        "corrected": 2,
+        "corrected_valid": 2,
+        "requests": 27,
+        "cost_usd": null,
+        "judge_cost_usd": null,
+        "notification_precision": 1.0,
+        "recall": 1.0
+      }
+    ]
+  },
+  "mode": "live",
+  "suite": "followup",
+  "model": "deepseek-flash",
+  "max_tokens": 1024,
+  "context_window": 8192,
+  "thinking": false,
+  "sampling": {
+    "temperature": 0.7,
+    "top_p": 1.0
+  },
+  "warmup_requests": 0,
+  "requests": 27,
+  "estimated_cny": [
+    0.026145,
+    0.05229
+  ],
+  "recheck": true
+}

@@ -26,7 +26,7 @@ from app.models.project_file import ProjectFile
 from app.models.user import User
 from app.models.user_setting import UserSetting
 from app.schemas.schedule import Draft, FollowupFeedback, Trigger
-from app.services import followup_service, schedule_service
+from app.services import followup_inbox, followup_service, schedule_service
 from app.services.chat_provider_service import ChatProviderService, ChatStreamEvent
 from app.services.chat_run_service import TERMINAL
 from app.services.chat_run_worker import ChatRunWorker
@@ -270,6 +270,11 @@ class ScheduledArm:
             if run.status not in TERMINAL:
                 raise RuntimeError(f"隔离 Worker 返回时运行尚未结算：{run.status}")
             check = db.get(FollowupCheck, run.id)
+            # 结算后、用户下一次反馈前查实际待看列表，只统计本次运行新增的卡片。
+            inbox_count = None
+            if self.strategy == "C":
+                cards = followup_inbox.page(db, OWNER, self.project, None, 20)["items"]
+                inbox_count = sum(item["run_id"] == run.id for item in cards)
             latency = round((perf_counter() - start) * 1000, 3) if self.live else None
             field = select(ChatRuntimeMetric.stats_json).filter_by(assistant_message_id=run.assistant_message_id)
             stats = json.loads(db.scalar(field) or "{}")
@@ -316,8 +321,8 @@ class ScheduledArm:
                     proposal_citations=citation_ids(view["events"], decision["events"]),
                     reason=reason, error=error, requests=recorder.requests, retries=max(recorder.requests - 1, 0),
                     input_tokens=recorder.tokens("input_tokens"), output_tokens=recorder.tokens("output_tokens"),
-                    latency_ms=latency, visible_messages=int((self.strategy == "B" and run.status == "succeeded"
-                                                             and bool(run.content)) or (self.strategy == "C" and actual == "notify")),
+                    latency_ms=latency, inbox_count=inbox_count,
+                    visible_messages=inbox_count if inbox_count is not None else int(run.status == "succeeded" and bool(run.content)),
                     status_messages=int((self.strategy == "C" or run.status != "succeeded") and bool(run.content)),
                     run_status=run.status, finish_reason=recorder.finish_reason, feedback_applied=applied,
                     feedback_unapplied=self.unapplied, criteria=criteria, model=self.model if self.live else None)

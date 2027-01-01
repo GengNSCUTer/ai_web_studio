@@ -19,9 +19,10 @@ from app.models.agent_runtime import AgentApproval, AgentRun, FileRevision
 from app.models.chat_run import ChatRun, ChatRunEvent, ChatRunMemoryTrigger
 from app.models.message import Message
 from app.models.observability import ChatRuntimeMetric
-from app.models.personal import FollowupCheck, FollowupState
+from app.models.personal import FollowupCheck, FollowupState, PersonalTask
 from app.models.project_file import ProjectFile
 from app.models.tool_config import WorkspaceToolSetting
+from app.services import followup_inbox, schedule_service
 from app.services.chat_provider_service import ChatStreamEvent, bounded_requests
 from app.services.chat_run_service import ChatRunService
 from app.services.chat_run_worker import ChatRunWorker
@@ -201,6 +202,61 @@ class FollowupWorkerTests(schedules.Fixture):
             actions.append(data["action"])
         self.assertIn("quiet", actions)
         self.assertIn("notify", actions)
+
+    @patch.dict(os.environ, AIWS_SCHEDULE_GRACE_MINUTES='15')
+    def test_daily_outage_replay_verifies_settlement_inbox_and_revocation(self):
+        # 模拟服务停机三天。合并后的最近时槽恰好在宽限内，两个调度器同时恢复。
+        self.key = self.confirm(**FOLLOWUP, idempotency_key='daily', schedule='daily', at='10:30')['id']
+        first = schedules.STAMP + timedelta(days=3)
+        def tick(stamp):
+            with patch.object(schedule_service, 'now', return_value=stamp):
+                return self.tick()
+
+        def inbox():
+            with self.sessions() as db:
+                return [item['run_id'] for item in followup_inbox.page(db, 'owner', 'p', None, 20)['items']]
+
+        def settle(stamp, outcome, **options):
+            with self.sessions() as db:
+                rid = db.scalars(select(ChatRun.id).filter_by(schedule_id=self.key, scheduled_at=stamp)).one()
+            self.execute(**options)
+            self.verify(rid, outcome)
+            return rid
+
+        with patch.object(schedule_service, 'now', return_value=first + timedelta(minutes=10)):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(sorted(pool.map(lambda _: self.tick(), range(2))), [0, 1])
+        notice = settle(first, 'notify')
+        self.assertEqual(inbox(), [notice])
+        # 游标回退也不能重建已结算的检查或卡片。
+        with self.sessions.begin() as db:
+            db.get(PersonalTask, self.key).next_run_at = first
+        self.assertEqual(tick(first), 0)
+        self.assertEqual(inbox(), [notice])
+        second = first + timedelta(days=1)
+        self.assertEqual(tick(second), 1)
+        settle(second, 'quiet')
+        self.assertEqual(inbox(), [notice])
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(tick(second + timedelta(days=1, hours=1)), 0)
+        with self.sessions.begin() as db:
+            self.assertIn('跳过', db.get(PersonalTask, self.key).progress)
+            db.get(ProjectFile, 'selected').parsed_text += '新修订'
+
+        async def revoke():
+            with self.sessions.begin() as db:
+                db.add(WorkspaceToolSetting(project_id='p', tool_key='workspace.files.read', is_enabled=False))
+
+        fourth = second + timedelta(days=2)
+        self.assertEqual(tick(fourth), 1)
+        settle(fourth, 'superseded', observe=revoke)
+        self.assertEqual(inbox(), [])
+        self.assertEqual(tick(fourth + timedelta(days=1)), 0)
+        with self.sessions() as db:
+            self.assertEqual(db.get(PersonalTask, self.key).status, 'paused')
+            self.assertEqual(len(db.scalars(select(FollowupCheck)).all()), 3)
+            self.assertEqual(len(db.scalars(select(ChatRun)).all()), 3)
+            self.assertIsNone(db.scalar(select(AgentApproval)))
 
     def test_duplicate_trigger_and_events_private_until_settlement(self):
         with ThreadPoolExecutor(max_workers=2) as pool:

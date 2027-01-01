@@ -1324,11 +1324,12 @@ class BackgroundToolInvocation:
             metadata=item.get("metadata") or {}) for item in payload["sources"]]
 
     async def checkpoint_reply(self, step, steps):
-        if not agent_plugins.restrict("tool", frozenset((step["tool_key"],))):
-            raise agent_plugins.AgentPolicyError("生命周期策略拒绝后台工具")
+        agent_plugins.require_tool(step["tool_key"])
         async with self.write_lock:
             prepared = await asyncio.to_thread(self._prepare, step, steps)
         if "call" not in prepared:
+            if prepared["status"] == "succeeded":
+                agent_plugins.emit("tool_reused", count=prepared["attempt"])
             return prepared
         call = prepared["call"]
         if call.tool_key != step["tool_key"]:

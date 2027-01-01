@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from app.services import agent_plugins
 from app.services.chat_run_guard import check_chat_execution
 from app.services.tools.action_guard import tools_forbidden
 from app.services.tools.schemas import ToolTraceEvent
@@ -37,8 +38,8 @@ def available(context, agent):
     from app.services.tools.selector import ToolCandidateSelector
     if (ToolCandidateSelector._knowledge_only(context.query) or getattr(scope, "team_mode", False)
             or getattr(getattr(context, "persistence", None), "team_mode", False)):
-        return {k: v for k, v in readers.items() if k == "knowledge"}
-    return readers
+        readers = {k: v for k, v in readers.items() if k == "knowledge"}
+    return agent_plugins.visible_resources(readers)
 
 
 def request(context, agent, resource, focus):

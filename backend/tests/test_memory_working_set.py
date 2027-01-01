@@ -137,7 +137,7 @@ class MemoryWorkingSetTest(unittest.IsolatedAsyncioTestCase):
         diagnostics = self.diagnostics(context)
         self.assertEqual(diagnostics["read_decision"], "working_set")
         self.assertTrue(diagnostics["working_set_hit"])
-        self.assertEqual(diagnostics["read_rows"], 3)
+        self.assertEqual(diagnostics["read_rows"], 2)
         self.assertEqual(diagnostics["embedding_calls"], 0)
         self.assertEqual([row["id"] for row in diagnostics["injected"]], ["backup", "chinese"])
         self.assertEqual(diagnostics["injected"][0]["reason"], "working_set")
@@ -264,19 +264,96 @@ class MemoryWorkingSetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in self.diagnostics(context)["injected"]], ["chinese"])
         self.assertLessEqual(self.diagnostics(context)["injected_chars"], 500)
 
-    async def test_requires_lexical_match_within_first_three_actual_injections(self):
+    async def test_requires_previous_direct_lexical_evidence(self):
         self.add_memory("backup")
         self.add_memory("unrelated", title="力学", content="最常用杠杆原理示例。")
         previous, prior = await self.seed_success()
         records = {row["id"]: row for row in prior["injected"]}
         self.assertEqual(records["unrelated"]["reason"], "semantic")
         current = self.create("继续")
-        for injected in ([records["unrelated"]], [{}, {}, {}, records["backup"]]):
+        for injected in ([records["unrelated"]], [dict(records["backup"], reason="linked")],
+                         [dict(records["backup"], reason="semantic")], [dict(records["backup"], lexical_score=0)]):
             with self.subTest(injected=injected):
                 self.edit_row(ChatRun, previous.id, context_json=json.dumps({
                     "details": {"memory_retrieval": {"injected": injected}},
                 }))
                 await self.assert_miss(current)
+
+    async def test_multiple_actual_facts_survive_one_turn_without_embedding(self):
+        facts = {
+            "archive": "PostgreSQL 备份保存十四天。",
+            "verify": "PostgreSQL 恢复后比对订单总数。",
+            "host": "PostgreSQL 演练使用备用主机。",
+            "time": "PostgreSQL 恢复窗口为凌晨两点。",
+            "audit": "PostgreSQL 备份需登记审计编号。",
+        }
+        for key, text in facts.items():
+            self.add_memory(key, title=key, content=text, project_id="p" if key == "host" else None)
+        _, prior = await self.seed_success()
+        self.assertEqual({row["id"] for row in prior["injected"]}, set(facts))
+        current = self.create("继续")
+        context = await self.prepare(current)
+        records = self.diagnostics(context)["injected"]
+        self.assertEqual({row["id"] for row in records}, set(facts))
+        for row in records:
+            self.assertEqual(row["project_id"], "p" if row["id"] == "host" else None)
+            self.assertIn(facts[row["id"]], str(context.history_messages))
+        self.finish(current, context=context)
+        await self.assert_miss(self.create("展开说说"))
+
+    async def test_current_budget_reserves_behavior_and_drops_whole_facts(self):
+        from app.services.memory_injection_policy import MULTI_FACT_LIMIT
+
+        for index in range(MULTI_FACT_LIMIT):
+            self.add_memory(str(index), title=str(index), content=f"PostgreSQL 备份策略 {index}。" + "保留" * 75)
+        _, prior = await self.seed_success()
+        self.assertEqual(len(prior["injected"]), MULTI_FACT_LIMIT)
+        self.add_memory("english", title="回答语言", content="默认用英文回答", memory_type="profile")
+        with self.sessions.begin() as db:
+            db.scalar(select(UserSetting).where(UserSetting.user_id == "u")).memory_max_chars = 500
+        context = await self.prepare(self.create("继续"))
+        diagnostics = self.diagnostics(context)
+        self.assertLessEqual(diagnostics["injected_chars"], 500)
+        records = diagnostics["injected"]
+        self.assertLess(len(records), MULTI_FACT_LIMIT)
+        self.assertGreater(len(records), 1)
+        self.assertEqual(records[-1]["id"], "english")
+        self.assertEqual(str(context.history_messages).count("保留" * 75), len(records) - 1)
+        self.embed.assert_not_awaited()
+
+    async def test_revoke_edit_and_project_override_do_not_substitute_new_values(self):
+        for key in ("archive", "audit", "verify", "time"):
+            self.add_memory(key, title=key, content=f"PostgreSQL 备份策略 {key} 原值。")
+        _, prior = await self.seed_success()
+        self.assertEqual(len(prior["injected"]), 4)
+        self.edit_row(UserMemory, "audit", status="revoked")
+        self.edit_row(UserMemory, "verify", version=2, content="PostgreSQL 备份核验新值。")
+        self.add_memory("override", title="time", content="新窗口在晚上。", project_id="p", fact_key="fact:time")
+        self.add_memory("other", title="archive", content="其他项目。", project_id="q")
+        context = await self.prepare(self.create("继续"))
+        self.assertEqual([row["id"] for row in self.diagnostics(context)["injected"]], ["archive"])
+        self.assertIn("archive 原值", str(context.history_messages))
+        for text in ("audit 原值", "verify 原值", "核验新值", "time 原值", "新窗口", "其他项目"):
+            self.assertNotIn(text, str(context.history_messages))
+        self.embed.assert_not_awaited()
+
+    async def test_new_override_after_retrieval_blocks_stale_prompt(self):
+        self.add_memory("backup")
+        await self.seed_success()
+        original = ChatContextAssemblyService.refresh_summary
+
+        async def override(service, assembly):
+            self.assertTrue(assembly.memory_bundle.diagnostics["working_set_hit"])
+            self.add_memory("new", project_id="p", content="新窗口在晚上。")
+            await original(service, assembly)
+
+        with patch.object(ChatContextAssemblyService, "refresh_summary", override):
+            context = await self.prepare(self.create("继续"))
+        self.assertEqual(self.diagnostics(context)["dropped_at_prompt_recheck"], 1)
+        self.assertEqual(self.diagnostics(context)["injected"], [])
+        self.assertNotIn(FACT, str(context.history_messages))
+        self.assertNotIn("新窗口", str(context.history_messages))
+        self.embed.assert_not_awaited()
 
     async def test_prompt_recheck_removes_memory_revoked_after_working_set_read(self):
         self.add_memory("backup")

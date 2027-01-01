@@ -267,7 +267,7 @@ function ScheduleDetail({
         {disabled && <p>持续跟进已停用。历史记录仍可查看。</p>}
         {plan.progress && <p>{plan.progress}</p>}
         {once && (
-          <p role="alert">如果确认时已过单次执行时间，系统将立即补跑一次。</p>
+          <p role="alert">确认时已过执行时间，默认补跑一次。超过配置的补跑宽限期时，计划会暂停，恢复后需手动运行。</p>
         )}
         {error && <p role="alert">{error}</p>}
         {allowParallel && !busy && (

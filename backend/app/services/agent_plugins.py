@@ -169,6 +169,28 @@ def restrict(stage, seed: Decision, *, status="", count=0):
     return seed
 
 
+def visible_resources(readers):
+    allowed = restrict("resources", frozenset(readers))
+    return {key: reader for key, reader in readers.items() if key in allowed}
+
+
+def require_tool(key):
+    if not restrict("tool", frozenset((key,))):
+        raise AgentPolicyError("生命周期策略拒绝工具调用")
+
+
+async def execute_tool(action, count):
+    """仅包围本次真实调用，缓存命中在回执核验完成后单独报告。"""
+    if not _chain.get():
+        return await action()
+    from app.services.tools.quality import is_usable_tool_result
+    with lifecycle("tool_start", "tool_finish", count=count) as outcome:
+        result, events = await action()
+        if not is_usable_tool_result(result):
+            outcome.status = "unusable"
+        return result, events
+
+
 @contextmanager
 def run_scope(*, resumed, role="parent"):
     plugins = []

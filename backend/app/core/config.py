@@ -212,6 +212,15 @@ class Settings:
         return os.getenv("AIWS_TEAM_MODE") == "1"
 
     @property
+    def schedule_grace_minutes(self) -> int | None:
+        raw = os.getenv("AIWS_SCHEDULE_GRACE_MINUTES", "").strip()
+        if not raw:
+            return None
+        if not raw.isascii() or not raw.isdecimal() or int(raw) <= 0:
+            raise ValueError("AIWS_SCHEDULE_GRACE_MINUTES 必须是正整数或留空")
+        return int(raw)
+
+    @property
     def personal_followup(self) -> bool:
         return _env_bool("AIWS_PERSONAL_FOLLOWUP")
 

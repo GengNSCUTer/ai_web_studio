@@ -24,7 +24,11 @@
 
 ## DeepSeek Harness
 
-固定版本为 deepseek-ai/deepseek-harness 的 `c66d0951286d8351e85186dc50d660ae2703ba4c`。随改编代码保留 [MIT 许可](deepseek-harness/LICENSE)，Copyright (c) 2026 DeepSeek。
+改编自 deepseek-ai/deepseek-harness，以下各项链接固定对应提交。随改编代码保留 [MIT 许可](deepseek-harness/LICENSE)，Copyright (c) 2026 DeepSeek。
+
+[依赖校验](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/team/agent-team/src/task-graph.ts)与[归属及重新打开任务](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/team/agent-team/tests/team.spec.ts#L706-L748)用于[本地任务板](../backend/app/services/agent_team/board.py)，本地另按上游尝试变化递推失效。[跨 Worker 场景](../backend/tests/test_team_recovery.py)参照[团队重启](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/team/agent-team/tests/persistence.spec.ts#L139-L180)和[工具执行中断](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/session/session-checkpoint-policy/tests/crash-recovery.e2e.ts)，以本地数据库和脚本化模型核对实际读取次数与最终任务状态。
+
+[重复调用提示](../backend/app/services/agent_graph/tool_progress.py)改编自[调用完成后提示、保留原决定](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/guard/repeat-tool-reminder/src/index.ts#L203-L243)。本地比较已有执行指纹，不回显参数。[进展测试](../backend/tests/test_auto_progress_policy.py)也参考 [OpenClaw 的循环纠偏场景](https://github.com/openclaw/openclaw/blob/cdecc55fc77807b9dfc402176b17ceba257b3e2c/qa/scenarios/runtime/tool-loop-global-breaker.yaml)，自编文件与模型响应，沿用本地预算，未复制其代码或样例。
 
 [创建无主任务](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/team/agent-team/src/task-board.ts#L56-L90)和[按版本认领、释放、完成及所有者校验](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/team/agent-team/src/task-board.ts#L118-L205)移植到 [work.py](../backend/app/services/agent_team/work.py)。本地用父运行数据库事务及加密回执替代日志事务，绑定成员的当前尝试。查证目标只取真实搜索命中或已读区间，依赖仅能指向已有查证，完成还须覆盖同版本原文。[依赖、争领、旧版本和释放测试](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/team/agent-team/tests/team.spec.ts#L555-L608)改编为 [Python 规则和 Worker 测试](../backend/tests/test_team_work.py)。
 
@@ -35,3 +39,7 @@
 [任务生命周期](../backend/app/services/agent_plugins.py)参照[上游阶段说明](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/agent-lifecycle.zh.md)覆盖聊天、成员与固定步骤后台任务，按上述 MIT 许可移植 [pre-step](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/src/agent.ts#L291-L316)、[request-finish](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/src/agent.ts#L496-L509) 的顺序分发、[宿主选择校验](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/src/agent.ts#L631-L646)及[作用域清理](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/src/index.ts)。Python 适配只传不可变脱敏事实，逐项校验限制策略。依据[上游请求收尾用例](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/tests/request-finish.spec.ts)在[本地测试](../backend/tests/test_agent_plugins.py)验证监听失败、取消优先及补试边界。
 
 [工具注册表](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/index.ts#L34-L72)的集合限制及[注册时复制集合](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/index.ts#L267-L289)移植到 [file_scope.py](../backend/app/services/tools/file_scope.py)。本地用不可变集合取各层允许范围的交集，任一层拒绝即排除；将同一判定用于工作区文件 ID。原文引用解析和按用户、项目校验文件归属由本项目实现。未引入上游插件注册表、运行时或执行服务。
+
+## BFCL v4
+
+[两份内存模拟器](bfcl/README.md)来自 ShishirPatil/gorilla 的 `6ea57973c7a6097fd7c5915698c54c17c5b1b6c8`，保留 [Apache-2.0 许可](bfcl/LICENSE)。仅供多轮工具评测使用。

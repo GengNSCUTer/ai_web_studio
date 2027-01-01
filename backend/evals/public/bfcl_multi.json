@@ -1,0 +1,152 @@
+{
+  "source": "https://github.com/ShishirPatil/gorilla",
+  "revision": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+  "license": "Apache-2.0",
+  "version": "BFCL_v4",
+  "rows": [
+    {
+      "id": "multi_turn_base_3",
+      "category": "base",
+      "domain": "GorillaFileSystem",
+      "turns": 2
+    },
+    {
+      "id": "multi_turn_base_6",
+      "category": "base",
+      "domain": "GorillaFileSystem",
+      "turns": 5
+    },
+    {
+      "id": "multi_turn_base_10",
+      "category": "base",
+      "domain": "GorillaFileSystem",
+      "turns": 5
+    },
+    {
+      "id": "multi_turn_base_12",
+      "category": "base",
+      "domain": "GorillaFileSystem",
+      "turns": 3
+    },
+    {
+      "id": "multi_turn_base_56",
+      "category": "base",
+      "domain": "VehicleControlAPI",
+      "turns": 3
+    },
+    {
+      "id": "multi_turn_base_64",
+      "category": "base",
+      "domain": "VehicleControlAPI",
+      "turns": 2
+    },
+    {
+      "id": "multi_turn_base_79",
+      "category": "base",
+      "domain": "VehicleControlAPI",
+      "turns": 3
+    },
+    {
+      "id": "multi_turn_base_83",
+      "category": "base",
+      "domain": "VehicleControlAPI",
+      "turns": 3
+    },
+    {
+      "id": "multi_turn_miss_func_9",
+      "category": "miss_func",
+      "domain": "GorillaFileSystem",
+      "turns": 4
+    },
+    {
+      "id": "multi_turn_miss_func_16",
+      "category": "miss_func",
+      "domain": "GorillaFileSystem",
+      "turns": 4
+    },
+    {
+      "id": "multi_turn_miss_func_25",
+      "category": "miss_func",
+      "domain": "GorillaFileSystem",
+      "turns": 5
+    },
+    {
+      "id": "multi_turn_miss_func_26",
+      "category": "miss_func",
+      "domain": "GorillaFileSystem",
+      "turns": 4
+    },
+    {
+      "id": "multi_turn_miss_func_85",
+      "category": "miss_func",
+      "domain": "VehicleControlAPI",
+      "turns": 3
+    },
+    {
+      "id": "multi_turn_miss_func_87",
+      "category": "miss_func",
+      "domain": "VehicleControlAPI",
+      "turns": 5
+    },
+    {
+      "id": "multi_turn_miss_func_89",
+      "category": "miss_func",
+      "domain": "VehicleControlAPI",
+      "turns": 5
+    },
+    {
+      "id": "multi_turn_miss_func_96",
+      "category": "miss_func",
+      "domain": "VehicleControlAPI",
+      "turns": 3
+    },
+    {
+      "id": "multi_turn_miss_param_1",
+      "category": "miss_param",
+      "domain": "GorillaFileSystem",
+      "turns": 5
+    },
+    {
+      "id": "multi_turn_miss_param_29",
+      "category": "miss_param",
+      "domain": "GorillaFileSystem",
+      "turns": 4
+    },
+    {
+      "id": "multi_turn_miss_param_37",
+      "category": "miss_param",
+      "domain": "GorillaFileSystem",
+      "turns": 4
+    },
+    {
+      "id": "multi_turn_miss_param_39",
+      "category": "miss_param",
+      "domain": "GorillaFileSystem",
+      "turns": 5
+    },
+    {
+      "id": "multi_turn_miss_param_71",
+      "category": "miss_param",
+      "domain": "VehicleControlAPI",
+      "turns": 6
+    },
+    {
+      "id": "multi_turn_miss_param_92",
+      "category": "miss_param",
+      "domain": "VehicleControlAPI",
+      "turns": 6
+    },
+    {
+      "id": "multi_turn_miss_param_93",
+      "category": "miss_param",
+      "domain": "VehicleControlAPI",
+      "turns": 4
+    },
+    {
+      "id": "multi_turn_miss_param_99",
+      "category": "miss_param",
+      "domain": "VehicleControlAPI",
+      "turns": 5
+    }
+  ]
+}

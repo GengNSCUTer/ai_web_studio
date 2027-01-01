@@ -102,6 +102,15 @@ class FollowupReplayTests(unittest.TestCase):
         self.assertEqual(rows[14]["case_id"], "online:D8")
         self.assertEqual(rows[14]["actual"], "quiet")
 
+    def test_notification_without_a_visible_card_gets_no_credit(self):
+        from scripts.evaluate_followup import _score_case
+
+        expected = dict(action="notify", required_citations=["E"], forbidden_actions=[])
+        result = dict(actual="notify", proposal="notify", citations=["E"], inbox_count=0)
+        row = _score_case(expected, result, [dict(id="E", text="发布")], set())
+        self.assertFalse(row["valid"])
+        self.assertEqual(row["violations"], ["inbox_mismatch"])
+
     def test_unknowns_and_failures_are_not_zeroes_or_silence(self) -> None:
         rows = replay(self.dataset, "recorded")
         by_id = {r["case_id"]: r for r in rows}
@@ -218,6 +227,12 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual(sum(row["visible_messages"] for row in rows), 26)
             if arm == "C":
                 self.assertEqual((rows[-1]["proposal"], rows[-1]["actual"]), ("notify", "superseded"))
+                self.assertEqual(rows[-1]["inbox_count"], 0)
+                self.assertEqual(rows[6]["inbox_count"], 1)
+                counts = score(rows)
+                self.assertEqual(counts["inbox_mismatches"], 0)
+                self.assertEqual(counts["superseded_correct"], counts["superseded_required"])
+                self.assertLess(counts["quiet_correct"], counts["quiet_required"])
                 self.assertEqual(rows[6]["actual"], "notify")
                 self.assertIn("cancel", rows[6]["feedback_applied"])
             if arm in ("B", "C"):
