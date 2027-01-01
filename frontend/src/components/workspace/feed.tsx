@@ -56,7 +56,7 @@ export async function WorkspaceFeed({
   return (
     <div className="grid min-w-0 grid-cols-1">
       {(params.cursor || exact) && (
-        <Link className="text-sm" href={root}>
+        <Link className="mb-3 w-fit py-1 text-sm text-[var(--ink-soft)] hover:text-[var(--accent-strong)]" href={root}>
           {exact ? "← 全部运行" : "返回第一页"}
         </Link>
       )}
@@ -75,24 +75,33 @@ export async function WorkspaceFeed({
         result.items.map((row) => (
           <article key={row.kind + ":" + row.id} className="run-card">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="meta">
-                  {row.thread_id
-                    ? "旧助手对话"
-                    : row.run_source === "schedule"
-                      ? "计划运行"
-                      : row.execution_mode === "background"
-                        ? "后台运行"
-                        : names[row.kind]}{" "}
-                  ·{" "}
-                  {row.project_id
-                    ? projects.find((p) => p.id === row.project_id)?.name ||
-                      "原工作区"
-                    : "无项目"}{" "}
-                  · {time(row.updated_at)}
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <p className="meta flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span>
+                    {row.thread_id
+                      ? "旧助手对话"
+                      : row.run_source === "schedule"
+                        ? "计划运行"
+                        : row.execution_mode === "background"
+                          ? "后台运行"
+                          : names[row.kind]}{" "}
+                    ·{" "}
+                    {row.project_id
+                      ? projects.find((p) => p.id === row.project_id)?.name ||
+                        "原工作区"
+                      : "无项目"}{" "}
+                    · {time(row.updated_at)}
+                  </span>
+                  {exact && (
+                    <span className="text-xs sm:ml-auto">
+                      运行编号 · <span className="select-all font-mono">{row.id}</span>
+                    </span>
+                  )}
                 </p>
                 <h2 className="mt-1 font-medium">
-                  {row.title || "未命名任务"}
+                  <span className={exact ? "text-xl font-semibold tracking-tight sm:text-2xl" : undefined}>
+                    {row.title || "未命名任务"}
+                  </span>
                 </h2>
               </div>
               {(!exact || row.kind !== "chat") && (
@@ -196,7 +205,6 @@ export async function WorkspaceFeed({
 function RunDetails({ row, branch }: { row: Row; branch?: string }) {
   return (
     <div className="grid gap-2 text-sm">
-      <p>运行编号 · {row.id}</p>
       {row.kind !== "chat" && !!row.artifact_ids?.length && (
         <p>成果编号 · {row.artifact_ids.join("、")}</p>
       )}

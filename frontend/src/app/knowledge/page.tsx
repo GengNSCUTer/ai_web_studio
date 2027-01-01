@@ -1,27 +1,15 @@
-import { cookies } from "next/headers";
+import { getPageSession } from "@/components/studio-session";
 
-import { AuthScreen } from "@/components/auth-screen";
 import { KnowledgeWorkspace } from "@/components/knowledge/knowledge-workspace";
-import { AUTH_COOKIE_NAME } from "@/lib/auth";
-import { fetchBackendJson, fetchBackendJsonOrNull } from "@/lib/server-backend";
-import type { KnowledgeBase, KnowledgeCredential, Project, User, UserSettings } from "@/lib/types";
+import { fetchBackendJsonOrNull } from "@/lib/server-backend";
+import type { KnowledgeBase, KnowledgeCredential, Project, UserSettings } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 export default async function KnowledgePage() {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
-
-  if (!token) {
-    return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
-  }
-
-  let currentUser: User | null = null;
-  try {
-    currentUser = await fetchBackendJson<User>("/api/auth/me", token);
-  } catch {
-    return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
-  }
+  const session = await getPageSession();
+  if (session.fallback) return session.fallback;
+  const { token, currentUser } = session;
 
   const [knowledgeBases, projects, mineruCredential, userSettings] = await Promise.all([
     fetchBackendJsonOrNull<KnowledgeBase[]>("/api/knowledge-bases", token),

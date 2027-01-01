@@ -1,5 +1,7 @@
 "use client";
 
+import { StudioDialog } from "./studio-dialog";
+
 import type { Conversation } from "@/lib/types";
 
 type ExportOptions = {
@@ -46,7 +48,7 @@ export function ConversationExportModal({
   }
 
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center rounded-[32px] bg-[var(--overlay-bg)] p-4 backdrop-blur-sm">
+    <StudioDialog label={text.exportOptions} onClose={onClose}>
       <div className="w-full max-w-xl overflow-hidden rounded-[28px] border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]">
         <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
           <div>
@@ -60,7 +62,7 @@ export function ConversationExportModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)]"
+            className="shrink-0 rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)]"
           >
             {text.close}
           </button>
@@ -82,11 +84,12 @@ export function ConversationExportModal({
               <option value="loaded">{text.exportRangeSelected}</option>
             </select>
           </label>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-[1.5fr_1fr_1fr] gap-1 sm:grid-cols-3 sm:gap-3">
             <button
               type="button"
+              aria-pressed={exportOptions.format === "markdown"}
               onClick={() => onOptionsChange((current) => ({ ...current, format: "markdown" }))}
-              className={`rounded-2xl border px-4 py-3 text-sm ${
+              className={`rounded-xl border px-1 py-2.5 text-xs sm:text-sm ${
                 exportOptions.format === "markdown"
                   ? "border-[var(--accent-strong)] bg-[var(--soft-bg)]"
                   : "border-[var(--control-border)] bg-[var(--control-bg)]"
@@ -96,8 +99,9 @@ export function ConversationExportModal({
             </button>
             <button
               type="button"
+              aria-pressed={exportOptions.format === "json"}
               onClick={() => onOptionsChange((current) => ({ ...current, format: "json" }))}
-              className={`rounded-2xl border px-4 py-3 text-sm ${
+              className={`rounded-xl border px-1 py-2.5 text-xs sm:text-sm ${
                 exportOptions.format === "json"
                   ? "border-[var(--accent-strong)] bg-[var(--soft-bg)]"
                   : "border-[var(--control-border)] bg-[var(--control-bg)]"
@@ -107,8 +111,9 @@ export function ConversationExportModal({
             </button>
             <button
               type="button"
+              aria-pressed={exportOptions.format === "jsonl"}
               onClick={() => onOptionsChange((current) => ({ ...current, format: "jsonl" }))}
-              className={`rounded-2xl border px-4 py-3 text-sm ${
+              className={`rounded-xl border px-1 py-2.5 text-xs sm:text-sm ${
                 exportOptions.format === "jsonl"
                   ? "border-[var(--accent-strong)] bg-[var(--soft-bg)]"
                   : "border-[var(--control-border)] bg-[var(--control-bg)]"
@@ -165,6 +170,6 @@ export function ConversationExportModal({
           </button>
         </div>
       </div>
-    </div>
+    </StudioDialog>
   );
 }

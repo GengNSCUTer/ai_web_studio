@@ -1,6 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { Pause, Play, SlidersHorizontal } from "lucide-react";
+import styles from "./activity.module.css";
 import { request, RequestError, time } from "@/lib/assistant";
 import { latestGoal, type GoalControl, type ProgressView } from "@/lib/chat-run-events";
 
@@ -63,29 +65,37 @@ export function GoalControls({ run, control, disabled }: {
   }
 
   return (
-    <section aria-label="规划控制" aria-busy={busy} className="mt-2 grid min-w-0 gap-1.5">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+    <section aria-label="规划控制" aria-busy={busy} className={styles.goal}>
+      <div className={styles.bar}>
         <span className="tabular-nums" role="status">
-          {closed ? "规划已结束" : paused ? "规划已暂停" : goal.phase === "pausing" ? "正在暂停" : "自动规划"}
-          {" · 第 "}{goal.turn} 阶段 · {goal.step} 步
-          {goal.total > 0 && <> · 已核验 {goal.verified}/{goal.total} 项</>}
+          <span>{closed ? "规划已结束" : paused ? "规划已暂停" : goal.phase === "pausing" ? "正在暂停" : "自动规划"}
+          {" · 第 "}{goal.turn} 阶段 · {goal.step} 步</span>
+          {goal.total > 0 && (
+            <>
+              <span className={styles.meter} aria-hidden>
+                <span style={{ width: `${100 * goal.verified / goal.total}%` }} />
+              </span>
+              <span>已核验 {goal.verified}/{goal.total} 项</span>
+            </>
+          )}
         </span>
         {editable && goal.phase !== "pausing" && (
           <button type="button" className={actionClass} disabled={blocked}
             onClick={() => send(paused ? "resume" : "pause")}>
+            {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}
             {paused ? "恢复规划" : "暂停规划"}
           </button>
         )}
         {editable && !goal.pending && (
           <button type="button" className={actionClass} aria-expanded={editing} disabled={blocked}
             onClick={() => setEditing(!editing)}>
-            {editing ? "收起" : "调整规划重点"}
+            <SlidersHorizontal size={14} aria-hidden />{editing ? "收起" : "调整规划重点"}
           </button>
         )}
       </div>
       {!closed && goal.phase === "pausing" && <p>将在下一次规划前暂停，已提交的操作仍会继续。</p>}
       {!closed && (goal.deadline_at || paused) && (
-        <p className="text-[var(--ink-muted)]">
+        <p className={styles.caption}>
           {goal.deadline_at && <>总截止时间 {time(goal.deadline_at)}（北京时间） · </>}暂停不延长总时限。
         </p>
       )}

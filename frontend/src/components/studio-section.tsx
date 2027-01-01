@@ -1,6 +1,7 @@
 "use client";
 
-import { useSyncExternalStore, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { useStudioTheme } from "./studio-theme";
 import Link from "next/link";
 import { ArrowLeft, BookOpen, ListChecks, Puzzle, Settings2 } from "lucide-react";
 import { StudioMark } from "@/components/studio-mark";
@@ -13,12 +14,6 @@ const sections = [
   ["settings", "设置", "Settings", Settings2],
 ] as const;
 
-function subscribeTheme(change: () => void) {
-  const media = window.matchMedia("(prefers-color-scheme: dark)");
-  media.addEventListener("change", change);
-  return () => media.removeEventListener("change", change);
-}
-
 export function StudioSection({
   section, title, subtitle, actions, children, english = false, theme,
 }: {
@@ -30,9 +25,7 @@ export function StudioSection({
   english?: boolean;
   theme?: string;
 }) {
-  const dark = useSyncExternalStore(subscribeTheme,
-    () => window.matchMedia("(prefers-color-scheme: dark)").matches, () => false);
-  const resolved = theme === "dark" || theme === "light" ? theme : dark ? "dark" : "light";
+  const resolved = useStudioTheme(theme);
   return (
     <div className={styles.page} data-theme={resolved} lang={english ? "en" : "zh-CN"}>
       <header className={styles.bar}>

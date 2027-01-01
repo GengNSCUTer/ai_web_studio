@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
+import { ChevronRight, Wrench } from "lucide-react";
+import { ActivityMark } from "./workspace/activity-mark";
+import styles from "./workspace/activity.module.css";
 
 import type { UILanguage } from "@/lib/settings";
 import { shouldReplan, toolRunCards, traceReason } from "@/lib/tool-run-diagnostics";
@@ -635,6 +638,32 @@ function ApprovalActions({ event, uiLanguage }: { event: ToolTraceEvent; uiLangu
   );
 }
 
+// 保留每个调用的定位锚点，只有打开详情时才展开和序列化参数。
+const EventDetails = memo(function EventDetails({ event, language }: { event: ToolTraceEvent; language: UILanguage }) {
+  const [open, setOpen] = useState(false);
+  const rows = toolEventDetails(event, language);
+  if (!rows.length) return null;
+  return (
+    <details className="mt-1" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="w-fit cursor-pointer text-xs text-[var(--ink-muted)]">
+        {language === "zh-CN" ? "查看详情" : "Details"}
+      </summary>
+      {open && (
+        <div className="mt-2 grid grid-cols-1 gap-2 rounded-lg bg-[var(--soft-bg)] p-3">
+          {rows.map(([label, value]) => (
+            <div key={label} className="grid min-w-0 grid-cols-1 gap-1">
+              <div className="text-xs font-medium">{label}</div>
+              <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--control-bg)] p-2 text-xs leading-5 text-[var(--ink-strong)]">
+                {valueToText(value)}
+              </pre>
+            </div>
+          ))}
+        </div>
+      )}
+    </details>
+  );
+});
+
 export function ToolTracePanel({
   events,
   title,
@@ -670,17 +699,18 @@ export function ToolTracePanel({
   }
 
   return (
-    <details open={openForApproval || undefined} className="reasoning-panel mt-3 rounded-2xl border border-[var(--hairline)] bg-[var(--soft-bg)] px-3 py-2 text-xs text-[var(--ink-soft)]">
-      <summary className="cursor-pointer select-none font-medium text-[var(--ink-strong)]">
-        {title} · {events.length}
+    <details open={openForApproval || undefined} className={`reasoning-panel ${styles.trace}`}>
+      <summary className={styles.summary}>
+        <ChevronRight size={15} className={styles.arrow} aria-hidden />
+        <Wrench size={15} aria-hidden />{title} · {events.length}
       </summary>
-      <div className="mt-2 grid gap-2">
+      <ol className={styles.flow}>
         {events.map((event, index) => (
-          <div
+          <li
             key={toolEventKey(event, index)}
             id={event.call_id ? `tool-call-${event.call_id}` : undefined}
-            className="rounded-xl border border-[var(--hairline)] bg-[var(--control-bg)] px-3 py-2 leading-5"
           >
+            <ActivityMark status={event.type === "tool_call_end" ? event.status || "" : event.type} />
             <div className="flex flex-wrap items-center gap-2">
               <span>{formatToolEvent(event, uiLanguage)}</span>
               {event.call_id && sourceTargets.has(event.call_id) && (event.type === "tool_call_end" || event.type === "tool_call_error") ? (
@@ -699,23 +729,7 @@ export function ToolTracePanel({
               <ChatToolRunDetails key={event.chat_run_id ?? event.agent_run_id} runId={event.chat_run_id}
                 legacyRunId={event.agent_run_id} english={uiLanguage !== "zh-CN"} />
             ) : null}
-            {toolEventDetails(event, uiLanguage).length > 0 ? (
-              <details className="mt-2 rounded-lg border border-[var(--hairline)] bg-[var(--soft-bg)] px-2 py-1">
-                <summary className="cursor-pointer select-none text-[10px] font-medium text-[var(--ink-strong)]">
-                  {uiLanguage === "zh-CN" ? "查看详情" : "Details"}
-                </summary>
-                <div className="mt-2 grid gap-2">
-                  {toolEventDetails(event, uiLanguage).map(([label, value]) => (
-                    <div key={label} className="grid gap-1">
-                      <div className="text-[10px] font-medium text-[var(--ink-soft)]">{label}</div>
-                      <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--control-bg)] p-2 text-[10px] leading-4 text-[var(--ink-strong)]">
-                        {valueToText(value)}
-                      </pre>
-                    </div>
-                  ))}
-                </div>
-              </details>
-            ) : null}
+            <EventDetails event={event} language={uiLanguage} />
             <DurableHandoffActions
               event={event}
               uiLanguage={uiLanguage}
@@ -731,9 +745,9 @@ export function ToolTracePanel({
                 {event.status === "awaiting_approval" ? "查看并批准沙箱任务" : "查看已授权的沙箱任务"}
               </a>
             ) : null}
-          </div>
+          </li>
         ))}
-      </div>
+      </ol>
     </details>
   );
 }

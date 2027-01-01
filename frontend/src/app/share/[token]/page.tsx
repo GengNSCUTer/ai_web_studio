@@ -1,109 +1,87 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { ArrowUpRight, Paperclip } from "lucide-react";
 import { MessageMarkdown } from "@/components/message-markdown";
+import { StudioMark } from "@/components/studio-mark";
+import { StudioPage } from "@/components/studio-theme";
+import { StudioStatus } from "@/components/studio-status";
 import { fetchBackend } from "@/lib/backend";
 import type { PublicConversationShare } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
-
-type SharePageProps = {
-  params: Promise<{ token: string }>;
+export const metadata: Metadata = {
+  title: "分享的对话 · AI Web Studio",
+  robots: { index: false, follow: false },
+  referrer: "no-referrer",
 };
 
 async function fetchShare(token: string): Promise<PublicConversationShare | null> {
-  const response = await fetchBackend(`/api/shares/${encodeURIComponent(token)}`, {
-    cache: "no-store",
-  });
-  if (!response.ok) {
-    return null;
-  }
-  return response.json() as Promise<PublicConversationShare>;
+  const response = await fetchBackend(`/api/shares/${encodeURIComponent(token)}`);
+  if (response.status === 404 || response.status === 410) return null;
+  if (!response.ok) throw new Error("无法读取分享内容");
+  return response.json();
 }
 
-function formatShareTime(value: string | null) {
-  if (!value) {
-    return "--";
-  }
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Asia/Shanghai",
-  }).format(new Date(value));
+const timeFormat = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+  timeZone: "Asia/Shanghai",
+});
+
+function ShareTime({ value }: { value: string | null }) {
+  if (!value || !Number.isFinite(Date.parse(value))) return null;
+  return <time dateTime={value}>{timeFormat.format(new Date(value))}</time>;
 }
 
-export default async function SharePage({ params }: SharePageProps) {
+export default async function SharePage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const share = await fetchShare(token);
-
-  if (!share) {
-    return (
-      <main className="min-h-screen bg-[var(--background)] px-4 py-10 text-[var(--foreground)]">
-        <div className="mx-auto max-w-3xl rounded-[28px] border border-[var(--panel-border)] bg-[var(--panel-bg)] p-8 text-center shadow-[var(--panel-shadow)]">
-          <p className="text-sm uppercase tracking-[0.24em] text-[var(--ink-muted)]">AI Web Studio</p>
-          <h1 className="mt-3 text-3xl font-semibold">分享链接不可用</h1>
-          <p className="mt-3 text-sm text-[var(--ink-soft)]">该链接可能已过期、被撤销，或不存在。</p>
-        </div>
-      </main>
-    );
+  let share: PublicConversationShare | null;
+  try {
+    share = await fetchShare(token);
+  } catch {
+    return <StudioStatus title="暂时无法加载对话" detail="服务暂时不可用，请稍后重试。" retry />;
   }
+  if (!share) notFound();
 
   return (
-    <main className="min-h-screen bg-[var(--app-bg)] px-4 py-6 text-[var(--foreground)]">
-      <section className="mx-auto max-w-5xl overflow-hidden rounded-[32px] border border-[var(--panel-border)] bg-[var(--panel-bg)] shadow-[var(--panel-shadow)] backdrop-blur">
-        <header className="border-b border-[var(--hairline)] bg-[var(--panel-header-bg)] px-6 py-5">
-          <p className="text-xs uppercase tracking-[0.24em] text-[var(--ink-muted)]">Shared Conversation</p>
-          <h1 className="mt-2 text-3xl font-semibold text-[var(--ink-strong)]">{share.title}</h1>
-          <p className="mt-2 text-sm text-[var(--ink-soft)]">
-            {share.model_name} · {formatShareTime(share.updated_at || share.created_at)}
-          </p>
+    <StudioPage>
+      <header className="flex items-center justify-between border-b border-[var(--hairline)] px-4 py-3 sm:px-8">
+        <span className="flex items-center gap-2 font-semibold tracking-tight"><StudioMark className="size-7" />AI Web Studio</span>
+        <Link href="/" prefetch={false} className="flex items-center gap-1 rounded-lg px-2 py-2 text-sm text-[var(--accent-strong)] hover:bg-[var(--accent-soft)]">
+          打开工作台<ArrowUpRight size={16} />
+        </Link>
+      </header>
+      <section className="mx-auto max-w-3xl space-y-8 px-5 pt-8 pb-16 sm:px-6 sm:pt-12">
+        <header className="border-b border-[var(--hairline)] pb-6">
+          <p className="text-sm font-medium text-[var(--accent-strong)]">分享的对话</p>
+          <h1 className="mt-2 text-2xl text-balance font-semibold tracking-tight sm:text-3xl">{share.title}</h1>
+          <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--ink-soft)]">
+            <span>{share.model_name}</span>
+            <ShareTime value={share.updated_at || share.created_at} />
+          </div>
         </header>
-        <div className="space-y-4 px-4 py-5 sm:px-6">
-          {share.messages.map((message) => {
-            const isUser = message.role === "user";
-            const attachments = message.attachments ?? [];
-            return (
-              <article
-                key={message.id}
-                className={`max-w-[92%] rounded-[24px] px-4 py-3.5 ${
-                  isUser
-                    ? "ml-auto bg-[linear-gradient(135deg,_#16221b_0%,_#254636_100%)] text-white"
-                    : "border border-[var(--hairline)] bg-[var(--control-bg)] text-[var(--ink-strong)]"
-                }`}
-              >
-                <div className="mb-2 flex items-center justify-between gap-3 text-xs uppercase tracking-[0.18em]">
-                  <span className={isUser ? "text-white/65" : "text-[var(--ink-muted)]"}>
-                    {isUser ? "用户" : "助手"}
-                  </span>
-                  <span className={isUser ? "text-white/45" : "text-[var(--ink-muted)]"}>
-                    {formatShareTime(message.created_at)}
-                  </span>
-                </div>
-                {isUser ? (
-                  <div className="whitespace-pre-wrap text-sm leading-6">{message.content}</div>
-                ) : (
-                  <MessageMarkdown content={message.content} />
-                )}
-                {attachments.length > 0 ? (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {attachments.map((attachment) => (
-                      <span
-                        key={attachment.id}
-                        className={`rounded-full border px-3 py-1 text-xs ${
-                          isUser
-                            ? "border-white/14 bg-white/10 text-white/78"
-                            : "border-[var(--hairline)] bg-[var(--soft-bg)] text-[var(--ink-soft)]"
-                        }`}
-                      >
-                        {attachment.file_name}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </article>
-            );
-          })}
-        </div>
+        {!share.messages.length && <p className="text-center text-sm text-[var(--ink-soft)]">这段对话还没有消息。</p>}
+        {share.messages.map((message) => {
+          const user = message.role === "user";
+          return (
+            <article key={message.id} className={user ? "ml-auto w-fit max-w-[92%] rounded-2xl bg-[var(--message-user-bg)] px-4 py-3" : ""}>
+              <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-soft)]">
+                <span className="flex items-center gap-2 text-sm font-medium text-[var(--ink-strong)]">
+                  {!user && <StudioMark className="size-6" />}{user ? "用户" : "助手"}
+                </span>
+                <ShareTime value={message.created_at} />
+              </div>
+              {user ? <p className="text-[15px] leading-7 whitespace-pre-wrap">{message.content}</p>
+                : <MessageMarkdown content={message.content} />}
+              {message.attachments?.map((attachment) => (
+                <p key={attachment.id} className="mt-3 flex items-start gap-1.5 text-xs leading-5 text-[var(--ink-soft)]">
+                  <Paperclip size={14} className="mt-0.5 shrink-0" />{attachment.file_name}
+                </p>
+              ))}
+            </article>
+          );
+        })}
       </section>
-    </main>
+    </StudioPage>
   );
 }

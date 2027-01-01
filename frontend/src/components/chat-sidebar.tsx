@@ -208,7 +208,12 @@ export function ChatSidebar({
           </button>
           {isMenuOpen ? (
             <div className="studio-menu" style={{ top: menuTop }}
-              onClick={(event) => { if ((event.target as HTMLElement).closest("button")) onCloseDrawer(); }}>
+              onClickCapture={(event) => {
+                if (!(event.target as HTMLElement).closest("button")) return;
+                // 菜单内容即将卸载，让对话框记住仍存在的操作入口。
+                (event.currentTarget.previousElementSibling as HTMLButtonElement).focus();
+                onCloseDrawer();
+              }}>
               <button
                 type="button"
                 onClick={() => onRenameConversation(conversation.id)}
@@ -278,8 +283,10 @@ export function ChatSidebar({
       <aside id="studio-navigation" className="studio-nav"
         onKeyDown={(event) => {
           if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
-          if (openConversationMenuId) onToggleConversationMenu(openConversationMenuId);
-          else if (drawer) onCloseDrawer();
+          if (openConversationMenuId) {
+            conversationMenuRef.current?.querySelector<HTMLButtonElement>("button[aria-expanded]")?.focus();
+            onToggleConversationMenu(openConversationMenuId);
+          } else if (drawer) onCloseDrawer();
         }}>
         <div className="flex h-[60px] shrink-0 items-center gap-2 pl-2">
           <StudioMark className="size-[29px]" />
@@ -312,8 +319,8 @@ export function ChatSidebar({
                 </select>
               </label>
               {activeProject && (
-                <button type="button" className="studio-icon" aria-label={text.workspace + " " + text.workspaceManage}
-                  title={text.workspaceManage} onClick={() => { onCloseDrawer(); void onConfigureProject(); }}>
+                <button type="button" className="studio-icon" aria-label={english ? "Workspace settings" : "工作区设置"}
+                  title={english ? "Workspace settings" : "工作区设置"} onClick={() => { onCloseDrawer(); void onConfigureProject(); }}>
                   <SlidersHorizontal />
                 </button>
               )}

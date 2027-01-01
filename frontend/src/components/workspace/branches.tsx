@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { ActivityMark } from "./activity-mark";
 import { useEffect, useState } from "react";
 import { request, statuses, time } from "@/lib/assistant";
 import { taskLink } from "@/lib/workspace";
@@ -132,7 +133,7 @@ export function Branches({
   return (
     <section
       aria-label="并行审阅记录"
-      className="mt-3 grid gap-3 rounded-xl border border-[var(--hairline)] p-3"
+      className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--hairline)] pt-4"
     >
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">并行审阅 · {items.length} 项</h3>
@@ -163,7 +164,8 @@ export function Branches({
           className="grid min-w-0 gap-2 rounded-lg bg-[var(--soft-bg)] p-3"
         >
           <div className="flex items-start justify-between gap-2">
-            <h4 className="font-medium">
+            <ActivityMark status={item.kind === "unavailable" ? "blocked" : item.status} />
+            <h4 className="mr-auto min-w-0 font-medium">
               {item.label}{" "}
               {item.kind !== "unavailable" &&
                 (item.source_name || (item.job_id ? "脚本产物" : "资料审阅"))}

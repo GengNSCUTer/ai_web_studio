@@ -1,9 +1,8 @@
 import { parallelAvailable } from "@/lib/parallel-analysis";
-import { cookies } from "next/headers";
+import { getPageSession } from "@/components/studio-session";
 import Link from "next/link";
 import { StudioSection } from "@/components/studio-section";
 import { DocumentTasks, type DocumentTask } from "@/components/document-tasks";
-import { AuthScreen } from "@/components/auth-screen";
 import {
   TaskDashboard,
   type DurableRun,
@@ -14,9 +13,8 @@ import { SchedulePanel } from "@/components/workspace/schedule-panel";
 import { PersonalPanel } from "@/components/workspace/personal-panel";
 import { ActionFeedback } from "@/components/workspace/feedback";
 import { Scope } from "@/components/workspace/scope";
-import { AUTH_COOKIE_NAME } from "@/lib/auth";
-import { fetchBackendJson, fetchBackendJsonOrNull } from "@/lib/server-backend";
-import type { User, Project } from "@/lib/types";
+import { fetchBackendJsonOrNull } from "@/lib/server-backend";
+import type { Project } from "@/lib/types";
 import type { Connection } from "@/lib/assistant";
 import { belongs, query, taskLink } from "@/lib/workspace";
 import "@/components/assistant/assistant.css";
@@ -83,13 +81,9 @@ export default async function TasksPage({
 }: {
   searchParams: Promise<Record<string, string | string[]>>;
 }) {
-  const token = (await cookies()).get(AUTH_COOKIE_NAME)?.value;
-  if (!token) return <AuthScreen />;
-  try {
-    await fetchBackendJson<User>("/api/auth/me", token);
-  } catch {
-    return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
-  }
+  const session = await getPageSession();
+  if (session.fallback) return session.fallback;
+  const { token } = session;
   const params = Object.fromEntries(
     Object.entries(await searchParams).filter(
       (pair): pair is [string, string] => typeof pair[1] === "string",

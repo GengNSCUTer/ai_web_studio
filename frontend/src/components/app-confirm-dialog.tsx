@@ -1,5 +1,7 @@
 "use client";
 
+import { StudioDialog } from "./studio-dialog";
+
 type AppDialogState =
   | { type: "rename-conversation"; conversationId: string; title: string }
   | { type: "delete-conversation"; conversationId: string; title: string }
@@ -42,7 +44,7 @@ export function AppConfirmDialog({
   }
 
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center rounded-[32px] bg-[var(--overlay-bg)] p-4 backdrop-blur-sm">
+    <StudioDialog label={title} busy={isDialogSubmitting} onClose={onClose}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -98,6 +100,6 @@ export function AppConfirmDialog({
           </button>
         </div>
       </form>
-    </div>
+    </StudioDialog>
   );
 }

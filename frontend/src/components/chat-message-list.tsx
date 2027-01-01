@@ -3,7 +3,8 @@ import { CalendarPlus, Pencil } from "lucide-react";
 import { StudioMark } from "./studio-mark";
 /* eslint-disable @next/next/no-img-element */
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import type { RefObject } from "react";
+import { ChatScroll } from "./chat-scroll";
 
 import { isSavedQuestion } from "@/lib/chat-question";
 import { Deliveries, useArtifactMessages } from "./deliveries/deliveries";
@@ -33,7 +34,6 @@ type ThreadMessage = {
   citationAudit?: CitationAudit | null;
   toolEvents?: ToolTraceEvent[];
   agentWaiting?: boolean;
-  agentPaused?: boolean;
   agentProgress?: { round: number; toolCalls: number; compactions: number };
   status: "done" | "streaming" | "failed" | "cancelled" | string;
   created_at: string;
@@ -45,14 +45,9 @@ type ThreadMessage = {
 type ChatMessageListText = {
   user: string;
   assistant: string;
-  thinking: string;
   loadingHistory: string;
   emptyTitle: string;
   emptySubtitle: string;
-  waitPlaceholder: string;
-  firstToken: string;
-  firstTokenGenerating: string;
-  streaming: string;
   reasoningTitle: string;
   toolTraceTitle: string;
   sourcesTitle: string;
@@ -81,6 +76,7 @@ type ChatMessageListProps = {
   isLoadingMessages: boolean;
   isGenerating: boolean;
   activeStreamingAssistantMessageId: string | null;
+  showAnswerCursor: boolean;
   editingUserMessageId: string | null;
   latestUserMessageId: string | null;
   latestAssistantMessageId: string | null;
@@ -95,7 +91,6 @@ type ChatMessageListProps = {
   isSubmittingEdit: boolean;
   editTextareaRef: RefObject<HTMLTextAreaElement | null>;
   editFileInputRef: RefObject<HTMLInputElement | null>;
-  messageEndRef: RefObject<HTMLDivElement | null>;
   onEditingContentChange: (value: string) => void;
   onToggleSelectMessage: (messageId: string) => void;
   onPreviewAttachment: (attachment: UploadItem) => void;
@@ -121,6 +116,7 @@ export function ChatMessageList({
   isLoadingMessages,
   isGenerating,
   activeStreamingAssistantMessageId,
+  showAnswerCursor,
   editingUserMessageId,
   latestUserMessageId,
   latestAssistantMessageId,
@@ -135,7 +131,6 @@ export function ChatMessageList({
   isSubmittingEdit,
   editTextareaRef,
   editFileInputRef,
-  messageEndRef,
   onEditingContentChange,
   onToggleSelectMessage,
   onPreviewAttachment,
@@ -153,53 +148,14 @@ export function ChatMessageList({
   conversationId,
   onConversationMessagesChanged,
 }: ChatMessageListProps) {
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const shouldFollowLatestRef = useRef(true);
-  const [isAtLatest, setIsAtLatest] = useState(true);
-  const activeStreamingContent = activeStreamingAssistantMessageId
-    ? messages.find((message) => message.id === activeStreamingAssistantMessageId)?.content ?? ""
-    : "";
-
   const latest = messages.findLast((message) => message.role === "assistant")?.id;
   const artifacts = useArtifactMessages(conversationId, latest, isGenerating || isLoadingMessages);
 
-  function handleScroll() {
-    const container = scrollContainerRef.current;
-    if (!container) {
-      return;
-    }
-    const atLatest = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
-    shouldFollowLatestRef.current = atLatest;
-    setIsAtLatest(atLatest);
-  }
-
-  function scrollToLatest() {
-    shouldFollowLatestRef.current = true;
-    setIsAtLatest(true);
-    const container = scrollContainerRef.current;
-    container?.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
-  }
-
-  useEffect(() => {
-    if (!highlightedMessageId) return;
-    const target = document.getElementById(`message-${highlightedMessageId}`);
-    if (target) {
-      shouldFollowLatestRef.current = false;
-      target.scrollIntoView({ block: "center" });
-    }
-  }, [highlightedMessageId]);
-
-  useEffect(() => {
-    if (!shouldFollowLatestRef.current) {
-      return;
-    }
-    const container = scrollContainerRef.current;
-    if (container) container.scrollTop = container.scrollHeight;
-  }, [activeStreamingContent, isGenerating, messages.length, messageEndRef]);
+  const targetId = highlightedMessageId && messages.some((message) => message.id === highlightedMessageId)
+    ? `message-${highlightedMessageId}` : null;
 
   return (
-    <div ref={scrollContainerRef} onScroll={handleScroll} className="chat-scroll relative min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5">
-      <div className="mx-auto flex w-full max-w-[48rem] flex-col gap-7">
+    <ChatScroll targetId={targetId} label={text.scrollToLatest}>
         {messages.length === 0 && !isLoadingMessages ? (
           <div className="rounded-[22px] border border-dashed border-[var(--control-border)] bg-[var(--soft-bg)] px-5 py-6 text-center">
             <p className="text-lg font-medium">{text.emptyTitle}</p>
@@ -223,6 +179,7 @@ export function ChatMessageList({
             uiLanguage={uiLanguage}
             isGenerating={isGenerating}
             activeStreamingAssistantMessageId={activeStreamingAssistantMessageId}
+            showAnswerCursor={showAnswerCursor}
             editingUserMessageId={editingUserMessageId}
             latestUserMessageId={latestUserMessageId}
             latestAssistantMessageId={latestAssistantMessageId}
@@ -256,35 +213,8 @@ export function ChatMessageList({
           />
         ))}
 
-        {isGenerating && !activeStreamingAssistantMessageId ? (
-          <article className="message-card message-assistant">
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs">
-                <StudioMark className="size-6" /><span>{text.assistant}</span>
-                <span className="text-[var(--ink-muted)]">{text.thinking}</span>
-              </div>
-            </div>
-            <div className="text-sm leading-6 sm:text-[15px]">{text.waitPlaceholder}</div>
-            <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--soft-bg)] px-3 py-1 text-[11px] text-[var(--ink-muted)]">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-strong)]" />
-              <span>{text.firstToken}</span>
-            </div>
-          </article>
-        ) : null}
-
         {artifacts.unavailable && <p role="alert" className="text-xs text-[var(--danger-text)]">本次未能核对历史成果。请从运行详情查看。</p>}
-        <div ref={messageEndRef} />
-      </div>
-      {!isAtLatest ? (
-        <button
-          type="button"
-          onClick={scrollToLatest}
-          className="sticky bottom-4 left-full z-10 ml-auto mt-2 block rounded-full border border-[var(--control-border)] bg-[var(--panel-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)] shadow-[var(--panel-shadow)] transition hover:border-[var(--accent-strong)] hover:text-[var(--ink-strong)]"
-        >
-          ↓ {text.scrollToLatest}
-        </button>
-      ) : null}
-    </div>
+    </ChatScroll>
   );
 }
 
@@ -294,6 +224,7 @@ function MessageItem({
   uiLanguage,
   isGenerating,
   activeStreamingAssistantMessageId,
+  showAnswerCursor,
   editingUserMessageId,
   latestUserMessageId,
   latestAssistantMessageId,
@@ -324,7 +255,7 @@ function MessageItem({
   projectId,
   conversationId,
   onConversationMessagesChanged,
-}: Omit<ChatMessageListProps, "messages" | "isLoadingMessages" | "messageEndRef"> & {
+}: Omit<ChatMessageListProps, "messages" | "isLoadingMessages"> & {
   message: ThreadMessage;
   hasArtifacts?: boolean;
   isLatest: boolean;
@@ -336,7 +267,6 @@ function MessageItem({
   const isEditingThisUser = isUser && editingUserMessageId === message.id;
   const isStreamingAssistant = message.role === "assistant" && message.status === "streaming";
   const isLatestStreamingAssistant = message.id === activeStreamingAssistantMessageId;
-  const isWaitingAssistant = isStreamingAssistant && !message.content.trim();
   const isSelected = selectedMessageIds.includes(message.id);
   const showAssistantActionBar = !isGenerating && !isStreamingAssistant && message.role === "assistant";
   const showUserActionBar =
@@ -347,8 +277,6 @@ function MessageItem({
     !isEditingThisUser;
   const messageStatus = message.status;
   const messageTime = formatMessageTime(message.created_at, uiLanguage);
-  const shouldShowWaitingPlaceholder = isWaitingAssistant && !message.agentPaused && !message.agentWaiting && !message.agentProgress;
-  const shouldShowStreamingIndicator = Boolean(isStreamingAssistant && !message.agentPaused && message.content.trim());
   const isHighlighted = highlightedMessageId === message.id;
   const scheduleLabel = uiLanguage === "en-US" ? "Create schedule from this message" : "用这条消息创建计划";
 
@@ -383,7 +311,7 @@ function MessageItem({
               ? (uiLanguage === "zh-CN" ? "来自旧助手" : "Imported history")
               : message.origin === "schedule"
                 ? (uiLanguage === "zh-CN" ? "来自计划" : "Scheduled")
-                : isWaitingAssistant ? text.thinking : messageStatus === "done" ? null : messageStatus}
+                : messageStatus === "done" || isStreamingAssistant ? null : messageStatus}
           </span>
         </div>
         <div className="message-actions flex flex-wrap items-center justify-end gap-1 text-[var(--ink-muted)]">
@@ -433,12 +361,15 @@ function MessageItem({
         />
       ) : isUser ? (
         <div className="whitespace-pre-wrap text-sm leading-6 sm:text-[15px]">
-          {message.content || (shouldShowWaitingPlaceholder ? text.waitPlaceholder : "")}
+          {message.content}
         </div>
+      ) : showAnswerCursor && isLatestStreamingAssistant && !message.content.trim() && !message.agentProgress ? (
+        <span aria-hidden="true" className="chat-waiting"><i /><i /><i /></span>
       ) : (
         <MessageMarkdown
-          content={message.content || (shouldShowWaitingPlaceholder ? text.waitPlaceholder : "")}
-          isStreaming={Boolean(shouldShowStreamingIndicator && isLatestStreamingAssistant)}
+          english={uiLanguage === "en-US"}
+          content={message.content}
+          isStreaming={showAnswerCursor && isLatestStreamingAssistant && Boolean(message.content.trim())}
           citationMessageId={message.id}
           citationLabels={evidenceSources.flatMap((source) => source.citation_label ? [source.citation_label] : [])}
         />
@@ -484,7 +415,7 @@ function MessageItem({
           <summary className="cursor-pointer select-none font-medium text-[var(--ink-strong)]">
             {text.sourcesTitle} · {referenceSources.length}
           </summary>
-          <div className="mt-2 grid gap-2">
+          <div className="chat-sources mt-2 grid grid-cols-1 gap-2">
             {referenceSources.map((source, index) => (
               <ExternalSourceCard
                 key={`${source.provider}-${source.title}-${index}`}
@@ -507,24 +438,10 @@ function MessageItem({
         />
       ) : null}
 
-      {isStreamingAssistant && message.agentPaused ? (
-        <p role="status" className="mt-2 text-xs text-[var(--ink-muted)]">
-          {uiLanguage === "zh-CN" ? "规划已暂停，可在运行进度中恢复。" : "Planning paused. Resume it in the progress panel."}
-        </p>
-      ) : isStreamingAssistant && message.agentWaiting ? (
-        <p role="status" className="mt-2 text-xs text-[var(--ink-muted)]">
-          {uiLanguage === "zh-CN" ? "等待工具审批或沙箱执行结果，完成后将继续当前任务。" : "Waiting for tool approval or sandbox output. This task will resume automatically."}
-        </p>
-      ) : isWaitingAssistant && message.agentProgress ? (
-        <StreamingBadge label={uiLanguage === "zh-CN" ? `Agent 正在执行 · 第 ${message.agentProgress.round} 轮 · 已调用 ${message.agentProgress.toolCalls} 次`
-          : `Agent in progress · round ${message.agentProgress.round} · ${message.agentProgress.toolCalls} calls`} />
-      ) : null}
-      {shouldShowWaitingPlaceholder ? (
-        <StreamingBadge label={text.firstTokenGenerating} />
-      ) : null}
-      {shouldShowStreamingIndicator ? (
-        <StreamingBadge label={text.streaming} />
-      ) : null}
+      {isStreamingAssistant && message.agentProgress && (
+        <StreamingBadge label={uiLanguage === "zh-CN" ? `第 ${message.agentProgress.round} 轮 · 已调用工具 ${message.agentProgress.toolCalls} 次`
+          : `Round ${message.agentProgress.round} · ${message.agentProgress.toolCalls} tool calls`} />
+      )}
       {!isUser && (messageStatus === "failed" || messageStatus === "cancelled") ? (
         <div className="mt-2.5 rounded-2xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 py-2 text-xs text-[var(--danger-text)]">
           {messageStatus === "failed" ? text.replyFailed : text.replyStopped}
@@ -758,14 +675,14 @@ function MessageAttachments({
             key={attachment.id}
             type="button"
             onClick={() => onPreviewAttachment(attachment)}
-            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs ${
+            className={`inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1.5 text-xs ${
               isUser
                 ? "border-[var(--control-border)] bg-[var(--control-bg)] text-[var(--ink-soft)]"
                 : "border-[var(--hairline)] bg-[var(--soft-bg)] text-[var(--ink-soft)]"
             }`}
           >
             <span>{attachmentKindLabel(attachment.kind, uiLanguage)}</span>
-            <span className="max-w-[260px] truncate">{attachment.file_name}</span>
+            <span className="min-w-0 max-w-[260px] truncate">{attachment.file_name}</span>
             <span>{formatFileSize(attachment.file_size ?? 0)}</span>
           </button>
         )

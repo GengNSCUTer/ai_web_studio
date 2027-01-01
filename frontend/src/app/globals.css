@@ -8,7 +8,7 @@
   --foreground: #20212b;
   --ink-strong: #20212b;
   --ink-soft: #535568;
-  --ink-muted: #74778a;
+  --ink-muted: #696d80;
   --inverse-ink: #ffffff;
   --accent-strong: #6754dc;
   --accent-soft: #efedff;
@@ -189,9 +189,10 @@ button:enabled, select:enabled, summary {
   color: var(--ink-strong);
 }
 
-[data-theme="dark"] input::placeholder,
-[data-theme="dark"] textarea::placeholder {
-  color: rgba(233, 239, 229, 0.42);
+input::placeholder,
+textarea::placeholder {
+  opacity: 1;
+  color: var(--ink-muted);
 }
 
 [data-theme="dark"] .bg-white,
@@ -339,4 +340,38 @@ button:enabled, select:enabled, summary {
 
 .chat-markdown .katex-display > .katex {
   min-width: max-content;
+}
+
+.studio-dialog {
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.studio-dialog > :first-child {
+  width: calc(100vw - 2rem);
+  border-radius: inherit;
+  box-shadow: none;
+}
+
+.studio-dialog :focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+.studio-dialog button {
+  border-radius: 9px;
+}
+
+.studio-dialog button:not(.primary-action):enabled:hover {
+  background-color: var(--control-hover-bg);
+}
+
+@media (max-width: 480px) {
+  .studio-dialog > :first-child > div {
+    padding: 14px;
+  }
+
+  .studio-dialog h3 {
+    font-size: 19px;
+  }
 }

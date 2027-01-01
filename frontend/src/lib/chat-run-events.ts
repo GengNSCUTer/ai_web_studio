@@ -133,6 +133,7 @@ export type ProgressView = Pick<
   ChatRunSnapshot,
   | "id"
   | "status"
+  | "phase"
   | "context_info"
   | "error_code"
   | "source"
@@ -157,6 +158,22 @@ export function canPreviewHandoff(run: ProgressView) {
   );
 }
 
+const progressEvents = new Set([
+  "context_info", "run_status", "run_snapshot", "run_mode", "run_progress", "run_phase",
+  "goal_control", "team_board", "done", "model_error",
+]);
+
+// 详情页还要提示轨迹有新节点。正文和思考片段仅推进订阅游标，不重绘进度面板。
+const timelineEvents = new Set([
+  "tool_agent_progress", "tool_agent_plan_repair", "tool_call_start", "tool_call_end",
+  "tool_call_error", "tool_call_timeout", "tool_result_reused", "provider_retry", "provider_usage",
+]);
+
+export function isProgressEvent(event: Record<string, unknown>, includeTimeline = false) {
+  const type = event.type;
+  return typeof type === "string" && (progressEvents.has(type) || (includeTimeline && timelineEvents.has(type)));
+}
+
 export function updateProgress(
   current: ProgressView,
   event: Record<string, unknown>,
@@ -176,6 +193,9 @@ export function updateProgress(
     };
   }
   const next = { ...current, last_event_id: Number(event.event_id) };
+  if (event.type === "run_phase" && current.status === "running"
+      && (event.phase === "generate" || event.phase === "review"))
+    next.phase = event.phase;
   if (event.type === "team_board" && current.team_mode)
     next.team_board = latestBoard(current.team_board, event.team_board as TeamBoard);
   if (event.type === "goal_control")
@@ -191,8 +211,10 @@ export function updateProgress(
     next.execution_mode = "background";
   if (event.type === "run_progress")
     next.progress = event.progress as RunProgress;
-  if (event.type === "run_status" && typeof event.status === "string")
+  if (event.type === "run_status" && typeof event.status === "string") {
+    if (event.status !== current.status) delete next.phase;
     next.status = event.status;
+  }
   if (event.type === "done") next.status = "succeeded";
   if (event.type === "model_error" && typeof event.status === "string")
     next.status = event.status;

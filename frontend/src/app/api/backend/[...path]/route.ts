@@ -46,7 +46,12 @@ async function proxy(request: NextRequest, path: string[]) {
     cache: "no-store",
     redirect: "manual",
     signal: request.signal,
+  }).catch((error: unknown) => {
+    // 客户端已断开时只处理同一信号引发的取消，其他上游异常仍交给 Next。
+    if (request.signal.aborted && error === request.signal.reason) return null;
+    throw error;
   });
+  if (!upstream) return new Response(null, { status: 499 });
 
   const responseHeaders = new Headers();
   const upstreamContentType = upstream.headers.get("content-type");

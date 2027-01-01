@@ -1,16 +1,14 @@
-import { cookies } from "next/headers";
+import { getPageSession } from "@/components/studio-session";
 
 import { AuthScreen } from "@/components/auth-screen";
 import { SettingsCenter, type SettingsTab } from "@/components/settings-center";
-import { AUTH_COOKIE_NAME } from "@/lib/auth";
-import { fetchBackendJson, fetchBackendJsonOrNull } from "@/lib/server-backend";
+import { fetchBackendJsonOrNull } from "@/lib/server-backend";
 import type {
   Project,
   KnowledgeCredential,
   PromptTemplate,
   ProviderInfo,
   ToolSettings,
-  User,
   UserMemory,
   UserSettings,
 } from "@/lib/types";
@@ -36,19 +34,9 @@ export default async function SettingsPage({
 }: {
   searchParams: Promise<{ tab?: string | string[] }>;
 }) {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
-
-  if (!token) {
-    return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
-  }
-
-  let currentUser: User | null = null;
-  try {
-    currentUser = await fetchBackendJson<User>("/api/auth/me", token);
-  } catch {
-    return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
-  }
+  const session = await getPageSession();
+  if (session.fallback) return session.fallback;
+  const { token, currentUser } = session;
 
   const [settings, providerInfo, projects, toolSettings, memories, promptTemplates, mineruCredential] = await Promise.all([
     fetchBackendJsonOrNull<UserSettings>("/api/settings", token),

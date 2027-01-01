@@ -1,7 +1,8 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useState } from "react";
 import { ArrowRight, Eye, EyeOff, Languages, LockKeyhole, Mail, Monitor, Moon, Sun, UserRound } from "lucide-react";
+import { useStudioTheme } from "./studio-theme";
 import { StudioMark } from "./studio-mark";
 import "./studio-auth.css";
 
@@ -23,42 +24,27 @@ const INITIAL_FORM: AuthFormState = {
   password: "",
 };
 
-function resolveAuthErrorMessage(error: unknown, english: boolean) {
-  if (!(error instanceof Error)) {
-    return english ? "Please try again later." : "操作失败，请稍后重试。";
+const authErrors = {
+  invalid: ["邮箱或密码错误，请重新输入。", "Invalid email or password."],
+  duplicate: ["用户名或邮箱已存在，请更换后重试。", "Username or email already exists."],
+  username: ["用户名需为 3 至 64 个字符。", "Use 3 to 64 characters for the username."],
+  password: ["密码需为 8 至 128 个字符。", "Use 8 to 128 characters for the password."],
+  email: ["请输入有效的邮箱地址。", "Enter a valid email address."],
+  validation: ["请检查填写的信息后重试。", "Check your details and try again."],
+  unavailable: ["暂时无法完成请求，请稍后重试。", "Please try again later."],
+} as const;
+
+async function authError(response: Response): Promise<keyof typeof authErrors> {
+  // 校验错误可能包含原始输入，只根据字段名称和已知错误选择本地文案。
+  const body = await response.json().catch(() => null);
+  if (body?.detail === "Invalid email or password") return "invalid";
+  if (body?.detail === "Username or email already exists") return "duplicate";
+  if (response.status === 422) {
+    const field = body?.detail?.[0]?.loc?.at?.(-1);
+    if (field === "username" || field === "email" || field === "password") return field;
+    return "validation";
   }
-
-  const rawMessage = error.message.trim();
-  let detail = rawMessage;
-
-  try {
-    const parsed = JSON.parse(rawMessage) as { detail?: string };
-    if (typeof parsed.detail === "string" && parsed.detail.trim()) {
-      detail = parsed.detail.trim();
-    }
-  } catch {
-    // 保留服务端返回的纯文本错误。
-  }
-
-  if (english) return detail || "Please try again later.";
-
-  if (detail === "Invalid email or password") {
-    return "邮箱或密码错误，请重新输入。";
-  }
-
-  if (detail === "Username or email already exists") {
-    return "用户名或邮箱已存在，请更换后重试。";
-  }
-
-  if (detail === "Not authenticated") {
-    return "当前未登录，请重新登录。";
-  }
-
-  if (detail.startsWith("Authentication failed:")) {
-    return "登录或注册失败，请稍后重试。";
-  }
-
-  return detail || "操作失败，请稍后重试。";
+  return "unavailable";
 }
 
 export function AuthScreen({ initialError = null }: AuthScreenProps) {
@@ -66,25 +52,24 @@ export function AuthScreen({ initialError = null }: AuthScreenProps) {
   const [visible, setVisible] = useState(false);
   const [mode, setMode] = useState<AuthMode>("login");
   const [form, setForm] = useState<AuthFormState>(INITIAL_FORM);
-  const [errorMessage, setErrorMessage] = useState<string | null>(initialError);
+  const [error, setError] = useState<keyof typeof authErrors | null>(null);
+  const [initialNotice, setInitialNotice] = useState(initialError);
+  const errorMessage = error ? authErrors[error][english ? 1 : 0] : initialNotice;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">("system");
-  const [systemPrefersDark, setSystemPrefersDark] = useState(false);
-  const resolvedTheme =
-    themeMode === "system" ? (systemPrefersDark ? "dark" : "light") : themeMode;
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const updatePreference = () => setSystemPrefersDark(mediaQuery.matches);
-    updatePreference();
-    mediaQuery.addEventListener("change", updatePreference);
-    return () => mediaQuery.removeEventListener("change", updatePreference);
-  }, []);
+  const resolvedTheme = useStudioTheme(themeMode);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setInitialNotice(null);
+    setError(null);
+    // 与后端一样按 Unicode 码点计数，不截断已有密码。
+    const passwordLength = Array.from(form.password).length;
+    const nameLength = Array.from(form.username).length;
+    if (mode === "register" && (nameLength < 3 || nameLength > 64)) return setError("username");
+    if (passwordLength < 8 || passwordLength > 128) return setError("password");
+    if (Array.from(form.email).length > 255) return setError("email");
     setIsSubmitting(true);
-    setErrorMessage(null);
 
     try {
       const endpoint =
@@ -110,13 +95,13 @@ export function AuthScreen({ initialError = null }: AuthScreenProps) {
       });
 
       if (!response.ok) {
-        const text = await response.text();
-        throw new Error(text || `Authentication failed: ${response.status}`);
+        setError(await authError(response));
+        return;
       }
 
       window.location.reload();
-    } catch (error) {
-      setErrorMessage(resolveAuthErrorMessage(error, english));
+    } catch {
+      setError("unavailable");
     } finally {
       setIsSubmitting(false);
     }
@@ -211,7 +196,8 @@ export function AuthScreen({ initialError = null }: AuthScreenProps) {
               onClick={() => {
                 setMode(login ? "register" : "login");
                 setVisible(false);
-                setErrorMessage(null);
+                setInitialNotice(null);
+                setError(null);
               }}>
               {login ? (english ? "Sign up" : "注册") : (english ? "Sign in" : "登录")}
             </button>

@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { BookOpen, Brain, Code, Folder, History, LayoutTemplate, Palette, Plug, Settings2, Shield, SlidersHorizontal } from "lucide-react";
+import { StudioDialog } from "./studio-dialog";
 import { StudioSection } from "@/components/studio-section";
 import { MemoryConflictReview, type MemoryApprovalOptions } from "@/components/memory-conflict-review";
 import { MemoryMaintenancePanel } from "@/components/memory-maintenance-panel";
@@ -1331,6 +1332,7 @@ export function SettingsCenter({
                       </div>
                       <input
                         type="password"
+                        aria-label={text.apiKey}
                         value={providerApiKeyDraft}
                         onChange={(event) => {
                           setProviderApiKeyDraft(event.target.value);
@@ -1390,6 +1392,7 @@ export function SettingsCenter({
                       </div>
                       <input
                         type="password"
+                        aria-label="MinerU Token"
                         value={mineruTokenDraft}
                         onChange={(event) => setMineruTokenDraft(event.target.value)}
                         placeholder={mineruCredential?.api_key_masked ?? "MinerU token"}
@@ -1517,6 +1520,7 @@ export function SettingsCenter({
                         </div>
                         <input
                           type="password"
+                          aria-label={text.embeddingApiKey}
                           value={knowledgeEmbeddingApiKeyDraft}
                           onChange={(event) => {
                             setKnowledgeEmbeddingApiKeyDraft(event.target.value);
@@ -1642,6 +1646,7 @@ export function SettingsCenter({
                         </div>
                         <input
                           type="password"
+                          aria-label={text.rerankApiKey}
                           value={knowledgeRerankApiKeyDraft}
                           onChange={(event) => {
                             setKnowledgeRerankApiKeyDraft(event.target.value);
@@ -2337,6 +2342,7 @@ export function SettingsCenter({
                         <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_auto]">
                           <input
                             type="password"
+                            aria-label={`${providerKey} ${text.apiKey}`}
                             value={toolCredentialDrafts[providerKey] ?? ""}
                             placeholder={credential?.api_key_masked ?? text.apiKey}
                             onChange={(event) =>
@@ -2649,7 +2655,7 @@ export function SettingsCenter({
         </div>
       </main>
       {isMcpServerDialogOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 px-4 backdrop-blur-sm">
+        <StudioDialog label={text.addMcpServerTitle} onClose={() => setIsMcpServerDialogOpen(false)}>
           <div className="w-full max-w-2xl rounded-[28px] border border-[var(--hairline)] bg-[var(--panel-bg)] p-5 shadow-2xl">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -2676,6 +2682,7 @@ export function SettingsCenter({
                 onChange={(event) =>
                   setMcpServerDraft((current) => ({ ...current, server_key: event.target.value }))
                 }
+                aria-label={text.mcpServerKey}
                 placeholder={text.mcpServerKey}
                 className="rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-strong)]"
               />
@@ -2684,6 +2691,7 @@ export function SettingsCenter({
                 onChange={(event) =>
                   setMcpServerDraft((current) => ({ ...current, name: event.target.value }))
                 }
+                aria-label={text.mcpServerName}
                 placeholder={text.mcpServerName}
                 className="rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-strong)]"
               />
@@ -2692,10 +2700,12 @@ export function SettingsCenter({
                 onChange={(event) =>
                   setMcpServerDraft((current) => ({ ...current, url: event.target.value }))
                 }
+                aria-label={text.mcpServerUrl}
                 placeholder={text.mcpServerUrl}
                 className="rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-strong)] sm:col-span-2"
               />
               <select
+                aria-label={uiLanguage === "zh-CN" ? "认证方式" : "Authentication method"}
                 value={mcpServerDraft.auth_type}
                 onChange={(event) =>
                   setMcpServerDraft((current) => ({ ...current, auth_type: event.target.value }))
@@ -2712,10 +2722,12 @@ export function SettingsCenter({
                 onChange={(event) =>
                   setMcpServerDraft((current) => ({ ...current, credential_provider: event.target.value }))
                 }
+                aria-label={text.mcpCredentialProvider}
                 placeholder={text.mcpCredentialProvider}
                 className="rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-strong)]"
               />
             </div>
+            {errorMessage && <p role="alert" className="mt-3 text-sm text-[var(--danger-text)]">{errorMessage}</p>}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
@@ -2734,7 +2746,7 @@ export function SettingsCenter({
               </button>
             </div>
           </div>
-        </div>
+        </StudioDialog>
       ) : null}
     </StudioSection>
   );

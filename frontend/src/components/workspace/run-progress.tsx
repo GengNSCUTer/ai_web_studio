@@ -1,10 +1,14 @@
 "use client";
 import Link from "next/link";
+import { ChevronRight, ListOrdered } from "lucide-react";
+import { ActivityMark } from "./activity-mark";
+import styles from "./activity.module.css";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { request, statuses, time } from "@/lib/assistant";
 import {
   canPreviewHandoff,
+  isProgressEvent,
   chatRunFailureMessage,
   runMessageStatus,
   subscribeChatRun,
@@ -52,6 +56,10 @@ export function RunProgressPanel({
   const background = run.execution_mode === "background";
   const progress = run.progress;
   const usage = progress?.usage;
+  const paused = run.goal_control?.phase === "paused" && (run.status === "waiting_tool" || run.status === "running");
+  const phase = !paused && run.status === "running" && (
+    run.phase === "review" ? "复核回答" : run.phase === "generate" ? "生成回答" : null
+  );
   const { warnings, lines } = contextReport(run.context_info, run.error_code);
   if (run.error_code === "knowledge_scope_changed" || run.error_code === "tool_state_unavailable") {
     const message = chatRunFailureMessage(run.error_code);
@@ -85,7 +93,7 @@ export function RunProgressPanel({
     }
   }
   const detail = (
-    <div className="mt-2 grid max-h-[32dvh] gap-2 overflow-auto rounded-xl bg-[var(--soft-bg)] p-3 [overflow-wrap:anywhere]">
+    <div className={styles.detail}>
       {run.schedule_id && (
         <Link
           href={taskLink("schedules", project || "none", {
@@ -100,25 +108,24 @@ export function RunProgressPanel({
           →
         </Link>
       )}
-      {progress?.steps?.map((step, i) => (
-        <p key={i}>
-          {i + 1}.{" "}
-          {run.schedule_id && step.name === "等待确认写回"
-            ? "已提交写回申请"
-            : step.name}
-          {!(run.schedule_id && step.status === "succeeded") &&
-            " · " + (states[step.status] || step.status)}
-        </p>
-      ))}
+      {!!progress?.steps?.length && (
+        <ol className={styles.flow} aria-label="最近步骤">
+          {progress.steps.map((step, i) => (
+            <li key={i}>
+              <ActivityMark status={step.status} />
+              {i + 1}. {run.schedule_id && step.name === "等待确认写回" ? "已提交写回申请" : step.name}
+              {!(run.schedule_id && step.status === "succeeded") &&
+                " · " + (states[step.status] || step.status)}
+            </li>
+          ))}
+        </ol>
+      )}
       {progress?.waits?.map((wait) => (
-        <p key={wait.kind + wait.id}>
-          {wait.kind === "approval"
-            ? "审批"
-            : wait.kind === "branch"
-              ? "子任务"
-              : "沙箱"}{" "}
-          · {wait.id} · {states[wait.status] || wait.status}
-        </p>
+        <div className="flex items-center gap-2" key={wait.kind + wait.id}>
+          <ActivityMark status={wait.status} />
+          <span>{wait.kind === "approval" ? "审批" : wait.kind === "branch" ? "子任务" : "沙箱"}
+            {" · "}{states[wait.status] || wait.status} · {wait.id}</span>
+        </div>
       ))}
       {active && !!progress?.artifact_ids?.length && (
         <p>成果 · {progress.artifact_ids.join("、")}</p>
@@ -145,25 +152,30 @@ export function RunProgressPanel({
           )}
         </div>
       )}
-      <p>已同步至事件 {run.last_event_id}</p>
+      <p className={styles.caption}>进度记录截至事件 {run.last_event_id}</p>
     </div>
   );
   return (
     <section
-      className={inline ? "mx-auto mb-2 max-w-[74rem] text-xs" : "text-sm"}
+      className={styles.panel}
+      data-inline={inline || undefined}
       aria-label="运行进度"
     >
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      <div className={styles.header}>
         <span role="status">
-          {run.parallel_analysis && "父任务 · "}
-          {background ? "后台" : "对话"} ·{" "}
-          {run.goal_control?.phase === "paused" && run.status === "waiting_tool"
-            ? "已暂停"
-            : run.status === "succeeded"
-            ? run.schedule_id
-              ? "计划执行已结束"
-              : "运行已完成"
-            : states[run.status] || run.status}
+          <ActivityMark status={paused ? "paused" : run.status} />
+          <span>
+            {run.parallel_analysis && "父任务 · "}
+            {background ? "后台" : "对话"} ·{" "}
+            {paused
+              ? "已暂停"
+              : run.status === "succeeded"
+              ? run.schedule_id
+                ? "计划执行已结束"
+                : "运行已完成"
+              : states[run.status] || run.status}
+            {phase && " · " + phase}
+          </span>
         </span>
         {active &&
           !background &&
@@ -188,7 +200,7 @@ export function RunProgressPanel({
             {run.parallel_analysis ? "停止父任务" : "停止运行"}
           </button>
         )}
-        {active && run.goal_control?.phase !== "paused" && progress?.waits?.some((wait) => wait.kind !== "branch") && (
+        {active && run.goal_control?.phase !== "paused" && (run.status === "waiting_approval" || progress?.waits?.some((wait) => wait.kind !== "branch")) && (
           <Link
             className="text-[var(--accent-strong)]"
             href={taskLink("pending", project || "none")}
@@ -208,11 +220,11 @@ export function RunProgressPanel({
           </Link>
         )}
       </div>
-      {run.team_mode && (
-        <TeamProgress key={run.id} run={run} active={active} disabled={busy} />
-      )}
       {run.goal_control && (
         <GoalControls key={run.id} run={run} control={run.goal_control} disabled={busy} />
+      )}
+      {run.team_mode && (
+        <TeamProgress key={run.id} inline={inline} run={run} active={active} disabled={busy} />
       )}
       {warnings.map((warning) => (
         <p key={warning} className="mt-1 text-[var(--danger-text)]">
@@ -222,6 +234,14 @@ export function RunProgressPanel({
       {!inline && project && canPreviewHandoff(run) && (
         <RunHandoff key={JSON.stringify([project, run.id])} run={run.id} project={project} />
       )}
+      <details className="mt-1">
+        <summary className={styles.summary}>
+          <ChevronRight size={15} className={styles.arrow} aria-hidden />
+          <ListOrdered size={16} aria-hidden />步骤、上下文与用量
+          {!!progress?.steps?.length && <span className={styles.caption}>最近 {progress.steps.length} 条</span>}
+        </summary>
+        {detail}
+      </details>
       {!inline && <RunTimeline key={run.id} run={run.id} latest={run.last_event_id} />}
       {!inline && run.parallel_analysis && (
         <Branches
@@ -239,19 +259,6 @@ export function RunProgressPanel({
           run={run.id}
           expected={progress?.artifact_ids}
         />
-      )}
-      {inline ? (
-        <details className="mt-1">
-          <summary className="cursor-pointer">
-            步骤、上下文与用量
-            {progress?.steps?.length
-              ? " · " + progress.steps.length + " 步"
-              : ""}
-          </summary>
-          {detail}
-        </details>
-      ) : (
-        detail
       )}
       {error && <p role="alert">{error}</p>}
     </section>
@@ -285,7 +292,10 @@ export function LiveRun({
       await subscribeChatRun(
         id,
         signal,
-        (e) => setRun((current) => current && updateProgress(current, e)),
+        (event) => {
+          if (!signal.aborted && isProgressEvent(event, true))
+            setRun((current) => current && updateProgress(current, event));
+        },
         snapshot.last_event_id,
       );
       if (signal.aborted) return;
@@ -310,8 +320,9 @@ export function LiveRun({
         {error} <button onClick={() => retry((n) => n + 1)}>重新连接</button>
       </p>
     );
-  return run ? (
+  return run?.id === id ? (
     <RunProgressPanel
+      key={id}
       run={run}
       branch={branch}
       project={project}

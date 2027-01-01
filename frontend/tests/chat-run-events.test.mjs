@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   canPreviewHandoff,
+  isProgressEvent,
   updateProgress,
   subscribeChatRun,
   runMessageStatus,
@@ -429,4 +430,33 @@ test("规划控制按版本合并，保留同版本的步骤进展，忽略其�
     goal_control: { ...goal, phase: "paused", revision: 3 } });
   assert.equal(paused.goal_control.phase, "paused");
   assert.equal(updateProgress(paused, { ...event, event_id: 5 }).goal_control.phase, "paused");
+});
+
+test("对话和详情消费协作与审核进度，增量正文不触发面板更新", async (t) => {
+  const source = nativeSource(t);
+  let run = { id: "r", status: "running", team_mode: true, last_event_id: 0 };
+  const result = subscribeChatRun("r", new AbortController().signal, (event) => {
+    if (isProgressEvent(event)) run = updateProgress(run, event);
+  });
+  const board = { version: 2, tasks: [{ id: "T1", status: "running" }] };
+  source().emit(1, { type: "team_board", team_board: board });
+  source().emit(2, { type: "team_board", team_board: { version: 1, tasks: [] } });
+  assert.deepEqual(run.team_board, board);
+  source().emit(3, { type: "run_phase", phase: "generate" });
+  source().emit(4, { type: "run_phase", phase: "不应展示" });
+  assert.equal(run.phase, "generate");
+  source().emit(5, { type: "run_phase", phase: "review" });
+  source().emit(6, { type: "answer_delta", text: "片段" });
+  source().emit(7, { type: "reasoning_delta", text: "片段" });
+  assert.equal(run.phase, "review");
+  assert.equal(run.last_event_id, 5);
+  source().emit(8, { type: "run_snapshot", run: { ...run, phase: "prepare" } });
+  assert.equal(run.phase, "prepare");
+  source().emit(9, { type: "run_status", status: "failed" });
+  await result;
+  assert.equal(run.phase, undefined);
+  assert.equal(updateProgress(run, {run_id: "r", event_id: 10, type: "run_phase", phase: "review"}).phase, undefined);
+  assert.equal(isProgressEvent({ type: "tool_call_end" }), false);
+  assert.equal(isProgressEvent({ type: "tool_call_end" }, true), true);
+  assert.equal(isProgressEvent({ type: "answer_delta" }, true), false);
 });

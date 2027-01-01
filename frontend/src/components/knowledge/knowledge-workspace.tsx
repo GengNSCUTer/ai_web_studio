@@ -1,5 +1,7 @@
 "use client";
 
+import { StudioDialog } from "../studio-dialog";
+
 import Link from "next/link";
 import { BookOpen, Library, Plus } from "lucide-react";
 import { StudioSection } from "@/components/studio-section";
@@ -927,6 +929,7 @@ export function KnowledgeWorkspace({
                           </div>
                           <input
                             type="password"
+                            aria-label="MinerU Token"
                             value={mineruTokenDraft}
                             onChange={(event) => setMineruTokenDraft(event.target.value)}
                             className="w-full rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-3 text-sm outline-none focus:border-[var(--accent-strong)]"
@@ -1057,6 +1060,7 @@ export function KnowledgeWorkspace({
                     <Panel title="检索测试" subtitle="输入问题，检查检索结果是否包含需要的内容。">
                       <form onSubmit={handleTestRetrieval} className="space-y-3">
                         <textarea
+                          aria-label="检索问题"
                           value={retrievalQuery}
                           onChange={(event) => setRetrievalQuery(event.target.value)}
                           className="min-h-24 w-full resize-none rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-4 py-3 text-sm outline-none focus:border-[var(--accent-strong)]"
@@ -1129,6 +1133,7 @@ export function KnowledgeWorkspace({
                             </div>
                             <div className="grid gap-2 sm:grid-cols-3">
                               <input
+                                aria-label="起始页"
                                 value={retrievalPageStart}
                                 onChange={(event) => setRetrievalPageStart(event.target.value)}
                                 inputMode="numeric"
@@ -1136,6 +1141,7 @@ export function KnowledgeWorkspace({
                                 placeholder="起始页"
                               />
                               <input
+                                aria-label="结束页"
                                 value={retrievalPageEnd}
                                 onChange={(event) => setRetrievalPageEnd(event.target.value)}
                                 inputMode="numeric"
@@ -1143,6 +1149,7 @@ export function KnowledgeWorkspace({
                                 placeholder="结束页"
                               />
                               <input
+                                aria-label="章节关键词"
                                 value={retrievalSectionQuery}
                                 onChange={(event) => setRetrievalSectionQuery(event.target.value)}
                                 className="rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-strong)]"
@@ -1320,6 +1327,7 @@ export function KnowledgeWorkspace({
 
                           <form onSubmit={handleCreateEvalSet} className="flex gap-2">
                             <input
+                              aria-label="评测集名称"
                               value={evalSetName}
                               onChange={(event) => setEvalSetName(event.target.value)}
                               className="min-w-0 flex-1 rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-strong)]"
@@ -1337,6 +1345,7 @@ export function KnowledgeWorkspace({
                           {evalSets.length > 0 ? (
                             <div className="mt-3 space-y-3">
                               <select
+                                aria-label="选择评测集"
                                 value={selectedEvalSetId}
                                 onChange={(event) =>
                                   visibleActiveKnowledgeBase
@@ -1354,18 +1363,21 @@ export function KnowledgeWorkspace({
 
                               <form onSubmit={handleAddEvalCase} className="space-y-2">
                                 <textarea
+                                  aria-label="评测问题"
                                   value={evalCaseQuery}
                                   onChange={(event) => setEvalCaseQuery(event.target.value)}
                                   className="min-h-20 w-full resize-none rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-strong)]"
                                   placeholder="评测问题，例如：这篇论文提出了什么 routing 方法？"
                                 />
                                 <input
+                                  aria-label="期望命中的片段 ID"
                                   value={evalExpectedChunkId}
                                   onChange={(event) => setEvalExpectedChunkId(event.target.value)}
                                   className="w-full rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-xs outline-none focus:border-[var(--accent-strong)]"
                                   placeholder="期望命中的 chunk_id，可先从检索测试结果复制"
                                 />
                                 <input
+                                  aria-label="证据关键词"
                                   value={evalExpectedKeywords}
                                   onChange={(event) => setEvalExpectedKeywords(event.target.value)}
                                   className="w-full rounded-2xl border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-2 text-xs outline-none focus:border-[var(--accent-strong)]"
@@ -1501,7 +1513,7 @@ export function KnowledgeWorkspace({
       </main>
 
       {previewDocument ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-bg)] p-4 backdrop-blur-sm">
+        <StudioDialog label={previewDocument.file_name} onClose={() => setPreviewDocument(null)}>
           <section className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]">
             <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] px-5 py-4">
               <div className="min-w-0">
@@ -1520,11 +1532,11 @@ export function KnowledgeWorkspace({
               <MessageMarkdown content={previewDocument.markdown} />
             </div>
           </section>
-        </div>
+        </StudioDialog>
       ) : null}
 
       {isCreateOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-bg)] p-4 backdrop-blur-sm">
+        <StudioDialog label="新建知识库" busy={isSubmitting} onClose={() => setIsCreateOpen(false)}>
           <form
             onSubmit={handleCreateKnowledgeBase}
             className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]"
@@ -1717,6 +1729,7 @@ export function KnowledgeWorkspace({
               </div>
             </div>
 
+            {errorMessage && <p role="alert" className="px-6 pb-4 text-sm text-[var(--danger-text)]">{errorMessage}</p>}
             <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] px-6 py-5">
               <button
                 type="button"
@@ -1735,7 +1748,7 @@ export function KnowledgeWorkspace({
               </button>
             </div>
           </form>
-        </div>
+        </StudioDialog>
       ) : null}
     </StudioSection>
   );

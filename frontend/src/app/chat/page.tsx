@@ -1,18 +1,15 @@
 import { parallelAvailable } from "@/lib/parallel-analysis";
 import type { Connection } from "@/lib/assistant";
-import { cookies } from "next/headers";
+import { getPageSession } from "@/components/studio-session";
 
-import { AuthScreen } from "@/components/auth-screen";
 import { ChatApp } from "@/components/chat-app";
-import { AUTH_COOKIE_NAME } from "@/lib/auth";
-import { fetchBackendJson, fetchBackendJsonOrNull } from "@/lib/server-backend";
+import { fetchBackendJsonOrNull } from "@/lib/server-backend";
 import type {
   Conversation,
   KnowledgeBase,
   Message,
   ProviderInfo,
   Project,
-  User,
   UserSettings,
 } from "@/lib/types";
 
@@ -23,26 +20,16 @@ export default async function ChatPage({
 }: {
   searchParams: Promise<{ conversation?: string | string[]; thread?: string }>;
 }) {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
+  const session = await getPageSession();
+  if (session.fallback) return session.fallback;
+  const { token, currentUser } = session;
 
-  if (!token) {
-    return <AuthScreen />;
-  }
-
-  let currentUser: User | null = null;
   let initialProviderInfo: ProviderInfo | null = null;
   let initialSettings: UserSettings | null = null;
   let initialConversations: Conversation[] = [];
   let initialMessages: Message[] = [];
   let initialProjects: Project[] = [];
   let initialKnowledgeBases: KnowledgeBase[] = [];
-
-  try {
-    currentUser = await fetchBackendJson<User>("/api/auth/me", token);
-  } catch {
-    return <AuthScreen initialError="登录状态已失效，请重新登录。" />;
-  }
 
   const [providerInfoResult, settingsResult, conversationsResult, projectsResult, knowledgeBasesResult, assistant] = await Promise.all([
     fetchBackendJsonOrNull<ProviderInfo>("/api/models", token),

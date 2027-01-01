@@ -1,0 +1,139 @@
+.panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink-soft);
+  font-size: 14px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.panel[data-inline] {
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: var(--soft-bg);
+  font-size: 12px;
+}
+.panel :is(button, a, summary):focus-visible, .trace summary:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+.header :is(button, a), .goal button, .team button { min-height: 26px; display: inline-flex; align-items: center; gap: 5px; }
+.header, .bar, .team summary, .summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.header { gap: 2px 12px; color: var(--ink-strong); }
+.header > [role=status] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  font-weight: 600;
+}
+.mark {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  color: var(--ink-soft);
+  background: var(--soft-bg);
+}
+.mark:is([data-tone=active], [data-tone=retry], [data-tone=paused]) {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.mark[data-tone=success] { background: var(--success-bg); color: var(--success-text); }
+.mark[data-tone=error] { background: var(--danger-bg); color: var(--danger-text); }
+.mark[data-tone=waiting] { background: var(--control-hover-bg); }
+.goal {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  padding: 12px 16px;
+  background: var(--soft-bg);
+  border-radius: 10px;
+}
+.bar > [role=status] { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-right: auto; }
+.meter {
+  display: inline-block;
+  height: 5px;
+  width: clamp(48px, 8vw, 110px);
+  background: var(--control-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.meter > span { display: block; height: 100%; background: var(--accent-strong); }
+.team { margin-top: 16px; }
+.team summary, .summary {
+  min-height: 34px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 550;
+  color: var(--ink-strong);
+  gap: 4px 8px;
+}
+.team summary::-webkit-details-marker, .summary::-webkit-details-marker { display: none; }
+.arrow { flex: none; color: var(--ink-muted); }
+details[open] > summary > .arrow { transform: rotate(90deg); }
+.members {
+  margin-block: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.members li {
+  padding: 13px 15px;
+  background: var(--panel-bg);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  min-width: 0;
+}
+.members li[data-status=running] { border-color: color-mix(in srgb, var(--accent-strong) 45%, var(--hairline)); }
+.members li[data-status=running] .bar { color: var(--accent-strong); }
+.members li:is([data-status=failed], [data-status=blocked]) .bar { color: var(--danger-text); }
+.members .bar { gap: 4px 8px; color: var(--ink-strong); font-weight: 550; }
+.members .bar strong { margin-right: auto; font-weight: 600; }
+.members p, .caption { font-size: 13px; color: var(--ink-soft); }
+.members p { margin-top: 8px; }
+.caption { color: var(--ink-muted); }
+.panel[data-inline] :is(.goal, .team) { padding: 0; margin-top: 4px; gap: 2px; }
+.panel[data-inline] :is(.team summary, .summary) { min-height: 26px; }
+.panel[data-inline] .members { gap: 6px; }
+.panel[data-inline] .members li { padding: 9px 12px; }
+.panel[data-inline] :is(.members p, .caption) { font-size: 12px; }
+.panel[data-inline] .meter { display: none; }
+.detail { display: grid; grid-template-columns: minmax(0,1fr); gap: 9px; font-size: 13px; padding-block: 8px; }
+.flow { min-width: 0; overflow-wrap: anywhere; }
+.flow > li { position: relative; min-width: 0; padding: 0 0 13px 33px; line-height: 22px; }
+.flow > li > .mark { position: absolute; top: 0; left: 0; }
+.flow > li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 24px;
+  bottom: 2px;
+  left: 10px;
+  width: 1px;
+  background: var(--control-border);
+}
+.flow > li:last-child { padding-bottom: 0; }
+.history { max-height: 38dvh; overflow: auto; padding: 2px; }
+.trace {
+  background: var(--panel-bg);
+  color: var(--ink-soft);
+  font-size: 13px;
+  margin-top: 12px;
+  min-width: 0;
+}
+.trace > .flow { padding: 12px 0; }
+.trace > .flow > li { content-visibility: auto; contain-intrinsic-size: auto 48px; }
+@media (max-width: 520px) {
+  .panel[data-inline] { padding: 7px 10px; }
+  .header, .bar { column-gap: 9px; row-gap: 1px; }
+  .members { gap: 8px; }
+  .goal { padding: 10px 12px; }
+}

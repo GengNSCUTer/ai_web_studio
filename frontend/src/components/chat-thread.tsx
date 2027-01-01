@@ -10,7 +10,7 @@ import { taskLink } from "@/lib/workspace";
 import { RunProgressPanel } from "./workspace/run-progress";
 import { ChatResearch } from "./workspace/public-research";
 import { ScheduleDialog } from "./workspace/schedule-dialog";
-import { updateProgress, type ProgressView, subscribeChatRun, runMessageStatus, chatRunFailureMessage, type ChatRunSnapshot } from "@/lib/chat-run-events";
+import { isProgressEvent, updateProgress, type ProgressView, subscribeChatRun, runMessageStatus, chatRunFailureMessage, type ChatRunSnapshot } from "@/lib/chat-run-events";
 
 import { AttachmentPreviewModal } from "@/components/attachment-preview-modal";
 import "./chat.css";
@@ -108,14 +108,9 @@ const THREAD_TEXT = {
   "zh-CN": {
     user: "你",
     assistant: "助手",
-    thinking: "思考中",
     loadingHistory: "正在加载历史消息...",
     emptyTitle: "可以直接开始对话了",
     emptySubtitle: "当前已支持文本对话、图片与文档附件进入上下文，也已支持历史消息回放。",
-    waitPlaceholder: "模型正在思考，请稍候...",
-    firstToken: "等待首个回答 token",
-    firstTokenGenerating: "首个回答 token 生成中",
-    streaming: "正在流式输出",
     deepThinking: "深度思考",
     webSearch: "工具调用",
     knowledgeBase: "知识库",
@@ -237,14 +232,9 @@ const THREAD_TEXT = {
   "en-US": {
     user: "You",
     assistant: "Assistant",
-    thinking: "Thinking",
     loadingHistory: "Loading message history...",
     emptyTitle: "You can start chatting now",
     emptySubtitle: "Text chat, image and document attachments, and history replay are enabled.",
-    waitPlaceholder: "The model is thinking, please wait...",
-    firstToken: "Waiting for the first answer token",
-    firstTokenGenerating: "Generating first answer token",
-    streaming: "Streaming output",
     deepThinking: "Deep thinking",
     webSearch: "Tools",
     knowledgeBase: "Knowledge",
@@ -606,7 +596,6 @@ export function ChatThread({
   const [toolRunMode, setToolRunMode] = useState<ToolRunMode>("quick_chat");
   const [skillRecommendations, setSkillRecommendations] = useState<SkillRecommendation[]>([]);
   const [skillRecommendationQuery, setSkillRecommendationQuery] = useState("");
-  const messageEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editFileInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -903,25 +892,21 @@ export function ChatThread({
     .reverse()
     .find((message) => message.role === "assistant" && message.status === "streaming");
   const displayError = localError;
-  const hasServerStreamingMessage = Boolean(activeStreamingAssistantMessage);
-  const streamingStatusLabel =
-    activeStreamingAssistantMessage?.answerReview
-      ? uiLanguage === "zh-CN" ? "正在核对回答和证据…" : "Checking the answer and its evidence…"
-      : isGenerating && !activeStreamingAssistantMessage
-      ? `${uiLanguage === "zh-CN" ? "模型正在思考，等待首个 token..." : "Model is thinking, waiting for the first token..."} ${formatElapsedLabel(streamingElapsedSeconds)}${
-          selectedModel.includes("27b")
-            ? uiLanguage === "zh-CN"
-              ? "，27B 模型冷启动时通常会更久一些"
-              : ", 27B models may take longer to warm up"
-            : ""
-        }`
-      : isGenerating
-        ? `${uiLanguage === "zh-CN" ? "模型正在持续生成回答..." : "Model is still generating..."} ${formatElapsedLabel(streamingElapsedSeconds)}`
-        : hasServerStreamingMessage
-          ? uiLanguage === "zh-CN"
-            ? "当前会话中仍有回答正在生成，请稍候或稍后刷新。"
-            : "There is still an in-flight answer in this conversation. Please wait or refresh later."
-        : null;
+  const activeProgress = progress && runMessageStatus(progress.status) === "streaming" ? progress : null;
+  // 进度面板说明运行阶段，正文只在真正输出时显示光标。
+  const showAnswerCursor = isGenerating && !activeStreamingAssistantMessage?.agentWaiting &&
+    !activeStreamingAssistantMessage?.answerReview && (!activeProgress || (
+      activeProgress.status === "running" && activeProgress.phase !== "review" &&
+      activeProgress.goal_control?.phase !== "paused"
+    ));
+  const streamingStatusLabel = !isGenerating && activeStreamingAssistantMessage
+    ? uiLanguage === "zh-CN"
+      ? "当前会话仍有未完成的回答，请稍候或刷新查看。"
+      : "An answer is still in progress. Please wait or refresh this conversation."
+    : isGenerating && !activeProgress && !activeStreamingAssistantMessage?.content
+      ? `${uiLanguage === "zh-CN" ? "等待响应" : "Waiting for a response"} · ${formatElapsedLabel(streamingElapsedSeconds)}${selectedModel.includes("27b")
+        ? uiLanguage === "zh-CN" ? "，27B 模型冷启动时可能需要更久" : " · 27B models may take longer to warm up" : ""}`
+      : null;
 
   useEffect(() => {
     activeConversationIdRef.current = activeConversationId;
@@ -1055,7 +1040,7 @@ export function ChatThread({
   }, [composer, editingUserMessageId, isGenerating, projectId]);
 
   useEffect(() => {
-    if (!streamingStartedAt) {
+    if (!streamingStartedAt || activeProgress) {
       return;
     }
 
@@ -1065,7 +1050,7 @@ export function ChatThread({
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [streamingStartedAt]);
+  }, [streamingStartedAt, activeProgress]);
 
   useEffect(() => {
     const textarea = composerRef.current;
@@ -1073,11 +1058,15 @@ export function ChatThread({
       return;
     }
 
-    const maxHeight = 168;
-    textarea.style.height = "auto";
-    const nextHeight = Math.min(textarea.scrollHeight, maxHeight);
-    textarea.style.height = `${nextHeight}px`;
-    textarea.style.overflowY = textarea.scrollHeight > maxHeight ? "auto" : "hidden";
+    function fit() {
+      if (!textarea) return;
+      textarea.style.height = "auto";
+      textarea.style.height = `${textarea.scrollHeight}px`;
+    }
+    fit();
+    const resize = new ResizeObserver(fit);
+    resize.observe(textarea.parentElement!);
+    return () => resize.disconnect();
   }, [composer]);
 
   useEffect(() => {
@@ -1381,10 +1370,10 @@ export function ChatThread({
     let canAnswerCurrentTurn = false;
     let currentTurnOnly = run.history_mode === "current_turn_only";
     await subscribeChatRun(run.id, signal, (raw) => {
-      if (["context_info", "run_status","run_snapshot","run_mode","run_progress","goal_control","done","model_error"].includes(String(raw.type))) {
+      if (isProgressEvent(raw)) {
         setProgress(old => old?.id === run.id ? updateProgress(old,raw) : old);
       }
-      if (raw.type === "run_progress" || raw.type === "run_mode" || raw.type === "goal_control") return;
+      if (raw.type === "team_board" || raw.type === "run_progress" || raw.type === "run_mode" || raw.type === "goal_control") return;
       const event = raw as ChatStreamEvent;
       if (event.type === "answer_delta") answer += event.text;
       else if (event.type === "reasoning_delta") reasoning += event.text;
@@ -1395,6 +1384,7 @@ export function ChatThread({
       else if (event.type === "run_status") {
         status = runMessageStatus(event.status);
         agentWaiting = event.status === "waiting_tool";
+        if (event.status !== "running") answerReview = false;
       } else if (event.type === "tool_agent_progress" && typeof event.round === "number" &&
         typeof event.tool_calls === "number" && typeof event.compactions === "number") {
         // 实时计数和补证记录共用事件名，只有实时计数包含这三个字段。
@@ -1444,6 +1434,7 @@ export function ChatThread({
     setLocalError(null);
     didSyncAfterRequestRef.current = false;
     shouldSelectAfterFinishRef.current = false;
+    setProgress(undefined);
     setStreamingStartedAt(Date.now());
     setStreamingElapsedSeconds(0);
     setExpandedChunkKeys([]);
@@ -1670,6 +1661,7 @@ export function ChatThread({
     const tempUserMessageId = `temp-user-${Date.now()}`;
     const tempAssistantMessageId = `temp-assistant-${Date.now()}`;
 
+    setProgress(undefined);
     setStreamingStartedAt(Date.now());
     setStreamingElapsedSeconds(0);
     setComposer("");
@@ -1790,10 +1782,8 @@ export function ChatThread({
   return (
     <section className={welcome ? "chat-surface is-welcome" : "chat-surface"}>
       {welcome ? <ChatWelcome english={uiLanguage === "en-US"} /> : <ChatMessageList
-        messages={progress?.goal_control?.phase === "paused"
-          ? threadMessages.map(message => message.role === "assistant" && message.status === "streaming"
-            ? { ...message, agentPaused: true, agentWaiting: false } : message)
-          : threadMessages}
+        messages={threadMessages}
+        showAnswerCursor={showAnswerCursor}
         text={text}
         uiLanguage={uiLanguage}
         isLoadingMessages={isLoadingMessages}
@@ -1815,7 +1805,6 @@ export function ChatThread({
         isSubmittingEdit={isSubmittingEdit}
         editTextareaRef={editTextareaRef}
         editFileInputRef={editFileInputRef}
-        messageEndRef={messageEndRef}
         onEditingContentChange={setEditingContent}
         onToggleSelectMessage={toggleSelectMessage}
         onPreviewAttachment={setPreviewItem}
@@ -1838,6 +1827,7 @@ export function ChatThread({
       />}
 
       <footer className="composer-footer">
+        <div className="chat-extras">
         {!schedule && activeConversationId ? (
           <MemoryActivityPanel
             key={activeConversationId}
@@ -1924,6 +1914,7 @@ export function ChatThread({
             }
           />
         )}
+        </div>
         {creatingSchedule && (
           <ScheduleDialog
             goal={scheduleGoal}

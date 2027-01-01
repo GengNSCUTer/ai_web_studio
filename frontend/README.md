@@ -22,6 +22,7 @@ npm run dev -- --hostname 127.0.0.1 --port 32008
 ## 按症状排查
 
 - **首页能打开，请求失败**。比较 `curl -i http://127.0.0.1:32008/api/health/ready` 和 `curl -i http://127.0.0.1:32007/health/ready`。只有前者失败时检查 Next.js 到后端的地址和网络。
+- **页面提示「暂时无法验证登录状态」**。网络异常、服务端错误或响应不可解析时，[登录状态检查](src/components/studio-session.tsx)会保留现有 Cookie。先检查后端健康状态和 `BACKEND_BASE_URL`，恢复后点「重新加载」。没有 Cookie 时直接显示登录表单，只有 `/api/auth/me` 返回 401 才提示登录失效。
 - **登录后仍返回 401**。检查浏览器是否保存并发送 HttpOnly Cookie。`src/app/api/backend/[...path]/route.ts` 把 `/api/backend/*` 转发至 `/api/*`，从 Cookie 生成 Bearer 请求头。排查时不要复制令牌到日志。
 - **聊天没有更新**。在浏览器 Network 查看 `POST /api/backend/chat/runs` 返回的运行 ID，再查 `GET /api/backend/chat/runs/{id}/events` 是否持续收到事件。页面逻辑在 `src/components/chat-thread.tsx`，订阅在 `src/lib/chat-run-events.ts`。断线与取消见[聊天说明](../docs/chat.md)。
 

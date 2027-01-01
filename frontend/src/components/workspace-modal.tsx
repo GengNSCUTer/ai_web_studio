@@ -1,5 +1,7 @@
 "use client";
 
+import { StudioDialog } from "./studio-dialog";
+
 import { ATTACHMENT_ACCEPT } from "@/lib/attachments";
 import { useRef, useState } from "react";
 
@@ -199,8 +201,8 @@ export function WorkspaceModal({
   }
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center rounded-[32px] bg-[var(--overlay-bg)] p-4 backdrop-blur-sm">
-      <div className="flex max-h-[calc(100vh-4rem)] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]">
+    <StudioDialog label={mode === "move" ? text.moveWorkspace : mode === "edit" ? text.workspaceSettings : text.newWorkspace} onClose={onClose}>
+      <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]">
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
           <div>
             <p className="text-xs uppercase tracking-[0.22em] text-[var(--ink-muted)]">
@@ -217,7 +219,7 @@ export function WorkspaceModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)]"
+            className="shrink-0 rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)]"
           >
             {text.close}
           </button>
@@ -469,6 +471,6 @@ export function WorkspaceModal({
           </div>
         </div>
       </div>
-    </div>
+    </StudioDialog>
   );
 }

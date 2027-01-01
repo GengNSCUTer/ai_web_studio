@@ -1,5 +1,7 @@
 "use client";
 
+import { StudioDialog } from "./studio-dialog";
+
 import type { Conversation, ConversationShare } from "@/lib/types";
 
 type ShareText = {
@@ -54,7 +56,7 @@ export function ConversationShareModal({
   }
 
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center rounded-[32px] bg-[var(--overlay-bg)] p-4 backdrop-blur-sm">
+    <StudioDialog label={text.shareTitle} onClose={onClose}>
       <div className="w-full max-w-2xl overflow-hidden rounded-[28px] border border-[var(--panel-border)] bg-[var(--modal-bg)] shadow-[var(--panel-shadow)]">
         <div className="flex items-start justify-between gap-4 border-b border-[var(--hairline)] px-5 py-4">
           <div>
@@ -67,7 +69,7 @@ export function ConversationShareModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)]"
+            className="shrink-0 rounded-full border border-[var(--control-border)] bg-[var(--control-bg)] px-3 py-1.5 text-xs text-[var(--ink-soft)]"
           >
             {text.close}
           </button>
@@ -146,6 +148,6 @@ export function ConversationShareModal({
           </button>
         </div>
       </div>
-    </div>
+    </StudioDialog>
   );
 }

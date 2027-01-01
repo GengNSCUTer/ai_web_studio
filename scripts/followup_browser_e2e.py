@@ -221,7 +221,7 @@ def check(page, uid, step, *, restored=False, unchanged=False):
             from app.services.followup_service import UNCHANGED_REASON
             assert result.reason == UNCHANGED_REASON
         if uid == 'online' and '转载' in body:
-            assert result.reason == '相同事实已经提醒或处理。'
+            assert result.reason == '相同事实已经提醒、暂缓或处理。'
             print('D4 去重：乙已收到过同一事实，未新增建议。', flush=True)
         if expected == 'notify':
             assert result.events[0]['version'] == events[0]['version']

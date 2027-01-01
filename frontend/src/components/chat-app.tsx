@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 
 import { Box, ChevronDown, PanelLeftOpen, SquarePen } from "lucide-react";
 import "./studio-navigation.css";
+import { useStudioTheme } from "./studio-theme";
 import { AppConfirmDialog } from "@/components/app-confirm-dialog";
 import { isSavedQuestion } from "@/lib/chat-question";
 import { ChatThread } from "@/components/chat-thread";
@@ -602,7 +603,6 @@ export function ChatApp({
   const [projectFiles, setProjectFiles] = useState<ProjectFile[]>([]);
   const [projectStats, setProjectStats] = useState<ProjectStats | null>(null);
   const [isAddingProjectFile, setIsAddingProjectFile] = useState(false);
-  const [systemPrefersDark, setSystemPrefersDark] = useState(false);
   const [, startTransition] = useTransition();
   const [openConversationMenuId, setOpenConversationMenuId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -627,7 +627,7 @@ export function ChatApp({
   const conversationMenuRef = useRef<HTMLDivElement | null>(null);
   const uiLanguage: UILanguage = userSettings?.ui_language === "en-US" ? "en-US" : "zh-CN";
   const selectedThemeMode = normalizeThemeMode(userSettings?.theme_mode);
-  const resolvedTheme = selectedThemeMode === "system" ? (systemPrefersDark ? "dark" : "light") : selectedThemeMode;
+  const resolvedTheme = useStudioTheme(selectedThemeMode);
   const text = APP_TEXT[uiLanguage];
 
   const availableModels = providerInfo?.models ?? [];
@@ -668,15 +668,6 @@ export function ChatApp({
 
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const updatePreference = () => setSystemPrefersDark(mediaQuery.matches);
-
-    updatePreference();
-    mediaQuery.addEventListener("change", updatePreference);
-    return () => mediaQuery.removeEventListener("change", updatePreference);
   }, []);
 
   useEffect(() => {
