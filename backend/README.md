@@ -8,7 +8,8 @@
 
 ```bash
 python3.11 -m venv backend/.venv
-backend/.venv/bin/python -m pip install -r backend/requirements.txt -c deploy/constraints-py311.txt
+backend/.venv/bin/python -m pip install -r backend/requirements.txt -r deploy/requirements.txt -c deploy/constraints-py311.txt
+backend/.venv/bin/python -m pip check
 test -e backend/.env || cp backend/.env.example backend/.env
 ```
 

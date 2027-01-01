@@ -2,7 +2,7 @@ name: deterministic-ci
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 jobs:
@@ -32,7 +32,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: python -m pip install --upgrade pip && pip install -r backend/requirements.txt
+      - run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c deploy/constraints-py311.txt -r backend/requirements.txt -r deploy/requirements.txt
+          python -m pip check
       - name: Create schema through the explicit migration entrypoint
         env:
           POSTGRES_HOST: 127.0.0.1
