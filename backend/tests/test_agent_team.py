@@ -153,6 +153,40 @@ class TeamGraph(fixtures.Fixture):
         finally:
             current_tool_persistence.reset(token)
 
+    def test_planning_retry_takeover(self):
+        from types import SimpleNamespace
+        from app.services.chat_run_service import ChatRunService
+        from app.services.chat_tool_runtime import ChatToolPersistence
+        from app.services.tools import agent_planning
+        from backend.tests.test_chat_runs import ChatRunTest
+
+        async def respond(name, turn, body):
+            if turn == 1:
+                return plan_call("workspace.files.read", {"file_id": "selected"})
+            if turn == 2:
+                raise ChatRunTest.busy()
+            return dict(action="finish")
+
+        async def stop(_):
+            raise asyncio.CancelledError
+
+        self.respond = respond
+        with patch.object(agent_planning, "asyncio", SimpleNamespace(sleep=stop, to_thread=asyncio.to_thread)):
+            with self.assertRaises(asyncio.CancelledError):
+                self.loop.run(self.invoke())
+        before = self.progress()
+        self.assertEqual(before["team_budget"]["used"]["requests"], 3)
+        self.assertEqual(before["team_budget"]["used"]["tools"], 1)
+        with self.sessions() as db:
+            service = ChatRunService(db)
+            self.assertTrue(service.interrupt(self.runtime.claim))
+            self.runtime = ChatToolPersistence(self.sessions, service.claim_next("replacement"))
+        self.runtime.verify()
+        result = self.loop.run(self.invoke())
+        self.assertIn("body-selected", result.context_text)
+        self.assertEqual(self.seen["parent"][1:], [self.seen["parent"][1]] * 2)
+        self.assertEqual(before["team_budget"], self.progress()["team_budget"])
+
     def test_independent(self):
         async def respond(name, turn, body):
             return dict(action="finish")
@@ -347,6 +381,52 @@ class TeamGraph(fixtures.Fixture):
         rows[0]["status"] = "cancelled"
         exchange.prepare(member, rows, messages)
         self.assertFalse(member.hints["inbox"])
+
+    def test_takeover_releases_work_without_replaying_dispatched_member(self):
+        from app.services.chat_run_service import ChatLeaseLost
+        from app.services.chat_tool_runtime import ChatToolPersistence
+
+        async def respond(name, turn, body):
+            if name == "parent":
+                if turn == 1:
+                    return team(delegate("a"), delegate("b", depends_on=["a"]), delegate("c", depends_on=["a"]))
+                if turn == 2:
+                    self.assertEqual(body["team"]["work"][0]["owner"]["id"], "T3")
+                    return plan_call("workspace.files.read", {"file_id": "selected"})
+            if name == "a":
+                if turn == 1:
+                    return plan_call("workspace.files.read", {"file_id": "selected"})
+                if turn == 2:
+                    return dict(action="create", ref=1)
+            if name == "b":
+                if turn == 1:
+                    return dict(action="claim", work_id="W1", revision=1)
+                self.assertTrue(body["member"]["work"][0]["mine"])
+                raise ChatLeaseLost()
+            if name == "c":
+                item = body["member"]["work"][0]
+                if turn == 1:
+                    self.assertTrue(item["claimable"])
+                    self.assertNotIn("owner", item)
+                    return dict(action="claim", work_id="W1", revision=3)
+                if turn == 2:
+                    return plan_call("workspace.files.read", {"file_id": item["locator"]["file_id"]})
+                if turn == 3:
+                    return dict(action="complete", work_id="W1", revision=4)
+            return dict(action="finish")
+
+        self.respond = respond
+        with patch("app.services.agent_team.runner.MAX_PARALLEL", 1):
+            with self.assertRaises(asyncio.CancelledError):
+                self.loop.run(self.invoke())
+            self.runtime = ChatToolPersistence(self.sessions, self.runtime.claim)
+            self.runtime.verify()
+            result = self.loop.run(self.invoke())
+        self.assertIn("body-selected", result.context_text)
+        self.assertEqual(len(self.seen["b"]), 2)
+        self.assertEqual(self.progress()["team"]["tasks"][1]["reason"], "interrupted")
+        self.assertEqual(self.seen["parent"][1]["team"]["work"][0]["status"], "completed")
+        self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 7)
 
     def test_takeover_after_refill_only_starts_never_dispatched_tasks(self):
         from app.services.chat_run_service import ChatLeaseLost

@@ -15,6 +15,7 @@ from langgraph.runtime import Runtime, get_runtime
 from langgraph.types import Command, interrupt
 from langsmith import tracing_context
 
+from app.services import agent_plugins
 from app.services.agent_graph import tool_rounds
 from app.services.agent_graph.tool_progress import begin_turn
 from app.services import goal_control
@@ -173,6 +174,10 @@ async def _reserve(state, runtime: Runtime[AgentGraphContext]):
             agent["guidance_revision"] = control["instruction_revision"]
             agent["guided"] = True
     if context.adaptive:
+        step = values["budget"].planning_rounds_used + 1
+        agent_plugins.emit("pre_step", count=step)
+        if not agent_plugins.restrict("pre_step", True, count=step):
+            raise agent_plugins.AgentPolicyError("生命周期策略拒绝进入下一步")
         begin_turn(agent, values["round_index"])
     values["round_index"] = values["budget"].planning_rounds_used + 1
     try:
@@ -208,7 +213,10 @@ async def _request_tool_plan(state):
         from app.services.agent_team.board import unseal
         context.team_board = (unseal(context.persistence.claim.run_id, agent["team_state"])
                               if "team_state" in agent else {"version": 0, "tasks": [], "members": []})
-    reply = await tool_rounds.request_plan(values, context)
+    with agent_plugins.lifecycle("plan", "plan_finish", count=values["round_index"]) as outcome:
+        reply = await tool_rounds.request_plan(values, context)
+        if not reply.get("plan"):
+            outcome.status = "failed"
     agent.pop("user_guidance", None)
     if plan := reply.get("plan"):
         reply["plan"] = plan = context.service._scope_plan_call_ids(plan, values["round_index"],
@@ -231,7 +239,9 @@ async def _plan(state, runtime: Runtime[AgentGraphContext]):
     ready = tool_rounds.apply_plan(values, context, planned)
     if "pending_context_read" in values:
         from app.services.agent_graph.context_reads import apply_read
-        added = await apply_read(context, values)
+        with agent_plugins.lifecycle("context_read", "context_read_finish") as outcome:
+            added = await apply_read(context, values)
+            outcome.status = "added" if added else "empty"
         tool_rounds._agent_continue(values, context, "context", added)
     _record(values, "plan")
     plan = values["plan"]
@@ -272,18 +282,25 @@ async def _execute_tool_call(call: PlannedToolCall | None, key: list[int | str],
     if remaining is not None and remaining <= 0:
         return {"key": key, "timed_out": True}
     budget = asyncio.timeout(remaining)
+    # 主调用、备用调用与接管后的未执行调用均在派发点重验。已持久化回执不重复派发。
+    if not agent_plugins.restrict("tool", frozenset((call.tool_key,))):
+        raise agent_plugins.AgentPolicyError("生命周期策略拒绝工具调用")
     try:
-        async with budget:
-            if context.persistence is not None:
-                checkpoint = partial(context.persistence.checkpoint_reply, expected=executor, round_index=key[0],
-                    prior_sources=prior_sources)
-                reply = await ToolInvocationRuntime.execute_scoped(call, executor=executor,
-                    sessions=context.persistence.sessions, checkpoint=checkpoint)
-            else:
-                if context.team_member:
-                    await context.team_member.authorize(call=call, tools=1)
-                response, events = await ToolInvocationRuntime.execute_scoped(call, executor=executor)
-                reply = InvocationReceipt(response=response, events=events)
+        with agent_plugins.lifecycle("tool_start", "tool_finish", count=key[0]) as outcome:
+            async with budget:
+                if context.persistence is not None:
+                    checkpoint = partial(context.persistence.checkpoint_reply, expected=executor, round_index=key[0],
+                        prior_sources=prior_sources)
+                    reply = await ToolInvocationRuntime.execute_scoped(call, executor=executor,
+                        sessions=context.persistence.sessions, checkpoint=checkpoint)
+                else:
+                    if context.team_member:
+                        await context.team_member.authorize(call=call, tools=1)
+                    response, events = await ToolInvocationRuntime.execute_scoped(call, executor=executor)
+                    reply = InvocationReceipt(response=response, events=events)
+            response = reply.get("response")
+            if response is not None and not is_usable_tool_result(response):
+                outcome.status = "unusable"
         return {"key": key, **({"timed_out": True} if budget.expired() else reply)}
     except TimeoutError:
         if budget.expired():
@@ -347,7 +364,7 @@ async def _execute(state, runtime: Runtime[AgentGraphContext]):
         limit = min(limit, remaining["tools"])
     values["wave"] = context.workflow.start_round(plan=values["plan"], query=values["routed_query"],
         call_ledger=values["call_ledger"], max_tool_calls=min(policy.max_calls_per_plan, limit),
-        max_parallel_calls=policy.max_parallel_calls)
+        max_parallel_calls=agent_plugins.restrict("parallel", policy.max_parallel_calls))
     return Command(goto="wave", update=_changes(state, values, context))
 
 
@@ -391,6 +408,7 @@ async def _observe(state, values, context, result):
     if context.persistence is not None:
         values["budget"].tool_calls_used = await asyncio.to_thread(context.persistence.attempts_used)
     again = tool_rounds.observe_round(values, context, result)
+    agent_plugins.emit("observe", "continue" if again else "stop", len(values["sources"]))
     _record(values, "observe")
     if context.persistence is not None and context.adaptive:
         await asyncio.to_thread(context.persistence.record_agent_progress, values, "observed")
@@ -406,6 +424,7 @@ async def _wait(state, runtime: Runtime[AgentGraphContext]):
     if context.wait_resolution is None:
         raise _waiting(values)
     again = tool_rounds.accept_tool_resolution(values, context, context.wait_resolution)
+    agent_plugins.emit("resolution", "continue" if again else "stop", len(values["sources"]))
     _record(values, "wait")
     if context.persistence is not None and context.adaptive:
         await asyncio.to_thread(context.persistence.record_agent_progress, values, "resolved")
@@ -612,6 +631,8 @@ async def _invoke_chat(graph, config, context, initial):
             else:
                 raise ChatToolStateUnavailable("工具检查点缺少状态")
         node = previous.next[0] if previous.next else "done" if values else "reserve"
+        if values and values["agent_state"].get("agent_plugins", []) != agent_plugins.versions():
+            raise ChatToolStateUnavailable("生命周期插件或版本已变化")
         pending_sources, pending_artifacts = [], []
         if values and node == "wave" and time.perf_counter() >= values["budget"].deadline:
             checkpoint = await graph.checkpointer.aget_tuple(config)
@@ -692,6 +713,8 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
     if persistence is not None:
         budget.wall_deadline = time.time() + budget.deadline - time.perf_counter()
     initial = tool_rounds.initial_state(context, budget)
+    if versions := agent_plugins.versions():
+        initial["agent_state"]["agent_plugins"] = versions
     config = {"recursion_limit": _chat_recursion_limit(service.run_policy)}
     with tracing_context(enabled=False):
         if persistence is None:

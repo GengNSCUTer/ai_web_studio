@@ -371,6 +371,10 @@ def _process_agent_decision(state, context):
     agent = state["agent_state"]
     agent["requirements"] = merge_requirements(agent["requirements"], state["plan"].agent_requirements, context.query)
     _, missing = _targets(state, context)
+    if action == "finish" and missing and not context.task_spec and getattr(context, "team_member", None):
+        from app.services.agent_team.work import handed_off
+        if handed_off(context.team_member, agent["requirements"], agent["requirement_report"], state["sources"]):
+            missing = []
     state["events"].append(ToolTraceEvent("tool_agent_decision", {"round": state["round_index"], "action": action,
         "planning_tokens_reserved": agent["planning_tokens"], "compactions": agent["compactions"],
         "requirements": agent["requirement_report"]}))
@@ -390,6 +394,10 @@ def _process_agent_decision(state, context):
             context.team_member.hints["reminder"] = "仍有未覆盖的 verify。请在剩余额度内决定是否查读，无法核实时可结束。"
             _agent_continue(state, context, "finish_correction", signal="finish_correction")
             return False
+    if action in {"create", "claim", "release", "complete"} and getattr(context, "team_member", None):
+        state["budget"].record_attempted_tool_calls(1)
+        _agent_continue(state, context, action, signal="none")
+        return False
     if action in {"relay", "receive"} and getattr(context, "team_member", None):
         if action == "relay":
             state["budget"].record_attempted_tool_calls(1)
@@ -564,7 +572,12 @@ def observe_round(state, context, workflow_result) -> bool:
                 },
             )
         )
-    count = len(_usable(newly_added_sources))
+    if getattr(context, "team_member", None) and newly_added_sources:
+        from app.services.agent_team.work import progress_count
+        scope = context.file_scope.declared(state["agent_state"]["requirements"])
+        count = progress_count(state["sources"], newly_added_sources, scope)
+    else:
+        count = len(_usable(newly_added_sources))
     advanced = verified > verified_before
     if persistence:
         for event in workflow_result.events:

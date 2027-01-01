@@ -78,11 +78,19 @@ Auto 将原始问题和预算内的会话历史交给模型。普通模式保留
 2. 第三方包在 `pyproject.toml` 的 `[project.entry-points."aiws.tools"]` 中声明入口，例如 `sample = "my_package.tools:create_plugin"`。无参工厂返回 [TrustedToolPlugin](../backend/app/services/tools/trusted_plugins.py)，入口名、插件名和适配器名一致，限 64 位小写英文字母、数字或下划线，首位为字母。实现变化时更新版本号，例如 `1.0.1`。参照统计插件的封闭参数结构和异步处理器签名。将同一审核版本安装到各角色的 Python 环境，在白名单中用逗号分隔入口名。缺包、重名、定义无效或与已有工具冲突时，目录会拒绝加载。
 3. 升级或回滚前先结束在途任务，统一切换到目标包和白名单并重启相关进程。停用时从白名单移除。恢复时重新核验插件名、版本、工具合同及当前授权，变更后不复用不匹配的旧结果。排查时可对照[发现、执行与接管测试](../backend/tests/test_trusted_tool_plugins.py)。
 
+**部署 Auto 生命周期插件**。在所有 Chat Worker 的 [环境配置](../backend/.env.example) 中设置 `AIWS_TRUSTED_AGENT_PLUGINS=serial_tools` 并重启，可把每轮工具波次的并发上限降到 1。此设置不改变成员槽位和总调用额度。默认留空，不扫描入口。插件拥有宿主进程权限，部署前须审核代码和依赖，禁止阻塞、访问凭据或自行发起请求。
+
+1. 在 Python 包的 `[project.entry-points."aiws.agent_plugins"]` 声明入口，如 `sample = "my_package.policy:create_plugin"`。沿用上面的白名单命名规则，按逗号分隔的配置顺序加载。只接受运维指定的已安装入口。每次领取 Auto 任务时调用无参工厂，返回 [AgentPlugin](../backend/app/services/agent_plugins.py)，包含同名标识、独立版本和同步回调。父任务、并发成员共用本次实例。本次执行结束时按逆序调用 `close()`，等待后重新领取会创建新实例。升级或停用前排空在途任务，行为变化须更新版本。恢复时插件名称、顺序或版本不符会拒绝旧图，仍会检查工具授权和执行快照。
+2. `observe(event)` 可观察启动或恢复、成员、步骤、规划和上下文压缩、上下文读取、模型请求和结束、工具调用、观察、等待结果、回答复核及领取结束。事件只有阶段、父任务或成员角色、固定状态及计数。返回值忽略，异常隔离。每次实际尝试单独报告，重放已保存的回执不会重发模型或工具请求事件。
+3. `restrict(event, value)` 接收上一策略的结果。保留原值或进一步限制。`candidates` 缩小规划可见工具集合，`tool` 在主调用和备用调用执行前核对单项集合，返回空集拒绝执行。两处均使用 `frozenset`。要封禁某个工具，应同时限制这两处。`parallel` 和 `context_percent` 只能降低正整数上限，后者以 100 为起点，试排时可多次调用。`pre_step` 可拒绝进入下一步，`plan_retry`、`answer_retry`、`review_recovery` 可否决宿主允许的补试或恢复。策略应保持确定性，异常或越权会阻止相应操作。不能改写模型选择、实参、证据和审批结果，取消优先。接入与故障示例见[生命周期测试](../backend/tests/test_agent_plugins.py)。
+
 [自动工具规划](../backend/app/services/tools/agent_planning.py)借鉴 DSH 的[参数错误识别](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-deepseek/src/translate.ts#L92-L105)和[重试边界](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-retry/README.md)，复用[结构化解析](../backend/app/services/structured_output.py)校验完整 JSON。混杂说明、代码围栏、重复键或非有限数值都会使本次决策无效。原生函数调用必须各有唯一 ID，不能同时附带非空白正文。批次中任何一项不合规，整批都不执行。
 
 Auto 父任务的规划请求按 [DSH 的步骤级补试原则](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-retry/README.zh.md#L50-L58)处理。具备运行账本和截止时间时，OpenAI 兼容接口明确返回 429、500 或 503 才可补试。原生调用、JSON 和各次格式纠正在同一轮共享一次繁忙补试，SDK 不再自行重试。团队成员和无持久化的调用不启用。可用 [`AUTO_PLANNER_BUSY_RETRY=false`](../backend/.env.example) 关闭。
 
-[等待规则](../backend/app/services/provider_stream.py)遵守服务端禁重试信号和数字形式的 `Retry-After`、`retry-after-ms`。无法解析、超过 10 秒或剩余时间不足则放弃。等待前在同一事务预扣规划 Token 和适用的共享请求额度，写入带 `stage=planning` 和轮次的 `provider_retry`，不增加最终回答的 `model_attempts`。等待结束后复查租约、取消、工具授权与证据，原样重发本次模型请求。预留后中断，接管不会重发本轮请求。运行轨迹中的预留记录不能证明请求已发出或已计费。
+[等待规则](../backend/app/services/provider_stream.py)遵守服务端禁重试信号和数字形式的 `Retry-After`、`retry-after-ms`。无法解析、超过 10 秒或剩余时间不足则放弃。等待前在同一事务预扣规划 Token 和适用的共享请求额度，写入带 `stage=planning` 和轮次的 `provider_retry`，不增加最终回答的 `model_attempts`。运行轨迹中的预留记录不能证明请求已发出或已计费。
+
+[补试回执](../backend/app/services/planning_recovery.py)在预扣时写入 `scheduled` 和绝对到期时间。Worker 在等待中退出时，只有同一 Auto 规划检查点可接管这笔未发送的补试。新 Worker 只等剩余时间，按原窗口重建请求，不重复预扣额度。发送前在运行锁内复查租约、取消、截止时间、证据、授权和共享余额，并用既有带密钥的参数比对方式核对重建请求、模型端点、凭据和工具身份。只持久化比对结果。先提交 `started` 再发请求，之后即使结果未知也不重发。旧回执、账本缺失、格式纠正中断或范围变化均不能接管补试。见[接管及拒绝用例](../backend/tests/test_planning_recovery.py)和[团队共享额度测试](../backend/tests/test_agent_team.py)。
 
 原生工具协议不受支持时可改用 JSON。后续校验进入更深一层才允许再次纠正，每次都重新核对权限、剩余额度和截止时间。同一阶段反复失败、校验退回前一阶段、明确拒答或过滤都停止纠正。[运行账本](../backend/app/services/chat_tool_runtime.py)随额度预留写入 `tool_agent_plan_repair`，只记录轮次、原因和状态。已安排后若中断，记录可能停在 `scheduled`。看到 `repaired` 表示计划已通过校验，工具是否执行成功仍需核对实际回执。
 

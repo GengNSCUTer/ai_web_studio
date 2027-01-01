@@ -698,6 +698,8 @@ class ChatRunService:
             row.provider_type, row.model_name = metric["provider_type"], metric["model_name"]
             row.status, row.stats_json = self._message_status(status), json.dumps(metric["stats"], ensure_ascii=False, default=str)
         self.db.commit()
+        from app.services.agent_plugins import record_finish
+        record_finish(status)
         return True
 
     @staticmethod
@@ -795,12 +797,17 @@ class ChatRunService:
     def _can_recover(self, run):
         from app.services.chat_tool_runtime import VERSION
         if (run.tool_runtime_version != VERSION
-                or run.lease_version - wait_metadata(run).get("resumes", 0) >= MAX_WORKER_ATTEMPTS
                 or run.model_attempts >= MAX_GENERATION_ATTEMPTS
                 or not run.deadline_at or aware(run.deadline_at) <= utcnow()):
             return False
         message = self.db.get(Message, run.assistant_message_id, populate_existing=True)
-        return bool(message and message.generation_id == run.generation_id)
+        if not message or message.generation_id != run.generation_id:
+            return False
+        attempts = run.lease_version - wait_metadata(run).get("resumes", 0)
+        if _run_options(run).get("tool_run_mode") != "auto":
+            return attempts < MAX_WORKER_ATTEMPTS
+        from app.services.planning_recovery import stalled_attempts
+        return stalled_attempts(self.db, run, attempts) < settings.chat_run_auto_stall_attempts
 
     def _requeue(self, run, reason):
         run.status, run.phase, run.error_code = "queued", "recovering", None

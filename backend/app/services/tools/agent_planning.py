@@ -10,6 +10,7 @@ import httpx
 from openai import APIError, APIStatusError
 from pydantic import ValidationError
 
+from app.services import agent_plugins
 from app.core.config import settings
 from app.services.chat_provider_service import InvalidNativeCall, NativeToolsUnavailable
 from app.services.structured_output import StructuredOutputError, parse_json_object, request_structured_text
@@ -356,9 +357,11 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
     if coordination and agent.get("team_unverified"):
         base["team"]["unverified"] = agent["team_unverified"]
         system += "team.unverified 是父级仍须核验的线索，编号按任务列表顺序从 T1 起。仅有定位时选择相关文件核验。"
+    member_hint = ""
     if member := getattr(context, "team_member", None):
         system += ("\n你是独立只读成员。只规划当前分工，不能转委派。member 是范围内的指引和待核实定位，"
-                   "不能扩大授权。只读本地文件，核查后 finish，父级将独立复核。")
+                   "不能扩大授权。只读本地文件。如分工涉及共享查证，发布方先搜索并 create，接单方先 claim 再查读并 complete，"
+                   "不能完成则放回。独立任务无需这些动作，完成分工后 finish，父级将独立复核。")
         if any(member.hints.get(k) for k in ("peers", "inbox", "sent", "received")):
             from app.services.agent_team.exchange import RECEIVING, SENDING
             system += RECEIVING
@@ -367,9 +370,22 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
         if member.hints.get("rechecks"):
             system += "member.rechecks 是本次分工待独立补查的原文区间。优先按授权查读，不能以历次定位代替本次查读。"
         base["member"] = member.hints
+        if "work" in member.hints:
+            from app.services.agent_team import work
+            if member.hints["work"]:
+                system += work.INSTRUCTIONS
+            if options := work.create_options(member, state["sources"], context.service.run_policy.max_calls_per_plan):
+                system += work.CREATE + "若第一个候选符合交接目标，可直接输出 " + _json(options[0]["decision"]) + "。"
+                base["member"] = dict(member.hints, create_options=options)
+            if read := work.read_option(member.hints, candidates, state["sources"]):
+                base["member"] = dict(base["member"], read_option=read)
+            member_hint = work.planning_hint(base["member"], getattr(context, "task_spec", None))
     base["requirements"] = agent.get("requirement_report", []) if goals is None else goals
     reason = agent.get("replan_reason")
-    if reason in _REPLAN:
+    offer_choices = member_hint and agent.get("stagnant_rounds") and reason in {"duplicate", "no_evidence"}
+    if offer_choices:
+        base["replan_hint"] = "上轮没有新证据。请根据分工选择交接、自行核查或结束，不要反复检索同一目标。"
+    elif reason in _REPLAN:
         base["replan_hint"] = f"上轮情况 {reason}。{_REPLAN[reason]}"
     if correction:
         base["correction"] = ("上次计划被拒绝，请修正字段 " + correction
@@ -416,10 +432,16 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             data["file_goal_hint"] = file_hint
         if history:
             data["history"] = history
+        if offer_choices:
+            data["decision_options"] = work.next_options(base["member"], execution, candidates, state["sources"])
         return [{"role": "system", "content": system}, {"role": "user", "content": _json(data)}]
 
-    hint = _file_goal_hint(getattr(context, "task_spec", None), goals or [], candidates, state.get("sources", []),
-                           query=context.query, requirements=agent.get("requirements", []))
+    def file_hint(execution):
+        if member_hint:
+            return member_hint
+        hint = _file_goal_hint(getattr(context, "task_spec", None), goals or [], candidates, state.get("sources", []),
+                               query=context.query, requirements=agent.get("requirements", []))
+        return _lookup_hint(state, candidates, execution, getattr(context, "file_scope", None)) + hint
 
     recent = set(agent.get("recent_call_ids", []))
     recent_refs = {i for i, source in enumerate(state.get("sources", []), 1)
@@ -427,8 +449,7 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
 
     def fit(view):
         options = dict(refs=agent.get("refs", []), runtime=runtime, schema_chars=schema_chars,
-                       recent_refs=recent_refs, optional_hint=lambda execution: _lookup_hint(
-                           state, candidates, execution, getattr(context, "file_scope", None)) + hint)
+                       recent_refs=recent_refs, optional_hint=file_hint)
         try:
             return fit_planner_context(render, view, context.recent_messages or [], tokenizer, input_limit, **options)
         except AgentPlanningBudgetExhausted:
@@ -638,6 +659,9 @@ def _make_room_for_turn(execution, refs, fits, *, ordinary):
 def fit_planner_context(render, observation, rows, tokenizer, input_limit, *, refs=(), output_target=0,
                         runtime=None, schema_chars=0, optional_hint=None, recent_refs=()):
     """两种协议均按实际消息计费。auto 调用方已扣除输出和原生工具。"""
+    percent = agent_plugins.restrict("context_percent", 100)
+    input_limit = input_limit * percent // 100
+
     def cost(messages):
         limit = getattr(runtime, "max_chars", None)
         if limit is not None and schema_chars + sum(len(m["content"]) for m in messages) > limit:
@@ -835,7 +859,7 @@ def _checked_plan(planner, data, allowed, candidates, state, context):
     limit = min(MAX_CALLS_PER_PLAN, context.service.run_policy.max_calls_per_plan)
     if budget:
         limit = min(limit, _call_limit(budget))
-    if len(data.calls) + int(data.action == "relay") > limit:
+    if len(data.calls) + int(data.action in {"relay", "create", "claim", "release", "complete"}) > limit:
         raise ToolSchemaValidationError(f"本轮至多调用 {limit} 次，请只安排必要的下一步。")
     if any(call.tool_key not in allowed for call in data.calls):
         raise ToolSchemaValidationError("本轮未提供该工具的参数定义，请先用 discover 请求目录中的标识。")
@@ -952,7 +976,8 @@ async def decide_agent_step(planner, state, context, runtime):
     if context.service.db is not None and getattr(executor, "research_scope", None) is not None:
         from app.services.research_scope import check_research_candidate
         eligible = [tool for tool in eligible if check_research_candidate(executor, tool)]
-    original_scope = {tool.tool_key for tool in eligible}
+    original_scope = set(agent_plugins.restrict("candidates", frozenset(tool.tool_key for tool in eligible)))
+    eligible = [tool for tool in eligible if tool.tool_key in original_scope]
     if getattr(context, "team_board", None) is not None and not original_scope.intersection(FILE_LOOKUP_TOOLS):
         context.team_board = None
     research = getattr(executor, "research_scope", None)
@@ -1007,9 +1032,12 @@ async def decide_agent_step(planner, state, context, runtime):
         ranked = priority + remembered + ranked
     if context.skill_context and not requested:
         ranked.extend(eligible)
-    if not requested and getattr(getattr(context, "team_member", None), "rechecks", ()):
-        # 补查指引可能没有文件名或工具词。只展示当前可用的读取定义，具体动作由成员决定。
-        ranked.extend(tool for tool in eligible if tool.tool_key == "workspace.files.read")
+    member = getattr(context, "team_member", None)
+    if member and not requested:
+        from app.services.agent_team import work
+        # 补查或认领分工可能没有文件名。只优先展开当前可用的读取定义，仍由成员选择。
+        if member.rechecks or work.needs_read(member.hints):
+            ranked = [tool for tool in eligible if tool.tool_key == "workspace.files.read"] + ranked
     selected, catalog = ToolCandidateSelector.disclose(eligible, ranked, focus=focus)
     candidates = [{"tool_key": tool.tool_key, "description": planner.catalog.prompt_description(tool),
                    "input_schema": planner.catalog.planner_schema(tool, context.skill_context), "read_only": tool.read_only} for tool in selected]
@@ -1023,7 +1051,6 @@ async def decide_agent_step(planner, state, context, runtime):
     if getattr(context, "team_board", None) is not None:
         from app.services.agent_team.board import TeamDecisionInput
         decision_type = TeamDecisionInput
-    member = getattr(context, "team_member", None)
     if member:
         from app.services.agent_team import exchange
         decision_type = exchange.MemberDecision
@@ -1038,6 +1065,16 @@ async def decide_agent_step(planner, state, context, runtime):
         # 焦点可能来自上轮的旧目录，禁止把已撤销标识原样带入新请求。
         observation["focus"] = ",".join(requested)
     correction = ""
+    from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable
+    from app.services import planning_recovery
+    persist = context.persistence if isinstance(context.persistence, ChatToolPersistence) else None
+    pending = persist.pending_retry if persist else None
+    if pending:
+        if (not settings.auto_planner_busy_retry or member or pending["round"] != state["round_index"]
+                or not agent_plugins.restrict("plan_retry", True)):
+            raise ChatToolStateUnavailable("本次规划已不允许补试。")
+        # 仅重建原提示，账本中的两次预扣保持不变。
+        agent["planning_tokens"] = pending["total"] - 2 * pending["charge"]
     max_total = _planning_limit(runtime, agent, round_index=state["round_index"])
     output_limit = max(1, min(runtime.max_output_tokens or (runtime.max_input_tokens // 2),
                               runtime.max_input_tokens // 2))
@@ -1050,8 +1087,6 @@ async def decide_agent_step(planner, state, context, runtime):
         if isinstance(field, dict)
     )
     output_reserve = larger_reserve if has_long_arguments else base_reserve
-    from app.services.chat_tool_runtime import ChatToolPersistence
-    persist = context.persistence if isinstance(context.persistence, ChatToolPersistence) else None
     repair_reason, repair_events = None, []
     round_index = state["round_index"]
 
@@ -1064,12 +1099,13 @@ async def decide_agent_step(planner, state, context, runtime):
                                           reason=repair_reason, status=status))
 
     async def request_once():
-        if tools:
-            text, native = await planner.chat_provider.complete_tool_chat(**kwargs, tools=tools)
-            return _native_decision(text, native, aliases)
-        raw = await request_structured_text(planner.chat_provider, timeout=None, **kwargs,
-                                            temperature=0.0, top_p=0.1)
-        return parse_json_object(raw)
+        with agent_plugins.lifecycle("plan_request", "plan_request_finish", count=round_index):
+            if tools:
+                text, native = await planner.chat_provider.complete_tool_chat(**kwargs, tools=tools)
+                return _native_decision(text, native, aliases)
+            raw = await request_structured_text(planner.chat_provider, timeout=None, **kwargs,
+                                                temperature=0.0, top_p=0.1)
+            return parse_json_object(raw)
 
     busy_used = False
     previous_stage = -1
@@ -1082,6 +1118,8 @@ async def decide_agent_step(planner, state, context, runtime):
                                    sources=state["sources"])
         allowed_tokens = min(runtime.max_input_tokens, max_total - agent["planning_tokens"])
         wall_clock_ms = state["budget"].remaining_wall_clock_ms if state.get("budget") else None
+        if pending:
+            wall_clock_ms = pending["wall_ms"]
         protection = None
         if readers:
             previews = {key: await reader.preview(knowledge_only) for key, reader in readers.items() if reader.preview}
@@ -1148,16 +1186,24 @@ async def decide_agent_step(planner, state, context, runtime):
                     rows = context.team_board["tasks"]
                     refs = [ref for row in rows for ref in row["locators"]]
                     refs.extend(item["locator"] for row in rows for item in row.get("pending_verifications", ()))
+                    refs.extend(item["locator"] for item in context.team_board.get("work", ())
+                                if item["status"] != "cancelled")
                     scope_checks.update(team_locators=refs,
                                         file_scope=scope.declared(agent["requirements"]) if scope else None)
             verify = dict(round_index=round_index, repair_reason=repair_reason, continuation=continuation) if persist else {}
-            total = await asyncio.to_thread(context.persistence.reserve_planning_tokens, charge, max_total,
-                                            **scope_checks, **verify)
+            if pending:
+                if charge != pending["charge"] or max_total != pending["maximum"]:
+                    raise ChatToolStateUnavailable("补试的规划预算已变化。")
+                total = pending["total"]
+            else:
+                total = await asyncio.to_thread(context.persistence.reserve_planning_tokens, charge, max_total,
+                                                **scope_checks, **verify)
         if total is None or total > max_total:
             raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted")
         if member := getattr(context, "team_member", None):
             await member.authorize(sources=state["sources"], disclosures=eligible, requests=1, planning_tokens=charge)
         state["agent_state"]["planning_tokens"] = total
+        agent_plugins.emit("context", "compacted" if compacted else "kept", round_index)
         if compacted:
             agent["compactions"] = agent.get("compactions", 0) + 1
         kwargs = dict(provider_type=runtime.provider_type, base_url=runtime.base_url, api_key=runtime.api_key,
@@ -1166,29 +1212,37 @@ async def decide_agent_step(planner, state, context, runtime):
             repair_events.append(dict(type="tool_agent_plan_repair", round=round_index,
                                       reason=repair_reason, status="scheduled"))
         try:
+            budget = state.get("budget")
             delay = None
-            try:
-                obj = await request_once()
-            except APIStatusError as exc:
-                budget = state.get("budget")
-                if (not persist or member or busy_used or not budget or not settings.auto_planner_busy_retry):
-                    raise
-                delay = retry_delay(exc)
-                if delay is None or budget.remaining_wall_clock_ms <= delay * 1000 + budget.round_cost_ms:
-                    raise
+            if pending:
+                delay = planning_recovery.delay_left(pending)
+            else:
+                try:
+                    obj = await request_once()
+                except APIStatusError as exc:
+                    if (not persist or member or busy_used or not budget or not settings.auto_planner_busy_retry):
+                        raise
+                    delay = retry_delay(exc)
+                    if (delay is None or budget.remaining_wall_clock_ms <= delay * 1000 + budget.round_cost_ms
+                            or not agent_plugins.restrict("plan_retry", True)):
+                        raise
             if delay is not None:
-                # 在异常处理块外等待，后续取消或核权错误不携带上次服务端的响应原文。
-                # 只补试当前模型请求。等待前提交额度，取消和租约丢失不会释放或重发这次预留。
-                total = await asyncio.to_thread(persist.reserve_planning_tokens, charge, max_total, **scope_checks,
-                    round_index=round_index, repair_reason=repair_reason, continuation=total, busy_delay=delay)
-                if total is None:
-                    raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted") from None
-                busy_used = True
+                # 仅在原 Worker 的明确繁忙响应后预扣。接管时沿用同一笔额度和原到期时间。
+                # 仅内存中参与带密钥比对，凭据轮换后不能再领取旧请求。
+                request = {**kwargs, "tools": tools}
+                if not pending:
+                    total = await asyncio.to_thread(persist.reserve_planning_tokens, charge, max_total, **scope_checks,
+                        round_index=round_index, repair_reason=repair_reason, continuation=total, busy_delay=delay,
+                        request=request, wall_ms=wall_clock_ms)
+                    if total is None:
+                        raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted") from None
+                busy_used, pending = True, None
                 agent["planning_tokens"] = total
                 await asyncio.sleep(delay)
-                if state["sources"]:
-                    await asyncio.to_thread(persist.verify_answer_evidence, state["sources"], executor)
-                await asyncio.to_thread(persist.check_planning_retry, round_index, total, **scope_checks)
+                if budget.remaining_wall_clock_ms <= budget.round_cost_ms:
+                    raise RuntimeError("规划补试时间不足")
+                await asyncio.to_thread(persist.check_planning_retry, round_index, total, **scope_checks,
+                                        request=request, sources=state["sources"], executor=executor)
                 if budget.remaining_wall_clock_ms <= budget.round_cost_ms:
                     raise RuntimeError("规划补试时间不足")
                 obj = await request_once()

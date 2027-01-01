@@ -8,7 +8,7 @@ import time
 from langsmith import tracing_context
 
 from app.services import team_budget
-from app.services.agent_team import exchange
+from app.services.agent_team import exchange, work
 from app.services.agent_team.access import Denied, verify_locators
 from app.services.agent_team.board import seal, unseal
 from app.services.evidence_validation import workspace_page_range
@@ -78,10 +78,13 @@ class Member:
     peers: dict | None = None
     step: int = 0
     rechecks: tuple = ()
+    work_notified: bool = False
 
     def _authorize(self, *, sources=(), disclosures=(), call=None, planning_scope=None, decision=None, settle=False, **charge):
+        fresh = False
+        work_result = None
         with self.persistence.sessions() as db:
-            run = self.persistence._lock(db)
+            run = work.lock_run(db, self.persistence)
             progress = json.loads(run.tool_progress_json)
             board = progress["team"]
             row = next(item for item in board["tasks"] if item["id"] == self.task_id)
@@ -115,13 +118,20 @@ class Member:
                 if saved["round"] != self.step:
                     raise Denied()
                 messages = saved.setdefault("messages", [])
+                pool = saved.setdefault("work", [])
+                work.reconcile(pool, tasks)
                 if planning_scope:
                     own.scope = planning_scope
+                    work.prepare(self, pool, sources)
                     exchange.prepare(self, tasks, messages, sources)
+                if planning_scope or charge.get("requests") or decision or call:
+                    work.verify(self, pool, db, run, catalog)
                 if planning_scope or charge.get("requests") or decision:
                     exchange.verify_inbox(self, tasks, messages, db, run, catalog, confirm=decision is not None)
                 confirming = bool(decision and self.hints["inbox"])
                 if settle or decision and decision.action == "finish":
+                    fresh = work.prepare(self, pool, sources)
+                    work.verify(self, pool, db, run, catalog)
                     exchange.prepare(self, tasks, messages, sources)
                     exchange.verify_inbox(self, tasks, messages, db, run, catalog, confirm=False)
                 if decision and decision.action == "relay":
@@ -129,10 +139,13 @@ class Member:
                     refs = locators(source, own.scope) if source and workspace_page_range(source[0]) else []
                     exchange.admit(self, tasks, messages, decision, refs[0] if refs else None, db, run, catalog)
                     charge["tools"] = 1
+                if decision and decision.action in exchange.WORK_ACTIONS:
+                    work_result = work.apply(self, pool, decision, sources, db, run, catalog)
+                    charge["tools"] = 1
                 # 在本次模型调用之前保存前一轮实际读取，丢租约也不得丢掉父级复核义务。
                 if planning_scope or decision:
                     reads = saved.setdefault("reads", {}).setdefault(self.task_id, [])
-                    changed = confirming or bool(decision and decision.action == "relay")
+                    changed = confirming or bool(charge.get("tools"))
                     pages = [source for source in sources if workspace_page_range(source)]
                     for ref in locators(pages, own.scope):
                         if ref["kind"] == "workspace_file_read" and ref not in reads:
@@ -148,11 +161,27 @@ class Member:
                 team_budget.charge_child(run, **charge)
             if charge or db.is_modified(run):
                 db.commit()
+            if decision:
+                self.hints.pop("work_error", None)
+            if work_result:
+                self.hints["work_result"] = work_result
+            return fresh
+
+    def _finish(self, fresh, wait_until, *, settle=False):
+        # 晚到任务与读完未提交共用一次提醒，仍由成员决定是否提交。
+        expired = time.perf_counter() >= wait_until
+        pending = self.hints.get("complete_option")
+        if (fresh is True or pending) and not self.work_notified and not expired:
+            self.work_notified = True
+            if pending:
+                self.hints["work_reminder"] = "你已读完认领的范围。请输出 complete_option 提交，若放弃则 finish。"
+            return "receive"
+        return exchange.finish(self, settle=settle or expired)
 
     async def authorize(self, *, round_cost_ms=0, **kwargs):
         decision = kwargs.get("decision")
         async with self.persistence.write_lock:
-            await asyncio.to_thread(self._authorize, **kwargs)
+            fresh = await asyncio.to_thread(self._authorize, **kwargs)
             if not decision:
                 return None
             if decision.action == "relay":
@@ -162,14 +191,14 @@ class Member:
                 return None
             # 留足本成员一轮预计处理时间。收件可以继续，普通规划决策无需唤醒等待者。
             wait_until = self.deadline - round_cost_ms / 1000
-            result = exchange.finish(self, settle=time.perf_counter() >= wait_until)
+            result = self._finish(fresh, wait_until)
             if not isinstance(result, set):
                 return result
         # 只等事件，受外层成员原始 deadline 约束。重新入锁后复核租约、取消和授权，不确认晚到的消息。
         await exchange.wait_for_change(result, timeout=max(0, wait_until - time.perf_counter()))
         async with self.persistence.write_lock:
-            await asyncio.to_thread(self._authorize, sources=kwargs["sources"], settle=True)
-            return exchange.finish(self, settle=True)
+            fresh = await asyncio.to_thread(self._authorize, sources=kwargs["sources"], settle=True)
+            return self._finish(fresh, wait_until, settle=True)
 
 
 async def investigate(parent, state, row, task_id, previous):

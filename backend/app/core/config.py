@@ -102,6 +102,7 @@ class Settings:
     # 生成任务的配额与浏览器订阅数量无关；时限覆盖上下文/工具和最终回答。
     chat_run_queue_seconds: int = int(os.getenv("CHAT_RUN_QUEUE_SECONDS", "300"))
     chat_run_total_seconds: int = int(os.getenv("CHAT_RUN_TOTAL_SECONDS", "900"))
+    chat_run_auto_stall_attempts: int = max(1, int(os.getenv("CHAT_RUN_AUTO_STALL_ATTEMPTS", "3")))
     chat_run_max_output_tokens: int = int(os.getenv("CHAT_RUN_MAX_OUTPUT_TOKENS", "8192"))
     context_input_margin_percent: int | None = field(default_factory=_context_input_margin_percent)
     provider_model_token_limits: str = os.getenv("PROVIDER_MODEL_TOKEN_LIMITS", "[]")
@@ -196,6 +197,7 @@ class Settings:
     mineru_poll_interval_seconds: float = float(os.getenv("MINERU_POLL_INTERVAL_SECONDS", "3"))
     # 受信任的进程内只读插件。仅按名称许可，不接受模块路径。
     trusted_tool_plugins: str = field(default_factory=lambda: os.getenv("AIWS_TRUSTED_TOOL_PLUGINS", ""))
+    trusted_agent_plugins: str = field(default_factory=lambda: os.getenv("AIWS_TRUSTED_AGENT_PLUGINS", ""))
     # 第三方外部工具通用请求超时秒数
     external_tool_timeout_seconds: int = int(os.getenv("EXTERNAL_TOOL_TIMEOUT_SECONDS", "8"))
     # 单次 MCP JSON/SSE 响应最大字节数，防止不可信 Server 用超大响应耗尽内存或撑爆 Trace。

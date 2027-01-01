@@ -1,7 +1,7 @@
 """独立Chat Worker：浏览器只读事件，生成、心跳和收口由本进程拥有。"""
 
 import asyncio
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
 import json
 import logging
 import os
@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from app.services import agent_plugins
 from app.models.chat_run import ChatRun
 from app.models.conversation import Conversation
 from app.models.message import Message
@@ -131,7 +132,8 @@ class ChatRunWorker:
             provider = self.provider_factory()
             for attempt in range(2):
                 try:
-                    raw = await collect_followup(context, provider)
+                    with agent_plugins.lifecycle("followup_request", "followup_request_finish", count=attempt + 1):
+                        raw = await collect_followup(context, provider)
                 except Exception as exc:
                     status, error_code = 'failed', _public_stream_error(exc)[0]
                     if attempt:
@@ -179,12 +181,17 @@ class ChatRunWorker:
         retry_token = None
         try:
             await asyncio.to_thread(persistence.verify)
-            with self.sessions() as db:
+            with self.sessions() as db, ExitStack() as scopes:
                 run = db.get(ChatRun, claim.run_id)
                 if not run:
                     return
                 envelope = json.loads(run.request_json)
                 request = envelope["payload"]
+                outcome = None
+                if request.get("tool_run_mode") == "auto":
+                    outcome = scopes.enter_context(agent_plugins.run_scope(resumed=claim.version > 1))
+                    # 以提交的实际终态为准。失去租约或提前返回不能算作成功。
+                    outcome.status = "interrupted"
                 if (envelope.get("kind") == "new" and run.source == "chat" and not run.schedule_id
                         and run.execution_mode == "interactive" and not request.get("team_mode")
                         and not request.get("parallel_analysis") and not request.get("skill_key")
@@ -234,6 +241,8 @@ class ChatRunWorker:
                     from app.services.branch_service import prepare_branches
                     verify_parent(db, run, context=context)
                     if persistence.parallel and prepare_branches(db, run, context, claim):
+                        if outcome:
+                            outcome.status = "waiting"
                         return
                     guard_generation(self.sessions, claim.run_id, context)
                 if not await asyncio.to_thread(self._call, "start_generation", claim,
@@ -274,6 +283,8 @@ class ChatRunWorker:
                             "model_name": context.resolved_model, "stats": context.context_stats})
 
                 async def retry_provider(reason, delay, verify):
+                    if not agent_plugins.restrict("answer_retry", True):
+                        return False
                     # 等待前先落库。进程此时退出也不能让接管者再获得一次生成额度。
                     if not await asyncio.to_thread(self._call, "reserve_provider_retry", claim, reason, delay):
                         return False

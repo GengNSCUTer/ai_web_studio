@@ -27,7 +27,7 @@ def relay(to):
     return dict(action="relay", to=to, attempt=1, ref=1, purpose="verify")
 
 
-class TeamWorker(fixtures.Fixture):
+class WorkerFixture(fixtures.Fixture):
     database = unit.TeamGraph.database
     progress = unit.TeamGraph.progress
 
@@ -69,6 +69,8 @@ class TeamWorker(fixtures.Fixture):
             self.sources = json.loads(db.get(Message, run.assistant_message_id).external_sources or "[]")
         return self.progress()["team"]
 
+
+class TeamWorker(WorkerFixture):
     def test_ready_dependency_fills_slot_while_other_member_runs(self):
         started, sent = asyncio.Event(), asyncio.Event()
         overlap = []

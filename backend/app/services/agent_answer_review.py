@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.services import agent_plugins
 from app.services.citation_audit_service import audit_answer_citations
 from app.services.provider_capabilities import ProviderOutputLimit
 from app.services.review_arithmetic import Arithmetic, INSTRUCTIONS as ARITHMETIC_INSTRUCTIONS
@@ -217,6 +218,13 @@ _RECOVERY = (
 
 
 async def review_agent_answer(context, provider, *, query, draft):
+    with agent_plugins.lifecycle("review", "review_finish") as outcome:
+        answer, status = await _review(context, provider, query=query, draft=draft)
+        outcome.status = status
+        return answer, status
+
+
+async def _review(context, provider, *, query, draft):
     """审核通过才公开正文。修订也必须再次审核，并通过引用规则检查。"""
     import asyncio
     from app.services.chat_tool_runtime import ChatToolPersistence, charge_auxiliary_request, current_tool_persistence
@@ -272,6 +280,8 @@ async def review_agent_answer(context, provider, *, query, draft):
             "peer_read_count 表示双方完成且接收成员本次也查读了所收定位的同一修订与区间。"
             "pending_verify_count 为尚待补查的请求数，recheck_read_count 为本次独立完成的补查数，"
             "两者缺省为零。独立补查不能当作收到定位。"
+            "work.completed 是其他成员认领后独立读完并提交的共享查证数，work.pending 是尚未完成的查证数。"
+            "共享查证无需定向收发，不计入收发与补查。无有效查证时省略 work。"
             "verify_history 仅列旧尝试已确认送达的核对请求，不能将旧收发记入后续尝试。"
             "recipient_read 为真只表示收件人在当时尝试已完成并查读该区间，不能证明双方完成。"
             "这些计数不能证明先后顺序或语义判断，不能仅凭完成或收发就认定已互查。"
@@ -293,14 +303,17 @@ async def review_agent_answer(context, provider, *, query, draft):
         if getattr(context, "verify_memory", None):
             await context.verify_memory()
         if recovery:
+            if not agent_plugins.restrict("review_recovery", True):
+                return None, "unsupported"
             if not await asyncio.to_thread(runtime.charge_review_recovery, context):
                 return None, "unsupported"
         else:
             await charge_auxiliary_request()
         try:
-            result = await complete_structured(provider, schema=AnswerReview if recovery else schema, timeout=45,
-                provider_type=context.provider_type, base_url=context.base_url, api_key=context.api_key,
-                model_name=context.resolved_model, messages=messages, temperature=0.0, top_p=0.1, max_tokens=reserve)
+            with agent_plugins.lifecycle("review_request", "review_request_finish"):
+                result = await complete_structured(provider, schema=AnswerReview if recovery else schema, timeout=45,
+                    provider_type=context.provider_type, base_url=context.base_url, api_key=context.api_key,
+                    model_name=context.resolved_model, messages=messages, temperature=0.0, top_p=0.1, max_tokens=reserve)
         except ProviderOutputLimit:
             return None, "budget_exhausted"
         except REQUEST_ERRORS:
@@ -360,8 +373,9 @@ async def review_agent_answer(context, provider, *, query, draft):
     if not reads or rejection.reason in ("missing_evidence", "execution"):
         return None, "unsupported"
     constraints["team_execution"] = await execution()
-    if any(task.get("pending_verify_count") or task["status"] != "completed"
-           for task in constraints["team_execution"]["tasks"]):
+    if (constraints["team_execution"].get("work", {}).get("pending")
+            or any(task.get("pending_verify_count") or task["status"] != "completed"
+                   for task in constraints["team_execution"]["tasks"])):
         return None, "unsupported"
     reason = rejection.reason or "unknown"
     context.context_stats["answer_recovery_reason"] = reason

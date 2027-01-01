@@ -40,7 +40,11 @@ INSTRUCTIONS = (
     '任务 ID 唯一，依赖用 depends_on 指定任务 ID，依赖须完成。每个成员独立多轮只读 list/search/read，file_ids 为空时继承原问题许可范围，'
     '非空只取交集。不要授予额外文件。不要在目标或名称中复制正文或凭据。'
     '已有任务可按 id 用 continue + goal 传新指引，reassign + 新 member + goal 重派，cancel 中止或 status 查看。'
-    '同批中同时运行的成员可用 relay 定向分享已读定位。需要交叉核验时在各自 goal 写清谁发定位、谁查读。'
+    '定向传递已读定位用 relay，双方须同时运行，在各自 goal 写清谁发谁查。'
+    '共享查证待办供其他成员主动认领。选择这种协作时，在寻源者 goal 明确要求搜索后用 create 发布命中再 finish，'
+    '在另一成员的 goal 明确要求先 claim 接单、独立查读原文、用 complete 登记完成再 finish。'
+    '可让核查任务通过 depends_on 等寻源任务完成。team.work 中 ready 项也可用 continue 或 delegate'
+    '召集范围相符且与创建者不同的成员查阅 member.work。completed 仍需父级核实。'
     'exchanges 用 T1、T2 等任务顺序号标注交叉核对。delivered 只表示对方规划已收到，未确认时可另行安排核对。'
     'team 中 locators 是待核实线索，不能作为证据。按 file_id 用父工具读取核验后方可引用，失败或有缺项换路处理。\n'
 )
@@ -128,6 +132,8 @@ def public_board(run):
 
 
 def planner_view(board, *, limit=1):
+    from app.services.agent_team.work import view
+
     pending = [dict(task_id=row["id"], **item) for row in board["tasks"]
                for item in row.get("pending_verifications", ())]
     public = project(board)["tasks"]
@@ -138,6 +144,7 @@ def planner_view(board, *, limit=1):
     option = dict(action="team", version=board["version"], tasks=choices[:limit])
     return {"version": board["version"], **({"pending_verifications": pending} if pending else {}),
             **({"continue_option": option} if option["tasks"] else {}),
+            **({"work": list(view(board["work"]))} if board.get("work") else {}),
             **({"exchanges": board["exchanges"]} if board.get("exchanges") else {}),
             "tasks": [
         {**{key: row[key] for key in ("id", "member", "depends_on", "status", "attempt", "reason", "locators")},

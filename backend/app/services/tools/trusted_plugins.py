@@ -1,4 +1,4 @@
-"""仅从运维许可的安装包入口组装本地只读工具。进程内代码必须事先审核。"""
+"""仅从运维许可的安装包入口组装工具或生命周期插件。进程内代码必须事先审核。"""
 
 from __future__ import annotations
 
@@ -30,11 +30,7 @@ class TrustedToolPlugin:
 def _validate(name: str, plugin: TrustedToolPlugin) -> None:
     if not isinstance(plugin, TrustedToolPlugin) or plugin.name != name:
         raise ValueError(f"本地插件 {name} 工厂返回类型或名称错误")
-    version = plugin.version
-    if (not isinstance(version, str) or not 1 <= len(version) <= 64 or not version.isascii()
-            or not version[0].isdigit() or not version[-1].isalnum()
-            or any(not char.isalnum() and char not in "._+-" for char in version)):
-        raise ValueError(f"本地插件 {name} 版本无效")
+    validate_version(name, plugin.version)
     if not isinstance(plugin.definitions, tuple) or not plugin.definitions or not inspect.iscoroutinefunction(plugin.handler):
         raise ValueError(f"本地插件 {name} 必须提供工具定义元组和异步处理器")
     try:
@@ -63,21 +59,24 @@ def _validate(name: str, plugin: TrustedToolPlugin) -> None:
             raise ValueError(f"本地插件 {name} 的参数定义必须为对象")
 
 
-@lru_cache(maxsize=1)
-def load_plugins(allowlist: str, reserved: frozenset[str]) -> tuple[TrustedToolPlugin, ...]:
-    from app.services.tools.statistics_plugin import statistics_plugin
+def validate_version(name: str, version: str) -> None:
+    if (not isinstance(version, str) or not 1 <= len(version) <= 64 or not version.isascii()
+            or not version[0].isdigit() or not version[-1].isalnum()
+            or any(not char.isalnum() and char not in "._+-" for char in version)):
+        raise ValueError(f"本地插件 {name} 版本无效")
 
+
+def discover_plugins(allowlist, *, group, setting, builtins, reserved=()):
     names = [value.strip() for value in allowlist.split(",")]
     for name in names:
         if not valid_projection_name(name, field=True):
-            raise ValueError("AIWS_TRUSTED_TOOL_PLUGINS 包含无效的名称")
+            raise ValueError(f"{setting} 包含无效的名称")
         if name in reserved:
             raise ValueError(f"本地插件 {name} 与保留适配器重名")
     if len(names) != len(set(names)):
-        raise ValueError("AIWS_TRUSTED_TOOL_PLUGINS 包含重复的名称")
-    builtins = {"statistics": statistics_plugin}
+        raise ValueError(f"{setting} 包含重复的名称")
     entries = {}
-    for entry in metadata.entry_points(group="aiws.tools"):
+    for entry in metadata.entry_points(group=group):
         if entry.name in names:
             if entry.name in builtins or entry.name in entries:
                 raise ValueError(f"本地插件入口重名：{entry.name}")
@@ -85,10 +84,22 @@ def load_plugins(allowlist: str, reserved: frozenset[str]) -> tuple[TrustedToolP
     missing = set(names) - builtins.keys() - entries.keys()
     if missing:
         raise ValueError(f"本地插件未安装：{', '.join(sorted(missing))}")
-    plugins = []
     for name in names:
         try:
             factory = builtins[name] if name in builtins else entries[name].load()
+        except Exception as exc:
+            raise ValueError(f"本地插件 {name} 加载失败") from exc
+        yield name, factory
+
+
+@lru_cache(maxsize=1)
+def load_plugins(allowlist: str, reserved: frozenset[str]) -> tuple[TrustedToolPlugin, ...]:
+    from app.services.tools.statistics_plugin import statistics_plugin
+
+    plugins = []
+    for name, factory in discover_plugins(allowlist, group="aiws.tools", setting="AIWS_TRUSTED_TOOL_PLUGINS",
+                                          builtins={"statistics": statistics_plugin}, reserved=reserved):
+        try:
             plugin = factory()
         except Exception as exc:
             raise ValueError(f"本地插件 {name} 加载失败") from exc

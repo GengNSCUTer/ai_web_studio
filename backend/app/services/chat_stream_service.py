@@ -11,6 +11,7 @@ import anyio
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.services import agent_plugins
 from app.core.config import settings
 from app.models.observability import ChatRuntimeMetric
 from app.services.chat_context_assembly_service import public_context_budget
@@ -455,6 +456,8 @@ async def _answer_events(context, provider_service, retry_provider, verify):
         failure = None
         delay = 0
         stream = _provider_events(context, provider_service)
+        agent_plugins.emit("answer_request", count=attempt + 1)
+        status = "failed"
         try:
             async for event in stream:
                 received = True
@@ -478,6 +481,11 @@ async def _answer_events(context, provider_service, retry_provider, verify):
                         usage = event.data
                 else:
                     raise ProviderStreamError("provider_stream_invalid")
+            if finish:
+                status = "completed" if emitted else "empty"
+        except (asyncio.CancelledError, GeneratorExit):
+            status = "cancelled"
+            raise
         except Exception as exc:
             if received or attempt or not retry_provider:
                 raise
@@ -486,6 +494,7 @@ async def _answer_events(context, provider_service, retry_provider, verify):
                 raise
             failure = exc
         finally:
+            agent_plugins.emit("answer_request_finish", status, attempt + 1)
             close = getattr(stream, "aclose", None)
             if close:
                 await close()

@@ -104,6 +104,7 @@ class ChatToolPersistence:
         self.parallel = False
         self.team_mode = False
         self.handoff = None
+        self.pending_retry = None
         # 同一Run的短写入排队；网络调用仍并行。SQLite测试也不依赖无效的FOR UPDATE。
         self.write_lock = asyncio.Lock()
 
@@ -126,6 +127,9 @@ class ChatToolPersistence:
         """每次模型请求按账本余额收紧提示与计划校验，不改写检查点的策略。"""
         from app.services.tools.agent_planning import AgentPlanningBudgetExhausted
         left = self.shared_remaining()
+        if self.pending_retry:
+            # 仅还原原请求渲染时的共享窗口。发送前仍须核对扣完两笔后的真实余额。
+            left["requests"] += 2
         if not left["requests"] or not left["tools"]:
             raise AgentPlanningBudgetExhausted("shared_budget_exhausted")
         policy = budget.policy
@@ -199,6 +203,7 @@ class ChatToolPersistence:
     def review_team_execution(self, run_id, lease_version, generation_id, *, provider_context=None):
         """仅在本次审核的有效租约内读取任务计数和旧核对记录，不向审核模型传递成员指令或资料。"""
         from app.services.agent_team.board import public_board
+        from app.services.agent_team.work import review_counts
         from app.services.tools.run_policy import resolve_tool_run_policy
 
         if (not self.team_mode or run_id != self.claim.run_id or type(lease_version) is not int
@@ -209,7 +214,8 @@ class ChatToolPersistence:
             if run.generation_id != generation_id:
                 raise ChatToolStateUnavailable("审核的回答版本已变化")
             rows = public_board(run)["tasks"]
-            history = json.loads(run.tool_progress_json or "{}").get("team", {}).get("verify_history", [])
+            progress = json.loads(run.tool_progress_json or "{}")
+            history = progress.get("team", {}).get("verify_history", [])
         # 只允许服务端分配的编号及有限状态，不能直接透传公开板上将来可能增加的字段。
         limit = resolve_tool_run_policy("auto").max_total_tool_calls
         members = {f"M{i}" for i in range(1, limit + 1)}
@@ -226,7 +232,8 @@ class ChatToolPersistence:
             tasks.append(dict(id=row["id"], member=row["member"], status=row["status"],
                               attempt=row["attempt"], **counts))
         verified = _review_verify_history(history, rows, limit)
-        return {"tasks": tasks, **({"verify_history": verified} if verified else {})}
+        work = review_counts(run_id, progress, rows, limit)
+        return {"tasks": tasks, **({"verify_history": verified} if verified else {}), **({"work": work} if work else {})}
 
     def _verify_team_checkpoint(self, progress, state, next_node):
         from app.services.agent_team.board import project, unseal
@@ -269,6 +276,8 @@ class ChatToolPersistence:
                         or scope != executor.action_guard.scope.research_scope or context.query != self.handoff.goal):
                     raise ChatToolStateUnavailable("续办只能使用已确认的只读工作区资料")
             self._verify_team_checkpoint(progress, state, next_node)
+            from app.services import planning_recovery
+            self.pending_retry = planning_recovery.recover(self, db, chat, progress, state, next_node)
             planning_tokens = progress.get("planning_tokens", 0)
             if state is None:
                 if (chat.tool_finished_at is not None or progress.get("read_attempts") or progress.get("context_attempts") or progress.get("operations")):
@@ -292,6 +301,8 @@ class ChatToolPersistence:
             executing = next_node in {"execute", "wave"}
             verify = self._evidence_verifier(db, chat, executor)
             sources = self._hydrate_evidence(state["sources"], verify, allow_stale=context.adaptive or next_node == "wait")
+            if self.pending_retry and any(source.metadata.get("agent_evidence_stale") for source in sources):
+                raise ChatToolStateUnavailable("补试依赖的证据已变化。")
             executor.action_guard.remember_sources(sources)
             control = progress.get("goal_control", {})
             if protected := control.get("protected"):
@@ -451,20 +462,35 @@ class ChatToolPersistence:
                         or current.description != expected.description):
                     raise ChatToolStateUnavailable("工具目录或权限已变化，请重新发起任务。")
 
-    def check_planning_retry(self, round_index, total, *, disclosures, team_locators=(), file_scope=None):
+    def check_planning_retry(self, round_index, total, *, disclosures, team_locators=(), file_scope=None,
+                             request=None, sources=(), executor=None):
         """退避期间不持有事务。发出请求前重查租约、取消、目录与本轮已扣额度。"""
         with self.sessions() as db:
             chat = self._lock(db)
             self._verify_planning_scope(db, chat, disclosures, team_locators, file_scope)
             state = json.loads(chat.tool_progress_json or "{}")
-            if (state.get("planning_busy_round") != round_index or state.get("planning_tokens") != total
-                    or state.pop("planning_busy_pending", None) != self.claim.version):
-                raise ChatToolStateUnavailable("规划补试状态已变化，无法安全继续。")
-            chat.tool_progress_json = json.dumps(state)
+            from app.services import planning_recovery
+            if sources:
+                try:
+                    self._hydrate_evidence(sources, self._evidence_verifier(db, chat, executor), allow_stale=False)
+                except InvocationRuntimeError as exc:
+                    raise ChatToolStateUnavailable("补试依赖的证据已变化。") from exc
+            planning_recovery.start(self, db, chat, state, round_index, total, disclosures, request)
+            # 证据核验可能跨过租约或任务期限。条件更新也防止 SQLite 并发领取同一回执。
+            from sqlalchemy import update
+            now = utcnow()
+            result = db.execute(update(ChatRun).where(
+                ChatRun.id == chat.id, ChatRun.status == "running", ChatRun.lease_owner == self.claim.owner,
+                ChatRun.lease_version == self.claim.version, ChatRun.lease_expires_at > now,
+                ChatRun.deadline_at > now, ChatRun.tool_progress_json == chat.tool_progress_json,
+            ).values(tool_progress_json=json.dumps(state)).execution_options(synchronize_session=False))
+            if result.rowcount != 1:
+                raise ChatLeaseLost()
             db.commit()
 
     def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None,
-                                continuation=None, team_locators=(), file_scope=None, busy_delay=None):
+                                continuation=None, team_locators=(), file_scope=None, busy_delay=None,
+                                request=None, wall_ms=None):
         with self.sessions() as db:
             chat = self._lock(db)
             self._verify_planning_scope(db, chat, disclosures, team_locators, file_scope)
@@ -498,6 +524,9 @@ class ChatToolPersistence:
             if busy_retry:
                 state["planning_busy_round"] = round_index
                 state["planning_busy_pending"] = self.claim.version
+                from app.services import planning_recovery
+                planning_recovery.schedule(self, db, chat, state, round_index, busy_delay, tokens, maximum,
+                                           disclosures, request, wall_ms)
                 ChatRunService(db)._event(chat, {"type": "provider_retry", "stage": "planning",
                     "round": round_index, "reason": "provider_busy", "delay_seconds": busy_delay})
             if repair_reason and not repairing:

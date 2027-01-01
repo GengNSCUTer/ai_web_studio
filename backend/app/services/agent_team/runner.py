@@ -5,6 +5,8 @@ from contextvars import Context
 import json
 import time
 
+from app.services import agent_plugins
+from app.services.agent_team import work
 from app.services.agent_team.board import covered, project, public_board, seal, unseal
 from app.services.agent_team.member import Denied, investigate
 from app.services.agent_team.exchange import Peer
@@ -95,7 +97,7 @@ def _settle_verifications(board, saved, current):
 
 def _sync(persistence, board, step, *, resume=False, settle=False):
     with persistence.sessions() as db:
-        run = persistence._lock(db)
+        run = work.lock_run(db, persistence)
         progress = json.loads(run.tool_progress_json)
         prior = progress.get("team")
         saved = {"round": step}
@@ -123,7 +125,16 @@ def _sync(persistence, board, step, *, resume=False, settle=False):
         elif prior and prior["version"] not in {board["version"], board["version"] - 1}:
             raise ChatToolStateUnavailable("团队任务版本已变化")
         public = project(board)
+        pool = saved.setdefault("work", board.get("work", []))
+        changed = work.reconcile(pool, public["tasks"])
+        if pool:
+            board["work"] = pool
         if public == prior:
+            # 单项取消先更新公开状态。单独保存由此释放的归属，不额外产生公开版本。
+            if changed:
+                progress["team_receipt"] = seal(run.id, saved)
+                run.tool_progress_json = json.dumps(progress)
+                db.commit()
             return
         if prior and board["version"] <= prior["version"]:
             board["version"] = public["version"] = prior["version"] + 1
@@ -137,7 +148,10 @@ def _sync(persistence, board, step, *, resume=False, settle=False):
 
 async def _worker(context, state, row, public_id, refs):
     try:
-        return await investigate(context, state, row, public_id, refs)
+        with agent_plugins.lifecycle("member_start", "member_finish") as outcome:
+            result = await investigate(context, state, row, public_id, refs)
+            outcome.status = "completed" if result["status"] == "completed" else "failed"
+            return result
     except TeamBudgetExceeded:
         return failure("budget_exhausted")
     except (Denied, InvocationRuntimeError):
@@ -192,7 +206,8 @@ async def _schedule(context, state, board, sync):
                     refs = [*row["locators"], *(ref for other in rows if other["id"] in row["depends_on"]
                                                for ref in other["locators"])]
                     # 清空继承的 LangGraph 配置、父 Task 回执和持久化 ContextVar。
-                    job = asyncio.create_task(_worker(context, state, row, f"T{index + 1}", refs), context=Context())
+                    job = asyncio.create_task(_worker(context, state, row, f"T{index + 1}", refs),
+                                              context=agent_plugins.bind_member(Context()))
                     jobs[job] = row
             elif not jobs:
                 for row in rows:

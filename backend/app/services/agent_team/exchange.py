@@ -14,7 +14,10 @@ from app.services.tools.validation import ToolSchemaValidationError
 
 
 class MemberDecision(AgentDecisionInput):
-    action: Literal[AgentAction, "relay"]
+    action: Literal[AgentAction, "relay", "create", "claim", "release", "complete"]
+    work_id: CallId | None = None
+    revision: int | None = Field(default=None, ge=1)
+    blocked_by: list[CallId] = Field(default_factory=list)
     to: CallId | None = None
     attempt: int | None = Field(default=None, ge=1)
     purpose: Literal["verify", "lead"] | None = None
@@ -91,13 +94,22 @@ async def wait_for_change(events, *, timeout):
         await asyncio.gather(*jobs, return_exceptions=True)
 
 
+WORK_ACTIONS = {"create", "claim", "release", "complete"}
+
+
 def validate(data):
-    if data.action == "relay":
+    if data.action == "create":
+        if not data.ref or data.model_fields_set - {"action", "ref", "blocked_by"}:
+            raise ToolSchemaValidationError("create 只使用 ref 和可选的 blocked_by。")
+    elif data.action in WORK_ACTIONS:
+        if data.model_fields_set != {"action", "work_id", "revision"} or not data.work_id or not data.revision:
+            raise ToolSchemaValidationError("查证动作需要 work_id 和 revision。")
+    elif data.action == "relay":
         if data.model_fields_set != {"action", "to", "attempt", "purpose", "ref"} or not all(
                 (data.to, data.attempt, data.purpose, data.ref)):
             raise ToolSchemaValidationError("relay 仅使用 to、attempt、purpose 和自己的正文 ref。")
-    elif data.model_fields_set.intersection({"to", "attempt", "purpose", "ref"}):
-        raise ToolSchemaValidationError("定向定位字段仅限 relay。")
+    elif data.model_fields_set.intersection({"to", "attempt", "purpose", "ref", "work_id", "revision", "blocked_by"}):
+        raise ToolSchemaValidationError("仅查证或投递动作可带对应协作字段。")
 
 
 def active(peer, tasks):
