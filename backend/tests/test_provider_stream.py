@@ -168,6 +168,6 @@ class RetryDelayTests(unittest.TestCase):
                         self.status(502), self.status(408)):
             self.assertFalse(is_provider_busy(failure))
             self.assertIsNone(retry_delay(failure))
-        for value in ("", "-1", "11", "NaN", "Inf", "1, 2", "Wed, 21 Oct 2015 07:28:00 GMT"):
+        for value in ("", "-1", "11", "NaN", "Inf", "1, 2", "１".encode(), ".1", "1.", "1e0", "0.2.3", "Wed, 21 Oct 2015 07:28:00 GMT"):
             self.assertIsNone(retry_delay(self.status(429, **{"retry-after": value})))
         self.assertIsNone(retry_delay(self.status(503, **{"retry-after-ms": "10001", "Retry-After": "1"})))

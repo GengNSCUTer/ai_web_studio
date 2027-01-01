@@ -1,4 +1,4 @@
-"""父图节点按依赖波次调度。单成员只占一个槽，接管时保留已完成项。"""
+"""父图节点按依赖就绪调度。单成员只占一个槽，接管时保留已完成项。"""
 
 import asyncio
 from contextvars import Context
@@ -149,27 +149,63 @@ async def _worker(context, state, row, public_id, refs):
             state["team_peers"][public_id].close()
 
 
-async def _wave(context, state, board, ready, sync):
+def _claim_ready(rows, by_id, running, capacity, deadline):
+    """执行中的成员直到退出才释放槽位，包括正在取消的成员。"""
+    free = capacity - len(running)
+    busy = {row["member"] for row in running}
+    ready = []
+    for index, row in enumerate(rows):
+        if len(ready) >= free:
+            break
+        if row["status"] not in {"queued", "blocked"} or row["member"] in busy:
+            continue
+        if not all(by_id[key]["status"] == "completed" for key in row["depends_on"]):
+            continue
+        if time.perf_counter() >= deadline:
+            row.update(status="failed", reason="timeout")
+            continue
+        row.update(status="running", reason="")
+        busy.add(row["member"])
+        ready.append(index)
+    return ready
+
+
+async def _schedule(context, state, board, sync):
     rows = board["tasks"]
-    for index in ready:
-        rows[index]["status"] = "running"
-    await sync()
-    public = project(board)["tasks"]
-    peers = {public[i]["id"]: Peer({k: public[i][k] for k in ("id", "member", "attempt")})
-             for i in ready if rows[i]["status"] == "running"}
+    by_id = {row["id"]: row for row in rows}
+    capacity = min(MAX_PARALLEL, context.service.run_policy.max_parallel_calls)
+    # 同一提案内任务和尝试编号固定。只建一次地址表，实际收件资格仍由持锁读取的运行状态决定。
+    peers = {row["id"]: Peer({k: row[k] for k in ("id", "member", "attempt")})
+             for row in project(board)["tasks"]}
     state = {**state, "team_peers": peers}
     jobs = {}
     try:
-        for index in ready:
-            row = rows[index]
-            if row["status"] != "running":
+        while True:
+            ready = _claim_ready(rows, by_id, jobs.values(), capacity, state["budget"].deadline)
+            if ready:
+                # 先持久化派发意图并合并外部取消，接管时绝不重放已经派发的成员。
+                await sync()
+                for index in ready:
+                    row = rows[index]
+                    if row["status"] != "running":
+                        continue
+                    refs = [*row["locators"], *(ref for other in rows if other["id"] in row["depends_on"]
+                                               for ref in other["locators"])]
+                    # 清空继承的 LangGraph 配置、父 Task 回执和持久化 ContextVar。
+                    job = asyncio.create_task(_worker(context, state, row, f"T{index + 1}", refs), context=Context())
+                    jobs[job] = row
+            elif not jobs:
+                for row in rows:
+                    if row["status"] == "queued":
+                        row.update(status="blocked", reason="dependency_failed")
+                await sync(settle=True)
+                return
+            for job, row in jobs.items():
+                if row["status"] == "cancelled" and not job.cancelling():
+                    job.cancel()
+            if ready and len(jobs) < capacity:
+                # 提交时可能已有候选被取消，立即检查能否补位。
                 continue
-            refs = [*row["locators"], *(ref for other in rows if other["id"] in row["depends_on"]
-                                        for ref in other["locators"])]
-            # 清空继承的 LangGraph 配置、父 Task 回执和持久化 ContextVar。
-            job = asyncio.create_task(_worker(context, state, row, f"T{index + 1}", refs), context=Context())
-            jobs[job] = row
-        while jobs:
             done, _ = await asyncio.wait(jobs, timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
             for job in done:
                 row = jobs.pop(job)
@@ -177,10 +213,8 @@ async def _wave(context, state, board, ready, sync):
                     previous = row["locators"]
                     row.update(job.result())
                     _merge_reads(row, previous)
+            # 先确认完成与取消的竞态，再让下游任务消费结果。
             await sync()
-            for job, row in jobs.items():
-                if row["status"] == "cancelled":
-                    job.cancel()
     finally:
         for job in jobs:
             job.cancel()
@@ -193,8 +227,6 @@ async def run_batch(state, context):
         raise ChatToolStateUnavailable("协作授权已变化")
     agent = state["agent_state"]
     board = unseal(persistence.claim.run_id, agent.pop("team_proposal"))
-    rows = board["tasks"]
-    by_id = {row["id"]: row for row in rows}
 
     async def sync(*, resume=False, settle=False):
         async with persistence.write_lock:
@@ -202,27 +234,8 @@ async def run_batch(state, context):
 
     started = time.perf_counter()
     await sync(resume=True)
-    while True:
-        ready = []
-        busy = set()
-        for index, row in enumerate(rows):
-            if row["status"] not in {"queued", "blocked"} or row["member"] in busy:
-                continue
-            if all(by_id[key]["status"] == "completed" for key in row["depends_on"]):
-                if time.perf_counter() >= state["budget"].deadline:
-                    row.update(status="failed", reason="timeout")
-                    continue
-                ready.append(index)
-                busy.add(row["member"])
-                if len(ready) >= min(MAX_PARALLEL, context.service.run_policy.max_parallel_calls):
-                    break
-        if not ready:
-            for row in rows:
-                if row["status"] == "queued":
-                    row.update(status="blocked", reason="dependency_failed")
-            await sync(settle=True)
-            break
-        await _wave(context, state, board, ready, sync)
+    await _schedule(context, state, board, sync)
+    rows = board["tasks"]
     state["execution_elapsed_ms"] += int(1000 * (time.perf_counter() - started))
     # 新定位可以支持下一轮核验，不增加生产性证据或时间额度。
     seen = set(board.get("seen", []))

@@ -118,6 +118,7 @@ class HostAccess(Enum):
 @dataclass
 class ToolDefinition:
     host_access: ClassVar[HostAccess | None] = None
+    plugin_identity: ClassVar[tuple[str, str] | None] = None
     tool_key: str
     provider: str
     category: str
@@ -195,6 +196,8 @@ def tool_execution_snapshot(definition: ToolDefinition) -> dict[str, Any]:
             json.dumps(adapter.get("fixed_arguments") or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest(),
     }
+    if definition.plugin_identity is not None:
+        adapter_identity["plugin"] = definition.plugin_identity
     # 只有声明了可选认证的新工具才加入该字段，不改变既有工具指纹。
     if definition.credential_optional:
         adapter_identity["optional_auth_type"] = adapter["optional_auth_type"]

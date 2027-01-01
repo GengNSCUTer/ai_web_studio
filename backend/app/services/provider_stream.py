@@ -3,7 +3,6 @@
 import json
 import math
 import random
-import re
 from typing import Literal, TypeGuard
 
 from openai import APIStatusError
@@ -29,7 +28,8 @@ def retry_delay(exc: BaseException) -> float | None:
     for name, scale in (("retry-after-ms", 1000), ("retry-after", 1)):
         if name in headers:
             raw = headers[name].strip()
-            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw):
+            whole, dot, fraction = raw.partition(".")
+            if not raw.isascii() or not whole.isdecimal() or (dot and not fraction.isdecimal()):
                 return None
             delay = float(raw) / scale
             if not math.isfinite(delay) or delay > 10:

@@ -433,35 +433,58 @@ class ChatToolPersistence:
             ChatRunService(db)._event(chat, event)
             db.commit()
 
-    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None,
-                                continuation=None, team_locators=(), file_scope=None):
+    def _verify_planning_scope(self, db, chat, disclosures, team_locators, file_scope):
         from app.services.tools.catalog import ToolCatalog
+        self._verify_skill(db, chat)
+        if disclosures or team_locators:
+            catalog = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id)
+            if team_locators:
+                from app.services.agent_team.access import verify_locators
+                try:
+                    verify_locators(db, chat, catalog, team_locators, file_scope)
+                except InvocationRuntimeError as exc:
+                    raise ChatToolStateUnavailable("协作资料或读取权限已变化") from exc
+            for expected in disclosures:
+                current = catalog.get_or_none(expected.tool_key)
+                if (not current or not current.enabled_by_default or not catalog.visible_for_planning(current.tool_key)
+                        or tool_execution_snapshot(current) != tool_execution_snapshot(expected)
+                        or current.description != expected.description):
+                    raise ChatToolStateUnavailable("工具目录或权限已变化，请重新发起任务。")
+
+    def check_planning_retry(self, round_index, total, *, disclosures, team_locators=(), file_scope=None):
+        """退避期间不持有事务。发出请求前重查租约、取消、目录与本轮已扣额度。"""
         with self.sessions() as db:
             chat = self._lock(db)
-            self._verify_skill(db, chat)
-            if disclosures or team_locators:
-                catalog = ToolCatalog(db=db, user_id=chat.user_id, project_id=chat.project_id)
-                if team_locators:
-                    from app.services.agent_team.access import verify_locators
-                    try:
-                        verify_locators(db, chat, catalog, team_locators, file_scope)
-                    except InvocationRuntimeError as exc:
-                        raise ChatToolStateUnavailable("协作资料或读取权限已变化") from exc
-                for expected in disclosures:
-                    current = catalog.get_or_none(expected.tool_key)
-                    if (not current or not current.enabled_by_default or not catalog.visible_for_planning(current.tool_key)
-                            or tool_execution_snapshot(current) != tool_execution_snapshot(expected)
-                            or current.description != expected.description):
-                        raise ChatToolStateUnavailable("工具目录或权限已变化，请重新发起任务。")
+            self._verify_planning_scope(db, chat, disclosures, team_locators, file_scope)
+            state = json.loads(chat.tool_progress_json or "{}")
+            if (state.get("planning_busy_round") != round_index or state.get("planning_tokens") != total
+                    or state.pop("planning_busy_pending", None) != self.claim.version):
+                raise ChatToolStateUnavailable("规划补试状态已变化，无法安全继续。")
+            chat.tool_progress_json = json.dumps(state)
+            db.commit()
+
+    def reserve_planning_tokens(self, tokens, maximum, *, disclosures=(), round_index=None, repair_reason=None,
+                                continuation=None, team_locators=(), file_scope=None, busy_delay=None):
+        with self.sessions() as db:
+            chat = self._lock(db)
+            self._verify_planning_scope(db, chat, disclosures, team_locators, file_scope)
             state = json.loads(chat.tool_progress_json or "{}")
             repair = state.get("plan_repair", {})
-            if continuation is not None:
-                # 仅允许同一租约在已收到响应后继续修正。上次扣费值必须仍匹配，拒绝并发重放。
-                if (not repair_reason or repair.get("round") != round_index or repair.get("status") != "scheduled"
-                        or repair.get("reason") != repair_reason or state.get("planning_tokens") != continuation):
-                    raise ChatToolStateUnavailable("规划纠正状态已变化，无法安全继续。")
-            elif round_index is not None and repair.get("round") == round_index:
-                raise ChatToolStateUnavailable("本轮计划已请求纠正，无法安全重复提交。")
+            repairing = round_index is not None and repair.get("round") == round_index
+            retried = round_index is not None and state.get("planning_busy_round") == round_index
+            # 只有仍持有上一次响应的执行流能衔接本轮纠正或补试。接管不会继承 continuation。
+            if continuation is not None and state.get("planning_tokens") != continuation:
+                raise ChatToolStateUnavailable("规划请求额度已变化，无法安全继续。")
+            busy_retry = busy_delay is not None
+            if busy_retry and (round_index is None or continuation is None or retried or not 0 <= busy_delay <= 10):
+                raise ChatToolStateUnavailable("本轮规划无法重复补试。")
+            if repairing and (continuation is None or repair.get("status") != "scheduled"
+                              or repair.get("reason") != repair_reason):
+                raise ChatToolStateUnavailable("规划纠正状态已变化，无法安全继续。")
+            if retried and (continuation is None or not repair_reason or state.get("planning_busy_pending")):
+                raise ChatToolStateUnavailable("本轮规划已预留补试，无法安全重复提交。")
+            if continuation is not None and not (busy_retry or repairing or retried):
+                raise ChatToolStateUnavailable("缺少本轮规划续接记录。")
             total = state.get("planning_tokens", 0) + tokens
             if total > maximum:
                 return None
@@ -472,7 +495,12 @@ class ChatToolPersistence:
                 return None
             self._charge(db, requests=1, tokens=tokens, progress=state)
             state["planning_tokens"] = total
-            if repair_reason and continuation is None:
+            if busy_retry:
+                state["planning_busy_round"] = round_index
+                state["planning_busy_pending"] = self.claim.version
+                ChatRunService(db)._event(chat, {"type": "provider_retry", "stage": "planning",
+                    "round": round_index, "reason": "provider_busy", "delay_seconds": busy_delay})
+            if repair_reason and not repairing:
                 state["plan_repair"] = dict(round=round_index, reason=repair_reason, status="scheduled")
                 ChatRunService(db)._event(chat, {"type": "tool_agent_plan_repair", **state["plan_repair"]})
             chat.tool_progress_json = json.dumps(state)

@@ -72,6 +72,17 @@ class TeamBudget(unit.Fixture):
         with self.sessions() as db:
             self.assertNotIn("team_mode", db.get(ChatRun, old["id"]).request_json)
 
+    def test_planner_busy_retry_spends_parent_request_and_tokens_once(self):
+        self.start()
+        first = self.runtime.reserve_planning_tokens(53, 200, round_index=1)
+        retry = self.runtime.reserve_planning_tokens(53, 200, round_index=1, continuation=first, busy_delay=0)
+        self.runtime.check_planning_retry(1, retry, disclosures=[])
+        with self.sessions() as db:
+            run = db.get(ChatRun, self.rid)
+            ledger = json.loads(run.tool_progress_json)["team_budget"]
+            self.assertEqual(ledger["used"], dict(requests=2, tools=0, planning_tokens=106))
+            self.assertEqual(run.model_attempts, 0)
+
     def test_shared_across_parent_child_and_recovery(self):
         self.start()
         runtime = self.runtime

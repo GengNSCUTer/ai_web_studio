@@ -116,6 +116,7 @@ class Settings:
     auto_stagnant_limit: int = field(default_factory=lambda: _auto_limit("AUTO_STAGNANT_LIMIT", 3, 1, 16))
     auto_duplicate_limit: int = field(default_factory=lambda: _auto_limit("AUTO_DUPLICATE_LIMIT", 2, 1, 16))
     auto_productive_threshold: int = field(default_factory=lambda: _auto_limit("AUTO_PRODUCTIVE_THRESHOLD", 2, 2, 16))
+    auto_planner_busy_retry: bool = field(default_factory=lambda: _env_bool("AUTO_PLANNER_BUSY_RETRY", True))
     agent_planner_output_token_target: int = int(os.getenv("AGENT_PLANNER_OUTPUT_TOKEN_TARGET", "1400"))
     agent_planner_total_token_limit: int = int(os.getenv("AGENT_PLANNER_TOTAL_TOKEN_LIMIT", "524288"))
     memory_query_embedding_chars: int = int(os.getenv("MEMORY_QUERY_EMBEDDING_CHARS", "2000"))
@@ -193,6 +194,8 @@ class Settings:
     mineru_poll_timeout_seconds: int = int(os.getenv("MINERU_POLL_TIMEOUT_SECONDS", "300"))
     # MinerU任务状态轮询间隔（秒，支持小数）
     mineru_poll_interval_seconds: float = float(os.getenv("MINERU_POLL_INTERVAL_SECONDS", "3"))
+    # 受信任的进程内只读插件。仅按名称许可，不接受模块路径。
+    trusted_tool_plugins: str = field(default_factory=lambda: os.getenv("AIWS_TRUSTED_TOOL_PLUGINS", ""))
     # 第三方外部工具通用请求超时秒数
     external_tool_timeout_seconds: int = int(os.getenv("EXTERNAL_TOOL_TIMEOUT_SECONDS", "8"))
     # 单次 MCP JSON/SSE 响应最大字节数，防止不可信 Server 用超大响应耗尽内存或撑爆 Trace。

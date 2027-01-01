@@ -86,6 +86,8 @@ def _project(event):
     if kind in ("tool_call_start", "tool_result_reused"):
         return {"type": kind}
     if kind == "provider_retry" and reason in ("empty_response", "provider_busy"):
+        if reason == "provider_busy" and event.get("stage") == "planning":
+            return {"type": "retry_busy", **_counts(event, "round")}
         return {"type": "retry_empty" if reason == "empty_response" else "retry_busy"}
     if kind == "provider_usage" and (tokens := _counts(event, *_TOKENS)):
         return {"type": kind, **tokens}

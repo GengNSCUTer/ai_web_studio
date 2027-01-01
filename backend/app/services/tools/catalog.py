@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.tool_config import McpServer, McpTool
 from app.repositories.tool_config_repo import ToolConfigRepository
 from app.services.tools.evidence_projection_profile import (
@@ -43,6 +44,13 @@ class ToolCatalog:
             self._definitions.update(
                 self._load_db_mcp_definitions(db=db, user_id=user_id, project_id=project_id)
             )
+        # 先保留账号 MCP 的标识，再让工作区禁用规则覆盖所有已安装工具。
+        self._plugin_handlers = {}
+        if settings.trusted_tool_plugins.strip():
+            from app.services.tools.adapters import ToolAdapterRunner
+            self._plugin_handlers = ToolAdapterRunner.install_plugins(self, settings.trusted_tool_plugins)
+
+        if db and user_id:
             if project_id:
                 self._apply_workspace_tool_settings(db=db, project_id=project_id)
                 from app.services.research_scope import RESEARCH_KEYS, enabled

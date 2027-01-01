@@ -69,6 +69,79 @@ class TeamWorker(fixtures.Fixture):
             self.sources = json.loads(db.get(Message, run.assistant_message_id).external_sources or "[]")
         return self.progress()["team"]
 
+    def test_ready_dependency_fills_slot_while_other_member_runs(self):
+        started, sent = asyncio.Event(), asyncio.Event()
+        overlap = []
+
+        async def respond(name, turn, body):
+            if name == "parent":
+                if turn == 1:
+                    return team(delegate("a"), delegate("b"), delegate("c", depends_on=["a"]))
+                if turn in (2, 3):
+                    return read("selected" if turn == 2 else "unselected")
+            elif name == "a" and turn == 1:
+                return read("selected")
+            elif name == "b":
+                if turn == 1:
+                    await asyncio.wait_for(started.wait(), 5)
+                    return read("unselected")
+                if turn == 2:
+                    return relay("T3")
+                sent.set()
+            elif name == "c":
+                if turn == 1:
+                    overlap.extend(r["status"] for r in self.progress()["team"]["tasks"])
+                    started.set()
+                    await asyncio.wait_for(sent.wait(), 5)
+                    return read("selected")
+                if turn == 2:
+                    return read(body["member"]["inbox"][0]["locator"]["file_id"])
+
+        with patch("app.services.agent_team.runner.MAX_PARALLEL", 2):
+            board = self.exercise(respond)
+        self.assertEqual(overlap, ["completed", "running", "running"])
+        self.assertEqual([row["status"] for row in board["tasks"]], ["completed"] * 3)
+        self.assertEqual([p["id"] for p in self.seen["c"][0]["member"]["peers"]], ["T2"])
+        self.assertEqual(self.seen["c"][0]["member"]["locators"][0]["file_id"], "selected")
+        self.assertEqual(board["tasks"][2]["peer_read_count"], 1)
+        self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 7)
+
+    def test_cancel_frees_member_after_exit_and_blocks_dependents(self):
+        stopped, refilled = asyncio.Event(), asyncio.Event()
+
+        async def respond(name, turn, body):
+            if name == "parent":
+                if turn == 1:
+                    return team(delegate("a"), delegate("b"), dict(delegate("c"), member="b"),
+                                delegate("d", depends_on=["b"]))
+                if turn == 2:
+                    return read("selected")
+            elif name == "a" and turn == 1:
+                await asyncio.wait_for(refilled.wait(), 5)
+                return read("selected")
+            elif name == "b" and turn == 1:
+                board = self.progress()["team"]
+                response = self.client.post(f"/chat/runs/{self.rid}/team/cancel",
+                    json={"task_id": "T2", "version": board["version"]})
+                self.assertEqual(response.status_code, 200)
+                try:
+                    await asyncio.sleep(10)
+                except asyncio.CancelledError:
+                    stopped.set()
+                    raise
+                self.fail("取消没有传递")
+            elif name == "b" and turn == 2:
+                self.assertTrue(stopped.is_set())
+                self.assertEqual(body["member"]["address"]["id"], "T3")
+                self.assertFalse(body["member"]["inbox"])
+                refilled.set()
+                return read("selected")
+
+        with patch("app.services.agent_team.runner.MAX_PARALLEL", 2):
+            board = self.exercise(respond)
+        self.assertEqual([r["status"] for r in board["tasks"]], ["completed", "cancelled", "completed", "blocked"])
+        self.assertNotIn("d", self.seen)
+
     def test_cross_check(self):
         ready = asyncio.Barrier(2)
 

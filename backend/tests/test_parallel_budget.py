@@ -8,10 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
 
 from app.api.routes.chat_runs import router
 from app.core.config import settings
+from app.core.database import Base
 from app.models.chat_run import ChatBranch, ChatRun
 from app.models.project_file import ProjectFile
 from app.models.user_setting import UserSetting
@@ -21,13 +22,16 @@ from backend.tests import test_workspace_schedules as unit
 
 
 class ParallelBudget(unit.Fixture):
-    database = unit.ScheduleTests.database
+    def database(self):
+        # 并发读取会在各自的事务里补建文件版本，不能与租约检查共用同一条 SQLite 连接。
+        root = self.enterContext(TemporaryDirectory())
+        engine = create_engine(f"sqlite:///{root}/parallel.db", connect_args={"check_same_thread": False})
+        Base.metadata.create_all(engine)
+        return engine
 
     def setUp(self):
         super().setUp()
         self.client.app.include_router(router)
-        # 共享单连接的 SQLite 不支持心跳线程与主线程并发事务。
-        self.enterContext(patch.object(ChatRunWorker, "HEARTBEAT_SECONDS", 60))
         self.enterContext(patch.dict(os.environ, AIWS_PARALLEL_ANALYSIS="1"))
         root = self.enterContext(TemporaryDirectory())
         self.enterContext(patch("app.services.tools.providers.agent_artifacts.settings", replace(settings, upload_dir=root)))

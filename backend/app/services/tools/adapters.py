@@ -65,7 +65,9 @@ class _Registration:
         status = "error"
         try:
             async with asyncio.timeout(self.timeout_s) as deadline:
-                sources, metadata = await self.handler(definition=definition, call=call, api_key=api_key)
+                sources, metadata = await self.handler(
+                    definition=definition, call=call, api_key=None if self.access is HostAccess.LOCAL_READ else api_key,
+                )
             if not isinstance(sources, list) or not isinstance(metadata, dict):
                 raise TypeError("扩展适配器只能返回来源列表和元数据")
             status = "success"
@@ -136,6 +138,32 @@ class ToolAdapterRunner:
         registration = _Registration(catalog, installed, handler, access, observer, timeout_s)
         self._extensions[name] = registration
         self._handlers[name] = registration.invoke
+
+    @classmethod
+    def install_plugins(cls, catalog: ToolCatalog, allowlist: str) -> dict[str, AdapterHandler]:
+        """安装到当前目录，保留绑定了定义身份校验、超时和凭据规则的调用入口。"""
+        from app.services.tools.trusted_plugins import load_plugins
+
+        runner = cls()
+        handlers = {}
+        for plugin in load_plugins(allowlist, frozenset(runner._handlers)):
+            try:
+                runner.register_many(catalog, plugin.definitions, plugin.handler,
+                                     access=HostAccess.LOCAL_READ, timeout_s=plugin.timeout_s)
+            except ValueError as exc:
+                raise ValueError(f"本地插件 {plugin.name} 注册失败：{exc}") from exc
+            registration = runner._extensions[plugin.name]
+            for definition in registration.definitions.values():
+                definition.plugin_identity = (plugin.name, plugin.version)
+            handlers[plugin.name] = registration.invoke
+        return handlers
+
+    def bind_plugins(self, catalog: ToolCatalog) -> None:
+        """按目录绑定部署插件。子任务会重建目录，只额外复制手工注册项。"""
+        for name, invoke in catalog._plugin_handlers.items():
+            if name in self._handlers and self._handlers[name] is not invoke:
+                raise ValueError(f"本地插件适配器重复：{name}")
+        self._handlers.update(catalog._plugin_handlers)
 
     def unregister(self, adapter_type: str):
         registration = self._extensions.pop(adapter_type)

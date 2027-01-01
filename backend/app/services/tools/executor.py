@@ -60,6 +60,8 @@ class ToolExecutor:
                 project_id=project_id,
             ),
         )
+        if isinstance(self.adapter_runner, ToolAdapterRunner) and isinstance(self.catalog, ToolCatalog):
+            self.adapter_runner.bind_plugins(self.catalog)
         self.credential_resolver = credential_resolver or ToolCredentialResolver(db)
         self.user_id = user_id
         self.project_id = project_id

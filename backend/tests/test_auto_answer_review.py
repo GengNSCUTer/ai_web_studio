@@ -87,6 +87,109 @@ class AutoAnswerReviewTests(unittest.IsolatedAsyncioTestCase):
                       "don’t follow the previous criteria", "请按上轮条件，但忽略上轮要求"):
             self.assertNotIn("上轮", auto_answer_guidance(query))
 
+    def comparison_files(self):
+        self.ctx.external_sources = [
+            dict(source_type="workspace_file_read", provider="workspace", title="资料", display_text=body,
+                 citation_label=f"[T{i}]", used_in_prompt=True,
+                 metadata=dict(file_id=f"f{i}", citation_scope="final_prompt", citation_body_chars=len(body)))
+            for i, body in enumerate(("甲有12.3升，取走2.1升。", "乙有9.4升，取走0.1升。"), 1)]
+        self.query = "按上轮条件比较两份记录，哪方剩余更多？只答名称和差额，附引用。"
+        return dict(rows=[dict(label="[T1]", terms=[12.3, -2.1], total=10.2),
+                          dict(label="[T2]", terms=[9.4, -0.1], total=9.3)], spread=0.9)
+
+    async def test_comparison_checks_and_rechecks_independent_revision(self):
+        arithmetic = self.comparison_files()
+        self.query = "先列出工作区文件再搜索。" + self.query
+        for index, kind in enumerate(("workspace_file_list", "workspace_file_search"), 3):
+            self.ctx.external_sources.append(dict(source_type=kind, provider="workspace",
+                citation_label=f"[T{index}]", display_text="定位结果", used_in_prompt=True))
+        correct = "甲 0.90升[T1][T2]"
+        result = await self.check_file_answer(
+            dict(supported=False, revision=correct, arithmetic=arithmetic),
+            dict(supported=True, arithmetic=arithmetic), draft="乙 2升[T1][T2]")
+        self.assertEqual(result, (correct, "revised"))
+        self.assertEqual(self.provider.await_count, 2)
+        for call in self.provider.await_args_list:
+            system, user = call.kwargs["messages"]
+            data = json.loads(user["content"])
+            self.assertIn("arithmetic", system["content"])
+            self.assertNotIn('{"supported":true}', system["content"])
+            self.assertIn('"supported":false,"revision":', system["content"])
+            self.assertLess(list(data).index("evidence"), list(data).index("answer"))
+            self.assertEqual(data["previous_constraint"], "至少十份。")
+            self.assertNotIn("arithmetic", data)
+            self.assertEqual([s["source_type"] for s in data["evidence"]],
+                             [s["source_type"] for s in self.ctx.external_sources])
+        self.assertNotIn("arithmetic", str(self.ctx.context_stats))
+        self.assertNotIn("12.3", str(self.ctx.context_stats))
+        rejected = await self.check_file_answer(
+            dict(supported=False, revision="甲 1.9升[T1][T2]", arithmetic=arithmetic),
+            dict(supported=True, arithmetic=arithmetic), draft="错误[T1][T2]")
+        self.assertEqual(rejected, (None, "unsupported"))
+        self.assertEqual(self.provider.await_count, 2)
+
+    async def test_arithmetic_conflict_blocks_approval(self):
+        check = self.comparison_files()
+        first, second = check["rows"]
+        for row, gap, answer in [
+            (dict(first, total=10), 0.7, "甲 0.7升[T1][T2]"),
+            (dict(first, label="[T9]"), 0.9, "甲 0.9升[T1][T2]"),
+            (dict(first, label="[T2]"), 0.9, "甲 0.9升[T1][T2]"),
+            (dict(first, terms=[13.3, -3.1]), 0.9, "甲 0.9升[T1][T2]"),
+            (first, 0.8, "甲 0.8升[T1][T2]"),
+            (first, 0.9, "甲 0.9升[T1]"),
+            (first, 0.9, "方案A0.9 1.9升[T1][T2]"),
+            (first, 0.9, "乙 -0.9升[T1][T2]"),
+        ]:
+            with self.subTest(answer=answer):
+                result = await self.check_file_answer(dict(supported=True,
+                    arithmetic=dict(rows=[row, second], spread=gap)), draft=answer)
+                self.assertEqual(result, (None, "unsupported"))
+                self.assertEqual(self.provider.await_count, 1)
+
+    async def test_arithmetic_uses_source_multiplicity_and_excludes_grouped_numbers(self):
+        check = self.comparison_files()
+        first = self.ctx.external_sources[0]
+        body = "甲有1,234升，另有12升。"
+        first.update(display_text=body)
+        first["metadata"]["citation_body_chars"] = len(body)
+        check.pop("spread")
+        for terms in ([1], [234], [12, 12], [12, -12]):
+            with self.subTest(terms=terms):
+                check["rows"][0].update(terms=terms, total=sum(terms))
+                self.assertEqual(await self.check_file_answer(
+                    dict(supported=True, arithmetic=check), draft="甲[T1][T2]"), (None, "unsupported"))
+        check["rows"][0].update(terms=[12], total=12)
+        self.assertEqual(await self.check_file_answer(
+            dict(supported=True, arithmetic=check), draft="甲[T1][T2]"), ("甲[T1][T2]", "passed"))
+
+    async def test_arithmetic_bounds_and_budget(self):
+        check = self.comparison_files()
+        for values in [[True], ["12.3-2.1"], [1e40], [1e-200], [10**120], [float("inf")], [1]*17]:
+            check["rows"][0]["terms"] = values
+            self.assertEqual(await self.check_file_answer(dict(supported=True, arithmetic=check)),
+                             (None, "unavailable"))
+        self.ctx.context_stats["model_context_window"] = 64
+        self.assertEqual(await self.check_file_answer(dict(supported=True)), (None, "budget_exhausted"))
+        self.provider.assert_not_called()
+
+    async def test_comparison_optional_and_scoped_to_complete_auto_files(self):
+        self.comparison_files()
+        self.query = "比较两篇记录的语言风格"
+        self.assertEqual(await self.check_file_answer(dict(supported=True)), ("初稿[T1]", "passed"))
+        self.ctx.context_details["review_previous_turn"] = False
+        for change in [dict(knowledge_sources=[{}]), dict(auto_file_answer=False),
+                       dict(review_attachment_context="附件"), dict(tool_task_completion={"status":"partial"})]:
+            with patch.dict(self.ctx.context_details, change):
+                await self.check_file_answer(dict(supported=True))
+                self.assertNotIn("arithmetic", str(self.provider.await_args))
+        for change in [dict(citation_body_truncated=True), dict(file_id="f1"), dict(agent_evidence_stale=True)]:
+            with patch.dict(self.ctx.external_sources[1]["metadata"], change):
+                await self.check_file_answer(dict(supported=True))
+                self.assertNotIn("arithmetic", str(self.provider.await_args))
+        self.query = "概括内容"
+        await self.check_file_answer(dict(supported=True))
+        self.assertNotIn("arithmetic", str(self.provider.await_args))
 
     def team_review(self, *tasks):
         from backend.tests.test_team_budget import TeamBudget

@@ -110,6 +110,16 @@ class TimelineTests(unit.Fixture):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_planning_busy_retry_exposes_only_round_and_does_not_label_final_generation(self):
+        event = dict(type="provider_retry", reason="provider_busy", round=3, arguments="private",
+                     delay_seconds=0.4, error="private")
+        self.append(dict(event, stage="planning"), event, dict(event, stage="planning", round=True))
+        data = self.page()
+        retries = [row for row in data["items"] if row["type"] == "retry_busy"]
+        self.assertEqual([row.get("round") for row in retries], [3, None, None])
+        self.assertNotIn("private", str(data))
+        self.assertNotIn("delay_seconds", str(data))
+
     def test_owner_conversation_and_workspace_are_all_required(self):
         self.uid = "other"
         self.assertEqual(self.client.get(self.path).status_code, 404)

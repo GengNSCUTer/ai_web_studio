@@ -7,13 +7,14 @@ from math import isqrt
 from uuid import uuid4
 
 import httpx
-from openai import APIError
+from openai import APIError, APIStatusError
 from pydantic import ValidationError
 
 from app.core.config import settings
 from app.services.chat_provider_service import InvalidNativeCall, NativeToolsUnavailable
 from app.services.structured_output import StructuredOutputError, parse_json_object, request_structured_text
 from app.services.tokenizer_service import TokenizerEstimator
+from app.services.provider_stream import retry_delay
 from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
 from app.services.tools.action_guard import artifact_requested
 from app.services.tools.agent_goals import FILE_LOOKUP_SCOPE, FILE_LOOKUP_TOOLS, planner_goals
@@ -1062,6 +1063,15 @@ async def decide_agent_step(planner, state, context, runtime):
                 repair_events.append(dict(type="tool_agent_plan_repair", round=round_index,
                                           reason=repair_reason, status=status))
 
+    async def request_once():
+        if tools:
+            text, native = await planner.chat_provider.complete_tool_chat(**kwargs, tools=tools)
+            return _native_decision(text, native, aliases)
+        raw = await request_structured_text(planner.chat_provider, timeout=None, **kwargs,
+                                            temperature=0.0, top_p=0.1)
+        return parse_json_object(raw)
+
+    busy_used = False
     previous_stage = -1
     continuation = None
     while True:
@@ -1129,19 +1139,20 @@ async def decide_agent_step(planner, state, context, runtime):
         charge = tokens + reserve + tool_tokens
         total = state["agent_state"]["planning_tokens"] + charge
         if context.persistence:
-            verify = {}
+            scope_checks = {}
             if persist:
                 disclosed = allowed | {row["tool_key"] for row in catalog}
-                verify = dict(disclosures=[item for item in eligible if item.tool_key in disclosed],
-                              round_index=round_index, repair_reason=repair_reason, continuation=continuation)
+                scope_checks = dict(disclosures=[item for item in eligible if item.tool_key in disclosed])
                 if persist.team_mode and context.team_board:
                     scope = context.file_scope
                     rows = context.team_board["tasks"]
                     refs = [ref for row in rows for ref in row["locators"]]
                     refs.extend(item["locator"] for row in rows for item in row.get("pending_verifications", ()))
-                    verify.update(team_locators=refs,
-                                  file_scope=scope.declared(agent["requirements"]) if scope else None)
-            total = await asyncio.to_thread(context.persistence.reserve_planning_tokens, charge, max_total, **verify)
+                    scope_checks.update(team_locators=refs,
+                                        file_scope=scope.declared(agent["requirements"]) if scope else None)
+            verify = dict(round_index=round_index, repair_reason=repair_reason, continuation=continuation) if persist else {}
+            total = await asyncio.to_thread(context.persistence.reserve_planning_tokens, charge, max_total,
+                                            **scope_checks, **verify)
         if total is None or total > max_total:
             raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted")
         if member := getattr(context, "team_member", None):
@@ -1155,13 +1166,32 @@ async def decide_agent_step(planner, state, context, runtime):
             repair_events.append(dict(type="tool_agent_plan_repair", round=round_index,
                                       reason=repair_reason, status="scheduled"))
         try:
-            if tools:
-                text, native = await planner.chat_provider.complete_tool_chat(**kwargs, tools=tools)
-                obj = _native_decision(text, native, aliases)
-            else:
-                raw = await request_structured_text(planner.chat_provider, timeout=None, **kwargs,
-                                                    temperature=0.0, top_p=0.1)
-                obj = parse_json_object(raw)
+            delay = None
+            try:
+                obj = await request_once()
+            except APIStatusError as exc:
+                budget = state.get("budget")
+                if (not persist or member or busy_used or not budget or not settings.auto_planner_busy_retry):
+                    raise
+                delay = retry_delay(exc)
+                if delay is None or budget.remaining_wall_clock_ms <= delay * 1000 + budget.round_cost_ms:
+                    raise
+            if delay is not None:
+                # 在异常处理块外等待，后续取消或核权错误不携带上次服务端的响应原文。
+                # 只补试当前模型请求。等待前提交额度，取消和租约丢失不会释放或重发这次预留。
+                total = await asyncio.to_thread(persist.reserve_planning_tokens, charge, max_total, **scope_checks,
+                    round_index=round_index, repair_reason=repair_reason, continuation=total, busy_delay=delay)
+                if total is None:
+                    raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted") from None
+                busy_used = True
+                agent["planning_tokens"] = total
+                await asyncio.sleep(delay)
+                if state["sources"]:
+                    await asyncio.to_thread(persist.verify_answer_evidence, state["sources"], executor)
+                await asyncio.to_thread(persist.check_planning_retry, round_index, total, **scope_checks)
+                if budget.remaining_wall_clock_ms <= budget.round_cost_ms:
+                    raise RuntimeError("规划补试时间不足")
+                obj = await request_once()
             data = decision_type.model_validate(obj)
             if member:
                 exchange.validate(data)
@@ -1212,10 +1242,10 @@ async def decide_agent_step(planner, state, context, runtime):
                 or (budget and budget.remaining_wall_clock_ms <= budget.round_cost_ms)):
             break
         previous_stage = _REPAIR_STAGE[issue]
-        if repair_reason:
+        if repair_reason or busy_used:
             # 只能在本执行流已收到上一请求的响应后继续，接管或重放不会持有此状态。
             continuation = total
-        else:
+        if not repair_reason:
             repair_reason = issue
     await finish_repair("exhausted")
     return ToolPlan(str(uuid4()), "agent_invalid_plan", True, False, [], agent_action="clarify",

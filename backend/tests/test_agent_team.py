@@ -31,6 +31,19 @@ def team(*tasks, version=0):
 
 
 class TeamRules(unittest.TestCase):
+    def test_refill_respects_busy_members_capacity_and_original_deadline(self):
+        from app.services.agent_team.runner import _claim_ready
+
+        rows = [dict(delegate(key), status="queued", depends_on=[]) for key in ("a", "b", "c", "d")]
+        by_id = {row["id"]: row for row in rows}
+        rows[0]["status"] = "cancelled"
+        rows[1]["member"] = "a"
+        # 取消中的任务还未退出。空位要让给其他可执行成员。
+        self.assertEqual(_claim_ready(rows, by_id, [rows[0]], 2, float("inf")), [2])
+        self.assertEqual(_claim_ready(rows, by_id, [rows[0], rows[2]], 2, float("inf")), [])
+        self.assertEqual(_claim_ready(rows, by_id, [rows[2]], 2, 0), [])
+        self.assertEqual([rows[i]["reason"] for i in (1, 3)], ["timeout", "timeout"])
+
     def test_candidate_limit_keeps_every_read_across_rounds(self):
         from app.services.agent_team.member import locators
         from app.services.tools.file_scope import FileScope, ToolRestriction
@@ -334,6 +347,40 @@ class TeamGraph(fixtures.Fixture):
         rows[0]["status"] = "cancelled"
         exchange.prepare(member, rows, messages)
         self.assertFalse(member.hints["inbox"])
+
+    def test_takeover_after_refill_only_starts_never_dispatched_tasks(self):
+        from app.services.chat_run_service import ChatLeaseLost
+        from app.services.chat_tool_runtime import ChatToolPersistence
+
+        waiting = asyncio.Event()
+
+        async def respond(name, turn, body):
+            if name == "parent" and turn == 1:
+                return team(delegate("a"), delegate("b"), delegate("c", depends_on=["a"]),
+                            delegate("d"), delegate("e", depends_on=["c"]))
+            if name == "b":
+                waiting.set()
+                await asyncio.sleep(10)
+                self.fail("接管前未中止旧成员")
+            if name == "c":
+                await asyncio.wait_for(waiting.wait(), 5)
+                raise ChatLeaseLost()
+            if name in {"a", "d"} and turn == 1 or name == "parent" and turn == 2:
+                return plan_call("workspace.files.read", {"file_id": "selected"})
+            return dict(action="finish")
+
+        self.respond = respond
+        with patch("app.services.agent_team.runner.MAX_PARALLEL", 2), self.assertRaises(asyncio.CancelledError):
+            self.loop.run(self.invoke())
+        rows = self.progress()["team"]["tasks"]
+        self.assertEqual([r["status"] for r in rows], ["completed", "running", "running", "queued", "queued"])
+        self.runtime = ChatToolPersistence(self.sessions, self.runtime.claim)
+        self.runtime.verify()
+        self.loop.run(self.invoke())
+        rows = self.progress()["team"]["tasks"]
+        self.assertEqual([r["reason"] for r in rows], ["", "interrupted", "interrupted", "", "dependency_failed"])
+        self.assertEqual([len(self.seen[k]) for k in "abcde"], [2, 1, 1, 2, 0])
+        self.assertEqual(self.progress()["team_budget"]["used"]["tools"], 3)
 
     def test_interrupt_after_send_keeps_pending_receipt_and_read(self):
         from app.services.chat_run_service import ChatLeaseLost

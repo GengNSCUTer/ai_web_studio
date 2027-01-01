@@ -1,4 +1,4 @@
-"""同波次只读成员间的定向定位。参考 DeepSeek Harness 的发送者归属与按目标接收。"""
+"""同一提案中同时运行的只读成员间的定向定位。参考 DeepSeek Harness 的发送者归属与按目标接收。"""
 
 import asyncio
 from dataclasses import dataclass, field

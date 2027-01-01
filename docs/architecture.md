@@ -70,9 +70,19 @@ Auto 将原始问题和预算内的会话历史交给模型。普通模式保留
 
 隔离评测可由受信任的 Python 宿主创建独立的 [ToolCatalog](../backend/app/services/tools/catalog.py) 和 [ToolAdapterRunner](../backend/app/services/tools/adapters.py)，用 `register` 注册工具定义与异步处理器，或用 `register_many` 一次注册同类型的一组定义。宿主须以关键字参数 `access` 明确传入 [HostAccess](../backend/app/services/tools/schemas.py) 枚举。仅审核过、无凭据、不会联网的低风险只读处理器可声明 `LOCAL_READ`。网络只读处理器使用 `NETWORK_READ`，须另有明确授权（如用户指定的 Skill 允许该工具），仍检查原文禁令与外发参数。宿主负责审核处理器实际行为，注册不会隔离 Python 代码。清单、账号 MCP、用户点名和模型都不能授予这一声明。整组校验通过才加入目录，不能覆盖已有标识或适配器。把同一目录和运行器交给 [ToolExecutor](../backend/app/services/tools/executor.py)，再将目录和执行器传给 [ExternalContextService](../backend/app/services/external_context_service.py)。[Auto 调用示例](../backend/tests/test_trusted_tool_adapters.py)覆盖从模型选取到证据返回的路径。处理器返回来源列表和元数据，沿用执行器的凭据、校验、脱敏和质量检查。
 
-`observer` 只接收工具标识、状态和耗时。仅低风险只读扩展可用 `timeout_s` 设置单次超时，超时返回失败反馈，外层取消继续传播。`for_task` 为子任务复制定义并使用新事务，处理器和观察器由宿主共享，应避免捕获数据库会话。`unregister` 在当前实例按适配器类型移除整组，已创建的子任务保留各自的快照。注册项仅在本进程内有效，外部请求不能安装，生产 Worker 重启或恢复检查点不会加载这些扩展。
+`observer` 只接收工具标识、状态和耗时。仅低风险只读扩展可用 `timeout_s` 设置单次超时，超时返回失败反馈，外层取消继续传播。`for_task` 为子任务复制定义并使用新事务，处理器和观察器由宿主共享，应避免捕获数据库会话。`unregister` 在当前实例按适配器类型移除整组，已创建的子任务保留各自的快照。手工注册仅在本进程内有效，Worker 重启或恢复检查点不会自动加载这些手工扩展。
+
+**部署本地只读工具**。参考 DSH 的[工具注册说明](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/README.zh.md#L70-L74)，服务端在每次创建目录时按部署配置注册工具。运维须先审核代码和依赖，插件拥有宿主进程权限，超时仅支持协作式取消。仅允许无网络、无凭据、无写入的低风险处理器。
+
+1. 在 Web 和各 Worker 使用相同的[环境配置](../backend/.env.example)。`AIWS_TRUSTED_TOOL_PLUGINS` 留空时不扫描。设为 `statistics` 可启用随附的[描述统计](../backend/app/services/tools/statistics_plugin.py)。重启后开启工具，询问“请用 statistics.describe 计算 1、2、6 的平均数和中位数”，核对调用结果为 3 和 2。工作区可禁用，模型和用户只能选择授权范围内的工具，不能提供模块路径或安装代码。
+2. 第三方包在 `pyproject.toml` 的 `[project.entry-points."aiws.tools"]` 中声明入口，例如 `sample = "my_package.tools:create_plugin"`。无参工厂返回 [TrustedToolPlugin](../backend/app/services/tools/trusted_plugins.py)，入口名、插件名和适配器名一致，限 64 位小写英文字母、数字或下划线，首位为字母。实现变化时更新版本号，例如 `1.0.1`。参照统计插件的封闭参数结构和异步处理器签名。将同一审核版本安装到各角色的 Python 环境，在白名单中用逗号分隔入口名。缺包、重名、定义无效或与已有工具冲突时，目录会拒绝加载。
+3. 升级或回滚前先结束在途任务，统一切换到目标包和白名单并重启相关进程。停用时从白名单移除。恢复时重新核验插件名、版本、工具合同及当前授权，变更后不复用不匹配的旧结果。排查时可对照[发现、执行与接管测试](../backend/tests/test_trusted_tool_plugins.py)。
 
 [自动工具规划](../backend/app/services/tools/agent_planning.py)借鉴 DSH 的[参数错误识别](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-deepseek/src/translate.ts#L92-L105)和[重试边界](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-retry/README.md)，复用[结构化解析](../backend/app/services/structured_output.py)校验完整 JSON。混杂说明、代码围栏、重复键或非有限数值都会使本次决策无效。原生函数调用必须各有唯一 ID，不能同时附带非空白正文。批次中任何一项不合规，整批都不执行。
+
+Auto 父任务的规划请求按 [DSH 的步骤级补试原则](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/llm/llm-retry/README.zh.md#L50-L58)处理。具备运行账本和截止时间时，OpenAI 兼容接口明确返回 429、500 或 503 才可补试。原生调用、JSON 和各次格式纠正在同一轮共享一次繁忙补试，SDK 不再自行重试。团队成员和无持久化的调用不启用。可用 [`AUTO_PLANNER_BUSY_RETRY=false`](../backend/.env.example) 关闭。
+
+[等待规则](../backend/app/services/provider_stream.py)遵守服务端禁重试信号和数字形式的 `Retry-After`、`retry-after-ms`。无法解析、超过 10 秒或剩余时间不足则放弃。等待前在同一事务预扣规划 Token 和适用的共享请求额度，写入带 `stage=planning` 和轮次的 `provider_retry`，不增加最终回答的 `model_attempts`。等待结束后复查租约、取消、工具授权与证据，原样重发本次模型请求。预留后中断，接管不会重发本轮请求。运行轨迹中的预留记录不能证明请求已发出或已计费。
 
 原生工具协议不受支持时可改用 JSON。后续校验进入更深一层才允许再次纠正，每次都重新核对权限、剩余额度和截止时间。同一阶段反复失败、校验退回前一阶段、明确拒答或过滤都停止纠正。[运行账本](../backend/app/services/chat_tool_runtime.py)随额度预留写入 `tool_agent_plan_repair`，只记录轮次、原因和状态。已安排后若中断，记录可能停在 `scheduled`。看到 `repaired` 表示计划已通过校验，工具是否执行成功仍需核对实际回执。
 

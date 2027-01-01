@@ -1,6 +1,7 @@
 """自动规划整批校验、一次纠正与工具账本边界。全部 HTTP 响应留在模拟传输内。"""
 
 import asyncio
+from dataclasses import replace
 import json
 from types import SimpleNamespace
 import unittest
@@ -11,11 +12,14 @@ from sqlalchemy import select
 
 from app.models.chat_run import ChatRun, ChatRunEvent
 from app.services.chat_tool_runtime import ChatToolStateUnavailable
+from app.services.chat_run_service import ChatLeaseLost
+from app.services.tools import agent_planning
+from backend.tests import test_chat_runs as chat
 from app.services.tools.action_guard import ActionScope, ToolActionGuard
 from app.services.tools.agent_planning import AgentPlanningBudgetExhausted, decide_agent_step
 from app.services.tools.file_scope import FileScope, ToolRestriction
 from app.services.tools.planner import LLMToolPlanner, PlannerRuntime
-from app.services.tools.run_policy import resolve_tool_run_policy
+from app.services.tools.run_policy import ToolRunBudget, resolve_tool_run_policy
 from backend.tests import test_auto_agent as auto
 
 
@@ -33,7 +37,7 @@ def repairs(events):
 
 class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
     async def request(self, *replies, native_mode=False, tool=READ, persistence=None,
-                      task="根据工作区文件核对内容", file_scope=None):
+                      task="根据工作区文件核对内容", file_scope=None, budget=None):
         planner = LLMToolPlanner()
         definition = planner.catalog.get(tool)
         planner.candidate_selector = SimpleNamespace(_eligible=lambda *_: [definition],
@@ -45,6 +49,9 @@ class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
                                   service=service, persistence=persistence, file_scope=file_scope)
         state = dict(agent_state=dict(clock_date="2026-12-16", planning_tokens=0, compactions=0), routed_query=task,
                      sources=[], observations=[], round_index=1)
+        if budget:
+            state["budget"] = budget
+        self.state = state
         url = "https://api.openai.com/v1" if native_mode else "https://api.deepseek.com/v1"
         runtime = PlannerRuntime("openai-compatible", url, "fixture", "test", 16384, 512)
         self.calls = []
@@ -54,6 +61,8 @@ class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
             reply = replies[min(len(self.calls), len(replies)) - 1]
             if callable(reply):
                 reply = reply()
+            if isinstance(reply, httpx.Response):
+                return reply
             if isinstance(reply, int):
                 return httpx.Response(reply, json={"error": {"message": "tools unsupported"}})
             if isinstance(reply, list):
@@ -230,3 +239,186 @@ class RepairLedgerTests(unittest.IsolatedAsyncioTestCase):
         invalid = json.dumps(auto.plan_call(READ, {"unknown": "private"}))
         plan = await self.request("bad", invalid, "bad", CALL, persistence=store)
         self.assertEqual((len(self.calls), plan.calls), (3, []))
+
+
+class BusyRetryTests(unittest.IsolatedAsyncioTestCase):
+    setUp = auto.AutoAgentTest.setUp
+    tearDown = auto.AutoAgentTest.tearDown
+    fixture = auto.AutoAgentTest.fixture
+    create = auto.AutoAgentTest.create
+    call = auto.AutoAgentTest.call
+    run_agent = auto.AutoAgentTest.run_agent
+    expire_and_claim = auto.AutoAgentTest.expire_and_claim
+    request = AutoDecisionTests.request
+    recorded = RepairLedgerTests.recorded
+
+    def progress(self, rid):
+        with self.sessions() as db:
+            return json.loads(db.get(ChatRun, rid).tool_progress_json)
+
+    @staticmethod
+    def busy(code=503, **headers):
+        return httpx.Response(code, headers=headers or {"retry-after": "0"},
+                              json={"error": {"message": "private-provider-detail"}})
+
+    async def decide(self, store, *responses, **options):
+        return await self.request(*responses, persistence=store,
+                                  budget=ToolRunBudget(resolve_tool_run_policy("auto")), **options)
+
+    async def test_busy_json_retries_once_with_same_payload_and_double_charge(self):
+        rid, _, store = self.fixture()
+        charges = []
+        def success():
+            charges.append(self.progress(rid)["planning_tokens"])
+            return CALL
+        def busy():
+            charges.append(self.progress(rid)["planning_tokens"])
+            return self.busy(429)
+        plan = await self.decide(store, busy, success)
+        self.assertGreater(charges[0], 0)
+        self.assertEqual(charges[1], 2 * charges[0])
+        with self.sessions() as db:
+            self.assertEqual(db.get(ChatRun, rid).model_attempts, 0)
+            retries = [item for item in map(json.loads, db.scalars(select(ChatRunEvent.event_json)
+                       .where(ChatRunEvent.run_id == rid))) if item.get("type") == "provider_retry"]
+        self.assertEqual(retries, [dict(type="provider_retry", reason="provider_busy", stage="planning",
+                                       round=1, delay_seconds=0)])
+        with self.assertRaises(ChatToolStateUnavailable):
+            store.check_planning_retry(1, charges[1], disclosures=[])
+        self.assertEqual((len(self.calls), len(plan.calls)), (2, 1))
+        self.assertEqual(self.calls[0], self.calls[1])
+        progress = self.progress(rid)
+        self.assertEqual(progress["planning_tokens"], self.state["agent_state"]["planning_tokens"])
+        self.assertNotIn("private-provider-detail", str(progress) + str(plan.trace_events))
+        self.assertEqual(self.recorded(rid), [])
+
+    async def test_native_protocol_retries_once_across_fallback_and_repair(self):
+        rid, _, store = self.fixture()
+        plan = await self.decide(store, self.busy(500), 400, "bad", self.busy(), CALL, native_mode=True)
+        self.assertEqual((len(self.calls), plan.calls), (4, []))
+        self.assertIn("tools", self.calls[0])
+        self.assertEqual(self.calls[0], self.calls[1])
+        self.assertNotIn("tools", self.calls[2])
+        self.assertEqual([e["status"] for e in self.recorded(rid)], ["scheduled", "exhausted"])
+
+    async def test_busy_during_repair_preserves_stage_and_does_not_reset_it(self):
+        rid, _, store = self.fixture()
+        plan = await self.decide(store, "bad", self.busy(), "bad", CALL)
+        self.assertEqual((len(self.calls), plan.calls), (3, []))
+        self.assertEqual(self.calls[1], self.calls[2])
+        self.assertEqual([e["status"] for e in self.recorded(rid)], ["scheduled", "exhausted"])
+
+    async def test_worker_planning_and_final_answer_have_separate_sdk_attempts(self):
+        from app.services.chat_execution_service import ChatExecutionService
+        from app.services.chat_run_worker import ChatRunWorker
+        from app.services.chat_tool_runtime import current_tool_persistence
+
+        rid = self.create(tool_run_mode="auto")
+        final_calls = []
+
+        async def prepare(service, data):
+            decision = await self.decide(current_tool_persistence.get(), self.busy(), '{"action":"finish"}')
+            self.assertEqual(decision.agent_action, "finish")
+            return await original(service, data)
+
+        async def respond(_, request):
+            final_calls.append(json.loads(request.content))
+            if len(final_calls) == 1:
+                return self.busy()
+            frame = {"choices": [{"index": 0, "delta": {"content": "完成"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode())
+
+        with chat.ChatRunTest.fake_prepare(self) as original, patch.object(
+                ChatExecutionService, "prepare_existing_turn_execution", prepare), patch.object(
+                httpx.AsyncHTTPTransport, "handle_async_request", respond):
+            await ChatRunWorker(session_factory=self.sessions).run_once()
+        snap = chat.ChatRunTest.snapshot(self, rid)
+        self.assertEqual((snap["status"], snap["model_attempts"]), ("succeeded", 2))
+        self.assertEqual((len(self.calls), len(final_calls)), (2, 2))
+        retries = [e for e in chat.ChatRunTest.events(self, rid) if e["type"] == "provider_retry"]
+        self.assertEqual([(e.get("stage"), e.get("attempt")) for e in retries], [("planning", None), (None, 2)])
+
+    async def test_worker_graph_does_not_repeat_tool_after_busy_next_decision(self):
+        rid, _, store = self.fixture()
+        def busy(_):
+            raise chat.ChatRunTest.busy()
+        model = auto.ScriptedModel(CALL, busy, {"action": "finish"})
+        result = await self.run_agent(store, model, "读取 notes.txt。")
+        self.assertEqual((len(model.calls), store.attempts_used()), (3, 1))
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+        self.assertEqual(self.progress(rid)["planning_busy_round"], 2)
+
+    async def test_backoff_cancelled_before_send_does_not_reopen_on_takeover(self):
+        rid, _, store = self.fixture()
+        async def cancel(seconds):
+            self.assertEqual(seconds, 0.25)
+            self.assertEqual(self.progress(rid)["planning_busy_round"], 1)
+            raise asyncio.CancelledError
+        with patch.object(agent_planning, "asyncio", SimpleNamespace(sleep=cancel, to_thread=asyncio.to_thread)):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.decide(store, self.busy(**{"Retry-After-Ms": "250"}), CALL)
+        self.assertEqual(len(self.calls), 1)
+        resumed = self.expire_and_claim(rid)
+        with self.assertRaises(ChatToolStateUnavailable):
+            resumed.check_planning_retry(1, self.progress(rid)["planning_tokens"], disclosures=[])
+        with self.assertRaises(ChatToolStateUnavailable):
+            await self.decide(resumed, CALL)
+        self.assertEqual(self.calls, [])
+
+    async def test_live_lease_required_after_backoff(self):
+        rid, _, store = self.fixture()
+        async def cancel(_):
+            with self.sessions.begin() as db:
+                db.get(ChatRun, rid).status = "cancel_requested"
+        with patch.object(agent_planning, "asyncio", SimpleNamespace(sleep=cancel, to_thread=asyncio.to_thread)):
+            with self.assertRaises(ChatLeaseLost):
+                await self.decide(store, self.busy(), CALL)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_file_changed_during_wait_cannot_be_sent_a_second_time(self):
+        from app.models.project_file import ProjectFile
+        _, _, store = self.fixture()
+
+        def busy(_):
+            with self.sessions.begin() as db:
+                db.get(ProjectFile, "f").parsed_text = "替换后的新正文"
+            raise chat.ChatRunTest.busy()
+
+        model = auto.ScriptedModel(CALL, busy, {"action": "finish"})
+        with self.assertRaises(ChatToolStateUnavailable) as caught:
+            await self.run_agent(store, model, "读取 notes.txt。")
+        self.assertNotIn("private", str(caught.exception))
+        self.assertEqual((len(model.calls), store.attempts_used()), (2, 1))
+
+    async def test_revoke_after_reservation_blocks_retry(self):
+        _, _, store = self.fixture()
+        with patch.object(store, "_verify_skill", side_effect=[None, None, ChatToolStateUnavailable()]):
+            with self.assertRaises(ChatToolStateUnavailable):
+                await self.decide(store, self.busy(), CALL)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_never_wait_when_disabled_unavailable_or_not_enough_time(self):
+        rid, _, store = self.fixture()
+        for response in (self.busy(403), self.busy(502), self.busy(**{"x-should-retry": "false"}),
+                         self.busy(**{"Retry-After": "15"})):
+            plan = await self.decide(store, response, CALL)
+            self.assertEqual((len(self.calls), plan.agent_action), (1, "clarify"))
+        with patch.object(agent_planning, "settings", replace(agent_planning.settings, auto_planner_busy_retry=False)):
+            await self.decide(store, self.busy(), CALL)
+        self.assertEqual(len(self.calls), 1)
+        budget = ToolRunBudget(replace(resolve_tool_run_policy("auto"), target_wall_clock_seconds=2))
+        await self.request(self.busy(**{"Retry-After": "3"}), CALL, persistence=store, budget=budget)
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn("planning_busy_round", self.progress(rid))
+
+    async def test_cumulative_token_budget_must_cover_second_request(self):
+        rid, _, store = self.fixture()
+        await self.decide(store, CALL)
+        first = self.progress(rid)["planning_tokens"]
+        with patch.object(agent_planning, "settings", replace(agent_planning.settings,
+                          agent_planner_total_token_limit=first * 2 + 200)):
+            with self.assertRaises(AgentPlanningBudgetExhausted):
+                await self.decide(store, self.busy(), CALL)
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn("planning_busy_round", self.progress(rid))
