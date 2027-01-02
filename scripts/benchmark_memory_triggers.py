@@ -1,5 +1,6 @@
 """固定顺序对话回放触发时机；模型用受控空数组，不能解释为记忆质量评测。"""
 
+import argparse
 import asyncio
 import json
 from pathlib import Path
@@ -24,8 +25,8 @@ from app.services.memory_candidate_runtime import MemoryCandidateWorker, MemoryE
 from app.services.memory_extraction_policy import explicit_remember  # noqa: E402
 
 
-def run():
-    cases = json.loads((ROOT / "backend/evals/memory_trigger_cases.json").read_text())
+def run(dataset, output):
+    cases = json.loads(dataset.read_text())
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(engine, expire_on_commit=False)
@@ -68,12 +69,11 @@ def run():
                 "old_trigger_turns": old_turns, "new_trigger_turns": new_turns,
                 "new_extraction_calls": provider.complete_chat.await_count,
                 "passed": new_turns == case["expected_turns"]})
-        report = {"scope": "12个构造顺序对话；只比较触发时机，提取模型为受控空数组，不衡量事实提取精度或真实Token成本",
+        report = {"scope": "外部合成对话；只比较触发时机，提取模型为受控空数组，不衡量事实提取精度或真实Token成本",
             "cases": results, "passed": sum(row["passed"] for row in results), "total": len(results),
             "user_turns": sum(len(case["messages"]) for case in cases),
             "old_extraction_calls": sum(len(row["old_trigger_turns"]) for row in results),
             "new_extraction_calls": sum(row["new_extraction_calls"] for row in results)}
-        output = ROOT / "backend/evals/results/memory-trigger-20261111.json"
         output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps({key: value for key, value in report.items() if key != "cases"}, ensure_ascii=False))
         assert report["passed"] == report["total"], "触发回放未全部符合预期，保留原始失败结果"
@@ -82,4 +82,8 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    run(args.dataset, args.output)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -24,11 +25,16 @@ class ChinesePublicCorpusTest(unittest.TestCase):
             _fetch("https://example.com/not-approved")
 
     def test_gold_set_has_unique_cases_and_no_empty_queries(self) -> None:
-        fixture = json.loads((BACKEND / "evals/chinese_public_rag_gold_set.json").read_text(encoding="utf-8"))
-        cases = fixture["cases"]
-        self.assertEqual(len(cases), len({case["case_id"] for case in cases}))
-        self.assertTrue(all(case["query"].strip() for case in cases))
-        self.assertGreaterEqual(sum("no-answer" in case.get("tags", []) for case in cases), 2)
+        from scripts.import_rag_gold_set import read_fixture
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.json"
+            cases = [dict(case_id=key, query="缺少" + key, tags=["no-answer"]) for key in ("甲", "乙")]
+            path.write_text(json.dumps({"cases": cases}))
+            self.assertEqual(read_fixture(path)["cases"], cases)
+            for broken in ([cases[0], cases[0]], [dict(cases[0], query=" ")]):
+                path.write_text(json.dumps({"cases": broken}))
+                with self.assertRaises(SystemExit):
+                    read_fixture(path)
 
 
 if __name__ == "__main__":

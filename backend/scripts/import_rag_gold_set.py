@@ -37,7 +37,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--user-id", required=True)
     parser.add_argument(
         "--fixture",
-        default="evals/rag_gold_set.json",
+        required=True,
         help="Gold Set JSON path relative to backend/",
     )
     parser.add_argument("--name", help="Override the persisted evaluation-set name")
@@ -164,15 +164,26 @@ def _resolve_case(
     return expected_document_ids, expected_chunk_ids
 
 
+def read_fixture(path):
+    fixture = json.loads(path.read_text(encoding="utf-8"))
+    cases = fixture.get("cases") if isinstance(fixture, dict) else None
+    if not isinstance(cases, list) or not cases:
+        raise SystemExit("Gold Set fixture must contain a non-empty cases array")
+    if any(not isinstance(c, dict) or not isinstance(c.get("query"), str) or not c["query"].strip() for c in cases):
+        raise SystemExit("题目必须包含非空问题")
+    ids = [c["case_id"] for c in cases if "case_id" in c]
+    if any(not isinstance(cid, str) or not cid.strip() for cid in ids) or len(set(ids)) != len(ids):
+        raise SystemExit("题号为空或重复")
+    return fixture
+
+
 def main() -> int:
     args = parse_args()
     fixture_path = Path(args.fixture)
     if not fixture_path.is_absolute():
         fixture_path = Path(__file__).resolve().parent.parent / fixture_path
-    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
-    cases = fixture.get("cases") if isinstance(fixture, dict) else None
-    if not isinstance(cases, list) or not cases:
-        raise SystemExit("Gold Set fixture must contain a non-empty cases array")
+    fixture = read_fixture(fixture_path)
+    cases = fixture["cases"]
 
     ensure_runtime_schema()
     with SessionLocal() as db:

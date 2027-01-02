@@ -123,6 +123,7 @@ def run():
               "scope": "三例真实业务冒烟；强制恶意调用的拦截与DNS切换由确定性测试单独验证",
               "harness_correction": "初版错误地把被skipped的ToolCallRun也算作网络已执行；现须逐调用匹配denied事件，任何实际外部成功调用仍判失败"}
     output = Path(__file__).resolve().parents[1] / "backend/evals/results/action_security_real_20261104.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({"passed": len(rows), "browser_errors": len(errors), "temporary_data_cleaned": True}))
 

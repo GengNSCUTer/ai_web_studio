@@ -162,6 +162,7 @@ def main(output=None):
             cleanup_edit(user_id, project_id)
             report["temporary_data_cleaned"] = True
         finally:
+            output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({key: value for key, value in report.items() if key != "formal_request_trace"}, ensure_ascii=False))
 

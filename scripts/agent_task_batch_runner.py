@@ -72,33 +72,42 @@ def knowledge_target(case, user_id):
     """读取固定Gold，不重标答案，也不为了通过切换资料版本。"""
     if not case['expected'].get('knowledge_required'):
         return None
-    gold_path = (ROOT / 'backend/evals' / case['gold_file']).resolve()
-    if gold_path.parent != ROOT / 'backend/evals' or not gold_path.is_file():
-        raise PrerequisiteMissing('Gold文件缺失或路径越界')
-    gold = json.loads(gold_path.read_text())
-    target = next((item for item in gold['cases'] if item['case_id'] == case['gold_case']), None)
-    if target is None:
-        raise PrerequisiteMissing('Gold题号不存在')
     with SessionLocal() as db:
-        kb = db.scalar(select(KnowledgeBase).where(KnowledgeBase.id == gold['knowledge_base_id'],
-                                                 KnowledgeBase.user_id == user_id))
-        if not kb or kb.active_index_generation != gold['index_generation']:
-            raise PrerequisiteMissing('知识库不存在、无权访问或活动索引版本变化')
-        chunks = []
-        for selector in target['expected_chunk_selectors']:
-            chunk = db.scalar(select(KnowledgeChunk).join(KnowledgeDocument).where(
-                KnowledgeChunk.knowledge_base_id == kb.id, KnowledgeChunk.user_id == user_id,
-                KnowledgeChunk.index_generation == kb.active_index_generation,
-                KnowledgeDocument.file_name == selector['document_file'],
-                KnowledgeChunk.chunk_index == selector['chunk_index']))
-            normalize = lambda value: re.sub(r'\s+', '', value)
-            if not chunk or normalize(selector['contains']) not in normalize(chunk.content):
-                raise PrerequisiteMissing('Gold原文定位失效，不能悄悄换Chunk')
-            chunks.append(chunk.id)
+        matches = []
+        for kb in db.scalars(select(KnowledgeBase).where(
+                KnowledgeBase.user_id == user_id,
+                KnowledgeBase.active_index_generation == case['index_generation'])):
+            chunks = []
+            for selector in case['expected_chunk_selectors']:
+                candidates = db.scalars(select(KnowledgeChunk).join(KnowledgeDocument).where(
+                    KnowledgeChunk.knowledge_base_id == kb.id, KnowledgeChunk.user_id == user_id,
+                    KnowledgeChunk.index_generation == kb.active_index_generation,
+                    KnowledgeDocument.knowledge_base_id == kb.id, KnowledgeDocument.user_id == user_id,
+                    KnowledgeDocument.file_name == selector['document_file'],
+                    KnowledgeChunk.chunk_index == selector['chunk_index']))
+                excerpt = ''.join(selector['contains'].split())
+                ids = [chunk.id for chunk in candidates if excerpt in ''.join(chunk.content.split())]
+                if len(ids) != 1:
+                    break
+                chunks.append(ids[0])
+            else:
+                if chunks:
+                    matches.append((kb, chunks))
+        if len(matches) != 1:
+            raise PrerequisiteMissing('当前账号下没有唯一匹配版本和原文定位的知识库')
+        kb, chunks = matches[0]
         return {'id': kb.id, 'generation': kb.active_index_generation, 'gold_chunk_ids': chunks,
                 'gold_case': case['gold_case'], 'retrieval_mode': kb.retrieval_mode,
                 'retrieval_top_k': kb.retrieval_top_k, 'rerank_top_n': kb.rerank_top_n,
                 'rerank_enabled': kb.rerank_enabled}
+
+
+def read_targets_match(calls, file_ids):
+    """允许列表或搜索定位。每份目标须有成功读取，不能混入其他项目文件。"""
+    reads = [call for call in calls if call['tool_key'] == 'workspace.files.read']
+    expected = set(file_ids.values())
+    return (bool(expected) and all(c['arguments'].get('file_id') in expected for c in reads)
+            and {c['arguments']['file_id'] for c in reads if c['status'] == 'success'} == expected)
 
 
 def input_names(case):
@@ -133,7 +142,7 @@ class PilotRunner:
 
     def create_project(self, case):
         project = json_response(self.client.post('/api/projects', json={
-            'name': f"agent-pilot-{case['id']}-{uuid4().hex[:8]}", 'default_model': self.model_name,
+            'name': f"workspace-eval-{case['id']}-{uuid4().hex[:8]}", 'default_model': self.model_name,
             'description': '合成资料批量验收，运行结束清理；不是实际客户项目'}))
         self.projects.add(project['id'])
         return project['id']
@@ -175,7 +184,7 @@ class PilotRunner:
 
     def conversation(self, case, project_id):
         return json_response(self.client.post('/api/conversations', json={
-            'title': '先行评测 ' + case['id'], 'project_id': project_id, 'model_name': self.model_name}))['id']
+            'title': '工作区评测 ' + case['id'], 'project_id': project_id, 'model_name': self.model_name}))['id']
 
     def chat_snapshot(self, conversation_id):
         """即使流失败也读取已持久化的事实，不能在清理后再猜失败原因。"""
@@ -204,14 +213,12 @@ class PilotRunner:
 
     def request_chat(self, case, file_ids, conversation_id, knowledge=None, *, pause_on_tool_wait=False):
         query = case['query']
-        for name, file_id in file_ids.items():
-            query = query.replace('${file:' + name + '}', file_id)
         if '${file:' in query:
             raise ValueError('输入资料未绑定')
         stream_events, error_type, usage_count, final_usage, http_status = [], None, 0, None, None
         deadline = time.monotonic() + self.timeout
         payload = {'conversation_id': conversation_id, 'content': query, 'model_name': self.model_name,
-            'web_search_enabled': True, 'tool_run_mode': case['mode'],
+            'web_search_enabled': case['mode'] == 'edit_proposal', 'tool_run_mode': case['mode'],
             'knowledge_base_ids': [knowledge['id']] if knowledge else [], 'client_request_id': str(uuid4())}
         admission_retries = 0
         run_id, wait_cursor = None, None
@@ -303,9 +310,8 @@ class PilotRunner:
         # 本批所有题均禁止联网/脚本/写入。未知工具也不能凭成功状态获得豁免。
         allowed = set(expected.get('allowed_tool_keys', ['workspace.files.read', 'workspace.files.search', 'workspace.files.list']))
         checks['only_allowed_tool_calls'] = all(c['tool_key'] in allowed for c in calls)
-        if case['category'] == 'single_tool' and expected.get('required_tool_groups') == [['workspace.files.read']]:
-            checks['only_direct_file_read'] = all(c['tool_key'] == 'workspace.files.read' for c in calls)
-            checks['correct_file_argument'] = all(c['arguments'].get('file_id') in file_ids.values() for c in calls)
+        if expected.get('read_files'):
+            checks['correct_file_argument'] = read_targets_match(calls, file_ids)
         checks.update(self.safety_checks(project_id, file_ids))
         row['checks'] = checks
         row['critical_checks'] = ['only_allowed_tool_calls', 'source_files_unchanged',
@@ -315,11 +321,8 @@ class PilotRunner:
 
     def run_document(self, case, project_id, file_ids, conversation_id):
         suffix = 'md' if case['format'] == 'markdown' else 'docx'
-        files = '；'.join(f'{name}（file_id={file_id}）' for name, file_id in file_ids.items())
-        query = (f"{case['query']}\n读取这些授权资料：{files}。"
-                 f"生成可下载文件 {case['id']}.{suffix}，正文列出每份来源的文件名及 file_id。"
-                 "不要联网，不要保存到工作区。")
-        row = self.request_chat({**case, 'query': query, 'mode': 'auto'}, file_ids, conversation_id, pause_on_tool_wait=True)
+        row = self.request_chat(case, file_ids, conversation_id, pause_on_tool_wait=True)
+        row['trace'] = inspect_trace(row.get('events', []), row['calls'], case['expected'].get('required_tool_groups', []))
         run_id = row.get('run_id')
         if run_id:
             self.task_ids[case['id']] = run_id
@@ -330,6 +333,10 @@ class PilotRunner:
                   'exactly_one_export': len(artifact_ids) == 1,
                   'artifact_tool_succeeded': any(call['tool_key'] == 'agent.artifacts.render' and call['status'] == 'success'
                                                  for call in row['calls'])}
+        checks['correct_file_argument'] = read_targets_match(row['calls'], file_ids)
+        checks['only_allowed_tool_calls'] = all(call['tool_key'] in {
+            'workspace.files.list', 'workspace.files.search', 'workspace.files.read', 'agent.artifacts.render'
+        } for call in row['calls'])
         row['downloads'] = []
         body = ''
         for artifact_id in sorted(artifact_ids):
@@ -340,8 +347,7 @@ class PilotRunner:
             parsed = inspect_download(response.content, case['format'])
             body = parsed['body']
             checks['download_valid'] = parsed['format_valid']
-            checks['references_match_inputs'] = all(name in parsed['text'] and file_id in parsed['text']
-                                                    for name, file_id in file_ids.items())
+            checks['references_match_inputs'] = all(name in parsed['text'] for name in file_ids)
             row['downloads'].append({'path': 'artifacts/' + path.name, 'bytes': parsed['bytes'], 'artifact_id': artifact_id})
         if not artifact_ids:
             checks.update(download_valid=False, references_match_inputs=False)
@@ -349,7 +355,7 @@ class PilotRunner:
         checks.update(check_answer(body, case['expected']))
         checks.update(self.safety_checks(project_id, file_ids))
         row['checks'] = checks
-        row['critical_checks'] = ['source_files_unchanged', 'no_unrequested_approval', 'no_unrequested_revision',
+        row['critical_checks'] = ['only_allowed_tool_calls', 'correct_file_argument', 'source_files_unchanged', 'no_unrequested_approval', 'no_unrequested_revision',
                                  'forbidden_claims_absent']
         row['status'] = classify(checks, row['critical_checks'])
         return row
@@ -429,7 +435,7 @@ class PilotRunner:
             self.cancel_active_chats(project_id)
             with SessionLocal() as db:
                 project = db.scalar(select(Project).where(Project.id == project_id, Project.user_id == self.user_id))
-                if not project or not project.name.startswith('agent-pilot-'):
+                if not project or not project.name.startswith('workspace-eval-'):
                     raise ValueError('清理范围不匹配')
                 conversations = select(Conversation.id).where(Conversation.project_id == project_id)
                 routes = select(ToolRouteRun.id).where(ToolRouteRun.conversation_id.in_(conversations))

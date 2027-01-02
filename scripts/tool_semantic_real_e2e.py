@@ -124,6 +124,7 @@ def run():
         cleanup(user_id=user_id,project_id=project_id)
     report['temporary_data_cleaned'] = True
     output = Path(os.getenv('AIWS_TOOL_E2E_OUTPUT',str(Path(__file__).resolve().parents[1]/'backend/evals/results/tool_semantic_e2e_2026-10-11.json')))
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n')
 
 

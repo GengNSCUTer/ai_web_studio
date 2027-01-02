@@ -13,11 +13,19 @@ from scripts import evaluate_auto_deepseek as auto
 
 
 class AutoTaskTests(unittest.TestCase):
+    def test_tasks_reference_files_by_name_without_internals(self):
+        for task in auto.TASKS + auto.HOLDOUT + auto.RECOVERY:
+            self.assertNotIn("file_id", task.query)
+            for name, _ in task.files + task.excluded:
+                self.assertIn(name + ".md", task.query)
+                self.assertNotIn(task.file_id(name), task.query)
+
     def test_six_tasks_without_network(self):
         with patch.object(socket.socket, "connect", side_effect=AssertionError("禁止联网")) as connect:
             report = asyncio.run(auto.evaluate())
         connect.assert_not_called()
         self.assertEqual((report["total"], report["passed"], report["requests"]), (6, 6, 0), report)
+        self.assertEqual((report["dataset"], report["dataset_version"]), ("auto", 1))
         self.assertIsNone(report["estimated_cny"])
         for row, task in zip(report["rows"], auto.TASKS, strict=True):
             self.assertEqual([c["stage"] for c in row["calls"]][-2:], ["answer", "review"])
@@ -34,7 +42,7 @@ class AutoTaskTests(unittest.TestCase):
         wrapper = auto.answer_diagnostics(rental, "KQ62（[T1][T2]）")
         self.assertTrue(wrapper["wrapper_only"] and wrapper["value_match"])
         self.assertFalse(wrapper["strict"])
-        formatted = auto.answer_diagnostics(depot, "仍在营业的仓库代码：**WX39**。[T2]")
+        formatted = auto.answer_diagnostics(depot, "仓库代码：**WX39**。[T2]")
         self.assertTrue(formatted["value_match"])
         self.assertFalse(formatted["strict"] or formatted["format_match"])
         for wrong in ("不是 WX39", "不能选择：WX39", "WX39 或 FM52", "WX39 [T2] 123", "WX390"):
@@ -161,7 +169,7 @@ class AutoTaskTests(unittest.TestCase):
             self.assertTrue(row["checks"]["answer"])
             self.assertEqual(row["diagnostics"]["terminal"], "completed")
             if task.named:
-                self.assertEqual(row["diagnostics"]["accepted_requirements"], 1)
+                self.assertEqual(row["diagnostics"]["accepted_requirements"], len(task.files))
             self.assertGreater(row["elapsed_s"], 0)
             self.assertNotIn(task.query, str(report))
             for _, body in task.files + task.excluded:

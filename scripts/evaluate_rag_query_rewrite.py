@@ -26,21 +26,16 @@ from app.services.knowledge_retrieval_pipeline import KnowledgeRetrievalPipeline
 from app.services.setting_service import SettingService  # noqa: E402
 
 
-CASES = ROOT / "backend" / "evals" / "rag_contextual_rewrite_cases.json"
-EVAL_SET_NAME = "rag_gold_v3_20_case"
-KNOWLEDGE_BASE_NAME = "论文库"
-
-
-async def evaluate(mode: str) -> dict[str, object]:
-    cases = json.loads(CASES.read_text(encoding="utf-8"))
+async def evaluate(mode, fixture, knowledge_base_id, eval_set_id, user_id):
+    cases = json.loads(fixture.read_text(encoding="utf-8"))
     with SessionLocal() as db:
-        knowledge_base = db.scalar(select(KnowledgeBase).where(KnowledgeBase.name == KNOWLEDGE_BASE_NAME))
+        knowledge_base = db.scalar(select(KnowledgeBase).where(KnowledgeBase.id == knowledge_base_id, KnowledgeBase.user_id == user_id))
         if knowledge_base is None:
             raise RuntimeError("评测知识库不存在。")
         eval_set = db.scalar(
             select(KnowledgeEvalSet).where(
                 KnowledgeEvalSet.knowledge_base_id == knowledge_base.id,
-                KnowledgeEvalSet.name == EVAL_SET_NAME,
+                KnowledgeEvalSet.id == eval_set_id, KnowledgeEvalSet.user_id == user_id,
             )
         )
         if eval_set is None:
@@ -140,8 +135,12 @@ async def evaluate(mode: str) -> dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("baseline", "candidate"), required=True)
+    parser.add_argument("--fixture", type=Path, required=True)
+    parser.add_argument("--user-id", required=True)
+    parser.add_argument("--knowledge-base-id", required=True)
+    parser.add_argument("--eval-set-id", required=True)
     args = parser.parse_args()
-    print(json.dumps(asyncio.run(evaluate(args.mode)), ensure_ascii=False, indent=2))
+    print(json.dumps(asyncio.run(evaluate(**vars(args))), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

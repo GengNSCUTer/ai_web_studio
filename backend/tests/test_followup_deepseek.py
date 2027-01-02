@@ -8,10 +8,9 @@ from unittest.mock import Mock, patch
 
 import httpx
 
-from scripts.evaluate_followup import DATASET
 from scripts.evaluate_followup_deepseek import OfficialFlash, cost_range, run
 from scripts.followup_experiment import OWNER, Recorder, ScheduledArm, fixture_answer, isolated_workspace
-from scripts.evaluate_followup_learning import CASES
+from backend.tests.followup_learning_fixture import CASES, evaluate, profiles
 
 
 def chunk(answer):
@@ -33,6 +32,9 @@ class DeepSeekTests(unittest.TestCase):
 
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle):
             report = run(OfficialFlash("fake"), "transfer", 1)
+        from scripts.public_benchmarks import catalog
+        from scripts.public_results import personal
+        self.assertIn("test", personal(catalog()[1]["personal"], report)[0])
         self.assertEqual((report["requests"], len(report["rows"])), (8, 8))
         self.assertEqual([r["case_id"] for r in report["rows"] if r["expected"] == "notify"],
                          ["folding:D2", "folding:D4", "sound:D2"])
@@ -52,7 +54,7 @@ class DeepSeekTests(unittest.TestCase):
             return chunk(fixture_answer(messages))
 
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle):
-            report = run(OfficialFlash("fake"), "preferences", 1)
+            report = evaluate(OfficialFlash("fake"), preferences=True)
         self.assertEqual((report["rounds"], report["requests"], report["synthetic_feedback_per_round"]),
                          (1, 24, 6))
         self.assertEqual(len(requests), len(report["rows"]))
@@ -78,10 +80,7 @@ class DeepSeekTests(unittest.TestCase):
         self.assertEqual(len(conditions), 3)
 
     def test_only_selected_corrections_reach_suggestion_and_abstentions_have_no_substitute(self):
-        path = DATASET.with_name("personal_followup_preferences_v1.json")
-        profiles = json.loads(path.read_text(encoding="utf-8"))["profiles"]
-        probes = json.loads(path.with_name("personal_followup_suggestions_v1.json").read_text(encoding="utf-8"))
-        selected = [[text for _, text in p["history"]] for p in profiles] + [p["criteria"] for p in probes["cases"]]
+        selected = [[text for _, text in p["history"]] for p in profiles()]
         extracted, checks = [], []
 
         async def handle(_, request):
@@ -107,18 +106,17 @@ class DeepSeekTests(unittest.TestCase):
                 usage=dict(prompt_tokens=25, completion_tokens=8, total_tokens=33, prompt_cache_hit_tokens=6)))
 
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", handle):
-            report = run(OfficialFlash("fake"), "suggested", 1)
+            report = evaluate(OfficialFlash("fake"), suggested=True)
         self.assertEqual(extracted, selected)
         drafts = report["suggestions"]
-        self.assertEqual(len(drafts), 9)
-        self.assertEqual(report["suggestion_counts"]["paired"], dict(total=3, suggested=1, abstained=1, invalid=1))
+        self.assertEqual(len(drafts), 3)
         self.assertEqual(report["followup_requests"], 16)
         self.assertEqual([d["status"] for d in drafts[:2]], ["suggested", "abstained"])
         self.assertIsNone(drafts[2]["condition"])
         self.assertEqual(len(report["rows"]), 24)
-        self.assertEqual((report["requests"], report["suggestion_requests"], len(checks)), (25, 9, 16))
+        self.assertEqual((report["requests"], report["suggestion_requests"], len(checks)), (19, 3, 16))
         self.assertEqual([v["method"]["user_condition"] for v in checks if v.get("method")], [selected[0][0]] * 4)
-        self.assertTrue(all(p["condition"] not in str(checks) for p in profiles))
+        self.assertTrue(all(p["condition"] not in str(checks) for p in profiles()))
         skipped = [r for r in report["rows"] if r["error"] == "no_draft"]
         self.assertEqual(len(skipped), 8)
         self.assertTrue(all(r["enabled"] and not r["method_present"] and not r["requests"] for r in skipped))

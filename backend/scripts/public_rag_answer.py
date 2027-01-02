@@ -23,8 +23,7 @@ from app.services.knowledge_e2e_evaluation_service import (
 from backend.scripts import public_rag as rag
 from scripts import evaluate_followup_deepseek as flash
 
-RESULT = rag.MANIFEST.parents[1] / "results/public/rag.json"
-RUNTIME = rag.MANIFEST.parents[3] / ".runtime"
+RUNTIME = Path(__file__).resolve().parents[2] / ".runtime"
 LIMIT = 60
 INSTRUCTION = (
     " Give the shortest contiguous English span from the evidence that answers the question. "
@@ -67,8 +66,7 @@ def answer_match(answer, references, em, f1):
     return "partial_overlap"
 
 
-def prepare(dataset, retrieval, evidence):
-    libraries = json.loads(rag.MANIFEST.read_bytes())["libraries"]
+def prepare(dataset, retrieval, evidence, libraries):
     docs, cases = rag.prepare(libraries, dataset)
     texts = {f"{title}/{i}": text for library in docs.values() for title, article in library.items()
              for i, text in enumerate(article.split("\n\n"))}
@@ -194,37 +192,41 @@ def mock_network():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--mock", action="store_true")
+    mode.add_argument("--mock", type=Path, help="本地 SQuAD v1.1 语料")
     mode.add_argument("--live", action="store_true")
     parser.add_argument("--key-fd", type=int)
-    parser.add_argument("--retrieval", type=Path, default=RESULT, help="真实检索报告，默认使用仓库实测记录")
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--retrieval", type=Path, help="对应清单的真实检索报告")
+    parser.add_argument("--evidence", type=Path, help="额外校验保存的原文证据")
     args = parser.parse_args()
     if not args.live and not args.mock:
         print(f"仅预览，真实调用上限 {LIMIT} 次。")
         return
+    if not args.manifest or not args.retrieval:
+        parser.error("执行回答需要 --manifest 和 --retrieval")
     logging.disable(logging.CRITICAL)
     try:
+        retrieval = json.loads(args.retrieval.read_bytes())
+        if retrieval["mock"] is not False:
+            raise ValueError("需要真实检索报告")
+        libraries = rag.validate_manifest(json.loads(args.manifest.read_bytes()))
         if args.live:
             if not args.key_fd or args.key_fd <= 2 or not stat.S_ISFIFO(os.fstat(args.key_fd).st_mode):
                 parser.error("凭据仅可由匿名管道传入")
             key = os.read(args.key_fd, 2048).decode("ascii").strip()
             os.close(args.key_fd)
-            url = json.loads(rag.MANIFEST.read_bytes())["url"]
-            dataset = httpx.get(url, trust_env=False, timeout=60).raise_for_status().json()
+            dataset = httpx.get(rag.DATA_URL, trust_env=False, timeout=60).raise_for_status().json()
             network = nullcontext()
         else:
             key = "fixture"
-            dataset = json.loads((RUNTIME / "public-rag-pinned.json").read_bytes())
+            dataset = json.loads(args.mock.read_bytes())
             network = mock_network()
-        retrieval = json.loads(args.retrieval.read_bytes())
-        if retrieval["mock"]:
-            raise ValueError("需要真实检索报告")
-        evidence = RUNTIME / "public-rag-evidence.json"
-        cases = prepare(dataset, retrieval, json.loads(evidence.read_bytes()) if evidence.exists() else None)
+        evidence = json.loads(args.evidence.read_bytes()) if args.evidence else None
+        cases = prepare(dataset, retrieval, evidence, libraries)
         progress = (RUNTIME / "public-rag-answer-progress.jsonl").open("x") if args.live else nullcontext()
         with network, progress as checkpoint:
             report = asyncio.run(evaluate(flash.OfficialFlash(key, limit=LIMIT), cases, checkpoint))
-        print(json.dumps(dict(mock=args.mock, **report), indent=2))
+        print(json.dumps(dict(mock=bool(args.mock), **report), indent=2))
     except Exception as exc:
         if not args.live:
             raise

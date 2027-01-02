@@ -15,8 +15,6 @@ from app.services.knowledge_evaluation_service import KnowledgeEvaluationService
 
 def summarize(matrix_path: Path, output: Path):
     matrix=json.loads(matrix_path.read_text())
-    old=json.loads((Path(__file__).resolve().parents[1]/"evals/rag_gold_set.json").read_text())
-    old_queries={c["query"] for c in old["cases"]}
     groups={}
     with SessionLocal() as db:
         for label,run in matrix["comparison"].items():
@@ -36,7 +34,6 @@ def summarize(matrix_path: Path, output: Path):
                 question_type=next((t for t in json.loads(case.tags_json or "[]") if t in {
                     "fact","mechanism","synthesis","comparison","procedure","numeric_condition","limitation"}),"legacy_untyped")
                 rows.append(dict(case_id=result.case_id,query=result.query,question_type=question_type,
-                    bucket="legacy20" if result.query in old_queries else "new70",
                     returned=len(records),returned_at_6=len(objects),gt_chunks=len(targets),
                     rerank_candidates=next((r.get("metadata",{}).get("rerank_candidate_count") for r in records
                         if r.get("metadata",{}).get("rerank_candidate_count") is not None),None),
@@ -48,7 +45,7 @@ def summarize(matrix_path: Path, output: Path):
                 by_question_type={kind:dict(case_count=sum(r["question_type"]==kind for r in rows),
                     **{key:mean([r for r in rows if r["question_type"]==kind],key) for key in keys})
                     for kind in sorted({r["question_type"] for r in rows})},
-                buckets={bucket:{key:mean([r for r in rows if r["bucket"]==bucket],key) for key in keys} for bucket in ("legacy20","new70")},cases=rows)
+                cases=rows)
     payload=dict(eval_set_id=matrix["eval_set_id"],requested_top_k=matrix["runs"][0]["top_k"],comparison_cutoff=6,
         metric_scope="可回答题精确块ID二元相关性；未穷尽所有正确证据；统一截取每组实际结果前6条；无答案题单独见原生报告",groups=groups)
     output.write_text(json.dumps(payload,ensure_ascii=False,indent=2)+"\n")
@@ -58,8 +55,7 @@ def summarize(matrix_path: Path, output: Path):
     for label,g in groups.items():
         m=g["common_at_6"];native=g["native_metrics"]
         lines.append("| "+label+" | "+" | ".join(f"{m[k]*100:.2f}%" for k in keys)+f" | {native['avg_elapsed_ms']:.1f} | {native.get('failure_count',0)} |")
-    lines += ["", "逐题、题型分组和原生返回规模指标见同名 JSON；原始结果保存在 PostgreSQL KnowledgeEvalRun/Result。兼容保留的 legacy20/new70 字段只表示是否出现在历史题集，不表示本题集的题数。",
-        "标注在检索前冻结，属于维护者模型辅助构造及来源复查，不是外部专家盲测；没有根据本次检索得分增补命中目标。"]
+    lines += ["", "逐题、题型分组和原生返回规模指标见同名 JSON。"]
     output.with_suffix(".md").write_text("\n".join(lines)+"\n")
     print(json.dumps({k:v["common_at_6"] for k,v in groups.items()},ensure_ascii=False))
 

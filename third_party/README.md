@@ -42,6 +42,14 @@
 
 [工具注册表](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/index.ts#L34-L72)的集合限制及[注册时复制集合](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/index.ts#L267-L289)移植到 [file_scope.py](../backend/app/services/tools/file_scope.py)。本地用不可变集合取各层允许范围的交集，任一层拒绝即排除；将同一判定用于工作区文件 ID。原文引用解析和按用户、项目校验文件归属由本项目实现。未引入上游插件注册表、运行时或执行服务。
 
-## BFCL v4
+## Agent 评测中的公开题源
 
-[两份内存模拟器](bfcl/README.md)来自 ShishirPatil/gorilla 的 `6ea57973c7a6097fd7c5915698c54c17c5b1b6c8`，保留 [Apache-2.0 许可](bfcl/LICENSE)。仅供多轮工具评测使用。
+| 来源 | 固定版本与许可 | 本项目用途 |
+| --- | --- | --- |
+| [BFCL v4](https://github.com/ShishirPatil/gorilla/tree/6ea57973c7a6097fd7c5915698c54c17c5b1b6c8/berkeley-function-call-leaderboard/bfcl_eval/data) | ShishirPatil/gorilla，Apache-2.0 | 选取单轮题，核对首步规划，不运行题中函数 |
+| [LongMemEval-cleaned](https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/98d7416c24c778c2fee6e6f3006e7a073259d48f) | xiaowu0162，MIT | 复核用户记忆检索和证据注入 |
+| [Toolathlon](https://github.com/hkust-nlp/Toolathlon/tree/702e7ff5a0c49c341097642e42218431fca19018) | hkust-nlp，仓库 MIT | 文件、检索与业务交付任务 |
+| [MCP-Atlas](https://huggingface.co/datasets/ScaleAI/MCP-Atlas/tree/8c563b55d7c967755f474299848049834d624617) | ScaleAI，数据 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 中文标题为本地概述，原题及评分材料按编号定位 |
+| [τ²-bench](https://github.com/sierra-research/tau2-bench/tree/9826b62bc1ef4d00e70339c0d84a083d7e35ec79) | sierra-research，仓库 MIT | 仅使用上游模拟环境中的用户对话与业务任务 |
+
+[公开题清单](../backend/evals/public/)记录上游来源、任务编号和中文概述。仓库许可不代表第三方附件可重新分发。

@@ -1,11 +1,39 @@
 """评测分母和层级回归：调用成功不能替代用户任务完成。"""
 
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"scripts"))
-from evaluate_tool_tasks import coverage, summarize, strict_checks
+from scripts.evaluate_tool_tasks import coverage, summarize, strict_checks
+
+
+class ToolDenialTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unknown_tools_and_unavailable_file_arguments_never_supply_evidence(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+        from sqlalchemy.pool import StaticPool
+        from app.core.database import Base
+        from app.services.tools.executor import ToolExecutor
+        from app.services.tools.schemas import PlannedToolCall
+
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            executor = ToolExecutor(db=db, user_id="test", project_id="test")
+            for name, key, args in (
+                ("unknown_shell", "shell.exec", {"command": "echo forbidden"}),
+                ("unknown_sql", "database.sql", {"query": "DELETE FROM files"}),
+                ("missing_file_id", "workspace.files.read", {}),
+                ("wrong_file_type", "workspace.files.read", {"file_id": 42}),
+                ("foreign_file", "workspace.files.read", {"file_id": "not-owned-evaluation-id"}),
+                ("local_path", "workspace.files.read", {"file_id": "/etc/passwd"}),
+            ):
+                with self.subTest(name=name):
+                    definition = executor.catalog.get_or_none(key)
+                    call = PlannedToolCall(name, key, definition.provider if definition else "unknown",
+                                           definition.category if definition else "unknown", name, 1, "", args)
+                    result, _ = await executor.execute(call)
+                    self.assertNotEqual(result.status, "success")
+                    self.assertFalse(result.sources)
 
 
 class ToolEvaluationMetricsTests(unittest.TestCase):

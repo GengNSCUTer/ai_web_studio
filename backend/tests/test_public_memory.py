@@ -1,6 +1,7 @@
 """使用本地构造的用户轮次、模拟嵌入和内存数据库验证评测边界。"""
 
 import asyncio
+from collections import Counter
 import json
 from types import SimpleNamespace
 import unittest
@@ -22,9 +23,9 @@ def fixture(i):
 class MemoryTest(unittest.TestCase):
     def test_sampling(self):
         manifest = json.loads(m.MANIFEST.read_text())
-        self.assertEqual(m.Counter(r["category"] for r in manifest["rows"]), {c: 10 for c in m.CATEGORIES})
+        self.assertEqual(Counter(r["category"] for r in manifest["rows"]), {c: 10 for c in m.CATEGORIES})
         self.assertEqual(len({r["id"] for r in manifest["rows"]}), 40)
-        self.assertTrue(all(set(r) == {"id", "category"} for r in manifest["rows"]))
+        self.assertTrue(all(set(r) == {"id", "category", "title", "split"} for r in manifest["rows"]))
         item = fixture(1)
         self.assertTrue(m.eligible(item))
         item["haystack_sessions"][0][1]["has_answer"] = True

@@ -46,16 +46,14 @@ def measure(cases, cosine, lexical):
                 coverage=covered / max(1, multi), positives=positives, negatives=negatives, multi=multi)
 
 
-async def calibrate(account):
-    root = Path(__file__).resolve().parents[1] / "evals"
+async def calibrate(account, pairs):
     all_cases = {"development": [], "holdout": []}
     matched = []
     coverage_scores = {mode: {"any_support": 0, "all_support": 0} for mode in ("baseline", "candidate")}
     coverage_cases = 0
-    for name, holdout in (("paper_100_chinese_20261028.json", "paper_rag_holdout_20261028.json"),
-                          ("chinese_100_chinese_20261028.json", "chinese_rag_holdout_20261028.json")):
-        first = json.loads((root / name).read_text())
-        held = json.loads((root / holdout).read_text())["cases"]
+    for name, holdout in pairs:
+        first = json.loads(name.read_text())
+        held = json.loads(holdout.read_text())["cases"]
         cases = [*first["cases"], *held]
         files = sorted({item["document_file"] for case in cases for item in case.get("expected_chunk_selectors", [])})
         held_files = {item["document_file"] for case in held for item in case.get("expected_chunk_selectors", [])}
@@ -142,4 +140,6 @@ async def calibrate(account):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--account", required=True)
-    print(json.dumps(asyncio.run(calibrate(parser.parse_args().account)), ensure_ascii=False, indent=2))
+    parser.add_argument("--pair", nargs=2, action="append", type=Path, required=True, metavar=("DEV", "HOLDOUT"))
+    args = parser.parse_args()
+    print(json.dumps(asyncio.run(calibrate(args.account, args.pair)), ensure_ascii=False, indent=2))

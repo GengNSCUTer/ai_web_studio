@@ -18,7 +18,6 @@ if __name__ == "__main__":
 
 from app.services.chat_provider_service import ChatProviderService
 from scripts.evaluate_followup import DATASET, replay, score
-from scripts.evaluate_followup_learning import evaluate
 from scripts.followup_experiment import CONTEXT, OWNER, ScheduledArm, isolated_workspace
 
 
@@ -142,25 +141,22 @@ class OfficialFlash(ChatProviderService):
 
 def run(provider, suite, rounds, answers=None, first_round=1):
     """预期答案始终由回放器判分，不能由命令行指定其他输入文件。"""
+    if suite not in ("followup", "transfer"):
+        raise ValueError("不支持的题本")
     if answers:
         answers.parent.mkdir(parents=True, exist_ok=True)
         answers.touch(mode=0o600, exist_ok=False)
-    if suite == "suggested":
-        report = evaluate(live=True, provider=provider, suggested=True)
-    elif suite in ("learning", "preferences"):
-        report = evaluate(live=True, provider=provider, preferences=suite == "preferences")
-    else:
-        rows, counts = [], []
-        path = DATASET.with_name("personal_followup_transfer_v1.json") if suite == "transfer" else DATASET
-        dataset = json.loads(path.read_text(encoding="utf-8"))
-        with patch.dict(os.environ, AIWS_PERSONAL_USER_ID=OWNER, AIWS_PERSONAL_FOLLOWUP="1"):
-            for number in range(first_round, first_round + rounds):
-                with isolated_workspace(provider) as sessions:
-                    arm = ScheduledArm(sessions, "C", True, provider)
-                    batch = replay(dataset, "C", arm=arm, round_number=number)
-                rows.extend(batch)
-                counts.append(score(batch))
-        report = dict(dataset=dataset["name"], rounds=rounds, rows=rows, counts={"C": counts}, recheck=True)
+    rows, counts = [], []
+    path = DATASET.with_name("personal_followup_transfer_v1.json") if suite == "transfer" else DATASET
+    dataset = json.loads(path.read_text(encoding="utf-8"))
+    with patch.dict(os.environ, AIWS_PERSONAL_USER_ID=OWNER, AIWS_PERSONAL_FOLLOWUP="1"):
+        for number in range(first_round, first_round + rounds):
+            with isolated_workspace(provider) as sessions:
+                arm = ScheduledArm(sessions, "C", True, provider)
+                batch = replay(dataset, "C", arm=arm, round_number=number)
+            rows.extend(batch)
+            counts.append(score(batch))
+    report = dict(dataset=dataset["name"], rounds=rounds, rows=rows, counts={"C": counts}, recheck=True)
     checked = (row for row in report["rows"] if row["run_status"] != "skipped")
     for row, replies in zip(checked, provider.checks, strict=True):
         cached = [a.get("cached_input_tokens") for a in row["attempts"]]
@@ -171,12 +167,6 @@ def run(provider, suite, rounds, answers=None, first_round=1):
             with answers.open("a", encoding="utf-8") as stream:
                 metadata = {k: row[k] for k in ("round", "case_id", "case", "enabled") if k in row}
                 print(json.dumps(dict(**metadata, answers=replies), ensure_ascii=False), file=stream)
-    if suite == "suggested":
-        drafts = report["suggestions"]
-        attempts = [attempt for row in report["rows"] for attempt in row["attempts"]]
-        report.update(suggestion_temperature=0.0, suggestion_requests=len(drafts),
-                      followup_requests=len(attempts), suggestion_cny=cost_range(drafts),
-                      followup_cny=cost_range(attempts))
     report.update(mode="live", suite=suite, model=provider.model, max_tokens=provider.output_limit,
                   context_window=CONTEXT, thinking=False, sampling=dict(temperature=0.7, top_p=1.0),
                   warmup_requests=0, requests=len(provider.calls), estimated_cny=cost_range(provider.calls))
@@ -186,16 +176,13 @@ def run(provider, suite, rounds, answers=None, first_round=1):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--deepseek", action="store_true", required=True, help="显式确认调用官方付费接口")
-    parser.add_argument("--suite", required=True, choices=("followup", "learning", "transfer", "preferences", "suggested"))
-    parser.add_argument("--rounds", type=int, choices=(1, 2, 3))
+    parser.add_argument("--suite", required=True, choices=("followup", "transfer"))
+    parser.add_argument("--rounds", type=int, choices=(1, 2, 3), default=1)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--answers", type=Path, help="仅本地留存合成答复，不含推理")
     args = parser.parse_args()
-    args.rounds = args.rounds or (1 if args.suite in ("transfer", "preferences", "suggested") else 3)
-    if args.suite in ("transfer", "preferences", "suggested") and args.rounds != 1:
-        parser.error("独立留出题本只跑一轮")
-    if args.suite == "learning" and args.rounds != 3:
-        parser.error("个人方法固定各三轮")
+    if args.suite == "transfer" and args.rounds != 1:
+        parser.error("迁移组只跑一轮")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as output:
         result = run(OfficialFlash(os.environ.get("DEEPSEEK_API_KEY")), args.suite, args.rounds, args.answers)

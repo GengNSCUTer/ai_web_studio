@@ -52,7 +52,7 @@ def run_browser(output: Path):
         smoke.collect_result = original
 
 
-def run(output: Path):
+def run(output: Path, fixture):
     from stage46a_real_e2e import prepare_fixture, cleanup
     from app.core.database import SessionLocal
     from app.models.conversation import Conversation
@@ -141,7 +141,6 @@ def run(output: Path):
             "conversation_id": cid, "assistant_message_id": aid,
             "user_message_id": mid, "content": "请用一句话解释事务的原子性。"})
         assert edited_gid != new_gid
-        fixture = json.loads((ROOT / "backend/evals/paper_100_chinese_20261028.json").read_text())
         question = fixture["cases"][0]["query"]
         chat("RAG", "/api/chat/runs", {"conversation_id": conversation("RAG"),
             "content": question, "knowledge_base_id": fixture["knowledge_base_id"]}, rag=True)
@@ -189,5 +188,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--browser", action="store_true")
+    parser.add_argument("--fixture", type=Path)
     args = parser.parse_args()
-    print(json.dumps((run_browser if args.browser else run)(args.output), ensure_ascii=False, indent=2))
+    if not args.browser and not args.fixture:
+        parser.error("非浏览器验收需要 --fixture")
+    result = run_browser(args.output) if args.browser else run(args.output, json.loads(args.fixture.read_text()))
+    print(json.dumps(result, ensure_ascii=False, indent=2))

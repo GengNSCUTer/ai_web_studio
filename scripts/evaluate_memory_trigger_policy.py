@@ -37,9 +37,10 @@ def metrics(rows):
 
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--observations", type=Path, help="已标注真实观测 JSON；不需要消息正文")
-    parser.add_argument("--dataset", type=Path, default=ROOT / "backend/evals/memory_trigger_labeled_cases.json")
-    parser.add_argument("--output", type=Path, default=ROOT / "backend/evals/results/memory-trigger-policy-review-v1.json")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--observations", type=Path, help="已标注真实观测 JSON；不需要消息正文")
+    source.add_argument("--dataset", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     dataset = json.loads((args.observations or args.dataset).read_text(encoding="utf-8"))
     rows = []

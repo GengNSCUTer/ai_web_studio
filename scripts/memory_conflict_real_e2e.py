@@ -174,11 +174,14 @@ def run():
                 cleanup(user_id=user_id, project_id=project_id)
         # 指定新报告路径时保留失败分类；不保存候选原文、Token或真实账号其他资料。
         if failure and os.getenv('AIWS_MEMORY_CONFLICT_OUTPUT'):
-            Path(os.environ['AIWS_MEMORY_CONFLICT_OUTPUT']).write_text(json.dumps(dict(
+            output = Path(os.environ['AIWS_MEMORY_CONFLICT_OUTPUT'])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(json.dumps(dict(
                 cases=cases, failure=failure, temporary_data_cleaned=True), ensure_ascii=False, indent=2) + '\n')
     report = dict(model='deepseek-ai/DeepSeek-V3.2', embedding='BAAI/bge-m3', cases=cases,
                   passed=len(cases), temporary_data_cleaned=True, user_settings_unchanged=True)
     output = Path(os.getenv('AIWS_MEMORY_CONFLICT_OUTPUT', str(ROOT/'backend/evals/results/memory_conflicts_real_20261103.json')))
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps({'passed':len(cases),'temporary_data_cleaned':True}), flush=True)
 

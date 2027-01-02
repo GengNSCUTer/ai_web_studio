@@ -8,7 +8,12 @@ from backend.scripts import public_rag as rag
 
 class PublicRagTests(unittest.TestCase):
     def test_manifest_and_budget(self):
-        libraries = json.loads(rag.MANIFEST.read_text())["libraries"]
+        libraries = {str(n): {str(j): dict(paragraphs=33 if n == 0 and j < 2 else 41,
+                      questions={f"{n}-{j}-{k}": k for k in range(5)}) for j in range(3)} for n in range(4)}
+        manifest = dict(url=rag.DATA_URL, libraries=libraries)
+        self.assertEqual(rag.validate_manifest(manifest), libraries)
+        with self.assertRaises(ValueError):
+            rag.validate_manifest(dict(manifest, url="https://example.invalid"))
         self.assertEqual(len(libraries), 4)
         ids = set()
         calls = 0
@@ -23,6 +28,13 @@ class PublicRagTests(unittest.TestCase):
                 calls += math.ceil(spec["paragraphs"] / rag.BATCH)
         self.assertEqual(len(ids), 60)
         self.assertEqual(calls + 2 * len(ids), rag.LIMIT)
+        libraries["0"]["0"]["paragraphs"] += rag.BATCH
+        with self.assertRaises(ValueError):
+            rag.validate_manifest(manifest)
+        libraries["0"]["0"]["paragraphs"] -= rag.BATCH
+        libraries["0"]["0"]["questions"] = libraries["1"]["1"]["questions"]
+        with self.assertRaises(ValueError):
+            rag.validate_manifest(manifest)
 
     def test_context_only_and_original_question(self):
         libraries = {"area": {"doc": {"paragraphs": 2, "questions": {"q1": 1}}}}
@@ -60,7 +72,7 @@ class PublicAnswerTests(unittest.TestCase):
                                    top5=[dict(ref="doc/0", label="[KB1]", truncated=False)])]}
         prepared = ({"area": {"doc": "原文"}}, [("area", "q", "doc/0", "问题")])
         with patch.object(answer, "LIMIT", 1), patch.object(rag, "prepare", return_value=prepared):
-            messages = answer.prepare(dataset, retrieval, None)[0][3]
+            messages = answer.prepare(dataset, retrieval, None, {})[0][3]
         self.assertTrue(messages[0]["content"].endswith(answer.INSTRUCTION))
         self.assertIn("Fill citations first", messages[0]["content"])
         self.assertNotIn("每个事实性结论后都要引用", messages[0]["content"])
@@ -132,7 +144,7 @@ class PublicAnswerTests(unittest.TestCase):
             (folder / "public-rag-pinned.json").write_text("{}")
             report = folder / "new.json"
             report.write_text('{"mock":true}')
-            with patch.object(answer, "RUNTIME", folder), patch.object(answer, "RESULT", folder / "missing"), \
-                    patch("sys.argv", ["probe", "--mock", "--retrieval", str(report)]), \
+            with patch("sys.argv", ["probe", "--mock", str(folder / "public-rag-pinned.json"),
+                                    "--manifest", str(folder / "missing"), "--retrieval", str(report)]), \
                     patch.object(answer.logging, "disable"), self.assertRaisesRegex(ValueError, "需要真实检索报告"):
                 answer.main()

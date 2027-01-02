@@ -2,7 +2,7 @@
 
 在同一个工作区里用自己的资料问答、核对引用、生成文件，并决定哪些内容可以写回项目。适合个人和小团队自行部署。前端用 Next.js，后端用 FastAPI，数据依赖 PostgreSQL、pgvector 和 Redis。
 
-[文档导航](docs/README.md) · [系统架构](docs/architecture.md) · [部署与升级](deploy/README.md) · [开发与评测](docs/evaluation.md)
+[文档导航](docs/README.md) · [系统架构](docs/architecture.md) · [部署与升级](deploy/README.md) · [Agent 300 题与专项验证](docs/evaluation.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chat-dark.png">

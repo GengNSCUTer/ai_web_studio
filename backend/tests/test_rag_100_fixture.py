@@ -27,9 +27,10 @@ class Rag100FixtureTests(unittest.TestCase):
         with self.assertRaises(ValueError):validate_cases([case],[slot],{("资料.pdf",1):materials[0]["quotes"][0]})
 
     def test_fixed_slots_cover_95_positive_cases_and_reserve_five_negatives(self):
-        docs={n:{i:"正文内容"*100 for i in range(30)} for n in ["企业.pptx","快速.pptx","python.pdf","Golang.pdf"]}
+        docs={n:{i:"正文内容"*100 for i in range(30)} for n in ["图书.pdf", "记录.md", "通知.txt"]}
         batches=make_batches("chinese",docs)
         slots=[s for b in batches for s in b["slots"]]
+        self.assertEqual({m["document_file"] for b in batches for m in b["materials"]}, set(docs))
         self.assertEqual(len(slots),95)
         self.assertEqual(len({s["slot"] for s in slots}),95)
         self.assertEqual(sum(QUOTAS.values()),100)

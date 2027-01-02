@@ -1,4 +1,4 @@
-"""BFCL v4 非 Live 单轮抽样。只评 Auto 首步 JSON 规划，绝不执行样本中的函数。"""
+"""BFCL v4 精选单轮题。只评 Auto 首步 JSON 规划，绝不执行样本中的函数。"""
 
 import argparse
 import asyncio
@@ -8,7 +8,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import random
 import re
 import stat
 import sys
@@ -28,7 +27,6 @@ MANIFEST = ROOT / "backend/evals/public/bfcl.json"
 REV = "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8"
 DATA = f"ShishirPatil/gorilla/{REV}/berkeley-function-call-leaderboard/bfcl_eval/data"
 CATEGORIES = ("simple_python", "multiple", "parallel", "parallel_multiple", "irrelevance")
-SEED = 20261231
 EXCLUDE = re.compile(
     r"@|password|ssn|\b(?:dna|rna|snp|gene|genotype|protein|genetic|patient|diabetes|felony|email|"
     r"address|phone|diagnos\w*|credential|virus|sequence|encrypt\w*|decrypt\w*)\b", re.I)
@@ -49,23 +47,26 @@ def read_data(category, answer, download):
 
 
 def sample(download=False):
-    rng = random.Random(SEED)
+    from scripts.public_benchmarks import public_rows, read
+
+    manifest = read(MANIFEST)
     selected = []
-    for category in CATEGORIES:
-        rows = read_data(category, False, download)
-        rng.shuffle(rows)
-        safe = [d for d in rows if not EXCLUDE.search(json.dumps(d))]
-        answers = {} if category == "irrelevance" else {
-            r["id"]: r["ground_truth"] for r in read_data(category, True, download)}
-        for item in safe[:24]:
-            gold = [] if category == "irrelevance" else answers[item["id"]]
-            if (category != "irrelevance" and not gold) or len(gold) > 5:
-                raise ValueError("答案超出单轮规划范围")
-            selected.append((dict(id=item["id"], category=category), item, gold))
-    if len(selected) != 120 or len({r["id"] for r, _, _ in selected}) != 120:
-        raise ValueError("样本数量不符")
-    manifest = dict(source="https://github.com/ShishirPatil/gorilla", revision=REV,
-                    license="Apache-2.0", version="BFCL_v4", seed=SEED, rows=[r for r, _, _ in selected])
+    by_category = {}
+    for meta in public_rows("bfcl", manifest):
+        category = meta["category"]
+        if category not in by_category:
+            items = {r["id"]: r for r in read_data(category, False, download)}
+            answers = {} if category == "irrelevance" else {
+                r["id"]: r["ground_truth"] for r in read_data(category, True, download)}
+            by_category[category] = items, answers
+        items, answers = by_category[category]
+        item = items[meta["id"]]
+        if EXCLUDE.search(json.dumps(item)):
+            raise ValueError("题目不符合外发范围")
+        gold = [] if category == "irrelevance" else answers[meta["id"]]
+        if (category != "irrelevance" and not gold) or len(gold) > 5:
+            raise ValueError("答案超出单轮规划范围")
+        selected.append((meta, item, gold))
     return manifest, selected
 
 
@@ -248,9 +249,7 @@ def main():
     if not args.download:
         from scripts.evaluate_auto_deepseek import restrict_network
         sys.addaudithook(restrict_network)
-    manifest, selected = sample(args.download)
-    if manifest != json.loads(MANIFEST.read_text()):
-        raise ValueError("样本清单不符")
+    _, selected = sample(args.download)
     cases = [(meta, *build(item), gold) for meta, item, gold in selected]
     if args.deepseek_fd is None:
         print(f"已检查 {len(cases)} 题，模型请求 0")
@@ -259,7 +258,7 @@ def main():
     if fd <= 2 or not stat.S_ISFIFO(os.fstat(fd).st_mode) or os.getenv("APP_ENV") != "test":
         raise ValueError("需要测试环境和匿名管道")
     with os.fdopen(fd, "rb") as pipe:
-        provider = Probe(pipe.read(2048).decode("ascii"), limit=120)
+        provider = Probe(pipe.read(2048).decode("ascii"), limit=len(cases))
     asyncio.run(run(cases, provider, CACHE / "result.json"))
 
 

@@ -52,7 +52,7 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 | 精排 | 超时、空响应或无效结果可退回原排序，查 `rerank_fallback_reason`。不能把精排或融合分当作余弦阈值。 |
 
 [额外门槛表](../backend/app/services/knowledge_relevance.py)目前为空。`KNOWLEDGE_EVIDENCE_COVERAGE_ENABLED` 默认关闭，独立于父块取窗。
-变更前比较留出集的正例召回、负例误入和多证据全覆盖，参见[评测指南](evaluation.md)。跨库统一精排与最终回答的分项结果见 [SQuAD 公开四库检索与回答](evaluation.md#squad-公开四库检索与回答)。
+变更前比较留出集的正例召回、负例误入和多证据全覆盖，另查回答和引文支持，参见[项目知识库检索与回答](evaluation.md#项目知识库检索与回答)。
 [读线程](../backend/app/services/knowledge_read_runtime.py)每进程两个，各自使用短 Session，PostgreSQL 单条语句限时 3 秒。
 [配置](../backend/app/core/config.py)中 Chat 检索默认限时 25 秒。超时先区分连接等待、SQL、词法冷读、模型请求和跨库精排。
 多库检索时，某库的归属或活动片段计数查询超时只跳过该库。界面提示资料可能不完整，诊断里 `knowledge_retrieval_error=1`，其他库仍可返回证据。预算、授权、租约失效或取消会终止本轮检索。
@@ -69,7 +69,7 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 多库检索时，各库独立核对归属和活动索引。首个通过检查且有索引片段的库加载用户配置，成功后仅供该用户本次检索共用。加载失败时其他库可重试。统一精排前会重新读取配置。
 
 同一次检索中，用户、服务商、端点、凭据、模型、维度和实际送入模型的文本均相同时，[检索管线](../backend/app/services/knowledge_retrieval_pipeline.py)只发一次查询向量请求。单库超时不会取消其他库正在等待的向量，整轮结束时回收任务，下一轮重新请求。
-多库按局部名次交错取最多 100 个候选。各参与库均开启精排且还有时间时尝试统一精排，失败或关闭时沿用交错顺序。查诊断中的 `knowledge_global_ranking`，`global_rerank` 表示统一精排已采用有效结果，`local_rank_interleave` 表示沿用交错顺序。要核对实际请求次数和重排前后名次，参见[硅基流动三库对照](evaluation.md#硅基流动三库对照)。
+多库按局部名次交错取最多 100 个候选。各参与库均开启精排且还有时间时尝试统一精排，失败或关闭时沿用交错顺序。查诊断中的 `knowledge_global_ranking`，`global_rerank` 表示统一精排已采用有效结果，`local_rank_interleave` 表示沿用交错顺序。在隔离库核对重排前后名次，参见[项目知识库专项验证](evaluation.md#项目知识库检索与回答)。
 合并后统一分配 KB 编号并关联各库日志。`candidates_json` 保存候选，`selected_json` 保存 RAG 阶段选择。
 
 1. [证据单元](../backend/app/services/evidence_context.py)携带服务端分配的 KB 或 T 标签、正文及出处。资料里的伪标签无法注册来源。

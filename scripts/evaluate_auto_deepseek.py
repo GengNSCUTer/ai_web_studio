@@ -49,9 +49,7 @@ from app.services.chat_run_service import PROVIDER_ERRORS, SUMMARY_BLOCK_CODES
 from app.services.tools.adapters import ToolAdapterRunner
 from app.services.tools.schemas import ToolExecutionFeedbackError
 from scripts.evaluation_budget import EvaluationBudget, add_budget_arguments, parse_budget
-from scripts.auto_tasks import TASKS, seed
-from scripts.auto_holdout import HOLDOUT
-from scripts.auto_recovery import RECOVERY
+from scripts.auto_tasks import DATASET, DATASET_VERSION, HOLDOUT, RECOVERY, TASKS, seed
 from scripts.evaluate_chat_deepseek import simulated_stream
 from scripts.evaluate_followup_deepseek import OfficialFlash, cost_range
 from scripts.followup_experiment import isolated_workspace
@@ -85,9 +83,10 @@ def offline_reply(task, step, review=False):
     else:
         calls = []
     decision = dict(action="call", calls=calls) if calls else dict(action="finish")
-    if calls and step == 0 and (task.named or task in HOLDOUT and task.fault):
-        filename = task.files[0][0] + ".md"
-        decision["requirements"] = [dict(kind="resource", anchor=filename, target=filename)]
+    if calls and step == 0 and (task.named or task.fault):
+        decision["requirements"] = [
+            dict(kind="resource", anchor=name + ".md", target=name + ".md") for name, _ in task.files
+        ]
     if review:
         decision = review
     message = dict(role="assistant", content=json.dumps(decision))
@@ -509,7 +508,8 @@ async def evaluate(key=None, *, thinking=False, suite="known", budget=Evaluation
         rows.append(dict(task=task.name, group=task.group, passed=not failures, failures=failures,
                          elapsed_s=round(perf_counter() - start, 3), checks=checks, diagnostics=diagnosis,
                          trajectory=probe.trace, **probe.measurements(), **summary(probe.calls, live)))
-    return dict(suite=suite, budget=asdict(budget), elapsed_s=round(sum(r["elapsed_s"] for r in rows), 3),
+    return dict(dataset=DATASET, dataset_version=DATASET_VERSION, suite=suite,
+                budget=asdict(budget), elapsed_s=round(sum(r["elapsed_s"] for r in rows), 3),
                 mode="deepseek" if live else "offline", model=OfficialFlash.model, thinking=thinking, total=len(rows),
                 passed=sum(r["passed"] for r in rows), rows=rows, **summary(calls, live))
 

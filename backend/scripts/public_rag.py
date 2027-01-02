@@ -16,11 +16,33 @@ from sqlalchemy.orm import Session
 
 from backend.scripts import run_rag_siliconflow as probe
 
-MANIFEST = Path(__file__).resolve().parents[1] / "evals/public/rag.json"
+DATA_URL = "https://raw.githubusercontent.com/rajpurkar/SQuAD-explorer/240e165ab706d95bd4323653bb92421f446208cf/dataset/dev-v1.1.json"
 BATCH = 8
 CHUNK_SIZE = 4000
 LIMIT = 190
 OWNER = probe.OWNER
+
+
+def validate_manifest(manifest):
+    """只允许固定公开语料。外部清单仅选择样本，不控制网络地址或增加预算。"""
+    libraries = manifest["libraries"]
+    if manifest.get("url") != DATA_URL or len(libraries) != 4:
+        raise ValueError("语料地址或库数不一致")
+    ids = set()
+    batches = 0
+    for library in libraries.values():
+        if len(library) != 3 or sum(spec["paragraphs"] for spec in library.values()) < 100:
+            raise ValueError("每库须有三篇文章及至少一百段")
+        for spec in library.values():
+            count, questions = spec["paragraphs"], spec["questions"]
+            if (len(questions) != 5 or len(set(questions.values())) != 5 or ids.intersection(questions)
+                    or not all(type(i) is int and 0 <= i < count for i in questions.values())):
+                raise ValueError("问题重复或段落范围错误")
+            ids.update(questions)
+            batches += math.ceil(count / BATCH)
+    if batches + 2 * len(ids) > LIMIT:
+        raise ValueError("超过调用预算")
+    return libraries
 
 
 def prepare(libraries, dataset):
@@ -199,11 +221,14 @@ def main():
     mode.add_argument("--mock", type=Path, help="本地 dev-v1.1.json")
     parser.add_argument("--key-file", type=Path)
     parser.add_argument("--evidence", type=Path, help="仅用于本地复核，不提交原文")
+    parser.add_argument("--manifest", type=Path, help="外部 SQuAD 采样清单")
     args = parser.parse_args()
-    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     if not (args.live or args.mock):
         print(f"仅预览，四库 60 题，真实调用上限 {LIMIT} 次。")
         return
+    if not args.manifest:
+        parser.error("执行检索需要 --manifest")
+    libraries = validate_manifest(json.loads(args.manifest.read_bytes()))
     if args.live:
         logging.disable(logging.CRITICAL)
     meter = probe.Requests(bool(args.mock))
@@ -214,12 +239,12 @@ def main():
         else:
             if not args.key_file:
                 parser.error("--live 需要 --key-file")
-            response = httpx.get(manifest["url"], trust_env=False, timeout=60)
+            response = httpx.get(DATA_URL, trust_env=False, timeout=60)
             dataset = response.raise_for_status().json()
             key = args.key_file.read_text(encoding="utf-8").strip()
             if not key:
                 parser.error("密钥为空")
-        docs, cases = prepare(manifest["libraries"], dataset)
+        docs, cases = prepare(libraries, dataset)
         report = run(key, meter, docs, cases)
         if args.evidence:
             evidence = {row["id"]: row["top5"] for row in report["rows"]}

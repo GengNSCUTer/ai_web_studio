@@ -1,23 +1,24 @@
 """真实在线Chat、工具、浏览器审计与刷新；另用明确标记的夹具检查警告展示。"""
 
+import argparse
 import json
 from chat_sse_client import browser_chat_response, sse_events
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright, expect
-import chat_browser as chat_ui
-from sqlalchemy import select
 
-from stage46a_real_e2e import prepare_fixture, collect_result, cleanup, BASE_URL, MODEL_TIMEOUT_MS
-from app.core.database import SessionLocal
-from app.models.message import Message
-from app.models.conversation import Conversation
-from app.models.knowledge import KnowledgeRetrievalLog
-from app.repositories.message_repo import MessageRepository
-from app.services.citation_audit_service import audit_answer_citations
+def run(fixture):
+    from playwright.sync_api import sync_playwright, expect
+    import chat_browser as chat_ui
+    from sqlalchemy import select
 
+    from stage46a_real_e2e import prepare_fixture, collect_result, cleanup, BASE_URL, MODEL_TIMEOUT_MS
+    from app.core.database import SessionLocal
+    from app.models.message import Message
+    from app.models.conversation import Conversation
+    from app.models.knowledge import KnowledgeRetrievalLog
+    from app.repositories.message_repo import MessageRepository
+    from app.services.citation_audit_service import audit_answer_citations
 
-def run():
     token, uid, pid, fid, _ = prepare_fixture()
     errors, result = [], {}
     try:
@@ -64,7 +65,6 @@ def run():
             result.update({"online_chat_status": collected["assistant_status"], "citation_status": audit["status"],
                 "available_labels": audit["available_labels"], "support_checked": False, "refresh_keeps_audit": True})
             # 复用现有论文库的一道问题，只新增临时会话/日志，不更改题集或知识库。
-            fixture = json.loads((Path(__file__).resolve().parents[1] / "backend/evals/paper_100_chinese_20261028.json").read_text())
             with SessionLocal() as db:
                 rag_conversation = Conversation(user_id=uid, project_id=pid, title="引用审计RAG验收", model_name="deepseek-ai/DeepSeek-V3.2")
                 db.add(rag_conversation); db.commit(); rag_cid = rag_conversation.id
@@ -146,4 +146,6 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture", type=Path, required=True)
+    run(json.loads(parser.parse_args().fixture.read_text()))

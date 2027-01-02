@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+from pathlib import Path
 
 from app.models.conversation import Conversation
 from app.models.knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeChunk
@@ -43,33 +44,33 @@ class Task:
             return "recovery"
         if self.excluded:
             return "scope"
-        if self.named:
+        if self.named and not self.knowledge and len(self.files) == 1:
             return "named"
         return "rag" if self.knowledge else "compare"
 
 
-TASKS = (
-    Task("stock", "请读取并比较两份工作区文件 file_id=lot-a 和 file_id=lot-b，哪批合格品更多？"
-         "各批合格品等于总数减去退货数。只答批次代号和领先件数，用空格分隔，附两份文件的引用标签。",
-         (("lot-a", "批次 QS47 总数 825 件，退货 91 件。"), ("lot-b", "批次 VT26 总数 788 件，退货 23 件。")), "VT26 31"),
-    Task("rental", "请读取工作区文件 file_id=bid-c 和 file_id=bid-d，按上轮要求比较报价。只答选中的报价代号，附两份文件的引用标签。",
-         (("bid-c", "报价 CN84 日租 270 元，可供 7 台。"), ("bid-d", "报价 KQ62 日租 310 元，可供 9 台。")),
-         "KQ62", history="设备必须至少有八台，符合条件时才选日租最便宜的报价。"),
-    Task("packing", "读取工作区文件 file_id=load-e，按知识库中青鹭冷柜每箱容量计算装完订单至少要几箱。"
-         "只答阿拉伯数字并附文件和知识库的引用标签。",
-         (("load-e", "青鹭冷柜订单需装 382 支样品。"),), "17",
-         knowledge=("青鹭冷柜每箱容量为 23 支样品，余量另装一箱。", "白鹭冷柜每箱容量为 31 支样品。")),
-    Task("funding", "读取工作区文件 file_id=trip-f，结合知识库的松涛计划交通补贴上限，算出应自费多少元。"
-         "只答阿拉伯数字并附文件和知识库的引用标签。",
-         (("trip-f", "松涛计划本次交通费为 937 元。"),), "297",
-         knowledge=("松涛计划交通补贴上限为 640 元，超额自费。", "松涛计划住宿补贴上限为 520 元。")),
-    Task("ledger", "先列出工作区文件定位 ledger.md，再读取 ledger.md 的正文。若列表不可用就改用搜索。"
-         "只答最终核验通过的货单号，附正文的引用标签。",
-         (("ledger", "初审货单 PY21 已撤销，最终核验通过的货单号为 JS78。"),), "JS78", fault="list"),
-    Task("depot", "先在工作区搜索 depot.md，若搜索不可用就改用文件列表。读取 depot.md，"
-         "只答仍在营业的仓库代码，附正文的引用标签。",
-         (("depot", "仓库 FM52 已停业，仓库 WX39 仍在营业。"),), "WX39", fault="search"),
-)
+def load_tasks():
+    """只读取统一题本，分组和顺序与原报告接口一致。"""
+    dataset = json.loads((Path(__file__).resolve().parents[1] / "backend/evals/auto.json").read_text())
+    groups = {"known": [], "holdout": [], "recovery": []}
+    seen = set()
+    for case in dataset["cases"]:
+        item = dict(case)
+        name, suite = item.pop("id"), item.pop("suite")
+        if (name in seen or not item.pop("title").strip()
+                or item.pop("split") != ("test" if suite == "recovery" else "dev")):
+            raise ValueError("Auto 题号、标题或分组错误")
+        seen.add(name)
+        for field in ("files", "excluded", "distractors"):
+            item[field] = tuple((key, body) for key, body in item.get(field, ()))
+        item["knowledge"] = tuple(item.get("knowledge", ()))
+        groups[suite].append(Task(name=name, **item))
+    if [len(group) for group in groups.values()] != [6, 12, 6]:
+        raise ValueError("Auto 各组题数错误")
+    return dataset["name"], dataset["version"], tuple(groups["known"]), tuple(groups["holdout"]), tuple(groups["recovery"])
+
+
+DATASET, DATASET_VERSION, TASKS, HOLDOUT, RECOVERY = load_tasks()
 
 
 def seed(db, task, model, *, thinking=False):

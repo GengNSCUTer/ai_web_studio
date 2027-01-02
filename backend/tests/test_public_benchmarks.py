@@ -1,258 +1,151 @@
-"""仅用仓库内的清单、脱敏报告和合成小样本核对统一入口。"""
+"""统一清单只读题本和指定报告。所有报告夹具均在本地构造。"""
 
+from collections import Counter
+import csv
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from scripts import public_benchmarks as suite
+from scripts import public_results as results
+from scripts.evaluate_followup import replay, score
 
 
 class PublicBenchmarksTest(unittest.TestCase):
-    def setUp(self):
-        self.manifests = {k: suite.read(suite.EVALS / f"public/{k}.json") for k in suite.GROUPS}
-        self.reports = suite.load_reports(previous=True)
+    @classmethod
+    def setUpClass(cls):
+        cls.rows, cls.data = suite.catalog()
 
-    def test_offline_totals(self):
-        lines = suite.audit(self.manifests, self.reports)
-        self.assertEqual(sum("总计" in line for line in lines), 6)
-        self.assertEqual(sum(len(suite.specs(k, m)) for k, m in self.manifests.items()), 300)
+    def test_unique_samples_and_public_export(self):
+        self.assertEqual(len(suite.index(self.rows)), 300)
+        self.assertEqual(Counter(r["split"] for r in self.rows), dict(dev=238, test=62))
+        for row in self.rows:
+            self.assertEqual(set(row), {"group", "id", "split", "title", "category",
+                                        "source", "source_id", "runner", "score", "entry"})
+            self.assertNotIn("{", row["runner"] + row["score"])
+            if row["group"] == "personal" and row["split"] == "test":
+                self.assertIn("--strategy A", row["entry"])
+        with self.assertRaises(ValueError):
+            suite.index(self.rows + [self.rows[0]])
 
-    def test_latest_reports_match_the_same_manifest_and_reject_missing_rows(self):
-        latest = suite.load_reports()
-        self.assertEqual(len(suite.audit(self.manifests, latest)), len(suite.audit(self.manifests, self.reports)))
-        latest["rag_answer"]["rows"].pop()
-        with self.assertRaisesRegex(ValueError, "缺题"):
-            suite.audit(self.manifests, latest)
+    def test_wrong_origin_quota_and_personal_clock_rejected(self):
+        for group in ("memory", "bfcl"):
+            data = self.data[group]
+            with self.assertRaises(ValueError):
+                suite.public_rows(group, dict(data, revision="other"))
+            with self.assertRaises(ValueError):
+                suite.public_rows(group, dict(data, rows=data["rows"][:-1]))
+        original = suite.read
 
-    def test_report_groups_never_fall_back_to_another_batch(self):
-        with patch.object(suite, "read", side_effect=lambda path: path.stem):
-            current = suite.load_reports()
-            previous = suite.load_reports(previous=True)
-        self.assertEqual(set(current), set(previous))
-        self.assertTrue(set(current.values()).isdisjoint(previous.values()))
-        self.assertEqual(set(previous.values()), {*suite.GROUPS, "rag_answer"})
-
-    def test_missing_duplicate_and_mismatch(self):
-        for name, rows, field, value in [
-            ("bfcl", self.reports["bfcl"]["rows"], "result", "not_run"),
-            ("bfcl", self.manifests["bfcl"]["rows"], "category", "multiple"),
-            ("memory", self.reports["memory"]["hybrid"]["rows"], "id", "extra"),
-            ("hotpot", self.reports["hotpot"]["rows"], "fault", True),
-            ("rag", self.reports["rag"]["rows"], "target", "other/0"),
-            ("rag_answer", self.reports["rag_answer"]["rows"], "domain", "other"),
-        ]:
-            with self.subTest(name=name), patch.dict(rows[0], {field: value}), self.assertRaises(ValueError):
-                suite.audit(self.manifests, self.reports)
-        rows = self.reports["memory"]["lexical"]["rows"]
-        rows.pop()
-        with self.assertRaisesRegex(ValueError, "缺题"):
-            suite.audit(self.manifests, self.reports)
-        rows.append(rows[0])
-        with self.assertRaisesRegex(ValueError, "重复"):
-            suite.audit(self.manifests, self.reports)
-
-    def test_wrong_summary(self):
-        self.reports["rag_answer"]["overall"]["questions"] -= 1
-        with self.assertRaisesRegex(ValueError, "报告汇总"):
-            suite.audit(self.manifests, self.reports)
-
-    def test_agent_audit_rejects_unverified_pass_or_mismatched_memory(self):
-        reports = suite.load_reports()
-        for rows, change in ((reports["bfcl"]["rows"], {"gold_match": False}),
-                             (reports["memory"]["hybrid"]["rows"], {"mode": "lexical"})):
-            with patch.dict(rows[0], change), self.assertRaises(ValueError):
-                suite.audit(self.manifests, reports, names=("bfcl", "memory"))
-
-    def test_memory_evidence_and_injection_are_recomputed(self):
-        reports = suite.load_reports()
-        for field in ("hits", "evidence", "injected"):
-            summary = reports["memory"]["hybrid"]["summary"]
-            with patch.dict(summary, {field: summary[field] + 1}), self.assertRaisesRegex(ValueError, "汇总不符"):
-                suite.audit(self.manifests, reports, names=("memory",))
-
-    def test_agent_entry_rejects_mislabeled_batch_without_loading_other_datasets(self):
-        read = suite.read
-
-        def swapped(path):
-            self.assertNotIn(path.stem, {"rag", "hotpot", "hotpot_review", "rag_retrieval", "rag_extractive"})
-            data = read(path)
-            if path.stem == "bfcl_multi_before":
-                data["implementation"] = "working_tree"
+        def changed(path):
+            data = original(path)
+            if path.name == suite.PERSONAL["dev"]:
+                steps = data["tracks"][0]["steps"]
+                steps[1]["at"] = steps[0]["at"]
             return data
 
-        with patch.object(suite, "read", side_effect=swapped), self.assertRaisesRegex(ValueError, "执行版本错配"):
-            suite.agent_lines()
+        with patch.object(suite, "read", changed), self.assertRaises(ValueError):
+            suite.catalog()
 
-    def test_resume_reports_require_distinct_modes_and_complete_outcomes(self):
-        read = suite.read
-        lines = suite.agent_lines()
-        for group, scenes, turns, resumes in (("", 24, 98, 8), ("_holdout", 6, 18, 2)):
-            for suffix, mode in (("", "默认"), ("_thinking", "低强度思考")):
-                name = f"bfcl_multi{group}_flow_resume{suffix}"
-                report = read(suite.EVALS / "results/public" / (name + ".json"))
-                for label, key in (("严格判分", "summary"), ("结果诊断（非官方）", "outcome_summary")):
-                    counts = report[key]
-                    categories = counts["by_category"]
-                    self.assertIn(f"  {mode} · {label} · 会话 {counts['passed']}/{scenes}，"
-                                  f"交互轮 {counts['passed_turns']}/{turns}，"
-                                  f"恢复工具后通过 {categories['miss_func']['resume_passed']}/{resumes}，"
-                                  f"补参后通过 {categories['miss_param']['resume_passed']}/{resumes}", lines)
-                report.pop("outcome_summary")
-                for row in report["rows"]:
-                    for score in row["scores"]:
-                        score.pop("outcome")
-                with patch.object(suite, "read", side_effect=lambda p: report if p.stem == name else read(p)), \
-                        self.assertRaisesRegex(ValueError, "诊断"):
-                    suite.agent_lines()
+    def test_standard_library_cli_filters_and_never_overwrites(self):
+        def cli(*args):
+            return subprocess.run([sys.executable, "-S", suite.__file__, *args],
+                                  text=True, capture_output=True, timeout=20)
 
-    def test_multiturn_rejects_wrong_revision_missing_turn_and_false_success(self):
-        from scripts.public_bfcl_report import verify
+        with tempfile.TemporaryDirectory() as temp:
+            csv_path, json_path = Path(temp) / "all.csv", Path(temp) / "one.json"
+            self.assertEqual(cli("--agent", "--export", csv_path).returncode, 0)
+            with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+                self.assertEqual(list(csv.DictReader(stream)), self.rows)
+            self.assertNotEqual(cli("--export", csv_path).returncode, 0)
+            one = self.rows[-1]
+            result = cli("--group", one["group"], "--split", one["split"], "--id", one["id"], "--export", json_path)
+            self.assertIn(one["entry"], result.stdout)
+            self.assertEqual(json.loads(json_path.read_text()), [one])
+            self.assertNotEqual(cli("--id", "nonexistent").returncode, 0)
+            self.assertNotEqual(cli("--result", f"workflows={json_path}").returncode, 0)
+            self.assertNotEqual(cli("--previous").returncode, 0)
 
-        manifest = suite.read(suite.EVALS / "public/bfcl_multi.json")
-        before = suite.read(suite.EVALS / "results/public/bfcl_multi_before.json")
-        row = before["rows"][0]
-        turn = next(t for r in before["rows"] for t in r["scores"] if t["flags"])
-        for target, changes in ((before, {"revision": "unrelated"}), (before, {"requests": before["requests"] - 1}),
-                                (row, {"scores": row["scores"][:-1]}), (row, {"id": before["rows"][1]["id"]}),
-                                (turn, {"passed": True})):
-            with patch.dict(target, changes), self.assertRaises(ValueError):
-                verify(before, manifest)
-
-        independent = suite.read(suite.EVALS / "results/public/bfcl_multi_holdout.json")
-        holdout = independent["manifest"]
-        run = independent["runs"][0]
-        self.assertEqual(verify(run, holdout, holdout_of=manifest)["turns"], 18)
-        final = suite.read(suite.EVALS / "results/public/bfcl_multi_holdout_flow.json")
-        self.assertEqual(verify(final, holdout, holdout_of=manifest)["turns"], 18)
-        with patch.dict(final["diagnostics"], blocked=-1), self.assertRaises(ValueError):
-            verify(final, holdout, holdout_of=manifest)
+    def test_workspace_validation_and_skips_are_not_passes(self):
+        data = self.data["workspace"]
+        rows = [dict(id=r["id"], category=r["category"], runner=r["runner"], status="skipped") for r in data["cases"]]
+        report = dict(dataset=data["name"], dataset_version=data["version"], cases=rows, status="validated_only")
         with self.assertRaises(ValueError):
-            verify(run, holdout)
-        for target, changes in ((holdout, {"revision": "other"}), (holdout["rows"][0], {"id": row["id"]}),
-                                (run, {"requests": 0}), (run, {"rows": run["rows"][::-1]})):
-            with patch.dict(target, changes), self.assertRaises(ValueError):
-                verify(run, holdout, holdout_of=manifest)
+            results.workspace(data, report)
+        report.update(status="executed_results")
+        self.assertIn("0/100", results.workspace(data, report)[0])
+        rows.pop()
+        with self.assertRaises(ValueError):
+            results.workspace(data, report)
 
-    def test_multi_turn_diagnostics_separate_first_failure_and_later_state(self):
-        from scripts.public_bfcl_report import execution_diagnostics
+    def test_auto_requires_suite_name_version_actual_execution_and_all_checks(self):
+        data = self.data["auto"]
+        checks = dict.fromkeys(("provider", "planning", "history", "recovery", "reads", "scope", "completion",
+                                "retrieval", "evidence", "review", "delivery", "citations", "answer"), True)
+        rows = [dict(task=r["id"], requests=0, simulated_requests=1, calls=[{}], passed=True,
+                     failures=[], checks=checks) for r in data["cases"] if r["suite"] == "known"]
+        report = dict(dataset="auto", dataset_version=1, mode="offline", suite="known", total=6, passed=6,
+                      requests=0, simulated_requests=6, rows=rows, model="deepseek-flash")
+        self.assertIn("离线模拟", results.auto(data, report)[0])
+        for changes in (dict(dataset="other"), dict(dataset_version=True), dict(dataset_version=2),
+                        dict(mode="deepseek"), dict(suite="recovery"), dict(rows=rows[:-1])):
+            with self.assertRaises(ValueError):
+                results.auto(data, dict(report, **changes))
+        del report["dataset_version"]
+        with self.assertRaises(ValueError):
+            results.auto(data, report)
+        checks["delivery"] = False
+        with self.assertRaises(ValueError):
+            results.auto(data, dict(report, dataset_version=1))
 
-        first = dict(actual=["cd", "cd", "cd"], same_write=["cd"], flags=["state", "tool_error"],
-                     passed=False, state_ok=False)
-        later = dict(actual=[], same_write=[], flags=["state"], passed=False, state_ok=False)
-        rows = [dict(scores=[first, later])]
-        self.assertEqual(execution_diagnostics(rows), dict(
-            same_write={"cd": 1}, first_flags={"state": 1, "tool_error": 1}, carried=1))
-        for invalid in (["cd"] * 3, ["ls"], None):
-            with patch.dict(first, same_write=invalid), self.assertRaisesRegex(ValueError, "同参重复写"):
-                execution_diagnostics(rows)
+    def test_bfcl_no_call_and_schema_checked_per_row(self):
+        data = self.data["bfcl"]
+        rows = []
+        for r in data["rows"]:
+            abstain = r["category"] == "irrelevance"
+            rows.append(dict(r, result="pass", calls=0 if abstain else 1, action="finish" if abstain else "call",
+                             gold_match=True, schema_invalid=False,
+                             usage=dict(input_tokens=2, output_tokens=1, cached_input_tokens=None)))
+        report = dict(rows=rows, benchmark=data["version"], revision=data["revision"], total=30, passed=30,
+                      scope="auto_first_decision_independent_score", requests=30, model="deepseek-flash", max_tokens=1024,
+                      usage=dict(input_tokens=60, output_tokens=30, cached_input_tokens=None),
+                      by_category={k: dict(total=6, passed=6, requests=6) for k in suite.BFCL})
+        self.assertIn("30/30", results.bfcl(data, report)[0])
+        for row in [next(r for r in rows if r["calls"]), next(r for r in rows if not r["calls"])]:
+            row["calls"] ^= 1
+            with self.assertRaises(ValueError):
+                results.bfcl(data, report)
+            row["calls"] ^= 1
+        rows[0]["result"] = "not_run"
+        with self.assertRaises(ValueError):
+            results.bfcl(data, report)
 
-    def test_multiturn_step_markers_match_actual_calls_and_retries(self):
-        from scripts.public_bfcl_report import verify
+    def test_memory_recomputes_injected_evidence_and_totals(self):
+        data = self.data["memory"]
+        rows = [dict(r, evidence=2, hits=1, injected=1, memories=5, mode="lexical", fallback=None) for r in data["rows"]]
+        view = dict(rows=rows, summary=results.memory_metrics(rows), by_category={
+            k: results.memory_metrics([r for r in rows if r["category"] == k]) for k in suite.MEMORY})
+        report = dict(benchmark="LongMemEval-cleaned", revision=data["revision"], scope="oracle_user_turn_retrieval",
+                      distractors_per_case=20, max_chars=4000, requests=0, lexical=view)
+        self.assertIn("0/40", results.memory(data, report)[0])
+        rows[0]["injected"] = 0
+        with self.assertRaises(ValueError):
+            results.memory(data, report)
+        rows[0]["injected"] = 1
+        view["summary"]["full"] = 40
+        with self.assertRaises(ValueError):
+            results.memory(data, report)
 
-        manifest = suite.read(suite.EVALS / "public/bfcl_multi.json")
-        report = suite.read(suite.EVALS / "results/public/bfcl_multi_flow_before.json")
-        self.assertEqual(verify(report, manifest)["turns"], 98)
-        steps = [s for r in report["rows"] for t in r["scores"] for s in t["steps"]]
-        events = [e for s in steps for e in s["events"]]
-        error = next(e["error"] for e in events if "error" in e)
-        retry = next(e for e in events if "repeat_of" in e)
-        for target, changes in ((error, {"blocked": error["dependents"] + 1}), (error, {"receipt": 1}),
-                                (retry, {"repeat_of": 0}), (retry, {"changed": None}),
-                                (steps[0], {"action": "unknown"}), (steps[0], {"events": [{"arguments": {}}]}),
-                                (report["diagnostics"], {"retry_changed": 0})):
-            with patch.dict(target, changes), self.assertRaises(ValueError):
-                verify(report, manifest)
-
-    def test_drift_separates_realignments_and_remaining_bad_turns(self):
-        from scripts.public_bfcl_report import drift_diagnostics
-
-        bad = dict(state_ok=False, flags=["state", "missing_call"], expected=["cd"], actual=["cd"],
-                   failed=["cd"], passed=False, exact_calls=False)
-        stop = dict(bad, flags=["state"], actual=[], failed=[], expected=[], exact_calls=True)
-        recovered = dict(bad, actual=["cd", "ls"], failed=[], flags=["extra_call"], state_ok=True)
-        rows = [dict(category="miss_func", scores=[bad, stop, recovered, bad]),
-                dict(category="base", scores=[bad, bad])]
-        result = drift_diagnostics(rows)
-        self.assertEqual(result["restored"], {2: 1})
-        self.assertEqual(result["unresolved"], {1: 1, 2: 1})
-        self.assertEqual(result["onset"]["missing_call"], 3)
-        self.assertEqual(result["carried"], dict(read=1, write=1, exact=1, passed=0, miss_func=1, other=2))
-        self.assertEqual(result["resumed"], {"miss_func": 1})
-
-    def test_extra_write_errors_are_not_all_errors_in_the_turn(self):
-        from scripts.public_bfcl_report import extra_write_diagnostics
-
-        def sample(actual, expected, *flags):
-            return dict(actual=actual, expected=expected, flags=["unexpected_write", *flags], state_ok=True,
-                        steps=[dict(events=[{"error": {}}, {}])])
-
-        retry = sample(["startEngine", "startEngine"], ["startEngine"])
-        # 可能第一次错参、第二次匹配，也可能第一次匹配、第二次多调。
-        self.assertEqual(extra_write_diagnostics([dict(scores=[retry])]),
-                         dict(failed=0, not_failed=0, uncertain=1, aligned=1))
-        mixed = sample(["cd", "touch"], [])
-        ambiguous = sample(["cd", "touch"], ["cd", "touch"], "wrong_arguments")
-        partial = sample(["cd", "touch"], ["touch"], "wrong_arguments")
-        single = sample(["cd", "cd"], ["cd"])
-        single["steps"][0]["events"] = [{}, {}]
-        self.assertEqual(extra_write_diagnostics([dict(scores=[mixed, ambiguous, partial, single])]),
-                         dict(failed=2, not_failed=2, uncertain=2, aligned=4))
-
-    def test_followup_matches_ordered_cases_and_real_cards(self):
-        dataset = suite.read(suite.EVALS / "personal_followup_v1.json")
-        report = suite.read(suite.EVALS / "results/personal_followup_inbox.json")
-        rows = report["rows"]
-        counts = suite.audit_followup(dataset, report)
-        self.assertEqual(counts["total"], sum(len(track["steps"]) for track in dataset["tracks"]))
-        self.assertEqual(counts["notified"], sum(r["inbox_count"] for r in rows))
-        hit = next(r for r in rows if r["actual"] == "notify")
-        stopped = next(r for r in rows if r["actual"] == "superseded")
-        for target, changes in ((report, {"rows": rows[:-1]}), (report, {"dataset": "different"}),
-                                (report, {"requests": 0}), (report, {"rows": [rows[1], *rows[1:]]}),
-                                (hit, {"inbox_count": 0, "visible_messages": 0}), (hit, {"citations": []}),
-                                (hit, {"run_status": "failed"}), (stopped, {"inbox_count": 1, "visible_messages": 1}),
-                                (rows[0], {"attempts": [], "proposal": None, "requests": 0,
-                                           "input_tokens": 0, "output_tokens": 0})):
-            with patch.dict(target, changes), self.assertRaises(ValueError):
-                suite.audit_followup(dataset, report)
-
-    def test_export_uses_only_public_inputs(self):
-        from scripts import public_bfcl, public_memory
-
-        manifests = self.manifests
-        for name in ("bfcl", "hotpot", "memory"):
-            manifests[name]["rows"] = manifests[name]["rows"][:1]
-        manifests["rag"]["libraries"] = {"history": {"Book": {"paragraphs": 1, "questions": {"r": 0}}}}
-        groups = {name: {suite.group(name, manifests[name]["rows"][0]): 1}
-                  for name in ("bfcl", "hotpot", "memory")}
-        groups["rag"] = {"history": 1}
-        b, h, m = (manifests[name]["rows"][0] for name in ("bfcl", "hotpot", "memory"))
-        item = {"question": [[{"role": "user", "content": "Pick"}]], "function": [
-            {"name": "pick", "description": "Select", "parameters": {"type": "dict", "properties": {}}}]}
-        memory = dict(question_id=m["id"], question="When?", answer="GOLD", haystack_dates=["2026/01/01 (Thu) 09:00"],
-                      haystack_sessions=[[dict(role="user", content="today", has_answer=True)]])
-        hotpot = dict(id=h["id"], type=h["kind"], question="Where?", answer="GOLD",
-                      context=dict(title=list("abcdefghij"), sentences=[["text"]] * 10),
-                      supporting_facts=dict(title=["a", "b"], sent_id=[0, 0]))
-        qa = dict(id="r", question="What?", answers=[dict(text="GOLD")])
-        rag = dict(version="1.1", data=[dict(title="Book", paragraphs=[dict(context="story", qas=[qa])])])
-        with (tempfile.TemporaryDirectory() as temp, patch.object(suite, "GROUPS", groups),
-              patch.object(suite, "read", side_effect=[{h["id"]: hotpot}, [], rag]),
-              patch.object(public_bfcl, "sample", return_value=(manifests["bfcl"], [(b, item, ["GOLD"])])),
-              patch.object(public_memory, "sample", return_value=(manifests["memory"], [memory])),
-              patch.object(public_memory.random.Random, "sample", return_value=[])):
-            base = Path(temp)
-            suite.materialize(manifests, base)
-            for name in groups:
-                questions = (base / name / "questions.jsonl").read_text()
-                gold = (base / name / "gold.jsonl").read_text()
-                self.assertNotIn("GOLD", questions)
-                self.assertNotIn("has_answer", questions)
-                if name == "hotpot":
-                    self.assertNotIn("fault", json.loads(questions))
-                    self.assertTrue(json.loads(questions)["files"][0]["file_name"].endswith(".md"))
-                self.assertIn("GOLD", gold)
-                self.assertEqual(json.loads(questions)["id"], json.loads(gold)["id"])
-            self.assertNotIn("GOLD", (base / "rag/corpus.jsonl").read_text())
+    def test_personal_offline_recomputed_including_transfer(self):
+        data = self.data["personal"]
+        for split, dataset in data.items():
+            rows = replay(dataset, "A")
+            report = dict(rows=rows, dataset=dataset["name"], mode="offline", counts={"A": score(rows)})
+            self.assertIn(split, results.personal(data, report)[0])
+            rows.pop()
+            with self.assertRaises(ValueError):
+                results.personal(data, report)

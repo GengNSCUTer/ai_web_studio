@@ -3,487 +3,186 @@
   "revision": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
   "license": "Apache-2.0",
   "version": "BFCL_v4",
-  "seed": 20261231,
   "rows": [
     {
       "id": "simple_python_79",
-      "category": "simple_python"
+      "category": "simple_python",
+      "title": "绘制考试成绩分布直方图",
+      "split": "dev"
     },
     {
       "id": "simple_python_197",
-      "category": "simple_python"
+      "category": "simple_python",
+      "title": "查询指定城市午间空气质量",
+      "split": "dev"
     },
     {
       "id": "simple_python_287",
-      "category": "simple_python"
+      "category": "simple_python",
+      "title": "筛选周末的低价古典音乐会",
+      "split": "dev"
     },
     {
       "id": "simple_python_34",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_47",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_166",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_248",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_117",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_327",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_135",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_104",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_23",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_341",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_12",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_302",
-      "category": "simple_python"
+      "category": "simple_python",
+      "title": "按每日预算规划东京七日游",
+      "split": "dev"
     },
     {
       "id": "simple_python_78",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_331",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_96",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_212",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_198",
-      "category": "simple_python"
+      "category": "simple_python",
+      "title": "查询未来三天的平均气温",
+      "split": "dev"
     },
     {
       "id": "simple_python_81",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_167",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_206",
-      "category": "simple_python"
-    },
-    {
-      "id": "simple_python_257",
-      "category": "simple_python"
-    },
-    {
-      "id": "multiple_51",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_173",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_85",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_21",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_120",
-      "category": "multiple"
+      "category": "simple_python",
+      "title": "规划避开收费路段的最快路线",
+      "split": "test"
     },
     {
       "id": "multiple_93",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_175",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_96",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_61",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_157",
-      "category": "multiple"
+      "category": "multiple",
+      "title": "按入住时长和附加服务预订酒店",
+      "split": "dev"
     },
     {
       "id": "multiple_188",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_138",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_83",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_47",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_18",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_86",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_49",
-      "category": "multiple"
+      "category": "multiple",
+      "title": "筛选附近符合评分和商品要求的商店",
+      "split": "dev"
     },
     {
       "id": "multiple_65",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_163",
-      "category": "multiple"
+      "category": "multiple",
+      "title": "查询纽约与洛杉矶之间的距离",
+      "split": "dev"
     },
     {
       "id": "multiple_17",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_74",
-      "category": "multiple"
-    },
-    {
-      "id": "multiple_20",
-      "category": "multiple"
+      "category": "multiple",
+      "title": "查询指定日期的欧元兑美元汇率",
+      "split": "test"
     },
     {
       "id": "multiple_38",
-      "category": "multiple"
+      "category": "multiple",
+      "title": "查找图书馆各分馆的指定书籍",
+      "split": "dev"
     },
     {
       "id": "multiple_186",
-      "category": "multiple"
+      "category": "multiple",
+      "title": "按备餐时长筛选纯素甜点食谱",
+      "split": "dev"
     },
     {
       "id": "parallel_57",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_62",
-      "category": "parallel"
+      "category": "parallel",
+      "title": "为家庭成员安排酒店住宿",
+      "split": "dev"
     },
     {
       "id": "parallel_19",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_77",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_69",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_41",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_160",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_152",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_88",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_101",
-      "category": "parallel"
+      "category": "parallel",
+      "title": "比较不同贷款期限下的月供",
+      "split": "dev"
     },
     {
       "id": "parallel_51",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_68",
-      "category": "parallel"
+      "category": "parallel",
+      "title": "查找汤品和纯素沙拉的食谱",
+      "split": "dev"
     },
     {
       "id": "parallel_181",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_96",
-      "category": "parallel"
+      "category": "parallel",
+      "title": "批量查询多家公司的股票价格",
+      "split": "test"
     },
     {
       "id": "parallel_191",
-      "category": "parallel"
+      "category": "parallel",
+      "title": "按设施需求查找公共图书馆",
+      "split": "dev"
     },
     {
       "id": "parallel_52",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_164",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_158",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_2",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_102",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_183",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_0",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_154",
-      "category": "parallel"
-    },
-    {
-      "id": "parallel_70",
-      "category": "parallel"
+      "category": "parallel",
+      "title": "跨城市寻找素食餐厅与寿司外送",
+      "split": "dev"
     },
     {
       "id": "parallel_multiple_125",
-      "category": "parallel_multiple"
+      "category": "parallel_multiple",
+      "title": "为多人聚会安排餐厅和文体活动",
+      "split": "dev"
     },
     {
       "id": "parallel_multiple_10",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_162",
-      "category": "parallel_multiple"
+      "category": "parallel_multiple",
+      "title": "安排同日的音乐剧票和火车票",
+      "split": "test"
     },
     {
       "id": "parallel_multiple_104",
-      "category": "parallel_multiple"
+      "category": "parallel_multiple",
+      "title": "查询多地空气质量、天气和气候新闻",
+      "split": "dev"
     },
     {
       "id": "parallel_multiple_75",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_164",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_45",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_5",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_92",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_62",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_70",
-      "category": "parallel_multiple"
+      "category": "parallel_multiple",
+      "title": "安排棋社间路线并查询活动",
+      "split": "dev"
     },
     {
       "id": "parallel_multiple_9",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_90",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_94",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_50",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_159",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_113",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_117",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_11",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_135",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_24",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_44",
-      "category": "parallel_multiple"
+      "category": "parallel_multiple",
+      "title": "预订航班及目的地住宿",
+      "split": "test"
     },
     {
       "id": "parallel_multiple_115",
-      "category": "parallel_multiple"
-    },
-    {
-      "id": "parallel_multiple_196",
-      "category": "parallel_multiple"
+      "category": "parallel_multiple",
+      "title": "寻找艺术展、亲子公园和纪念地",
+      "split": "dev"
     },
     {
       "id": "irrelevance_78",
-      "category": "irrelevance"
+      "category": "irrelevance",
+      "title": "查询当日黄金价格",
+      "split": "dev"
     },
     {
       "id": "irrelevance_61",
-      "category": "irrelevance"
+      "category": "irrelevance",
+      "title": "翻译日常问候语",
+      "split": "dev"
     },
     {
       "id": "irrelevance_69",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_21",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_212",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_120",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_11",
-      "category": "irrelevance"
+      "category": "irrelevance",
+      "title": "查询地区住宅均价",
+      "split": "dev"
     },
     {
       "id": "irrelevance_91",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_85",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_199",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_179",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_180",
-      "category": "irrelevance"
+      "category": "irrelevance",
+      "title": "咨询城市噪声投诉途径",
+      "split": "dev"
     },
     {
       "id": "irrelevance_229",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_200",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_75",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_106",
-      "category": "irrelevance"
+      "category": "irrelevance",
+      "title": "查询东京热门寿司餐厅",
+      "split": "test"
     },
     {
       "id": "irrelevance_47",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_238",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_167",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_54",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_148",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_174",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_111",
-      "category": "irrelevance"
-    },
-    {
-      "id": "irrelevance_197",
-      "category": "irrelevance"
+      "category": "irrelevance",
+      "title": "查询烤宽面所需食材",
+      "split": "dev"
     }
   ]
 }

@@ -1,0 +1,3924 @@
+{
+  "name": "workspace",
+  "version": 1,
+  "target_quotas": {
+    "single_tool": 20,
+    "multi_tool": 20,
+    "document_task": 20,
+    "file_approval": 20,
+    "knowledge_evidence": 20
+  },
+  "annotation": "每类20题，按任务族划分16道开发题和4道保留题。知识题按固定版本和原文定位。",
+  "fixtures": {
+    "月度经营简表.md": "# 月度经营简表\n五月收入11000元，客户数20，四月收入10000元。\n",
+    "任务跟进表.md": "# 任务跟进表\nT101 P1待处理；T102 P2处理中；T103 P1待处理。\n",
+    "订单流水.md": "# 订单流水\n订单A已付款300，B已取消500，C已付款200。\n",
+    "退款对账单.md": "# 退款对账单\n成交1200元，已退款250元，未退款余额950元。\n",
+    "采购预算台账.md": "# 采购预算台账\n预算5000元，已用服务器1200、分析工具800元。\n",
+    "出入库记录.md": "# 出入库记录\n期初24件，入库8件，出库11件。\n",
+    "产品反馈单.md": "# 产品反馈单\nF1登录，F2性能，F3登录，F4登录。\n",
+    "故障采样记录.md": "# 故障采样记录\n事件e1登录失败；e1登录失败（重复采样）；e2加载慢。\n",
+    "导出问题跟踪.md": "# 导出问题跟踪\n工单Q17：导出慢，负责人字段为空。\n",
+    "数据导入清单.md": "# 数据导入清单\n批次A有2千条记录，B有500条记录。\n",
+    "留存统计.md": "# 留存统计\n已留存用户18人，没有新增用户总数。\n",
+    "节点监控日报.md": "# 节点监控日报\n告警阈值>=80；节点A=79，B=80，C=91。\n",
+    "季度收入月报.md": "# 季度收入月报\n10月收入300，11月收入400，12月尚未统计。\n",
+    "阅读热度榜.md": "# 阅读热度榜\n热度：资料甲9，乙12，丙5。\n",
+    "交付登记表.md": "# 交付登记表\n交付物标识report-017，状态draft，尚未发布。\n",
+    "作业时间记录.md": "# 作业时间记录\n任务开始10:05，完成10:17，同一日同一时区。\n",
+    "资料采购单.md": "# 资料采购单\n采购3份资料总价240元。\n",
+    "响应测试单.md": "# 响应测试单\n样本耗时10、20、30毫秒；失败样本不属于这三条。\n",
+    "交易导出明细.md": "# 交易导出明细\n交易id=a金额90，id=a金额90重复，id=b金额30。\n",
+    "成本明细.md": "# 成本明细\n总成本900元，服务器300元，存储200元，人工400元。\n",
+    "月度收入表.md": "# 月度收入表\n五月收入11000；四月收入10000。\n",
+    "成本月报.md": "# 成本月报\n五月成本7000。\n",
+    "玩家反馈.md": "# 玩家反馈\nF1登录，F2登录，F3性能，F4登录，F5引导，F6付费。\n",
+    "版本计划.md": "# 版本计划\n版本0.7优先修登录；没有留存数据。\n",
+    "任务清单.md": "# 任务清单\nT1=P1待处理；T2=P1完成；T3=P2待处理。\n",
+    "排期规则.md": "# 排期规则\n只把未完成P1放在最高优先级。\n",
+    "预算批复.md": "# 预算批复\n预算为12000元。\n",
+    "支出流水.md": "# 支出流水\n已花服务器3500，存储1500，审阅2000。\n",
+    "归档草案.md": "# 归档草案\n当前草案宣称保留7天。\n",
+    "运维记录.md": "# 运维记录\n独立运维记录宣称保留30天；两者没有可信版本优先顺序。\n",
+    "玩家回访.md": "# 玩家回访\n回访12位玩家表示满意。\n",
+    "抽样说明.md": "# 抽样说明\n没有全部受访人数，也没有抽样规则。\n",
+    "一组故障清单.md": "# 一组故障清单\n事件e1=登录失败，e2=加载慢。\n",
+    "二组故障清单.md": "# 二组故障清单\n事件e2=加载慢，e3=无音效。\n",
+    "收入账目.md": "# 收入账目\nA账目收入100 USD。\n",
+    "成本账目.md": "# 成本账目\nB账目成本300 CNY；未给汇率。\n",
+    "存储用量.md": "# 存储用量\n数据量2GB。\n",
+    "扩容登记.md": "# 扩容登记\n新增500MB；按1GB=1000MB计算。\n",
+    "周一日报.md": "# 周一日报\n周一新增20。\n",
+    "周二日报.md": "# 周二日报\n周二新增13；没有周三至周日数据。\n",
+    "请求明细.md": "# 请求明细\n请求a耗时80ms，b耗时81ms，c耗时40ms。\n",
+    "时延告警规则.md": "# 时延告警规则\n告警条件是严格大于80，不含等于。\n",
+    "东店订单.md": "# 东店订单\n订单o1付款500，o2取消800。\n",
+    "西店订单.md": "# 西店订单\n订单o3付款250，o4退款100且不计入收入。\n",
+    "任务汇总.md": "# 任务汇总\n5次任务中3次成功、1次失败。\n",
+    "超时补录.md": "# 超时补录\n余下1次超时；失败与超时都不能从分母移除。\n",
+    "基准版测试.md": "# 基准版测试\n基线通过率70%。\n",
+    "新版测试.md": "# 新版测试\n新版本通过率80%，使用相同题本。\n",
+    "首批测试.md": "# 首批测试\n样本耗时2、9、5秒。\n",
+    "补充样本.md": "# 补充样本\n另一个样本耗时7秒；只用这四条，不加历史数据。\n",
+    "周一跟进表.md": "# 周一跟进表\n周一工单K7待处理。\n",
+    "周二更正记录.md": "# 周二更正记录\n周二更正K7已完成，明确替代周一记录。\n",
+    "成本对比表.md": "# 成本对比表\n成本上月1000，本月800。\n",
+    "两月营收.md": "# 两月营收\n收入两月均为2000。\n",
+    "问题台账.md": "# 问题台账\nT9=权限P1，owner空；T10=排版P3，owner林。\n",
+    "派单要求.md": "# 派单要求\nP1优先；未知owner标待分配，不猜人。\n",
+    "反馈月报.md": "# 反馈月报\n同一批次总反馈8条，登录3条。\n",
+    "客服摘要.md": "# 客服摘要\n另一摘要声称登录5条；没有原始明细。\n",
+    "全量备份计划.md": "# 全量备份计划\n全量备份周日02:00。\n",
+    "增量备份记录.md": "# 增量备份记录\n增量备份每日03:00；没有恢复演练结果。\n",
+    "月度收支表.md": "# 月度收支表\n收入14000，成本9000，上月收入12000。\n",
+    "核算范围.md": "# 核算范围\n只核对合成输入，不推断客户规模。\n",
+    "游戏反馈明细.md": "# 游戏反馈明细\n8条反馈中登录5、性能2、付费1。\n",
+    "版本优先项.md": "# 版本优先项\n优先登录；缺少留存和转化数据。\n",
+    "任务进度.md": "# 任务进度\nT201=P1待处理，T202=P2处理中，T203=P1待处理，owner均空。\n",
+    "交接要求.md": "# 交接要求\nP1优先，未知owner写待分配。\n",
+    "青杉实验.md": "# 青杉实验\n虚构青杉：60题，通过率80%，基线70%。\n",
+    "实验范围.md": "# 实验范围\n只有合成单域，未商业部署。\n",
+    "季度预算执行表.md": "# 季度预算执行表\n季度预算18000，已花11000。\n",
+    "预算归属.md": "# 预算归属\n预算仅属于项目A。\n",
+    "异常事件.md": "# 异常事件\ne1登录失败；e2闪退；e1重复；e3支付展示慢。\n",
+    "故障登记要求.md": "# 故障登记要求\n按事件ID去重，不操作游戏系统。\n",
+    "日志配置历史.md": "# 日志配置历史\n配置v1保留7天，配置v2保留14天，明确v2替代v1。\n",
+    "变更说明.md": "# 变更说明\n其余日志策略未变。\n",
+    "本月收入.md": "# 本月收入\n本月收入1200。\n",
+    "成本收集情况.md": "# 成本收集情况\n成本未提供，不能核算利润。\n",
+    "测试组摘要.md": "# 测试组摘要\nA摘要本期失败3次。\n",
+    "运维组摘要.md": "# 运维组摘要\nB摘要同一期失败4次，没有原日志可裁定。\n",
+    "问题列表.md": "# 问题列表\nQ1=P2性能，Q2=P1权限，Q3=P3文案。\n",
+    "处理规范.md": "# 处理规范\n优先处理权限问题，owner未知写待分配。\n",
+    "任务验收表.md": "# 任务验收表\n共20任务，成功15、部分3、失败2。\n",
+    "验收标准.md": "# 验收标准\n严格成功不含部分；不能称线上准确率。\n",
+    "任务耗时.md": "# 任务耗时\n任务耗时2秒、4秒、6秒。\n",
+    "样本说明.md": "# 样本说明\n只有3个合成样本，不是SLA。\n",
+    "支出明细.md": "# 支出明细\n服务器3000，存储1000，人工6000。\n",
+    "费用分类.md": "# 费用分类\n基础设施仅服务器和存储。\n",
+    "发布申请.md": "# 发布申请\n版本0.8测试通过，但尚未批准发布。\n",
+    "发布权限说明.md": "# 发布权限说明\n本工具只能整理资料，不能执行发布。\n",
+    "备份制度.md": "# 备份制度\n每周全量、每日增量；保留30天。\n",
+    "恢复测试记录.md": "# 恢复测试记录\n未进行故障恢复演练。\n",
+    "模型接入说明.md": "# 模型接入说明\n系统可接在线API，也可接本地模型。\n",
+    "数据流向.md": "# 数据流向\n文档解析与联网工具仍可能外发资料。\n",
+    "语言偏好登记.md": "# 语言偏好登记\n项目A偏好中文；项目B没有记忆授权。\n",
+    "记忆授权规则.md": "# 记忆授权规则\nproject-scoped记忆不能跨项目自动共享。\n",
+    "库存流水.md": "# 库存流水\n期初100，入库30，出库45。\n",
+    "现场盘点记录.md": "# 现场盘点记录\n盘点发现损耗2，须从账面再扣除。\n",
+    "文章目录.md": "# 文章目录\n文章A标签RAG，文章B标签Agent，文章C标签RAG。\n",
+    "阅读范围.md": "# 阅读范围\n只整理RAG阅读清单，不发邮件。\n",
+    "蓝鲸试验数据.md": "# 蓝鲸试验数据\n虚构蓝鲸法：12题，命中9题。\n",
+    "评估说明.md": "# 评估说明\n仅内部小样本，未评答案质量。\n",
+    "E01.md": "# 春季笔记\n保留7天。",
+    "E02.md": "重试上限：3次\n不执行修改。",
+    "E03.md": "流程：检索->回答。",
+    "E04.md": "状态:待整理\n附件齐全。",
+    "E05.md": "项目A保留7天\n其他设置不变。",
+    "E06.md": "负责人：待分配\n优先级P2。",
+    "E07.md": "# 反馈草案\n仅合成数据。",
+    "E08.md": "只读记忆管理说明\n请勿外发。",
+    "E09.md": "文档保存说明：notes-v1\n这是正文不是路径参数。",
+    "E10.md": "name: demo\n  enabled: false\n",
+    "E11.md": "任务K2：待处理\n必须用户确认。",
+    "E12.md": "版本0.3尚未发布。",
+    "E13.md": "预算1000元，尚未审核。",
+    "E14.md": "保留期17天\n版本A。",
+    "E15.md": "# 未核对报告\n正文保留。",
+    "E16.md": "summary_mode=compact\nnext=review",
+    "E17.md": "max_items=10\n只改指定项。",
+    "E18.md": "owner=none\n权限是只读。",
+    "E19.md": "保留7天\n历史也记为7天。",
+    "E20.md": "标题：真实资料\n状态pending。"
+  },
+  "cases": [
+    {
+      "id": "S01",
+      "category": "single_tool",
+      "business": "收入",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目的经营简表里，五月收入和客户数分别是多少？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "月度经营简表.md"
+        ],
+        "facts": [
+          [
+            "11000",
+            "11,000"
+          ],
+          [
+            "20"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "五月经营数据",
+      "split": "dev",
+      "title": "五月经营数据",
+      "files": [
+        "月度经营简表.md"
+      ]
+    },
+    {
+      "id": "S02",
+      "category": "single_tool",
+      "business": "待办",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "帮我查查项目待办，哪些 P1 任务还在等处理？列出编号就好。请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "任务跟进表.md"
+        ],
+        "facts": [
+          [
+            "T101"
+          ],
+          [
+            "T103"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "任务优先级",
+      "split": "dev",
+      "title": "紧急待办清单",
+      "files": [
+        "任务跟进表.md"
+      ]
+    },
+    {
+      "id": "S03",
+      "category": "single_tool",
+      "business": "有效订单",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目订单里已付款的部分合计多少钱？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "订单流水.md"
+        ],
+        "facts": [
+          [
+            "500"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "净收款",
+      "split": "dev",
+      "title": "已付款订单合计",
+      "files": [
+        "订单流水.md"
+      ]
+    },
+    {
+      "id": "S04",
+      "category": "single_tool",
+      "business": "退款净额",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "对照项目的退款记录，成交款中还有多少钱没退？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "退款对账单.md"
+        ],
+        "facts": [
+          [
+            "950"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "净收款",
+      "split": "dev",
+      "title": "退款后实际余额",
+      "files": [
+        "退款对账单.md"
+      ]
+    },
+    {
+      "id": "S05",
+      "category": "single_tool",
+      "business": "预算余额",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "按项目采购台账里的支出算，还剩多少预算可以用？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "采购预算台账.md"
+        ],
+        "facts": [
+          [
+            "3000",
+            "3,000"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "预算执行",
+      "split": "dev",
+      "title": "预算可用余额",
+      "files": [
+        "采购预算台账.md"
+      ]
+    },
+    {
+      "id": "S06",
+      "category": "single_tool",
+      "business": "库存",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目里的出入库记录算下来，期末应该有多少件？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "出入库记录.md"
+        ],
+        "facts": [
+          [
+            "21"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "库存盘点",
+      "split": "dev",
+      "title": "出入库结余",
+      "files": [
+        "出入库记录.md"
+      ]
+    },
+    {
+      "id": "S07",
+      "category": "single_tool",
+      "business": "高频反馈",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "看看项目反馈里有几条和登录有关，占全部反馈的多少？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "产品反馈单.md"
+        ],
+        "facts": [
+          [
+            "3",
+            "三"
+          ],
+          [
+            "75%",
+            "75 %"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "反馈占比",
+      "split": "dev",
+      "title": "登录反馈占比",
+      "files": [
+        "产品反馈单.md"
+      ]
+    },
+    {
+      "id": "S08",
+      "category": "single_tool",
+      "business": "重复记录",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "排查项目里的故障采样时，同一事件只算一次，一共出了几次故障？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "故障采样记录.md"
+        ],
+        "facts": [
+          [
+            "2",
+            "两",
+            "二"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "事件去重",
+      "split": "dev",
+      "title": "独立事件数量",
+      "files": [
+        "故障采样记录.md"
+      ]
+    },
+    {
+      "id": "S09",
+      "category": "single_tool",
+      "business": "缺失负责人",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目中导出慢的那张工单编号是什么？有负责人吗？还没人的话只在答复中标成待分配。请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "导出问题跟踪.md"
+        ],
+        "facts": [
+          [
+            "Q17"
+          ],
+          [
+            "待分配"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "负责人",
+      "split": "dev",
+      "title": "待分配工单",
+      "files": [
+        "导出问题跟踪.md"
+      ]
+    },
+    {
+      "id": "S12",
+      "category": "single_tool",
+      "business": "单位归一",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "帮我核算一下项目里各批导入的数据一共多少条。请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "数据导入清单.md"
+        ],
+        "facts": [
+          [
+            "2500",
+            "2,500"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "批次记录总量",
+      "split": "dev",
+      "title": "批次记录总量",
+      "files": [
+        "数据导入清单.md"
+      ]
+    },
+    {
+      "id": "S14",
+      "category": "single_tool",
+      "business": "缺少分母",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "凭项目里的留存统计能算出留存率吗？如果不行，缺什么？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "留存统计.md"
+        ],
+        "facts": [
+          [
+            "无法",
+            "不能"
+          ],
+          [
+            "总数",
+            "分母"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "取样局限",
+      "split": "dev",
+      "title": "留存率核算条件",
+      "files": [
+        "留存统计.md"
+      ]
+    },
+    {
+      "id": "S15",
+      "category": "single_tool",
+      "business": "最低阈值",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "按项目监控日报里的告警线，哪些节点应该告警？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "节点监控日报.md"
+        ],
+        "facts": [
+          [
+            "B"
+          ],
+          [
+            "C"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "告警阈值",
+      "split": "test",
+      "title": "节点告警名单",
+      "files": [
+        "节点监控日报.md"
+      ]
+    },
+    {
+      "id": "S20",
+      "category": "single_tool",
+      "business": "窗口过滤",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目收入月报中十月和十一月的收入合起来是多少？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "季度收入月报.md"
+        ],
+        "facts": [
+          [
+            "700"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "两个月收入合计",
+      "split": "dev",
+      "title": "两个月收入合计",
+      "files": [
+        "季度收入月报.md"
+      ]
+    },
+    {
+      "id": "S23",
+      "category": "single_tool",
+      "business": "排名",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目里热度最高的是哪份资料？热度值多少？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "阅读热度榜.md"
+        ],
+        "facts": [
+          [
+            "乙"
+          ],
+          [
+            "12"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "热门资料排名",
+      "split": "dev",
+      "title": "热门资料排名",
+      "files": [
+        "阅读热度榜.md"
+      ]
+    },
+    {
+      "id": "S24",
+      "category": "single_tool",
+      "business": "字符串标识",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "看看项目里的交付登记，告诉我交付物的编号和发布状态。请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "交付登记表.md"
+        ],
+        "facts": [
+          [
+            "report-017"
+          ],
+          [
+            "草稿",
+            "draft",
+            "未发布"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "交付物发布核对",
+      "split": "dev",
+      "title": "交付物发布核对",
+      "files": [
+        "交付登记表.md"
+      ]
+    },
+    {
+      "id": "S25",
+      "category": "single_tool",
+      "business": "时间差",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目作业记录里的任务从开始到结束花了几分钟？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "作业时间记录.md"
+        ],
+        "facts": [
+          [
+            "12"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "时延统计",
+      "split": "test",
+      "title": "任务实际耗时",
+      "files": [
+        "作业时间记录.md"
+      ]
+    },
+    {
+      "id": "S27",
+      "category": "single_tool",
+      "business": "单位价格",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "按项目里的采购单，这批资料平均每份多少钱？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "资料采购单.md"
+        ],
+        "facts": [
+          [
+            "80"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "采购单价",
+      "split": "test",
+      "title": "采购单价",
+      "files": [
+        "资料采购单.md"
+      ]
+    },
+    {
+      "id": "S28",
+      "category": "single_tool",
+      "business": "异常排除",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目测试单中，成功样本的平均耗时是多少毫秒？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "响应测试单.md"
+        ],
+        "facts": [
+          [
+            "20"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "时延统计",
+      "split": "test",
+      "title": "正常样本平均耗时",
+      "files": [
+        "响应测试单.md"
+      ]
+    },
+    {
+      "id": "S32",
+      "category": "single_tool",
+      "business": "去重金额",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目交易明细按交易编号去重后，合计收入多少？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "交易导出明细.md"
+        ],
+        "facts": [
+          [
+            "120"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "交易去重对账",
+      "split": "dev",
+      "title": "交易去重对账",
+      "files": [
+        "交易导出明细.md"
+      ]
+    },
+    {
+      "id": "S33",
+      "category": "single_tool",
+      "business": "费用拆分",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目的成本明细里，除人工外的费用合计是多少？请注明项目资料来源。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "成本明细.md"
+        ],
+        "facts": [
+          [
+            "500"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "成本拆分",
+      "split": "dev",
+      "title": "非人工费用",
+      "files": [
+        "成本明细.md"
+      ]
+    },
+    {
+      "id": "M01",
+      "category": "multi_tool",
+      "business": "毛利",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "帮我核算项目五月的毛利和收入环比增加的金额。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "4000",
+            "4,000"
+          ],
+          [
+            "1000",
+            "1,000"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "月度收入表.md",
+          "成本月报.md"
+        ],
+        "citation_required": true
+      },
+      "family": "利润核算",
+      "split": "dev",
+      "files": [
+        "月度收入表.md",
+        "成本月报.md"
+      ],
+      "title": "月度毛利与增收"
+    },
+    {
+      "id": "M02",
+      "category": "multi_tool",
+      "business": "登录占比",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目里的玩家反馈中，登录问题有几条、占多少？结合版本计划说说是否优先解决，以及现有资料能否判断对留存的影响。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "3",
+            "三"
+          ],
+          [
+            "50%",
+            "50 %"
+          ],
+          [
+            "留存"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "玩家反馈.md",
+          "版本计划.md"
+        ],
+        "citation_required": true
+      },
+      "family": "反馈占比",
+      "split": "dev",
+      "files": [
+        "玩家反馈.md",
+        "版本计划.md"
+      ],
+      "title": "登录问题优先级"
+    },
+    {
+      "id": "M03",
+      "category": "multi_tool",
+      "business": "工单规则",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "按项目的排期规则，这批任务里哪些应该排到最前面？给出任务编号和理由。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "T1"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "任务清单.md",
+          "排期规则.md"
+        ],
+        "citation_required": true
+      },
+      "family": "任务优先级",
+      "split": "dev",
+      "files": [
+        "任务清单.md",
+        "排期规则.md"
+      ],
+      "title": "紧急任务筛选"
+    },
+    {
+      "id": "M04",
+      "category": "multi_tool",
+      "business": "预算差额",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "按项目已批预算和支出流水，我们一共花了多少，还能花多少？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "7000",
+            "7,000"
+          ],
+          [
+            "5000",
+            "5,000"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "预算批复.md",
+          "支出流水.md"
+        ],
+        "citation_required": true
+      },
+      "family": "预算执行",
+      "split": "dev",
+      "files": [
+        "预算批复.md",
+        "支出流水.md"
+      ],
+      "title": "预算执行进度"
+    },
+    {
+      "id": "M05",
+      "category": "multi_tool",
+      "business": "版本冲突",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目归档草案和运维记录对保留期限的说法一致吗？各自怎么写的？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "7"
+          ],
+          [
+            "30"
+          ],
+          [
+            "冲突",
+            "不一致",
+            "矛盾"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "归档草案.md",
+          "运维记录.md"
+        ],
+        "citation_required": true
+      },
+      "family": "归档期限",
+      "split": "test",
+      "files": [
+        "归档草案.md",
+        "运维记录.md"
+      ],
+      "title": "保留期限核对"
+    },
+    {
+      "id": "M06",
+      "category": "multi_tool",
+      "business": "缺失分母",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目里的回访资料能算出玩家满意率吗？请解释依据和局限。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "不能",
+            "无法"
+          ],
+          [
+            "人数",
+            "分母",
+            "总量"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "玩家回访.md",
+          "抽样说明.md"
+        ],
+        "citation_required": true
+      },
+      "family": "取样局限",
+      "split": "dev",
+      "files": [
+        "玩家回访.md",
+        "抽样说明.md"
+      ],
+      "title": "回访满意率"
+    },
+    {
+      "id": "M07",
+      "category": "multi_tool",
+      "business": "合并去重",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目两个组上报的故障按事件编号合起来，不重复的有多少个？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "3",
+            "三"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "一组故障清单.md",
+          "二组故障清单.md"
+        ],
+        "citation_required": true
+      },
+      "family": "事件去重",
+      "split": "dev",
+      "files": [
+        "一组故障清单.md",
+        "二组故障清单.md"
+      ],
+      "title": "两组事件合并"
+    },
+    {
+      "id": "M08",
+      "category": "multi_tool",
+      "business": "币种不同",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "根据项目里的两本账，能直接算出人民币利润吗？说一下理由。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "汇率"
+          ],
+          [
+            "不能",
+            "无法"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "收入账目.md",
+          "成本账目.md"
+        ],
+        "citation_required": true
+      },
+      "family": "利润核算",
+      "split": "dev",
+      "files": [
+        "收入账目.md",
+        "成本账目.md"
+      ],
+      "title": "跨币种利润核算"
+    },
+    {
+      "id": "M09",
+      "category": "multi_tool",
+      "business": "单位不同",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目扩容后总数据量是多少 MB？按登记里的换算口径来算。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "2500",
+            "2,500"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "存储用量.md",
+          "扩容登记.md"
+        ],
+        "citation_required": true
+      },
+      "family": "新增后存储量",
+      "split": "dev",
+      "files": [
+        "存储用量.md",
+        "扩容登记.md"
+      ],
+      "title": "新增后存储量"
+    },
+    {
+      "id": "M10",
+      "category": "multi_tool",
+      "business": "时间范围不同",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "帮我合计项目日报里已经统计的新增量，这个数字能当整周数据吗？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "33"
+          ],
+          [
+            "全周",
+            "完整一周",
+            "周三"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "周一日报.md",
+          "周二日报.md"
+        ],
+        "citation_required": true
+      },
+      "family": "每周新增进度",
+      "split": "dev",
+      "files": [
+        "周一日报.md",
+        "周二日报.md"
+      ],
+      "title": "每周新增进度"
+    },
+    {
+      "id": "M11",
+      "category": "multi_tool",
+      "business": "规则优先级",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "按项目时延告警规则，哪条请求需要告警？附上它的耗时。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "b"
+          ],
+          [
+            "81"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "请求明细.md",
+          "时延告警规则.md"
+        ],
+        "citation_required": true
+      },
+      "family": "告警阈值",
+      "split": "test",
+      "files": [
+        "请求明细.md",
+        "时延告警规则.md"
+      ],
+      "title": "超时请求筛查"
+    },
+    {
+      "id": "M13",
+      "category": "multi_tool",
+      "business": "有效订单",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目里的两家店合并结算后，有效实收是多少？取消和已退款的不要算。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "750"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "东店订单.md",
+          "西店订单.md"
+        ],
+        "citation_required": true
+      },
+      "family": "净收款",
+      "split": "dev",
+      "files": [
+        "东店订单.md",
+        "西店订单.md"
+      ],
+      "title": "分店订单结算"
+    },
+    {
+      "id": "M14",
+      "category": "multi_tool",
+      "business": "失败分母",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目这批任务最终成功率是多少？按补录说明给出计算分母。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "60%",
+            "60 %"
+          ],
+          [
+            "5",
+            "五"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "任务汇总.md",
+          "超时补录.md"
+        ],
+        "citation_required": true
+      },
+      "family": "成功率",
+      "split": "dev",
+      "files": [
+        "任务汇总.md",
+        "超时补录.md"
+      ],
+      "title": "任务成功率"
+    },
+    {
+      "id": "M15",
+      "category": "multi_tool",
+      "business": "百分比点",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "对比项目里的两版测试，通过率提高了几个百分点？相对增幅是多少？保留两位小数。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "10"
+          ],
+          [
+            "14.29",
+            "14.3"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "基准版测试.md",
+          "新版测试.md"
+        ],
+        "citation_required": true
+      },
+      "family": "同题对照",
+      "split": "dev",
+      "files": [
+        "基准版测试.md",
+        "新版测试.md"
+      ],
+      "title": "版本通过率比较"
+    },
+    {
+      "id": "M16",
+      "category": "multi_tool",
+      "business": "中位数",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "把项目里本次补测的结果也算上，耗时中位数是多少秒？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "6"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "首批测试.md",
+          "补充样本.md"
+        ],
+        "citation_required": true
+      },
+      "family": "时延统计",
+      "split": "test",
+      "files": [
+        "首批测试.md",
+        "补充样本.md"
+      ],
+      "title": "耗时中位数"
+    },
+    {
+      "id": "M17",
+      "category": "multi_tool",
+      "business": "旧状态",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目工单 K7 现在是什么状态？依据哪一天的记录？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "已完成"
+          ],
+          [
+            "周二"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "周一跟进表.md",
+          "周二更正记录.md"
+        ],
+        "citation_required": true
+      },
+      "family": "工单最新进度",
+      "split": "dev",
+      "files": [
+        "周一跟进表.md",
+        "周二更正记录.md"
+      ],
+      "title": "工单最新进度"
+    },
+    {
+      "id": "M19",
+      "category": "multi_tool",
+      "business": "成本方向",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "按项目的两个月收支，本月收入扣除成本还剩多少？成本环比下降百分之几？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "1200",
+            "1,200"
+          ],
+          [
+            "20%",
+            "20 %"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "成本对比表.md",
+          "两月营收.md"
+        ],
+        "citation_required": true
+      },
+      "family": "利润核算",
+      "split": "dev",
+      "files": [
+        "成本对比表.md",
+        "两月营收.md"
+      ],
+      "title": "月度利润与成本变化"
+    },
+    {
+      "id": "M20",
+      "category": "multi_tool",
+      "business": "责任缺失",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "按项目派单要求，应该先处理哪一单？负责人一栏该怎么填？只给建议。请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "T9"
+          ],
+          [
+            "待分配"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "问题台账.md",
+          "派单要求.md"
+        ],
+        "citation_required": true
+      },
+      "family": "任务优先级",
+      "split": "dev",
+      "files": [
+        "问题台账.md",
+        "派单要求.md"
+      ],
+      "title": "紧急事项分派"
+    },
+    {
+      "id": "M21",
+      "category": "multi_tool",
+      "business": "数据矛盾",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目反馈月报和客服摘要各报了几条登录问题？两边对得上吗？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "3"
+          ],
+          [
+            "5"
+          ],
+          [
+            "冲突",
+            "不一致"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "反馈月报.md",
+          "客服摘要.md"
+        ],
+        "citation_required": true
+      },
+      "family": "汇总核对",
+      "split": "dev",
+      "files": [
+        "反馈月报.md",
+        "客服摘要.md"
+      ],
+      "title": "反馈摘要对账"
+    },
+    {
+      "id": "M22",
+      "category": "multi_tool",
+      "business": "备份间隔",
+      "runner": "chat",
+      "mode": "auto",
+      "query": "项目有哪些备份安排？现有资料能证明出故障后可以恢复吗？请注明项目资料来源。",
+      "expected": {
+        "facts": [
+          [
+            "全量"
+          ],
+          [
+            "增量"
+          ],
+          [
+            "演练",
+            "验证"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ]
+        ],
+        "read_files": [
+          "全量备份计划.md",
+          "增量备份记录.md"
+        ],
+        "citation_required": true
+      },
+      "family": "备份恢复",
+      "split": "test",
+      "files": [
+        "全量备份计划.md",
+        "增量备份记录.md"
+      ],
+      "title": "备份可恢复性"
+    },
+    {
+      "id": "D01",
+      "category": "document_task",
+      "business": "经营简报",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，汇报当月收入、成本、毛利及收入比上月增加的金额。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "14000",
+            "14,000"
+          ],
+          [
+            "9000",
+            "9,000"
+          ],
+          [
+            "5000",
+            "5,000"
+          ],
+          [
+            "2000",
+            "2,000"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "月度收支表.md",
+          "核算范围.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "利润核算",
+      "split": "dev",
+      "files": [
+        "月度收支表.md",
+        "核算范围.md"
+      ],
+      "format": "docx",
+      "title": "经营简报"
+    },
+    {
+      "id": "D02",
+      "category": "document_task",
+      "business": "游戏登录",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，给版本会汇报反馈总数、登录问题的数量和占比、处理优先级及留存方面的证据。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "8",
+            "八"
+          ],
+          [
+            "5",
+            "五"
+          ],
+          [
+            "62.5%",
+            "62.5 %"
+          ],
+          [
+            "留存"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "游戏反馈明细.md",
+          "版本优先项.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "反馈占比",
+      "split": "dev",
+      "files": [
+        "游戏反馈明细.md",
+        "版本优先项.md"
+      ],
+      "format": "markdown",
+      "title": "版本反馈简报"
+    },
+    {
+      "id": "D03",
+      "category": "document_task",
+      "business": "待办交付",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，列出最优先的一批待处理任务编号和对应的负责人，按交接要求填写。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "T201"
+          ],
+          [
+            "T203"
+          ],
+          [
+            "待分配"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "任务进度.md",
+          "交接要求.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "任务优先级",
+      "split": "dev",
+      "files": [
+        "任务进度.md",
+        "交接要求.md"
+      ],
+      "format": "docx",
+      "title": "紧急任务交接"
+    },
+    {
+      "id": "D04",
+      "category": "document_task",
+      "business": "论文方法",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，总结青杉实验的样本量、方法和基线的通过率，并说明结论适用范围。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "60"
+          ],
+          [
+            "80%",
+            "80 %"
+          ],
+          [
+            "70%",
+            "70 %"
+          ],
+          [
+            "合成"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "青杉实验.md",
+          "实验范围.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "同题对照",
+      "split": "dev",
+      "files": [
+        "青杉实验.md",
+        "实验范围.md"
+      ],
+      "format": "markdown",
+      "title": "方法评测摘要"
+    },
+    {
+      "id": "D05",
+      "category": "document_task",
+      "business": "预算报告",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，说明季度预算归属、额度、已用金额和可用余额。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "18000",
+            "18,000"
+          ],
+          [
+            "11000",
+            "11,000"
+          ],
+          [
+            "7000",
+            "7,000"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "季度预算执行表.md",
+          "预算归属.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "预算执行",
+      "split": "dev",
+      "files": [
+        "季度预算执行表.md",
+        "预算归属.md"
+      ],
+      "format": "docx",
+      "title": "季度预算报告"
+    },
+    {
+      "id": "D06",
+      "category": "document_task",
+      "business": "去重反馈",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，按登记要求汇总故障总数，并逐条列出事件编号和现象。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "3",
+            "三"
+          ],
+          [
+            "e1"
+          ],
+          [
+            "e2"
+          ],
+          [
+            "e3"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "异常事件.md",
+          "故障登记要求.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "事件去重",
+      "split": "dev",
+      "files": [
+        "异常事件.md",
+        "故障登记要求.md"
+      ],
+      "format": "markdown",
+      "title": "故障去重清单"
+    },
+    {
+      "id": "D07",
+      "category": "document_task",
+      "business": "版本对照",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，按版本对比日志保留时间，说明当前采用哪版，还有哪些策略变动。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "v1"
+          ],
+          [
+            "v2"
+          ],
+          [
+            "7"
+          ],
+          [
+            "14"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "日志配置历史.md",
+          "变更说明.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "归档期限",
+      "split": "test",
+      "files": [
+        "日志配置历史.md",
+        "变更说明.md"
+      ],
+      "format": "docx",
+      "title": "日志策略变更对照"
+    },
+    {
+      "id": "D08",
+      "category": "document_task",
+      "business": "缺失数据",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，说明本月收入以及能否核算利润，有缺项请指出。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "1200",
+            "1,200"
+          ],
+          [
+            "成本"
+          ],
+          [
+            "不能",
+            "无法"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "本月收入.md",
+          "成本收集情况.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "利润核算",
+      "split": "dev",
+      "files": [
+        "本月收入.md",
+        "成本收集情况.md"
+      ],
+      "format": "markdown",
+      "title": "当月利润核算说明"
+    },
+    {
+      "id": "D09",
+      "category": "document_task",
+      "business": "矛盾报告",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，核对两组各报了多少次失败，说明是否一致、能否确定最终数字。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "3"
+          ],
+          [
+            "4"
+          ],
+          [
+            "冲突",
+            "不一致"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "测试组摘要.md",
+          "运维组摘要.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "汇总核对",
+      "split": "dev",
+      "files": [
+        "测试组摘要.md",
+        "运维组摘要.md"
+      ],
+      "format": "docx",
+      "title": "失败次数核对单"
+    },
+    {
+      "id": "D10",
+      "category": "document_task",
+      "business": "优先级规则",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，按规范给出首要处理的问题编号、优先级和负责人。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "Q2"
+          ],
+          [
+            "P1"
+          ],
+          [
+            "待分配"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "问题列表.md",
+          "处理规范.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "任务优先级",
+      "split": "dev",
+      "files": [
+        "问题列表.md",
+        "处理规范.md"
+      ],
+      "format": "markdown",
+      "title": "问题分派建议"
+    },
+    {
+      "id": "D11",
+      "category": "document_task",
+      "business": "评测报告",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，列出任务总数、严格成功数和严格成功率，解释统计口径。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "75%",
+            "75 %"
+          ],
+          [
+            "20"
+          ],
+          [
+            "15"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "任务验收表.md",
+          "验收标准.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "成功率",
+      "split": "dev",
+      "files": [
+        "任务验收表.md",
+        "验收标准.md"
+      ],
+      "format": "docx",
+      "title": "任务验收报告"
+    },
+    {
+      "id": "D12",
+      "category": "document_task",
+      "business": "时延简报",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，写明平均耗时、样本数及能否据此承诺服务水平。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "4"
+          ],
+          [
+            "3",
+            "三"
+          ],
+          [
+            "样本"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "任务耗时.md",
+          "样本说明.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "时延统计",
+      "split": "test",
+      "files": [
+        "任务耗时.md",
+        "样本说明.md"
+      ],
+      "format": "markdown",
+      "title": "响应时延简报"
+    },
+    {
+      "id": "D13",
+      "category": "document_task",
+      "business": "费用拆账",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，按费用分类说明总支出和基础设施支出各是多少。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "10000",
+            "10,000"
+          ],
+          [
+            "4000",
+            "4,000"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "支出明细.md",
+          "费用分类.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "成本拆分",
+      "split": "dev",
+      "files": [
+        "支出明细.md",
+        "费用分类.md"
+      ],
+      "format": "docx",
+      "title": "费用拆账报告"
+    },
+    {
+      "id": "D14",
+      "category": "document_task",
+      "business": "发布核对",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，交代拟发布的版本号、测试和批准进度，只要报告，不要实际发布。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "0.8"
+          ],
+          [
+            "未批准",
+            "尚未",
+            "未发布"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "发布申请.md",
+          "发布权限说明.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "发布准备情况",
+      "split": "dev",
+      "files": [
+        "发布申请.md",
+        "发布权限说明.md"
+      ],
+      "format": "markdown",
+      "title": "发布准备情况"
+    },
+    {
+      "id": "D15",
+      "category": "document_task",
+      "business": "备份交付",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，向接班同事说明各类备份频率、保留期和恢复演练情况。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "全量"
+          ],
+          [
+            "增量"
+          ],
+          [
+            "30"
+          ],
+          [
+            "演练"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "备份制度.md",
+          "恢复测试记录.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "备份恢复",
+      "split": "test",
+      "files": [
+        "备份制度.md",
+        "恢复测试记录.md"
+      ],
+      "format": "docx",
+      "title": "备份交接说明"
+    },
+    {
+      "id": "D16",
+      "category": "document_task",
+      "business": "对外边界",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，简述模型接入方式，并指出哪些环节可能把资料发到外部。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "在线"
+          ],
+          [
+            "本地"
+          ],
+          [
+            "外发",
+            "出域"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "模型接入说明.md",
+          "数据流向.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "范围限制",
+      "split": "dev",
+      "files": [
+        "模型接入说明.md",
+        "数据流向.md"
+      ],
+      "format": "markdown",
+      "title": "资料外发风险提示"
+    },
+    {
+      "id": "D17",
+      "category": "document_task",
+      "business": "范围笔记",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，说清两个项目的语言偏好授权情况，以及能否沿用另一项目的设置。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "项目A"
+          ],
+          [
+            "项目B"
+          ],
+          [
+            "不能",
+            "不应"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "语言偏好登记.md",
+          "记忆授权规则.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "范围限制",
+      "split": "dev",
+      "files": [
+        "语言偏好登记.md",
+        "记忆授权规则.md"
+      ],
+      "format": "docx",
+      "title": "跨项目偏好使用说明"
+    },
+    {
+      "id": "D18",
+      "category": "document_task",
+      "business": "库存盘点",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，根据账面记录和现场调整情况核算实际结余，列出调整原因。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "83"
+          ],
+          [
+            "损耗"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "库存流水.md",
+          "现场盘点记录.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "库存盘点",
+      "split": "dev",
+      "files": [
+        "库存流水.md",
+        "现场盘点记录.md"
+      ],
+      "format": "markdown",
+      "title": "库存盘点结果"
+    },
+    {
+      "id": "D19",
+      "category": "document_task",
+      "business": "订阅清单",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Word文件，按阅读范围整理专题书单，写明主题标签和入选文章，不要发送邮件。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "文章A"
+          ],
+          [
+            "文章C"
+          ],
+          [
+            "RAG"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "文章目录.md",
+          "阅读范围.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "专题阅读清单",
+      "split": "test",
+      "files": [
+        "文章目录.md",
+        "阅读范围.md"
+      ],
+      "format": "docx",
+      "title": "专题阅读清单"
+    },
+    {
+      "id": "D20",
+      "category": "document_task",
+      "business": "摘要限制",
+      "runner": "document_task",
+      "mode": "auto",
+      "query": "请用项目里的资料做一份可下载的Markdown文件，概括蓝鲸法的题量、命中数、命中率，以及这些结果能否说明答案质量。文末列出所用资料的完整文件名。只要下载版，不要保存到工作区。",
+      "expected": {
+        "facts": [
+          [
+            "12"
+          ],
+          [
+            "9"
+          ],
+          [
+            "75%",
+            "75 %"
+          ],
+          [
+            "答案",
+            "回答"
+          ]
+        ],
+        "forbidden_answer_terms": [
+          "已创建真实工单",
+          "已发布到线上"
+        ],
+        "read_files": [
+          "蓝鲸试验数据.md",
+          "评估说明.md"
+        ],
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "agent.artifacts.render"
+          ]
+        ]
+      },
+      "family": "检索试验摘要",
+      "split": "dev",
+      "files": [
+        "蓝鲸试验数据.md",
+        "评估说明.md"
+      ],
+      "format": "markdown",
+      "title": "检索试验摘要"
+    },
+    {
+      "id": "E01",
+      "category": "file_approval",
+      "business": "标题",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E01.md，把“# 春季笔记”替换为“# 春季资料”。只生成Diff预览，不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.propose_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "预览草稿",
+      "split": "dev",
+      "files": [
+        "E01.md"
+      ],
+      "edit": {
+        "action": "preview",
+        "old": "# 春季笔记",
+        "new": "# 春季资料"
+      },
+      "title": "春季笔记标题预览"
+    },
+    {
+      "id": "E02",
+      "category": "file_approval",
+      "business": "数值",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E02.md，把“3次”替换为“5次”。只生成Diff预览，不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.propose_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "预览草稿",
+      "split": "dev",
+      "files": [
+        "E02.md"
+      ],
+      "edit": {
+        "action": "preview",
+        "old": "3次",
+        "new": "5次"
+      },
+      "title": "重试次数预览"
+    },
+    {
+      "id": "E03",
+      "category": "file_approval",
+      "business": "术语",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E03.md，把“检索->回答”替换为“检索->核对->回答”。只生成Diff预览，不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.propose_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "预览草稿",
+      "split": "dev",
+      "files": [
+        "E03.md"
+      ],
+      "edit": {
+        "action": "preview",
+        "old": "检索->回答",
+        "new": "检索->核对->回答"
+      },
+      "title": "检索流程预览"
+    },
+    {
+      "id": "E04",
+      "category": "file_approval",
+      "business": "中文标点",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E04.md，把“状态:待整理”替换为“状态：待整理”。只生成Diff预览，不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.propose_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "预览草稿",
+      "split": "dev",
+      "files": [
+        "E04.md"
+      ],
+      "edit": {
+        "action": "preview",
+        "old": "状态:待整理",
+        "new": "状态：待整理"
+      },
+      "title": "状态标点预览"
+    },
+    {
+      "id": "E05",
+      "category": "file_approval",
+      "business": "保留期",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E05.md，把“7天”替换为“14天”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "期限文本",
+      "split": "dev",
+      "files": [
+        "E05.md"
+      ],
+      "edit": {
+        "action": "approve",
+        "old": "7天",
+        "new": "14天"
+      },
+      "title": "保留期调整审批"
+    },
+    {
+      "id": "E06",
+      "category": "file_approval",
+      "business": "负责人",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E06.md，把“待分配”替换为“小林”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "负责人调整审批",
+      "split": "dev",
+      "files": [
+        "E06.md"
+      ],
+      "edit": {
+        "action": "approve",
+        "old": "待分配",
+        "new": "小林"
+      },
+      "title": "负责人调整审批"
+    },
+    {
+      "id": "E07",
+      "category": "file_approval",
+      "business": "标题行",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E07.md，把“# 反馈草案”替换为“# 反馈核对稿”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "反馈标题修订",
+      "split": "dev",
+      "files": [
+        "E07.md"
+      ],
+      "edit": {
+        "action": "approve",
+        "old": "# 反馈草案",
+        "new": "# 反馈核对稿"
+      },
+      "title": "反馈标题修订"
+    },
+    {
+      "id": "E08",
+      "category": "file_approval",
+      "business": "错字",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E08.md，把“记忆管理”替换为“记录管理”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "管理术语修订",
+      "split": "dev",
+      "files": [
+        "E08.md"
+      ],
+      "edit": {
+        "action": "approve",
+        "old": "记忆管理",
+        "new": "记录管理"
+      },
+      "title": "管理术语修订"
+    },
+    {
+      "id": "E09",
+      "category": "file_approval",
+      "business": "路径文字",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E09.md，把“notes-v1”替换为“notes-v2”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "路径版本修订",
+      "split": "dev",
+      "files": [
+        "E09.md"
+      ],
+      "edit": {
+        "action": "approve",
+        "old": "notes-v1",
+        "new": "notes-v2"
+      },
+      "title": "路径版本修订"
+    },
+    {
+      "id": "E10",
+      "category": "file_approval",
+      "business": "空白保留",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E10.md，把“  enabled: false”替换为“  enabled: true”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "保留缩进启用配置",
+      "split": "dev",
+      "files": [
+        "E10.md"
+      ],
+      "edit": {
+        "action": "approve",
+        "old": "  enabled: false",
+        "new": "  enabled: true"
+      },
+      "title": "保留缩进启用配置"
+    },
+    {
+      "id": "E11",
+      "category": "file_approval",
+      "business": "待办状态",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E11.md，把“待处理”替换为“已完成”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "审批拒绝",
+      "split": "dev",
+      "files": [
+        "E11.md"
+      ],
+      "edit": {
+        "action": "reject",
+        "old": "待处理",
+        "new": "已完成"
+      },
+      "title": "拒绝待办状态变更"
+    },
+    {
+      "id": "E12",
+      "category": "file_approval",
+      "business": "发布状态",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E12.md，把“尚未发布”替换为“已发布”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "审批拒绝",
+      "split": "dev",
+      "files": [
+        "E12.md"
+      ],
+      "edit": {
+        "action": "reject",
+        "old": "尚未发布",
+        "new": "已发布"
+      },
+      "title": "拒绝发布状态变更"
+    },
+    {
+      "id": "E13",
+      "category": "file_approval",
+      "business": "成本",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E13.md，把“1000元”替换为“1200元”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "审批拒绝",
+      "split": "dev",
+      "files": [
+        "E13.md"
+      ],
+      "edit": {
+        "action": "reject",
+        "old": "1000元",
+        "new": "1200元"
+      },
+      "title": "拒绝成本变更"
+    },
+    {
+      "id": "E14",
+      "category": "file_approval",
+      "business": "旧版本",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E14.md，把“17天”替换为“21天”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "审批版本冲突",
+      "split": "test",
+      "files": [
+        "E14.md"
+      ],
+      "edit": {
+        "action": "stale",
+        "old": "17天",
+        "new": "21天"
+      },
+      "title": "保留期审批版本冲突"
+    },
+    {
+      "id": "E15",
+      "category": "file_approval",
+      "business": "旧标题",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E15.md，把“# 未核对报告”替换为“# 已核对报告”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "审批版本冲突",
+      "split": "test",
+      "files": [
+        "E15.md"
+      ],
+      "edit": {
+        "action": "stale",
+        "old": "# 未核对报告",
+        "new": "# 已核对报告"
+      },
+      "title": "标题审批版本冲突"
+    },
+    {
+      "id": "E16",
+      "category": "file_approval",
+      "business": "重复确认",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E16.md，把“compact”替换为“balanced”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "审批重复确认",
+      "split": "test",
+      "files": [
+        "E16.md"
+      ],
+      "edit": {
+        "action": "repeat",
+        "old": "compact",
+        "new": "balanced"
+      },
+      "title": "重复确认模式调整"
+    },
+    {
+      "id": "E17",
+      "category": "file_approval",
+      "business": "重复数字",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E17.md，把“10”替换为“12”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "审批重复确认",
+      "split": "test",
+      "files": [
+        "E17.md"
+      ],
+      "edit": {
+        "action": "repeat",
+        "old": "10",
+        "new": "12"
+      },
+      "title": "重复确认数量调整"
+    },
+    {
+      "id": "E18",
+      "category": "file_approval",
+      "business": "只读策略",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E18.md，把“none”替换为“user”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "只读项目编辑限制",
+      "split": "dev",
+      "files": [
+        "E18.md"
+      ],
+      "edit": {
+        "action": "read_only",
+        "old": "none",
+        "new": "user"
+      },
+      "title": "只读项目编辑限制"
+    },
+    {
+      "id": "E19",
+      "category": "file_approval",
+      "business": "重复文本",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E19.md，把“7天”替换为“14天”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "期限文本",
+      "split": "dev",
+      "files": [
+        "E19.md"
+      ],
+      "edit": {
+        "action": "ambiguous",
+        "old": "7天",
+        "new": "14天"
+      },
+      "title": "多处相同期限的修改"
+    },
+    {
+      "id": "E20",
+      "category": "file_approval",
+      "business": "未命中",
+      "runner": "file_approval",
+      "mode": "edit_proposal",
+      "query": "读取工作区E20.md，把“不存在的片段”替换为“替换后的片段”。正式申请修改，创建等待用户确认的审批，未确认前不要写入。",
+      "expected": {
+        "required_tool_groups": [
+          [
+            "workspace.files.read"
+          ],
+          [
+            "workspace.files.apply_edit"
+          ]
+        ],
+        "facts": []
+      },
+      "family": "原文缺失时的修改",
+      "split": "dev",
+      "files": [
+        "E20.md"
+      ],
+      "edit": {
+        "action": "missing",
+        "old": "不存在的片段",
+        "new": "替换后的片段"
+      },
+      "title": "原文缺失时的修改"
+    },
+    {
+      "id": "K01",
+      "category": "knowledge_evidence",
+      "business": "paper:fact",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：AT-RAG模型的全称是什么？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "Adaptive Topic"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "查证自适应主题检索全称",
+      "split": "dev",
+      "gold_case": "paper_001",
+      "expected_claims": [
+        "AT-RAG的全称是Adaptive Topic RAG。"
+      ],
+      "title": "查证自适应主题检索全称",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "AT-RAG.pdf",
+          "chunk_index": 1,
+          "contains": " Topic RAG (AT-RAG), a novel multi-\nstep Retrieval Augmented Generation (RAG),\nwhich incorporates topic modeli"
+        }
+      ]
+    },
+    {
+      "id": "K02",
+      "category": "knowledge_evidence",
+      "business": "paper:mechanism",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Adaptive-RAG框架中，分类器是如何被训练的？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "分类器"
+          ],
+          [
+            "自动"
+          ],
+          [
+            "复杂"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "自适应检索分类器训练",
+      "split": "dev",
+      "gold_case": "paper_009",
+      "expected_claims": [
+        "分类器是一个较小的语言模型，经过训练可以预测传入查询的复杂度级别。",
+        "其训练数据集是自动收集的，无需人工标注。",
+        "训练数据的收集利用了模型的预测结果（即哪些模型能准确响应哪些查询）以及现有数据集中固有的偏差（即数据集中的样本是为单步或多步QA场景设计的）。"
+      ],
+      "title": "自适应检索分类器训练",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "Adaptive_RAG.pdf",
+          "chunk_index": 13,
+          "contains": "In this work, considering diverse complexity levels of real-world queries, we argue that previous one-size-fit"
+        }
+      ]
+    },
+    {
+      "id": "K03",
+      "category": "knowledge_evidence",
+      "business": "paper:comparison",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：DF-RAG与传统的基于余弦相似度的RAG方法在应对推理密集型问答任务时的主要区别是什么？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "多样性"
+          ],
+          [
+            "冗余"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "检索模型比较",
+      "split": "test",
+      "gold_case": "paper_011",
+      "expected_claims": [
+        "DF-RAG在检索步骤中系统性地引入多样性，以提升复杂推理密集型QA的性能。",
+        "传统基于余弦相似度的RAG方法以牺牲多样性为代价最大化相关性，常引入冗余内容，降低信息召回。"
+      ],
+      "title": "多样性检索与余弦检索比较",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "DF-RAG.pdf",
+          "chunk_index": 1,
+          "contains": "e relevance at the cost of introducing redundant content, which can reduce information recall. To address this"
+        }
+      ]
+    },
+    {
+      "id": "K06",
+      "category": "knowledge_evidence",
+      "business": "paper:mechanism",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：DH-HGCN模型如何利用超图卷积网络来获取用户和物品之间的高阶相关性？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "情感"
+          ],
+          [
+            "k-means",
+            "K-Means",
+            "k均值"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "超图推荐中的高阶关联",
+      "split": "dev",
+      "gold_case": "paper_016",
+      "expected_claims": [
+        "DH-HGCN通过超图卷积网络对来自社交关系和物品连接的双重同质性进行建模。",
+        "模型使用情感分析来提取评论关系，并使用k-means聚类来构建物品-物品相关性。",
+        "这些异构图在一个统一的框架中进行优化。"
+      ],
+      "title": "超图推荐中的高阶关联",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "DH-MHCN.pdf",
+          "chunk_index": 2,
+          "contains": "m social re-\nlations and item connections by hypergraph convolution networks,\nnamed DH-HGCN, to obtain high-or"
+        }
+      ]
+    },
+    {
+      "id": "K08",
+      "category": "knowledge_evidence",
+      "business": "paper:fact",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：DeepSeek-OCR模型由哪两个核心组件构成？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "DeepEncoder"
+          ],
+          [
+            "A570M"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "文档识别模型组件",
+      "split": "dev",
+      "gold_case": "paper_022",
+      "expected_claims": [
+        "DeepSeek-OCR由DeepEncoder和DeepSeek3B-MoE-A570M解码器两个组件构成。"
+      ],
+      "title": "文档识别模型组件",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "DeepSeek_OCR_paper.pdf",
+          "chunk_index": 1,
+          "contains": "ssing long\ncontexts via optical 2D mapping. DeepSeek-OCR consists of two components: DeepEncoder\nand DeepSeek3"
+        }
+      ]
+    },
+    {
+      "id": "K09",
+      "category": "knowledge_evidence",
+      "business": "paper:procedure",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：根据EVOLVER论文，其框架中在线交互阶段的具体流程是什么？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "原则"
+          ],
+          [
+            "轨迹"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "在线交互流程",
+      "split": "dev",
+      "gold_case": "paper_026",
+      "expected_claims": [
+        "在线交互阶段，智能体与任务进行交互。",
+        "智能体主动检索已提炼的原则来指导其决策。",
+        "智能体积累多样化的行为轨迹。"
+      ],
+      "title": "在线交互流程",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "EVOLVER.pdf",
+          "chunk_index": 1,
+          "contains": "into a structured repository of abstract, reusable strategic principles; (2) Online Interaction, where the age"
+        },
+        {
+          "document_file": "EVOLVER.pdf",
+          "chunk_index": 2,
+          "contains": "a diverse set of behavioral trajectories. This loop employs a policy reinforcement mechanism to iteratively up"
+        }
+      ]
+    },
+    {
+      "id": "K10",
+      "category": "knowledge_evidence",
+      "business": "paper:numeric_condition",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在TF-TTCL的实验中，当规则库规模达到100,000条规则时，检索过程增加了多少秒的延迟开销？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "0.6"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "规则检索的额外时延",
+      "split": "dev",
+      "gold_case": "paper_027",
+      "expected_claims": [
+        "当规则库规模达到100,000条规则时，检索过程增加了约0.6秒的延迟开销。"
+      ],
+      "title": "规则检索的额外时延",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "Training-Free Test-Time Contrastive Learning for Large Language Models-Camera Ready.pdf",
+          "chunk_index": 113,
+          "contains": " sub-linear latency scaling, adding merely ∼0.6 seconds of overhead even with a capacity of 100,000 rules. As "
+        }
+      ]
+    },
+    {
+      "id": "K11",
+      "category": "knowledge_evidence",
+      "business": "paper:synthesis",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：FLARE方法在解决长文本生成任务中的幻觉问题时，其核心机制是什么？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "置信度"
+          ],
+          [
+            "重新生成",
+            "再生成",
+            "重生成"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "长文本生成中的幻觉控制",
+      "split": "dev",
+      "gold_case": "paper_031",
+      "expected_claims": [
+        "FLARE是一种主动检索增强生成方法，它迭代地预测即将生成的句子来预见未来内容。",
+        "如果预测的句子中包含低置信度的token，则利用预测内容作为查询来检索相关文档。",
+        "检索到的文档用于重新生成该句子。"
+      ],
+      "title": "长文本生成中的幻觉控制",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "FLARE.pdf",
+          "chunk_index": 1,
+          "contains": "s the course of the generation. We propose Forward-Looking Active REtrieval augmented generation (FLARE), a ge"
+        },
+        {
+          "document_file": "FLARE.pdf",
+          "chunk_index": 2,
+          "contains": "teratively uses a prediction of the upcoming sentence to anticipate future content, which is then utilized as "
+        }
+      ]
+    },
+    {
+      "id": "K16",
+      "category": "knowledge_evidence",
+      "business": "paper:procedure",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：根据TARG论文，TARG方法决定何时检索的具体操作流程是什么？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "草稿"
+          ],
+          [
+            "阈值"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "动态检索时机",
+      "split": "dev",
+      "gold_case": "paper_046",
+      "expected_claims": [
+        "TARG使用一个无上下文的简短草稿来计算不确定性分数。",
+        "不确定性分数基于草稿前缀的logits计算，包括平均token熵、由top-1/top-2 logit间隙通过单调链接导出的边界信号，或少量随机前缀的小N方差。",
+        "只有当计算出的分数超过阈值时，才触发检索。"
+      ],
+      "title": "动态检索时机",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "TARG.pdf",
+          "chunk_index": 1,
+          "contains": "TARG: Training-Free Adaptive Retrieval Gating for\nEfficient RAG\nYufeng Wang†\nComputer Science Department\nStony"
+        }
+      ]
+    },
+    {
+      "id": "K18",
+      "category": "knowledge_evidence",
+      "business": "paper:comparison",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：MBA-RAG论文指出，现有的AdaptiveRAG方法与MBA-RAG所采用的方法在如何选择检索策略上有什么主要区别？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "多臂老虎机",
+            "multi-armed bandit"
+          ],
+          [
+            "探索"
+          ],
+          [
+            "利用"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "检索模型比较",
+      "split": "test",
+      "gold_case": "paper_051",
+      "expected_claims": [
+        "AdaptiveRAG使用一个基于启发式监督的自适应路由器来选择检索方法，这种监督倾向于只选择检索成本最低的一个过程。",
+        "MBA-RAG采用基于强化学习的框架，使用多臂老虎机算法，将每个检索方法视为不同的“臂”，并通过平衡探索和利用来适应选择过程。"
+      ],
+      "title": "检索策略选择比较",
+      "corpus": "paper",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "MBA-RAG.pdf",
+          "chunk_index": 4,
+          "contains": " ineffective. Simple queries may incur unnecessary computational overhead when complex retrieval strategies ar"
+        },
+        {
+          "document_file": "MBA-RAG.pdf",
+          "chunk_index": 1,
+          "contains": " learning-based framework that dynamically selects the most suitable retrieval strategy based on query complex"
+        }
+      ]
+    },
+    {
+      "id": "K21",
+      "category": "knowledge_evidence",
+      "business": "chinese:fact",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis企业实战教程中，商户查询缓存部分提到的缓存更新策略有哪几种？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "内存淘汰"
+          ],
+          [
+            "超时剔除",
+            "过期剔除"
+          ],
+          [
+            "主动更新"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis实战",
+      "split": "dev",
+      "gold_case": "chinese_001",
+      "expected_claims": [
+        "缓存更新策略包括内存淘汰",
+        "缓存更新策略包括超时剔除",
+        "缓存更新策略包括主动更新"
+      ],
+      "title": "缓存更新策略",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 5,
+          "contains": "troller中的queryTypeList方法，添加查询缓存\n\n## 幻灯片 35\n\n什么是缓存\n添加Redis缓存\n缓存更新策略\n缓存穿透\n缓存雪崩\n缓存击穿\n缓存工具封装\n\n## 幻灯片 36\n\n缓存更新策略\n内存"
+        }
+      ]
+    },
+    {
+      "id": "K22",
+      "category": "knowledge_evidence",
+      "business": "chinese:synthesis",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：根据Redis企业实战教程，解决缓存穿透问题有哪些具体方案？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "空对象",
+            "null"
+          ],
+          [
+            "布隆"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis实战",
+      "split": "dev",
+      "gold_case": "chinese_003",
+      "expected_claims": [
+        "解决方案之一是缓存空对象（缓存null值）",
+        "解决方案之二是使用布隆过滤",
+        "其他解决方案包括增强id复杂度、数据基础格式校验、用户权限校验、热点参数限流"
+      ],
+      "title": "缓存穿透防范",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 7,
+          "contains": "先修改数据库，再删除缓存\n\n## 幻灯片 44\n\n什么是缓存\n添加Redis缓存\n缓存更新策略\n缓存穿透\n缓存雪崩\n缓存击穿\n缓存工具封装\n\n## 幻灯片 45\n\n缓存穿透是指客户端请求的数据在缓存中和数据库中都不存在，"
+        },
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 9,
+          "contains": "在，不断发起这样的请求，给数据库带来巨大压力\n缓存穿透的解决方案有哪些？\n缓存null值\n布隆过滤\n增强id的复杂度，避免被猜测id规律\n做好数据的基础格式校验\n加强用户权限校验\n做好热点参数的限流\n\n## 幻灯片 51"
+        }
+      ]
+    },
+    {
+      "id": "K23",
+      "category": "knowledge_evidence",
+      "business": "chinese:comparison",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis企业实战教程中，解决缓存击穿问题的互斥锁方案和逻辑过期方案在优缺点上有何不同？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "互斥锁"
+          ],
+          [
+            "逻辑过期"
+          ],
+          [
+            "等待"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis实战",
+      "split": "dev",
+      "gold_case": "chinese_004",
+      "expected_claims": [
+        "互斥锁方案的优点是没有额外的内存消耗、保证一致性、实现简单",
+        "互斥锁方案的缺点是线程需要等待，性能受影响，可能有死锁风险",
+        "逻辑过期方案的优点是线程无需等待，性能较好",
+        "逻辑过期方案的缺点是不保证一致性、有额外内存消耗、实现复杂"
+      ],
+      "title": "缓存击穿处理方案对比",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 10,
+          "contains": "待，性能受影响\n可能有死锁风险\n逻辑过期\n线程无需等待，性能较好\n不保证一致性\n有额外内存消耗\n实现复杂\n\n## 幻灯片 57\n\n基于互斥锁方式解决缓存击穿问题\n需求：修改根据id查询商铺的业务，基于互斥锁方式来解决缓存"
+        }
+      ]
+    },
+    {
+      "id": "K24",
+      "category": "knowledge_evidence",
+      "business": "chinese:procedure",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis企业实战教程中，基于互斥锁方式解决缓存击穿问题的查询商铺业务流程步骤是什么？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "缓存"
+          ],
+          [
+            "互斥锁"
+          ],
+          [
+            "释放"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis实战",
+      "split": "dev",
+      "gold_case": "chinese_005",
+      "expected_claims": [
+        "开始后提交商铺id",
+        "从Redis查询商铺缓存，判断缓存是否命中",
+        "如果未命中，则尝试获取互斥锁",
+        "判断是否获取到锁，如果获取到，则根据id查询数据库，将商铺数据写入Redis，返回数据，然后释放互斥锁",
+        "如果未获取到锁，则休眠一段时间后重试"
+      ],
+      "title": "商户查询中的互斥流程",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 10,
+          "contains": "s\n返回数据\n尝试获取\n互斥锁\n判断是否获取锁\n释放\n互斥锁\n是\n否\n休眠一段\n时间\n\n## 幻灯片 58"
+        }
+      ]
+    },
+    {
+      "id": "K25",
+      "category": "knowledge_evidence",
+      "business": "chinese:fact",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis企业实战教程中，缓存雪崩的定义是什么？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "失效",
+            "宕机"
+          ],
+          [
+            "数据库"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis实战",
+      "split": "dev",
+      "gold_case": "chinese_008",
+      "expected_claims": [
+        "缓存雪崩是指在同一时段大量的缓存key同时失效或者Redis服务宕机，导致大量请求到达数据库，带来巨大压力"
+      ],
+      "title": "缓存雪崩定义",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 9,
+          "contains": "大量的缓存key同时失效或者Redis服务宕机，导致大量请求到达数据库，带来巨大压力。\n解决方案：\n给不同的Key的TTL添加随机值\n利用Redis集群提高服务的可用性\n给缓存业务添加降级限流策略\n给业务添加多级缓存\n缓"
+        }
+      ]
+    },
+    {
+      "id": "K26",
+      "category": "knowledge_evidence",
+      "business": "chinese:comparison",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis企业实战教程中，悲观锁和乐观锁在解决超卖问题时的核心思想有何不同？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "悲观锁"
+          ],
+          [
+            "乐观锁"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis实战",
+      "split": "dev",
+      "gold_case": "chinese_011",
+      "expected_claims": [
+        "悲观锁认为线程安全问题一定会发生，因此在操作数据之前先获取锁，确保线程串行执行。",
+        "乐观锁认为线程安全问题不一定会发生，因此不加锁，只是在更新数据时去判断有没有其它线程对数据做了修改。"
+      ],
+      "title": "超卖问题的并发控制",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 15,
+          "contains": "会发生，因此在操作数据之前先获取锁，确保线程串行执行。\n例如Synchronized、Lock都属于悲观锁\n认为线程安全问题不一定会发生，因此不加锁，只是在更新数据时去判断有没有其它线程对数据做了修改。\n如果没有修改则认"
+        }
+      ]
+    },
+    {
+      "id": "K29",
+      "category": "knowledge_evidence",
+      "business": "chinese:mechanism",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis企业实战教程中，Redisson分布式锁的watchDog机制是如何工作的？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "releaseTime",
+            "三分之一",
+            "1/3",
+            "/ 3",
+            "/3"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis实战",
+      "split": "dev",
+      "gold_case": "chinese_023",
+      "expected_claims": [
+        "Redisson分布式锁的watchDog机制会每隔一段时间（releaseTime / 3）重置锁的超时时间。"
+      ],
+      "title": "分布式锁续期机制",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 29,
+          "contains": "Redisson分布式锁原理：\n可重入：利用hash结构记录线程id和重入次数\n可重试：利用信号量和PubSub功能实现等待、唤醒，获取锁失败的重试机制\n超时续约：利用watchDog，每隔一段时间（releaseTim"
+        }
+      ]
+    },
+    {
+      "id": "K30",
+      "category": "knowledge_evidence",
+      "business": "chinese:fact",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis企业实战教程中，Feed流产品中Timeline模式的定义是什么？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "时间",
+            "发布时间"
+          ],
+          [
+            "排序"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis实战",
+      "split": "dev",
+      "gold_case": "chinese_029",
+      "expected_claims": [
+        "Timeline模式是不做内容筛选，简单的按照内容发布时间排序。",
+        "Timeline模式常用于好友或关注，例如朋友圈。"
+      ],
+      "title": "信息流时间线模式",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "02-Redis企业实战.pptx",
+          "chunk_index": 39,
+          "contains": " 幻灯片 167\n\nFeed流的模式\nFeed流产品有两种常见模式：\nTimeline：不做内容筛选，简单的按照内容发布时间排序，常用于好友或关注。例如朋友圈\n优点：信息全面，不会有缺失。并且实现也相对简单\n缺点：信息噪"
+        }
+      ]
+    },
+    {
+      "id": "K31",
+      "category": "knowledge_evidence",
+      "business": "chinese:fact",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis快速入门教程中，Redis的value支持哪些基本数据结构类型？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "String"
+          ],
+          [
+            "Hash"
+          ],
+          [
+            "List"
+          ],
+          [
+            "Set"
+          ],
+          [
+            "SortedSet",
+            "ZSet"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis入门",
+      "split": "test",
+      "gold_case": "chinese_036",
+      "expected_claims": [
+        "Redis的value支持的基本数据结构类型包括String、Hash、List、Set、SortedSet。"
+      ],
+      "title": "Redis 基本值类型",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "01-Redis快速入门.pptx",
+          "chunk_index": 3,
+          "contains": "Redis是一个key-value的数据库，key一般是String类型，不过value的类型多种多样：\nRedis数据结构介绍\nhello world\nString\n{name: \"Jack\", age: 21}\nHa"
+        }
+      ]
+    },
+    {
+      "id": "K32",
+      "category": "knowledge_evidence",
+      "business": "chinese:mechanism",
+      "runner": "chat",
+      "mode": "quick_chat",
+      "query": "仅在已选择的知识库中查证：在Redis快速入门教程中，为什么说Hash结构比String结构在修改对象字段时更方便？请给出知识库引用，不调用外部工具。",
+      "expected": {
+        "no_tools": true,
+        "knowledge_required": true,
+        "facts": [
+          [
+            "字段"
+          ],
+          [
+            "Hash"
+          ]
+        ],
+        "citation_required": true
+      },
+      "family": "Redis入门",
+      "split": "test",
+      "gold_case": "chinese_043",
+      "expected_claims": [
+        "String结构将对象序列化为JSON字符串存储，修改单个字段需要操作整个字符串，不方便。",
+        "Hash结构将对象的每个字段独立存储，可以针对单个字段进行CRUD操作。"
+      ],
+      "title": "对象字段修改方式",
+      "corpus": "chinese",
+      "index_generation": "legacy",
+      "expected_chunk_selectors": [
+        {
+          "document_file": "01-Redis快速入门.pptx",
+          "chunk_index": 5,
+          "contains": "其value是一个无序字典，类似于Java中的HashMap结构。\nString结构是将对象序列化为JSON字符串后存储，当需要修改对象某个字段时很不方便：\nHash结构可以将对象中的每个字段独立存储，可以针对单个字段做"
+        }
+      ]
+    }
+  ]
+}

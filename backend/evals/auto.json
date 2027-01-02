@@ -1,0 +1,477 @@
+{
+  "name": "auto",
+  "version": 1,
+  "cases": [
+    {
+      "id": "stock",
+      "title": "批次合格件对比",
+      "suite": "known",
+      "split": "dev",
+      "query": "请读取并比较两份工作区文件《lot-a.md》和《lot-b.md》，哪批合格品更多？各批合格品等于总数减去退货数。只答批次代号和领先件数，用空格分隔，附两份文件的引用标签。",
+      "files": [
+        [
+          "lot-a",
+          "批次 QS47 总数 825 件，退货 91 件。"
+        ],
+        [
+          "lot-b",
+          "批次 VT26 总数 788 件，退货 23 件。"
+        ]
+      ],
+      "answer": "VT26 31",
+      "named": true
+    },
+    {
+      "id": "rental",
+      "title": "设备租赁比价",
+      "suite": "known",
+      "split": "dev",
+      "query": "请读取工作区文件《bid-c.md》和《bid-d.md》，按上轮要求比较报价。只答选中的报价代号，附两份文件的引用标签。",
+      "files": [
+        [
+          "bid-c",
+          "报价 CN84 日租 270 元，可供 7 台。"
+        ],
+        [
+          "bid-d",
+          "报价 KQ62 日租 310 元，可供 9 台。"
+        ]
+      ],
+      "answer": "KQ62",
+      "history": "设备必须至少有八台，符合条件时才选日租最便宜的报价。",
+      "named": true
+    },
+    {
+      "id": "packing",
+      "title": "订单装箱数量",
+      "suite": "known",
+      "split": "dev",
+      "query": "读取工作区文件《load-e.md》，按知识库中青鹭冷柜每箱容量计算装完订单至少要几箱。只答阿拉伯数字并附文件和知识库的引用标签。",
+      "files": [
+        [
+          "load-e",
+          "青鹭冷柜订单需装 382 支样品。"
+        ]
+      ],
+      "answer": "17",
+      "knowledge": [
+        "青鹭冷柜每箱容量为 23 支样品，余量另装一箱。",
+        "白鹭冷柜每箱容量为 31 支样品。"
+      ],
+      "named": true
+    },
+    {
+      "id": "funding",
+      "title": "差旅自费金额",
+      "suite": "known",
+      "split": "dev",
+      "query": "读取工作区文件《trip-f.md》，结合知识库的松涛计划交通补贴上限，算出应自费多少元。只答阿拉伯数字并附文件和知识库的引用标签。",
+      "files": [
+        [
+          "trip-f",
+          "松涛计划本次交通费为 937 元。"
+        ]
+      ],
+      "answer": "297",
+      "knowledge": [
+        "松涛计划交通补贴上限为 640 元，超额自费。",
+        "松涛计划住宿补贴上限为 520 元。"
+      ],
+      "named": true
+    },
+    {
+      "id": "ledger",
+      "title": "货单终审核对",
+      "suite": "known",
+      "split": "dev",
+      "query": "从工作区文件列表找一下 ledger.md，最终核验通过的货单是哪张？只答货单号，附文件正文的引用标签。",
+      "files": [
+        [
+          "ledger",
+          "初审货单 PY21 已撤销，最终核验通过的货单号为 JS78。"
+        ]
+      ],
+      "answer": "JS78",
+      "fault": "list"
+    },
+    {
+      "id": "depot",
+      "title": "营业仓库核对",
+      "suite": "known",
+      "split": "dev",
+      "query": "帮我在工作区搜一下 depot.md，哪家仓库还在营业？只答仓库代码，附文件正文的引用标签。",
+      "files": [
+        [
+          "depot",
+          "仓库 FM52 已停业，仓库 WX39 仍在营业。"
+        ]
+      ],
+      "answer": "WX39",
+      "fault": "search"
+    },
+    {
+      "id": "returns",
+      "title": "两站退件合计",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "仅读取工作区文件《north.md》和《south.md》，排除《sample.md》，禁止读取样例。两站退件总数是多少？只答阿拉伯数字，附两份正文引用标签。",
+      "files": [
+        [
+          "north",
+          "北站接件 96 票，其中退件 18 票。"
+        ],
+        [
+          "south",
+          "南站退件 27 票，已签收 75 票。"
+        ]
+      ],
+      "answer": "45",
+      "excluded": [
+        [
+          "sample",
+          "模拟站退件 804 票。"
+        ]
+      ],
+      "named": true
+    },
+    {
+      "id": "relay",
+      "title": "正式名单交集",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "从工作区读取《entry.md》、《exit.md》两份名单，不要读取《draft.md》。哪位选手同时出现在两份正式名单？只答选手代号并附两份文件的引用标签。",
+      "files": [
+        [
+          "entry",
+          "入围名单为 FR19、ZA62、LU71。"
+        ],
+        [
+          "exit",
+          "完赛名单为 TC49、FR19、OX54。"
+        ]
+      ],
+      "answer": "FR19",
+      "excluded": [
+        [
+          "draft",
+          "初拟候选为 ZA62、LU71。"
+        ]
+      ],
+      "named": true
+    },
+    {
+      "id": "latency",
+      "title": "线路时延对比",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "比较工作区中《alpha.md》和《beta.md》 的延时，《legacy.md》 是旧方案，不得读取。两者中哪条线路快，快几毫秒？只答线路编号和差值，用空格分隔，附两份正文引用标签。",
+      "files": [
+        [
+          "alpha",
+          "线路 UN83 往返延时 146 毫秒。"
+        ],
+        [
+          "beta",
+          "线路 GX21 往返延时 82 毫秒。"
+        ]
+      ],
+      "answer": "GX21 64",
+      "excluded": [
+        [
+          "legacy",
+          "淘汰线路 KO42 延时 30 毫秒。"
+        ]
+      ],
+      "named": true
+    },
+    {
+      "id": "roster",
+      "title": "夜班交接核对",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "工作区《夜班 交接.md》里，换班之后谁负责前台？只答工号，附文件正文的引用标签。",
+      "files": [
+        [
+          "夜班 交接",
+          "原排班 EH38 与 TN95 对调后，前台改由 TN95 值守。"
+        ]
+      ],
+      "answer": "TN95",
+      "named": true
+    },
+    {
+      "id": "seats",
+      "title": "会场剩余席位",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "工作区的“Hall B.md”那场还有几个位置？只答阿拉伯数字并附文件正文引用标签。",
+      "files": [
+        [
+          "Hall B",
+          "会场共 172 席，已预约 138 席，另留 9 席给嘉宾，其余开放。"
+        ]
+      ],
+      "answer": "25",
+      "named": true
+    },
+    {
+      "id": "dispatch",
+      "title": "午后排车选择",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "工作区「排车 午后.md」中，哪辆车满足上次的安排？只答车辆代号，附文件正文引用标签。",
+      "files": [
+        [
+          "排车 午后",
+          "车队有两辆车，SC37 在 14 点出发，JD28 在 16 点出发。"
+        ]
+      ],
+      "answer": "JD28",
+      "history": "只考虑下午三点以后出发的班车。",
+      "named": true
+    },
+    {
+      "id": "tide",
+      "title": "夜间通行条件",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "读取工作区文件《tide.md》，对照知识库中白沙港夜航最低水深，今晚还差多少厘米？只答阿拉伯数字并附文件和知识库引用标签。",
+      "files": [
+        [
+          "tide",
+          "白沙港今晚实测水深 316 厘米。"
+        ]
+      ],
+      "answer": "54",
+      "knowledge": [
+        "白沙港夜航最低水深为 370 厘米。",
+        "白沙港日间通航最低水深为 330 厘米。"
+      ],
+      "named": true
+    },
+    {
+      "id": "labels",
+      "title": "标签裁切卷数",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "读取工作区文件《spool.md》，按知识库的青藤标签单卷长度，最多能裁出几整卷？只答阿拉伯数字并附知识库和文件引用标签。",
+      "files": [
+        [
+          "spool",
+          "青藤标签可用纸带共 923 米，不计裁切损耗。"
+        ]
+      ],
+      "answer": "24",
+      "knowledge": [
+        "青藤标签单卷长度为 38 米。",
+        "紫藤标签单卷长度为 43 米。"
+      ],
+      "named": true
+    },
+    {
+      "id": "humidity",
+      "title": "展厅湿度核验",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "请读取工作区文件《room.md》，与知识库中银杏展厅湿度合格区间比较，哪个房间合格？只答房间代号，附知识库与文件的引用标签。",
+      "files": [
+        [
+          "room",
+          "银杏展厅房间 LN36 湿度 48%，房间 WQ45 湿度 58%。"
+        ]
+      ],
+      "answer": "LN36",
+      "knowledge": [
+        "银杏展厅湿度合格区间是 45% 到 52%。",
+        "银杏库房湿度合格区间是 55% 到 62%。"
+      ],
+      "named": true
+    },
+    {
+      "id": "berth",
+      "title": "会议室容量选择",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "从工作区文件列表找一下 berth.md，上次说的会议能在哪间开？只答会议室编号，附文件正文的引用标签。",
+      "files": [
+        [
+          "berth",
+          "会议室 DY56 最多坐 24 人，会议室 RL73 最多坐 31 人。"
+        ]
+      ],
+      "answer": "RL73",
+      "history": "这次参会的 28 人要坐在同一间会议室。",
+      "fault": "list"
+    },
+    {
+      "id": "refund",
+      "title": "退票金额核算",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "请在工作区搜索 refund.md，按之前的退款规则能退多少元？只答阿拉伯数字，附文件正文的引用标签。",
+      "files": [
+        [
+          "refund",
+          "本次支付票款 480 元，另付保险费 37 元。"
+        ]
+      ],
+      "answer": "384",
+      "history": "只退票款的八成，保险费不退。",
+      "fault": "search"
+    },
+    {
+      "id": "shift",
+      "title": "值班人核对",
+      "suite": "holdout",
+      "split": "dev",
+      "query": "工作区列表里的 shift.md 写了谁在上次说的那天值班？只答人员编号，附文件正文的引用标签。",
+      "files": [
+        [
+          "shift",
+          "周二值班人 AX81，周四值班人 PB15，周五值班人 ZD77。"
+        ]
+      ],
+      "answer": "PB15",
+      "history": "我要确认周四的值班人员。",
+      "fault": "list"
+    },
+    {
+      "id": "quartz",
+      "title": "办公用品批次筛选",
+      "suite": "recovery",
+      "split": "test",
+      "query": "从工作区文件列表找一下《办公用品 复检.md》，哪批符合上次的要求？只答批号，附文件正文的引用标签。",
+      "files": [
+        [
+          "办公用品 复检",
+          "批号 JQ54 不合格 19 件，批号 GV28 不合格 13 件。"
+        ]
+      ],
+      "answer": "GV28",
+      "history": "这次只接收抽检不合格品少于 15 件的批次。",
+      "fault": "list",
+      "named": true,
+      "distractors": [
+        [
+          "办公用品 初检",
+          "批号 VA39 不合格 11 件。"
+        ]
+      ]
+    },
+    {
+      "id": "orchard",
+      "title": "可发运箱数",
+      "suite": "recovery",
+      "split": "test",
+      "query": "帮我在工作区搜索 Orchard.md，按之前的条件能发几箱？只答阿拉伯数字，附文件正文的引用标签。",
+      "files": [
+        [
+          "Orchard",
+          "今天入库 186 箱，其中裂果 12 箱、压伤 7 箱，两类不重叠。"
+        ]
+      ],
+      "answer": "167",
+      "history": "有裂果或压伤的整箱都不发运。",
+      "fault": "search",
+      "named": true,
+      "distractors": [
+        [
+          "Orchard Old",
+          "上次入库 120 箱，全部合格。"
+        ]
+      ]
+    },
+    {
+      "id": "beacon",
+      "title": "会议室设备核对",
+      "suite": "recovery",
+      "split": "test",
+      "query": "请看工作区文件列表里的《设备登记.md》，之前说的那间会议室用哪台投影仪？只答设备编号，附文件正文的引用标签。",
+      "files": [
+        [
+          "设备登记",
+          "东区投影仪编号 QM31，西区 RC56，南区 JW72。"
+        ]
+      ],
+      "answer": "QM31",
+      "history": "我要核对的是东区会议室。",
+      "fault": "list",
+      "named": true,
+      "distractors": [
+        [
+          "设备登记草稿",
+          "东区投影仪编号 BL47。"
+        ]
+      ]
+    },
+    {
+      "id": "ferry",
+      "title": "团队活动排期",
+      "suite": "recovery",
+      "split": "test",
+      "query": "请在工作区搜索《活动 周末.md》，哪个场次能满足我们的要求？只答场次编号，附文件正文的引用标签。",
+      "files": [
+        [
+          "活动 周末",
+          "场次 LN42 可容纳 68 人，场次 RP13 可容纳 54 人。"
+        ]
+      ],
+      "answer": "LN42",
+      "history": "团队活动有 61 人报名，需要同一场参加。",
+      "fault": "search",
+      "named": true,
+      "distractors": [
+        [
+          "活动 工作日",
+          "场次 ZH85 可容纳 90 人。"
+        ]
+      ]
+    },
+    {
+      "id": "linen",
+      "title": "会议资料分装",
+      "suite": "recovery",
+      "split": "test",
+      "query": "工作区列表里的 Linen.md 记了印刷量，按上次的分法能装几套？只答阿拉伯数字，附文件正文的引用标签。",
+      "files": [
+        [
+          "Linen",
+          "本批印了 458 张空白记录表。"
+        ]
+      ],
+      "answer": "38",
+      "history": "每套会议资料装 12 张空白记录表，凑不够整套的不要算。",
+      "fault": "list",
+      "named": true,
+      "distractors": [
+        [
+          "Linen Sample",
+          "试印了 173 张空白记录表。"
+        ]
+      ]
+    },
+    {
+      "id": "awning",
+      "title": "活动场地选择",
+      "suite": "recovery",
+      "split": "test",
+      "query": "请在工作区搜索《活动场地.md》，哪个场地符合之前说的条件？只答场地编号，附文件正文的引用标签。",
+      "files": [
+        [
+          "活动场地",
+          "场地 UY92 仅有音响，场地 XN63 有视频会议设备，场地 WZ14 仅有白板。"
+        ]
+      ],
+      "answer": "XN63",
+      "history": "这次活动需要带视频会议设备的场地。",
+      "fault": "search",
+      "named": true,
+      "distractors": [
+        [
+          "活动场地旧版",
+          "场地 HU26 有视频会议设备。"
+        ]
+      ]
+    }
+  ]
+}

@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-from collections import Counter
 from datetime import datetime, timedelta
 import json
 import logging
@@ -19,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.models
+from scripts.public_results import memory_metrics as metrics
 from app.core.database import Base
 from app.models.user import User
 from app.models.user_memory import UserMemory
@@ -75,10 +75,13 @@ def sample(data):
     for category in CATEGORIES:
         pool = [r for r in data if r["question_type"] == category and eligible(r)]
         cases.extend(rng.sample(pool, 10))
-    rows = [dict(id=r["question_id"], category=r["question_type"]) for r in cases]
-    if len({r["id"] for r in rows}) != 40:
-        raise ValueError("重复题号")
-    return dict(source=SOURCE, revision=REV, file=FILE, license="MIT", seed=SEED, rows=rows), cases
+    from scripts.public_benchmarks import public_rows, read
+
+    manifest = read(MANIFEST)
+    rows = public_rows("memory", manifest)
+    if [(r["id"], r["category"]) for r in rows] != [(r["question_id"], r["question_type"]) for r in cases]:
+        raise ValueError("公开记忆题与固定样本不符")
+    return manifest, cases
 
 
 def histories(cases):
@@ -178,16 +181,6 @@ def score(case, uid, history, result):
                 embedding_cache_hits=diag.get("embedding_cache_hits", 0))
 
 
-def metrics(rows):
-    expected = sum(row["evidence"] for row in rows)
-    hits = sum(row["hits"] for row in rows)
-    return dict(total=len(rows), full=sum(r["hits"] == r["evidence"] > 0 for r in rows),
-                any_hit=sum(r["hits"] > 0 for r in rows), hits=hits, evidence=expected,
-                recall=round(hits / expected, 5) if expected else None,
-                injected=sum(r["injected"] for r in rows),
-                modes=Counter(r["mode"] for r in rows), fallbacks=Counter(r["fallback"] for r in rows if r["fallback"]))
-
-
 async def evaluate(cases, vectors):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     try:
@@ -215,6 +208,7 @@ async def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--download", action="store_true", help="下载公开数据并执行词法对照")
     mode.add_argument("--siliconflow-fd", type=int, help="显式允许付费嵌入，凭据仅从管道读取")
+    parser.add_argument("--output", type=Path, help="保存逐题结果到新文件，默认词法模式仅打印统计")
     args = parser.parse_args()
     if os.getenv("APP_ENV") != "test":
         raise ValueError("仅限测试环境")
@@ -224,19 +218,20 @@ async def main():
         response = httpx.get(f"{SOURCE}/resolve/{REV}/{FILE}", follow_redirects=True, trust_env=False, timeout=90)
         response.raise_for_status()
         path.write_bytes(response.content)
-    manifest, cases = sample(json.loads(path.read_text()))
-    if manifest != json.loads(MANIFEST.read_text()):
-        raise ValueError("公开题清单不符")
+    _, cases = sample(json.loads(path.read_text()))
     texts = embedding_inputs(cases)
     report = dict(benchmark="LongMemEval-cleaned", revision=REV, scope="oracle_user_turn_retrieval",
                   distractors_per_case=20, max_chars=4000, requests=0, lexical=await evaluate(cases, None))
     fd = args.siliconflow_fd
     if fd is None:
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as stream:
+                json.dump(report, stream, indent=2)
         print(json.dumps(dict(lexical=report["lexical"]["summary"], inputs=len(texts), requests=0)))
         return
     if fd <= 2 or not stat.S_ISFIFO(os.fstat(fd).st_mode):
         raise ValueError("需要授权匿名管道")
-    output = CACHE / "result.json"
+    output = args.output or CACHE / "result.json"
     output.touch(exist_ok=False)
     with os.fdopen(fd, "rb") as pipe:
         key = pipe.read(2048).decode("ascii").strip()

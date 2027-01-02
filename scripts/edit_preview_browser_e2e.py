@@ -69,6 +69,7 @@ def main():
         cleanup(user_id, project_id)
     report["temporary_data_cleaned"] = True
     output = Path(__file__).resolve().parents[1] / "backend/evals/results/edit_preview_browser_20261104.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(report, ensure_ascii=False))
 

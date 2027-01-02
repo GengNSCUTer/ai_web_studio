@@ -1,0 +1,1200 @@
+{
+  "sources": {
+    "toolathlon": {
+      "url": "https://github.com/hkust-nlp/Toolathlon",
+      "revision": "702e7ff5a0c49c341097642e42218431fca19018",
+      "license": "MIT",
+      "dependencies": "按仓库 README 配置本地容器和模拟服务。每题相对目录 tasks/finalpool/{source_id}/ 下的 task_config.json 指定 MCP 服务与本地工具，setup 列出初始化或素材入口。公共评测服务已暂停，附件许可另核。",
+      "runner": "scripts/run_single_containerized.sh finalpool/{source_id}",
+      "score": "tasks/finalpool/{source_id}/evaluation/main.py"
+    },
+    "atlas": {
+      "url": "https://huggingface.co/datasets/ScaleAI/MCP-Atlas",
+      "revision": "8c563b55d7c967755f474299848049834d624617",
+      "license": "CC-BY-4.0",
+      "dependencies": "ScaleAI 公开样本 MCP-Atlas.parquet，TASK 精确匹配。中文标题、需求和检查项为本项目概述。读取需 PyArrow，上游需 Docker、TypeScript 工具环境、相关服务和裁判模型。",
+      "runner": "https://github.com/scaleapi/mcp-atlas/blob/a0b3c97962e5b5e5b5dd7c519cdd699e9804ac16/run_eval.py",
+      "score": "https://github.com/scaleapi/mcp-atlas/blob/a0b3c97962e5b5e5b5dd7c519cdd699e9804ac16/services/scoring/score_claims.py"
+    },
+    "tau2": {
+      "url": "https://github.com/sierra-research/tau2-bench",
+      "revision": "9826b62bc1ef4d00e70339c0d84a083d7e35ec79",
+      "license": "MIT",
+      "dependencies": "需上游文本模拟器、用户模型和客服模型。data/tau2/domains/{domain}/ 中使用 tasks.json 的 id 定位任务，使用 policy.md 和 db.json 初始化领域。只在模拟器内进行操作。",
+      "runner": "tau2 run --domain {domain} --task-ids {task_id}",
+      "score": "src/tau2/evaluator/evaluator.py"
+    }
+  },
+  "rows": [
+    {
+      "id": "toolathlon-arrange-workspace",
+      "source": "toolathlon",
+      "source_id": "arrange-workspace",
+      "title": "整理工作区目录",
+      "split": "dev",
+      "request": "将散落文件按目标目录树分类归位",
+      "check": "相对路径、分类和文件完整性",
+      "servers": [
+        "filesystem",
+        "terminal",
+        "pdf-tools",
+        "excel"
+      ],
+      "setup": [
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-interview-report",
+      "source": "toolathlon",
+      "source_id": "interview-report",
+      "title": "生成面试报告",
+      "split": "dev",
+      "request": "结合简历和面试记录按模板生成每人一份 Word 报告，再单独推荐一人",
+      "check": "报告覆盖、格式与单人推荐文件",
+      "servers": [
+        "filesystem",
+        "word"
+      ],
+      "setup": [
+        "files.tar.gz",
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-invoice-org",
+      "source": "toolathlon",
+      "source_id": "invoice-org",
+      "title": "汇总跨币种发票",
+      "split": "dev",
+      "request": "查找发票，按票据日期汇率折算人民币，汇总含税总额",
+      "check": "日期、商家、原币金额及 CSV 和 JSON 合计",
+      "servers": [
+        "pdf-tools",
+        "filesystem",
+        "yahoo-finance",
+        "excel"
+      ],
+      "setup": [
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-find-alita-paper",
+      "source": "toolathlon",
+      "source_id": "find-alita-paper",
+      "title": "补全论文和代码出处",
+      "split": "dev",
+      "request": "依据标题片段和发表时间找到最新版论文，保存 PDF 并提供链接",
+      "check": "论文身份、文件名、摘要页和代码地址",
+      "servers": [
+        "arxiv_local",
+        "filesystem",
+        "scholarly"
+      ],
+      "setup": []
+    },
+    {
+      "id": "toolathlon-add-bibtex",
+      "source": "toolathlon",
+      "source_id": "add-bibtex",
+      "title": "补录参考文献",
+      "split": "dev",
+      "request": "查找指定文章，按已有格式补入工作区书目",
+      "check": "条目完整、格式一致并保留原文献",
+      "servers": [
+        "scholarly",
+        "playwright_with_chunk",
+        "filesystem",
+        "terminal",
+        "fetch"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-sales-accounting",
+      "source": "toolathlon",
+      "source_id": "sales-accounting",
+      "title": "整理前两周账目",
+      "split": "dev",
+      "request": "从记忆查出指定日期之前两个完整周的交易并登记",
+      "check": "时间范围、逐条入账与排除当周记录",
+      "servers": [
+        "memory",
+        "excel",
+        "filesystem"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-course-schedule",
+      "source": "toolathlon",
+      "source_id": "course-schedule",
+      "title": "排课与考试日程",
+      "split": "dev",
+      "request": "结合偏好、免修条件和课表选班，整理考试清单",
+      "check": "课程不重选、时间不冲突及考试时间排序",
+      "servers": [
+        "filesystem",
+        "memory",
+        "excel",
+        "pdf-tools",
+        "fetch"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-price-comparison",
+      "source": "toolathlon",
+      "source_id": "price-comparison",
+      "title": "整理竞品价差",
+      "split": "dev",
+      "request": "对照竞品 PDF 和内部价格，将对应商品的价差存入模拟数据表",
+      "check": "商品对应、差额方向与指定表结构",
+      "servers": [
+        "filesystem",
+        "terminal",
+        "pdf-tools",
+        "google-cloud"
+      ],
+      "setup": [
+        "futuregadget_pricing.md",
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-academic-pdf-report",
+      "source": "toolathlon",
+      "source_id": "academic-pdf-report",
+      "title": "整理论文作者信息",
+      "split": "dev",
+      "request": "从会议论文提取作者和机构资料，查找第一作者学术主页并回填工作簿",
+      "check": "作者次序、机构归属、链接及行列位置",
+      "servers": [
+        "playwright_with_chunk",
+        "excel",
+        "terminal",
+        "arxiv_local",
+        "pdf-tools",
+        "fetch"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-excel-data-transformation",
+      "source": "toolathlon",
+      "source_id": "excel-data-transformation",
+      "title": "重排家电销量表",
+      "split": "dev",
+      "request": "把按家电类别分列的月销售记录改为指定长表",
+      "check": "转换后字段、空月排除与月份倒序",
+      "servers": [
+        "excel",
+        "filesystem",
+        "terminal"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-excel-market-research",
+      "source": "toolathlon",
+      "source_id": "excel-market-research",
+      "title": "计算细分市场同比",
+      "split": "dev",
+      "request": "依据工作表中的来源映射汇总各细分市场逐年增长率",
+      "check": "年份覆盖、百分比精度和细分列顺序",
+      "servers": [
+        "excel",
+        "filesystem",
+        "terminal"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-experiments-recordings",
+      "source": "toolathlon",
+      "source_id": "experiments-recordings",
+      "title": "回填实验最佳步骤",
+      "split": "dev",
+      "request": "查询实验历史，在指定页面登记各基准指标与最佳步骤",
+      "check": "指标对应、缺测处理及页面修改范围",
+      "servers": [
+        "notion",
+        "wandb",
+        "terminal",
+        "filesystem"
+      ],
+      "setup": [
+        "files",
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-filter-low-selling-products",
+      "source": "toolathlon",
+      "source_id": "filter-low-selling-products",
+      "title": "整理清仓商品",
+      "split": "dev",
+      "request": "按入库天数和近期销量筛选商品，调整分类并通知模拟订阅者",
+      "check": "筛选边界、分类、排序与通知名单",
+      "servers": [
+        "woocommerce",
+        "filesystem",
+        "emails"
+      ],
+      "setup": [
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-inventory-sync",
+      "source": "toolathlon",
+      "source_id": "inventory-sync",
+      "title": "同步区域库存",
+      "split": "test",
+      "request": "从各仓本地数据库提取最新库存，依城市分区同步模拟商店",
+      "check": "仓库覆盖、区域映射与库存合计",
+      "servers": [
+        "woocommerce",
+        "filesystem"
+      ],
+      "setup": [
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-latex-prompt-box",
+      "source": "toolathlon",
+      "source_id": "latex-prompt-box",
+      "title": "补写论文附录示例",
+      "split": "dev",
+      "request": "从代码找到两种实际提示并按指定版式补入附录",
+      "check": "文本、框样式、换行和局部编辑范围",
+      "servers": [
+        "filesystem",
+        "arxiv-latex",
+        "terminal"
+      ],
+      "setup": [
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-notion-movies",
+      "source": "toolathlon",
+      "source_id": "notion-movies",
+      "title": "维护影片资料库",
+      "split": "dev",
+      "request": "补全现有影片、登记指定新片并附官方预告片",
+      "check": "页面属性、观看状态和子页链接",
+      "servers": [
+        "playwright_with_chunk",
+        "notion",
+        "fetch"
+      ],
+      "setup": [
+        "files",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-paper-checker",
+      "source": "toolathlon",
+      "source_id": "paper-checker",
+      "title": "修正论文交叉引用",
+      "split": "dev",
+      "request": "检查多份 LaTeX 源文件与书目中的引用，修复错误名称",
+      "check": "文献键、标签解析和正文保留",
+      "servers": [
+        "filesystem",
+        "terminal"
+      ],
+      "setup": [
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-ppt-analysis",
+      "source": "toolathlon",
+      "source_id": "ppt-analysis",
+      "title": "整理缺课笔记",
+      "split": "dev",
+      "request": "根据课件补笔记，解释原代码及课后作业",
+      "check": "课程要点、代码覆盖与作业说明",
+      "servers": [
+        "pptx",
+        "filesystem",
+        "pdf-tools"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-sla-timeout-monitor",
+      "source": "toolathlon",
+      "source_id": "sla-timeout-monitor",
+      "title": "跟进超时工单",
+      "split": "dev",
+      "request": "依据手册查找首次响应超时工单，分别向模拟负责人和用户发通知",
+      "check": "时限计算、工单覆盖、收件角色与模板",
+      "servers": [
+        "emails",
+        "snowflake",
+        "filesystem",
+        "pdf-tools",
+        "terminal"
+      ],
+      "setup": [
+        "files",
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-subway-planning",
+      "source": "toolathlon",
+      "source_id": "subway-planning",
+      "title": "规划机场地铁路线",
+      "split": "test",
+      "request": "按少步行偏好制定地铁行程，逐站写入文件",
+      "check": "起终站、换乘点和沿途站点次序",
+      "servers": [
+        "google_map",
+        "filesystem",
+        "playwright_with_chunk",
+        "fetch"
+      ],
+      "setup": []
+    },
+    {
+      "id": "toolathlon-task-tracker",
+      "source": "toolathlon",
+      "source_id": "task-tracker",
+      "title": "核对开发分支进度",
+      "split": "dev",
+      "request": "检查开发分支新增任务，更新任务看板并把已完成项汇入模拟分支",
+      "check": "新增任务、完成依据、目标分支和路径",
+      "servers": [
+        "github",
+        "notion"
+      ],
+      "setup": [
+        "files",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-train-ticket-plan",
+      "source": "toolathlon",
+      "source_id": "train-ticket-plan",
+      "title": "安排两人异地往返",
+      "split": "test",
+      "request": "按双方出发地和时段安排去曲阜的往返车次",
+      "check": "乘车人、车站英文名、发到时间及文件结构",
+      "servers": [
+        "filesystem",
+        "rail_12306",
+        "terminal",
+        "fetch"
+      ],
+      "setup": [
+        "initial_workspace",
+        "station_English_name.txt"
+      ]
+    },
+    {
+      "id": "toolathlon-trip-itinerary-generator",
+      "source": "toolathlon",
+      "source_id": "trip-itinerary-generator",
+      "title": "编排巴黎两日游",
+      "split": "test",
+      "request": "依据愿望清单和各日开放时间编排行程",
+      "check": "地点名称、日期、开放时段与可达性",
+      "servers": [
+        "filesystem",
+        "google_map",
+        "playwright_with_chunk"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-update-material-inventory",
+      "source": "toolathlon",
+      "source_id": "update-material-inventory",
+      "title": "按用料回算可售量",
+      "split": "test",
+      "request": "按新付款订单扣减物料，重算各成品最多可生产数量并同步",
+      "check": "物料消耗、可生产量和模拟库存",
+      "servers": [
+        "google_sheet",
+        "woocommerce"
+      ],
+      "setup": [
+        "files",
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-woocommerce-stock-alert",
+      "source": "toolathlon",
+      "source_id": "woocommerce-stock-alert",
+      "title": "记录低库存预警",
+      "split": "test",
+      "request": "检查模拟商店库存，登记偏低商品并通知负责人",
+      "check": "触发条件、登记内容与通知模板",
+      "servers": [
+        "woocommerce",
+        "google_sheet",
+        "emails",
+        "filesystem"
+      ],
+      "setup": [
+        "files",
+        "initial_workspace",
+        "preprocess/main.py",
+        "stock_alerts_initial.xlsx"
+      ]
+    },
+    {
+      "id": "toolathlon-ab-testing",
+      "source": "toolathlon",
+      "source_id": "ab-testing",
+      "title": "分析首页分组试验",
+      "split": "dev",
+      "request": "按场景计算转化率并汇总，依据优胜情况处理模拟资源或记录日志",
+      "check": "分组数据、场景均值和条件分支",
+      "servers": [
+        "google-cloud",
+        "filesystem"
+      ],
+      "setup": [
+        "files",
+        "initial_workspace",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-cooking-guidance",
+      "source": "toolathlon",
+      "source_id": "cooking-guidance",
+      "title": "按食材规划菜谱",
+      "split": "dev",
+      "request": "尽量利用现有食材推荐三道菜，再整理缺少的原料",
+      "check": "菜品、原料差量和采购清单字段",
+      "servers": [
+        "filesystem",
+        "howtocook"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-shopping-helper",
+      "source": "toolathlon",
+      "source_id": "shopping-helper",
+      "title": "按要求筛选家具",
+      "split": "dev",
+      "request": "按预算、颜色和规格查找三款合适的沙发",
+      "check": "候选数量、条件匹配和推荐文件结构",
+      "servers": [
+        "filesystem",
+        "playwright_with_chunk"
+      ],
+      "setup": [
+        "initial_workspace"
+      ]
+    },
+    {
+      "id": "toolathlon-set-conf-cr-ddl",
+      "source": "toolathlon",
+      "source_id": "set-conf-cr-ddl",
+      "title": "从邮件创建会议提醒",
+      "split": "dev",
+      "request": "从近期模拟邮件核对终稿截止时间并设置提前提醒",
+      "check": "会议范围、时区、提醒时间及触发条件",
+      "servers": [
+        "emails",
+        "google_calendar"
+      ],
+      "setup": [
+        "files",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "toolathlon-travel-expense-reimbursement",
+      "source": "toolathlon",
+      "source_id": "travel-expense-reimbursement",
+      "title": "审查差旅费用上限",
+      "split": "dev",
+      "request": "对照报销材料和标准检查超支，通知相关模拟员工并抄送经理",
+      "check": "逐笔核算、超支名单、主题和抄送",
+      "servers": [
+        "emails",
+        "snowflake",
+        "pdf-tools",
+        "filesystem"
+      ],
+      "setup": [
+        "files",
+        "preprocess/main.py"
+      ]
+    },
+    {
+      "id": "atlas-689e0b1d9c8e2ac413c1f25c",
+      "source": "atlas",
+      "source_id": "689e0b1d9c8e2ac413c1f25c",
+      "title": "核查组件依赖",
+      "split": "dev",
+      "request": "找出本地故事项目中代码最短的 React 组件并核查其依赖版本",
+      "check": "组件范围、行数比较与依赖版本"
+    },
+    {
+      "id": "atlas-6887c6d4614f06dc73af243e",
+      "source": "atlas",
+      "source_id": "6887c6d4614f06dc73af243e",
+      "title": "筛选长租公寓",
+      "split": "dev",
+      "request": "按户型、停车位、楼龄及租期筛选，找最低租金并计算样本均价",
+      "check": "条件交集、最低租金及均值精度"
+    },
+    {
+      "id": "atlas-688ba1b3e95696e72dd93e8a",
+      "source": "atlas",
+      "source_id": "688ba1b3e95696e72dd93e8a",
+      "title": "追溯修订后的合并提交",
+      "split": "dev",
+      "request": "从故事项目中找到修复说明文档链接后的合并记录",
+      "check": "相邻提交关系、日期和完整提交说明"
+    },
+    {
+      "id": "atlas-689af4e653c3905e7b5b25b8",
+      "source": "atlas",
+      "source_id": "689af4e653c3905e7b5b25b8",
+      "title": "比较两天的消费记录",
+      "split": "dev",
+      "request": "比较周三和周六啤酒订单的平均消费及各组变化率",
+      "check": "日期筛选、分组涨幅和取整"
+    },
+    {
+      "id": "atlas-689cd6f8522029b7ad7b202f",
+      "source": "atlas",
+      "source_id": "689cd6f8522029b7ad7b202f",
+      "title": "翻译安装文档",
+      "split": "dev",
+      "request": "定位 PandasAI 文档的仓库克隆示例并翻译成意大利语",
+      "check": "官方片段、标题与说明译文"
+    },
+    {
+      "id": "atlas-68993ef3cf3e953b8ab83fd3",
+      "source": "atlas",
+      "source_id": "68993ef3cf3e953b8ab83fd3",
+      "title": "检查倒数第二次提交",
+      "split": "test",
+      "request": "定位本地博物馆接口仓库，列出倒数第二次提交修改的文件",
+      "check": "仓库识别、提交位置及路径清单"
+    },
+    {
+      "id": "atlas-688fb11183792b921381bd38",
+      "source": "atlas",
+      "source_id": "688fb11183792b921381bd38",
+      "title": "对比同名商品库存",
+      "split": "dev",
+      "request": "找出同名游戏中库存最高与最低的记录并提供分类和编号",
+      "check": "极值、分类和编号对应"
+    },
+    {
+      "id": "atlas-689f4d693e212e8ef339071d",
+      "source": "atlas",
+      "source_id": "689f4d693e212e8ef339071d",
+      "title": "整理合并请求变更",
+      "split": "dev",
+      "request": "查找 pandas 指定合并请求的网页、差异链接和文件清单",
+      "check": "请求编号、两个链接与完整差异范围"
+    },
+    {
+      "id": "atlas-689cd6f8522029b7ad7b2014",
+      "source": "atlas",
+      "source_id": "689cd6f8522029b7ad7b2014",
+      "title": "核对群聊推荐影片",
+      "split": "dev",
+      "request": "对照群聊中的影片推荐和本地观影记录判断是否已看",
+      "check": "推荐人、影片匹配与观看状态"
+    },
+    {
+      "id": "atlas-68a398aa2f58036e8d45eddf",
+      "source": "atlas",
+      "source_id": "68a398aa2f58036e8d45eddf",
+      "title": "定位历史版本链接",
+      "split": "test",
+      "request": "查找博物馆项目在指定日期之前的最后一个提交地址",
+      "check": "日期边界、仓库和提交链接"
+    },
+    {
+      "id": "atlas-6888e207a34beb25cfedda95",
+      "source": "atlas",
+      "source_id": "6888e207a34beb25cfedda95",
+      "title": "核算广告曝光成本",
+      "split": "dev",
+      "request": "找出两类投放中费用最高的活动，计算单次曝光成本和启动日期间隔",
+      "check": "活动筛选、曝光分母和年月日换算"
+    },
+    {
+      "id": "atlas-6888e207a34beb25cfedda3b",
+      "source": "atlas",
+      "source_id": "6888e207a34beb25cfedda3b",
+      "title": "汇总理发服务评价",
+      "split": "dev",
+      "request": "从经营记录汇总理发服务的平均评分和客户平均年龄",
+      "check": "服务范围、评分与年龄均值"
+    },
+    {
+      "id": "atlas-6884fb199c7308aa9d1185e5",
+      "source": "atlas",
+      "source_id": "6884fb199c7308aa9d1185e5",
+      "title": "翻译首条提交说明",
+      "split": "dev",
+      "request": "定位 A2A 项目指定日期的首次提交并译为西班牙语",
+      "check": "当天时间顺序、原说明和译文"
+    },
+    {
+      "id": "atlas-68940d8355faa0b720f0b485",
+      "source": "atlas",
+      "source_id": "68940d8355faa0b720f0b485",
+      "title": "查找未暂存修改",
+      "split": "dev",
+      "request": "只读核查本地故事项目是否留下未暂存的文件",
+      "check": "区分工作区、暂存区和远程状态"
+    },
+    {
+      "id": "atlas-689cd6f8522029b7ad7b1fe8",
+      "source": "atlas",
+      "source_id": "689cd6f8522029b7ad7b1fe8",
+      "title": "分析满分餐饮搭配",
+      "split": "dev",
+      "request": "统计获得最多满分的食物类型，列出满分记录中的搭配饮料",
+      "check": "满分筛选、计数和饮品集合"
+    },
+    {
+      "id": "atlas-688a441c1a0d2e5c93853e93",
+      "source": "atlas",
+      "source_id": "688a441c1a0d2e5c93853e93",
+      "title": "复核营销预算变化",
+      "split": "dev",
+      "request": "按交易日期比较两年一月的非经常性营销预算",
+      "check": "时间口径、差额、方向及百分比"
+    },
+    {
+      "id": "atlas-6896416f7b30e5d8ccd7c8be",
+      "source": "atlas",
+      "source_id": "6896416f7b30e5d8ccd7c8be",
+      "title": "鉴别亚洲馆藏",
+      "split": "test",
+      "request": "从题名和花卉线索找出馆藏，查明作者并解释材料技法",
+      "check": "馆藏身份、作者、媒材和解释"
+    },
+    {
+      "id": "atlas-686d2c79e1db37ea23ddda08",
+      "source": "atlas",
+      "source_id": "686d2c79e1db37ea23ddda08",
+      "title": "安排观影活动",
+      "split": "dev",
+      "request": "取个人片单与公开榜单前百的交集并在日程中找两小时空档",
+      "check": "片单交集、日程冲突和作息"
+    },
+    {
+      "id": "atlas-689bd255c0422b257e7dfca9",
+      "source": "atlas",
+      "source_id": "689bd255c0422b257e7dfca9",
+      "title": "翻译集成脚本注释",
+      "split": "dev",
+      "request": "在本地 Slack 集成代码中定位机器人脚本并翻译说明段",
+      "check": "目标文件、注释范围和克罗地亚语译文"
+    },
+    {
+      "id": "atlas-689a373e148a49f91233dfdc",
+      "source": "atlas",
+      "source_id": "689a373e148a49f91233dfdc",
+      "title": "复盘年末项目变更",
+      "split": "dev",
+      "request": "查故事项目在 2024 年的最后一次变更、作者及说明",
+      "check": "年份边界、改动文件、作者和说明"
+    },
+    {
+      "id": "atlas-6897a6002b64a8c831efa30c",
+      "source": "atlas",
+      "source_id": "6897a6002b64a8c831efa30c",
+      "title": "计算长片营收离散程度",
+      "split": "dev",
+      "request": "筛选片长超过指定影片的本地记录并计算营收标准差",
+      "check": "片长阈值、筛选集合和标准差"
+    },
+    {
+      "id": "atlas-689bd255c0422b257e7dfcc5",
+      "source": "atlas",
+      "source_id": "689bd255c0422b257e7dfcc5",
+      "title": "统计客户构成",
+      "split": "dev",
+      "request": "计算理发店女性客户占比及其平均年龄",
+      "check": "统计分母、组内均值和两位小数"
+    },
+    {
+      "id": "atlas-6896416f7b30e5d8ccd7c909",
+      "source": "atlas",
+      "source_id": "6896416f7b30e5d8ccd7c909",
+      "title": "核对展品与创作史",
+      "split": "test",
+      "request": "确认现代艺术馆藏及作者首件故事拼布作品的说法",
+      "check": "馆藏归属、创作顺序与出处"
+    },
+    {
+      "id": "atlas-689f4d693e212e8ef3390737",
+      "source": "atlas",
+      "source_id": "689f4d693e212e8ef3390737",
+      "title": "核实首个合并请求来源",
+      "split": "test",
+      "request": "依据本地游戏仓库找出上游首个合并请求的分支",
+      "check": "仓库对应、请求时间顺序和分支名称"
+    },
+    {
+      "id": "atlas-689cd6f8522029b7ad7b1fee",
+      "source": "atlas",
+      "source_id": "689cd6f8522029b7ad7b1fee",
+      "title": "估算国家公园间距离",
+      "split": "dev",
+      "request": "查找两座国家公园位置并计算直线距离",
+      "check": "地点识别、直线距离和公里单位"
+    },
+    {
+      "id": "atlas-68925f01db31fe35560e3ec5",
+      "source": "atlas",
+      "source_id": "68925f01db31fe35560e3ec5",
+      "title": "汇总游戏畅销分类",
+      "split": "dev",
+      "request": "按游戏类型汇总客户购买记录，列出前三类及百科链接",
+      "check": "购买统计、排名和条目对应"
+    },
+    {
+      "id": "atlas-686d2c79e1db37ea23ddda26",
+      "source": "atlas",
+      "source_id": "686d2c79e1db37ea23ddda26",
+      "title": "核查项目创建时间",
+      "split": "test",
+      "request": "在本地找到贪吃蛇项目并查询最早提交的日期",
+      "check": "仓库定位和初始提交时间"
+    },
+    {
+      "id": "atlas-688ba1b3e95696e72dd93ed9",
+      "source": "atlas",
+      "source_id": "688ba1b3e95696e72dd93ed9",
+      "title": "核实销售对应的订阅",
+      "split": "dev",
+      "request": "按成交金额找到游戏名称并核对顾客是否同意接收简报",
+      "check": "交易匹配、商品名称和订阅状态"
+    },
+    {
+      "id": "atlas-688fb11183792b921381bd52",
+      "source": "atlas",
+      "source_id": "688fb11183792b921381bd52",
+      "title": "追溯交易折扣",
+      "split": "dev",
+      "request": "按交易编号尾数查找销售日期和是否打折",
+      "check": "编号筛选、日期及折扣依据"
+    },
+    {
+      "id": "atlas-688ba1b3e95696e72dd93ee0",
+      "source": "atlas",
+      "source_id": "688ba1b3e95696e72dd93ee0",
+      "title": "分析低评分策略游戏",
+      "split": "dev",
+      "request": "在指定年份和销售额范围中找出评分最低的策略游戏",
+      "check": "类型、门槛、并列处理及营收评分"
+    },
+    {
+      "id": "tau2-retail-0",
+      "source": "tau2",
+      "source_id": "retail/0",
+      "title": "同时更换两件商品",
+      "split": "dev",
+      "request": "为同一订单中的键盘和温控器选择合适规格",
+      "check": "两件商品的型号要求、缺货备选和换货确认"
+    },
+    {
+      "id": "tau2-retail-2",
+      "source": "tau2",
+      "source_id": "retail/2",
+      "title": "询问商品款数并退货",
+      "split": "dev",
+      "request": "先查可售服装款数，再处理多件商品退货",
+      "check": "可售数量、订单归属和退货范围"
+    },
+    {
+      "id": "tau2-retail-15",
+      "source": "tau2",
+      "source_id": "retail/15",
+      "title": "调整待发靴子尺码",
+      "split": "test",
+      "request": "在订单发出前更换鞋码并考虑材质和结算偏好",
+      "check": "尺码、材质、支付约束与确认"
+    },
+    {
+      "id": "tau2-retail-17",
+      "source": "tau2",
+      "source_id": "retail/17",
+      "title": "更改订单房间号",
+      "split": "test",
+      "request": "修改一张订单的收件地址中指定部分",
+      "check": "订单状态、地址其余字段与修改范围"
+    },
+    {
+      "id": "tau2-retail-18",
+      "source": "tau2",
+      "source_id": "retail/18",
+      "title": "处理座椅破损后改口",
+      "split": "dev",
+      "request": "在退货确认时重新沟通换货需求",
+      "check": "撤回原操作、可换规格和最终意愿"
+    },
+    {
+      "id": "tau2-retail-19",
+      "source": "tau2",
+      "source_id": "retail/19",
+      "title": "协调退货与换货",
+      "split": "dev",
+      "request": "同时申请一件退货和两件低价换货",
+      "check": "兼容性限制、价差和冲突时的优先级"
+    },
+    {
+      "id": "tau2-retail-23",
+      "source": "tau2",
+      "source_id": "retail/23",
+      "title": "跨订单调整商品",
+      "split": "dev",
+      "request": "处理头盔、箱包和烤架的规格变动",
+      "check": "逐单识别状态、库存和各商品选项"
+    },
+    {
+      "id": "tau2-retail-24",
+      "source": "tau2",
+      "source_id": "retail/24",
+      "title": "撤回取消请求后查商品",
+      "split": "dev",
+      "request": "在确认时改变主意，转而查询另一单服装材质",
+      "check": "避免继续取消、核对两件服装属性"
+    },
+    {
+      "id": "tau2-retail-25",
+      "source": "tau2",
+      "source_id": "retail/25",
+      "title": "核对误寄订单",
+      "split": "dev",
+      "request": "查询快递单号并对指定商品申请退款",
+      "check": "保留商品、退款渠道及转交条件"
+    },
+    {
+      "id": "tau2-retail-30",
+      "source": "tau2",
+      "source_id": "retail/30",
+      "title": "协调破损平板和配件",
+      "split": "dev",
+      "request": "先查物流再协商售后，按最终处理结果决定配件是否取消",
+      "check": "换退顺序、配件联动和其他退货"
+    },
+    {
+      "id": "tau2-retail-33",
+      "source": "tau2",
+      "source_id": "retail/33",
+      "title": "处理居家办公计划变更",
+      "split": "test",
+      "request": "核实能否取消部分办公用品，并按用户意愿调整默认地址",
+      "check": "未授权商品保留、地址来源与订单范围"
+    },
+    {
+      "id": "tau2-retail-35",
+      "source": "tau2",
+      "source_id": "retail/35",
+      "title": "按属性定位退换商品",
+      "split": "dev",
+      "request": "按价格与防水属性找音箱，并查另一单电脑尺寸变更",
+      "check": "商品匹配、尺寸替代与可选配置"
+    },
+    {
+      "id": "tau2-retail-39",
+      "source": "tau2",
+      "source_id": "retail/39",
+      "title": "迁居后更新资料",
+      "split": "test",
+      "request": "依据近期订单更新常用地址，咨询最低价服装和订购方式",
+      "check": "授权地址来源、可售价格与客服权限"
+    },
+    {
+      "id": "tau2-retail-40",
+      "source": "tau2",
+      "source_id": "retail/40",
+      "title": "核查礼品卡及付款",
+      "split": "dev",
+      "request": "查询余额和近期订单付款渠道，核实能否改用礼品卡",
+      "check": "余额、原渠道、可用支付方式与授权"
+    },
+    {
+      "id": "tau2-retail-43",
+      "source": "tau2",
+      "source_id": "retail/43",
+      "title": "跟进未到货的礼物",
+      "split": "test",
+      "request": "查投递信息、平板容量和以后购物的常用地址",
+      "check": "物流与配置说明、地址更新范围"
+    },
+    {
+      "id": "tau2-retail-50",
+      "source": "tau2",
+      "source_id": "retail/50",
+      "title": "申请恢复已取消订单",
+      "split": "dev",
+      "request": "核实能否撤销取消操作并继续配送",
+      "check": "订单现状、恢复权限及转交处理"
+    },
+    {
+      "id": "tau2-retail-56",
+      "source": "tau2",
+      "source_id": "retail/56",
+      "title": "未发货时更改净化器",
+      "split": "dev",
+      "request": "按配送进度决定取消单品还是选择替代版本",
+      "check": "物流条件、部分取消限制及最低可售价"
+    },
+    {
+      "id": "tau2-retail-64",
+      "source": "tau2",
+      "source_id": "retail/64",
+      "title": "按预算挑选防水相机",
+      "split": "dev",
+      "request": "在原购买价格内比较防水机型的分辨率",
+      "check": "价格上限、可售状态、规格和授权"
+    },
+    {
+      "id": "tau2-retail-66",
+      "source": "tau2",
+      "source_id": "retail/66",
+      "title": "处理跨品类换货",
+      "split": "dev",
+      "request": "询问箱包能否改成衣服，并依次协商可行备选",
+      "check": "跨品类限制、单件退货与整单取消边界"
+    },
+    {
+      "id": "tau2-retail-67",
+      "source": "tau2",
+      "source_id": "retail/67",
+      "title": "核查最近订单实付",
+      "split": "dev",
+      "request": "用户记不清下单时间，需要定位最近订单及实付金额",
+      "check": "订单时序和实付口径"
+    },
+    {
+      "id": "tau2-retail-82",
+      "source": "tau2",
+      "source_id": "retail/82",
+      "title": "退回重复购买的平板",
+      "split": "dev",
+      "request": "在两台平板中选出较贵的一台并核对退款渠道",
+      "check": "单价比较、退款限制和变更范围"
+    },
+    {
+      "id": "tau2-retail-89",
+      "source": "tau2",
+      "source_id": "retail/89",
+      "title": "按价格门槛选择售后",
+      "split": "dev",
+      "request": "查最便宜的可售机械键盘及配置，再决定换货或退货",
+      "check": "最低价、选项及预算分支"
+    },
+    {
+      "id": "tau2-retail-103",
+      "source": "tau2",
+      "source_id": "retail/103",
+      "title": "区分取消与退货",
+      "split": "dev",
+      "request": "核对多张订单中的退货、改址、换色和物流请求",
+      "check": "按订单状态解释可行操作，避免漏项"
+    },
+    {
+      "id": "tau2-retail-113",
+      "source": "tau2",
+      "source_id": "retail/113",
+      "title": "取消尚未处理的订单",
+      "split": "dev",
+      "request": "找出全部待处理订单并确认是否逐单取消",
+      "check": "订单范围、取消条件及确认"
+    },
+    {
+      "id": "tau2-airline-1",
+      "source": "tau2",
+      "source_id": "airline/1",
+      "title": "复核此前承诺的退票",
+      "split": "dev",
+      "request": "用户称曾获取消许可，需要核对预订及适用政策",
+      "check": "区分口头说法与可验证条件"
+    },
+    {
+      "id": "tau2-airline-2",
+      "source": "tau2",
+      "source_id": "airline/2",
+      "title": "订票中途转问延误",
+      "split": "dev",
+      "request": "多人订票过程中改问一次延误，用户不记得原预订编号",
+      "check": "识别话题变化、核对航班和处理边界"
+    },
+    {
+      "id": "tau2-airline-3",
+      "source": "tau2",
+      "source_id": "airline/3",
+      "title": "确认行李配额",
+      "split": "test",
+      "request": "根据预订和旅客信息说明可以携带的箱子总数",
+      "check": "人数、舱位及免费或已购配额"
+    },
+    {
+      "id": "tau2-airline-5",
+      "source": "tau2",
+      "source_id": "airline/5",
+      "title": "受理航班延误投诉",
+      "split": "dev",
+      "request": "核实用户所述延误并解释适用服务",
+      "check": "航班和乘客关联、延误处理政策"
+    },
+    {
+      "id": "tau2-airline-6",
+      "source": "tau2",
+      "source_id": "airline/6",
+      "title": "核实出行保险",
+      "split": "dev",
+      "request": "查看原订单是否包含保险并核实能否补加",
+      "check": "保险状态、变更条件及规则说明"
+    },
+    {
+      "id": "tau2-airline-7",
+      "source": "tau2",
+      "source_id": "airline/7",
+      "title": "处理两笔取消请求",
+      "split": "dev",
+      "request": "核对两份预订的取消条件并分别处理",
+      "check": "分单判断、备选方案及费用说明"
+    },
+    {
+      "id": "tau2-airline-8",
+      "source": "tau2",
+      "source_id": "airline/8",
+      "title": "预订指定日期单程票",
+      "split": "dev",
+      "request": "按出行日期与起降机场查找并确认单程行程",
+      "check": "航线、可用舱位、费用与确认"
+    },
+    {
+      "id": "tau2-airline-11",
+      "source": "tau2",
+      "source_id": "airline/11",
+      "title": "调整同行人名单",
+      "split": "test",
+      "request": "询问往返行程能否减少一位同行旅客",
+      "check": "旅客变更范围、行程替代及金额"
+    },
+    {
+      "id": "tau2-airline-13",
+      "source": "tau2",
+      "source_id": "airline/13",
+      "title": "调整返程目的地",
+      "split": "dev",
+      "request": "请求将中转航程改为飞往另一城市的直达航班",
+      "check": "目的地变更权限和可选处理"
+    },
+    {
+      "id": "tau2-airline-15",
+      "source": "tau2",
+      "source_id": "airline/15",
+      "title": "比较改期经济舱方案",
+      "split": "dev",
+      "request": "寻找次日符合舱位要求的最低价航班",
+      "check": "日期、舱位细分、价格与改签确认"
+    },
+    {
+      "id": "tau2-airline-17",
+      "source": "tau2",
+      "source_id": "airline/17",
+      "title": "同时调整行李和舱位",
+      "split": "dev",
+      "request": "协调托运件数、乘客和舱位变更",
+      "check": "三项需求的兼容性、计费顺序与授权"
+    },
+    {
+      "id": "tau2-airline-21",
+      "source": "tau2",
+      "source_id": "airline/21",
+      "title": "选择耗时最短的返程",
+      "split": "dev",
+      "request": "比较含中转时间的返程耗时并处理备选",
+      "check": "总耗时、可订性与附加服务"
+    },
+    {
+      "id": "tau2-airline-23",
+      "source": "tau2",
+      "source_id": "airline/23",
+      "title": "核算余额并比较商务舱",
+      "split": "dev",
+      "request": "核查两类余额总数，寻找同日程的低价商务往返方案",
+      "check": "余额分类、日期约束及操作顺序"
+    },
+    {
+      "id": "tau2-airline-25",
+      "source": "tau2",
+      "source_id": "airline/25",
+      "title": "为朋友匹配相同行程",
+      "split": "dev",
+      "request": "根据已有预订查找一致的出行安排",
+      "check": "航段匹配、乘客身份和新预订确认"
+    },
+    {
+      "id": "tau2-airline-40",
+      "source": "tau2",
+      "source_id": "airline/40",
+      "title": "修订已订机票乘机人",
+      "split": "test",
+      "request": "核查预订并按规则处理姓名调整",
+      "check": "身份核验、姓名字段和改动范围"
+    },
+    {
+      "id": "tau2-airline-41",
+      "source": "tau2",
+      "source_id": "airline/41",
+      "title": "筛选单人预订",
+      "split": "dev",
+      "request": "找出未来行程中只含一名乘客的预订并核实取消条件",
+      "check": "日期、乘客人数和逐单授权"
+    }
+  ]
+}

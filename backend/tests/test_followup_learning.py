@@ -511,7 +511,7 @@ class PostgresLearningTests(MethodFixture):
 
 class PairedEvaluationTests(unittest.TestCase):
     def test_new_tasks_share_inputs_and_submit_only_real_corrections(self):
-        from scripts.evaluate_followup_learning import evaluate
+        from backend.tests.followup_learning_fixture import evaluate
         from scripts.followup_experiment import fixture_answer
 
         prompts = []

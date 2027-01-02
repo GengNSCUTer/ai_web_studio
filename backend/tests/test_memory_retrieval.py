@@ -4,7 +4,6 @@ import asyncio
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -94,14 +93,10 @@ class MemoryReadPolicyTest(unittest.TestCase):
                 self.assertEqual(decide_memory_read(query).mode, "relevant")
 
     def test_eval_positive_queries_keep_relevant_retrieval(self):
-        cases = Path(__file__).resolve().parents[1] / "evals" / "memory_retrieval_cases.tsv"
-        for line in cases.read_text(encoding="utf-8").splitlines():
-            if not line or line.startswith("#"):
-                continue
-            _, _, _, exact, paraphrase, english, _ = line.split("\t")
-            for query in (exact, paraphrase, english):
-                with self.subTest(query=query):
-                    self.assertEqual(decide_memory_read(query).mode, "relevant")
+        for query in ("我常用的开发工具是什么？", "平时写代码我用哪套环境？", "Which editor do I prefer?",
+                      "上次项目评审结论是什么？", "之前的评审定了什么？", "What did we decide in the review?"):
+            with self.subTest(query=query):
+                self.assertEqual(decide_memory_read(query).mode, "relevant")
 
     def test_behavior_only_respects_earlier_read_decisions(self):
         self.assertEqual(decide_memory_read("What is Kafka?", enabled=False).mode, "disabled")

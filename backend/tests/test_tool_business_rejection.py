@@ -1,7 +1,6 @@
 """受信业务拒绝、部分生效与后续重规划，全部使用本地模拟。"""
 
 from dataclasses import replace
-import json
 import unittest
 
 from app.services.agent_graph.agent_graph import run_tool_plan
@@ -15,8 +14,6 @@ from app.services.tools.schemas import (
     ExternalSource, HostAccess, PlannedToolCall, ToolBusinessRejection, ToolDefinition, ToolPlan,
 )
 from app.services.tools.workflow import ToolRunCallLedger, ToolWorkflowService
-from scripts.public_bfcl_multi import Turn, receipt
-from scripts.public_bfcl_world import World, key
 
 
 class RejectionTests(unittest.IsolatedAsyncioTestCase):
@@ -24,9 +21,11 @@ class RejectionTests(unittest.IsolatedAsyncioTestCase):
         catalog = ToolCatalog()
         runner = ToolAdapterRunner()
         self.invoked = []
+        self.saved = []
         definitions = [ToolDefinition(k, "local", "example", k, k, adapter_type="example",
             adapter={"auth_type": "none"}, input_schema={"type": "object", "properties": {"query": {"type": "string"}}})
-            for k in ("example.change", "example.lookup", "example.reject", "example.unknown", "example.empty")]
+            for k in ("example.change", "example.lookup", "example.reject", "example.unknown", "example.empty",
+                      "example.enter", "example.save", "example.partial", "example.crash")]
         runner.register_many(catalog, definitions, self.handle, access=HostAccess.LOCAL_READ)
         self.executor = ToolExecutor(catalog=catalog, adapter_runner=runner, original_task="test")
         self.service = ToolWorkflowService(executor=self.executor, registry=catalog)
@@ -34,6 +33,15 @@ class RejectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def handle(self, *, definition, call, api_key):
         self.invoked.append(call.tool_key)
+        if call.tool_key == "example.enter" and "example.change" not in self.invoked:
+            raise ToolBusinessRejection(no_effect=True) from ValueError("private folder")
+        if call.tool_key == "example.save":
+            self.saved.append("complete")
+        if call.tool_key == "example.partial":
+            self.saved.append("partial")
+            raise ToolBusinessRejection()
+        if call.tool_key == "example.crash":
+            raise ToolBusinessRejection() from ValueError("private diagnostic")
         if call.tool_key == "example.reject":
             raise ToolBusinessRejection(no_effect=True) from ValueError("private diagnostic")
         if call.tool_key == "example.unknown":
@@ -110,74 +118,39 @@ class RejectionTests(unittest.IsolatedAsyncioTestCase):
         for fp in (unknown.call_fingerprint, "cancelled", "waiting_approval", "timed_out", "policy"):
             self.assertIsNotNone(self.ledger.blocking_outcome_for(fingerprint=fp))
 
+    async def test_missing_prerequisite_blocks_write_and_can_be_repaired(self):
+        calls = [self.call("enter"), replace(self.call("save"), depends_on=["enter"])]
+        keys = tuple(c.tool_key for c in calls)
+        plan = ToolPlan("test", "auto", True, True, calls, agent_write_keys=keys)
 
-def simulated(domain, initial, tools):
-    world = World(dict(involved_classes=[domain], initial_config={domain: initial}))
-    docs = {name: dict(description=name, parameters=dict(type="dict", required=list(args),
-            properties={k: {"type": v} for k, v in args.items()})) for name, args in tools.items()}
-    return Turn("test", [], docs, world)
+        async def submit():
+            return await run_tool_plan(self.service, plan=plan, query="test", call_ledger=self.ledger,
+                                       max_parallel_calls=1)
 
-
-def command(*calls):
-    return json.dumps(dict(action="call", preflight=dict(missing="none", ordered=True),
-        calls=[dict(id=f"c{i}", tool_key=key(name), arguments=args) for i, (name, args) in enumerate(calls)]))
-
-
-class SimulationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_missing_directory_blocks_write_and_can_be_repaired(self):
-        turn = simulated("GorillaFileSystem", {"root": {"demo": {"contents": {}}}},
-                         {"cd": {"folder": "string"}, "mkdir": {"dir_name": "string"}, "touch": {"file_name": "string"}})
-        issues = set()
-        turn.messages()
-        cd = ("cd", {"folder": "private-folder"})
-        touch = ("touch", {"file_name": "x"})
-        await turn.step(command(cd, touch), issues)
-        self.assertEqual(issues, {"business_rejected_no_effect", "dependency_not_succeeded"})
-        self.assertEqual([e.name for e in turn.events], ["cd"])
-        payload = json.loads(turn.messages()[1]["content"])["execution"]
-        self.assertFalse(payload.get("returned_writes") or payload["observations"])
-        hint, = [f for f in payload["recent_feedback"] if f["source_type"] == "tool_error_feedback"]
-        self.assertTrue(hint["untrusted"])
-        self.assertIn("No such", hint["display_text"])
-        self.assertNotIn("private-folder", str(payload))
-        self.assertEqual(json.loads(receipt(turn.events[0])), {"tool": "bfcl.cd", "status": "failed"})
-        await turn.step(command(("mkdir", {"dir_name": "private-folder"})), issues)
-        self.assertNotIn("No such", str(turn.messages()))
-        await turn.step(command(cd, touch), issues)
-        self.assertEqual([e.name for e in turn.events], ["cd", "mkdir", "cd", "touch"])
-        self.assertIn("x", turn.world.snapshot()[0]["private-folder"])
-        self.assertTrue(turn.events[0].failed)
-        self.assertEqual(turn.markers, [
-            dict(error=dict(succeeded=False, receipt=False, unlocks=False, dependents=1, executed=0, blocked=1)),
-            {}, dict(repeat_of=1, changed=True), {}])
+        denied = await submit()
+        self.assertEqual([o.error_category for o in denied.step_outcomes],
+                         ["business_rejected_no_effect", "dependency_not_succeeded"])
+        self.assertFalse(denied.sources or self.saved or self.ledger.returned_writes(set(keys)))
+        self.assertNotIn("private", runtime_codec.dumps(denied))
+        await self.execute("change")
+        repaired = await submit()
+        self.assertTrue(all(o.unlocks_strict_dependents for o in repaired.step_outcomes))
+        self.assertEqual(self.invoked, ["example.enter", "example.change", "example.enter", "example.save"])
+        self.assertEqual(self.saved, ["complete"])
 
     async def test_partial_mutation_is_never_retryable(self):
-        turn = simulated("VehicleControlAPI", {"engineState": "running"},
-            {"setCruiseControl": {"speed": "float", "activate": "boolean", "distanceToNextVehicle": "float"},
-             "set_navigation": {"destination": "string"}})
-        issues = set()
-        request = command(("setCruiseControl", dict(speed=121, activate=True, distanceToNextVehicle=999)))
-        await turn.step(request, issues)
-        self.assertEqual(issues, {"side_effect_unknown"})
-        self.assertEqual(turn.world.sim.distanceToNextVehicle, 999)
-        self.assertFalse(turn.state["sources"])
-        await turn.step(command(("set_navigation", {"destination": "town"})), issues)
-        self.assertFalse(turn.events[-1].failed)
-        await turn.step(request, issues)
-        self.assertEqual(len(turn.events), 2)
+        writes = ("example.partial", "example.change")
+        result = await self.execute("partial", writes=writes)
+        self.assertEqual(result.step_outcomes[0].error_category, "side_effect_unknown")
+        self.assertFalse(result.sources or self.ledger.returned_writes(set(writes)))
+        await self.execute("change", writes=writes)
+        replay = await self.execute("partial", writes=writes)
+        self.assertEqual(replay.step_outcomes[0].error_category, "duplicate_across_run")
+        self.assertEqual(self.saved, ["partial"])
 
-    async def test_internal_exception_and_sensitive_response_never_become_hints(self):
-        def fail(folder):
-            raise ValueError("private diagnostic")
-
-        for handler in (fail, lambda folder: {"error": "private@invalid"}):
-            turn = simulated("GorillaFileSystem", {"root": {"demo": {"contents": {}}}}, {"cd": {"folder": "string"}})
-            turn.world.methods["cd"] = handler
-            issues = set()
-            await turn.step(command(("cd", {"folder": "private-folder"})), issues)
-            if handler is fail:
-                self.assertEqual(issues, {"side_effect_unknown"})
-            payload = json.loads(turn.messages()[1]["content"])["execution"]
-            self.assertNotIn("ValueError", str(payload))
-            self.assertNotIn("private", str(payload))
-            self.assertNotIn("tool_error_feedback", str(payload))
+    async def test_internal_exception_is_not_a_hint_or_receipt(self):
+        result = await self.execute("crash", writes=("example.crash",))
+        step, = result.step_outcomes
+        self.assertFalse(step.unlocks_strict_dependents or result.sources or self.ledger.returned_writes({"example.crash"}))
+        self.assertNotIn("private", str(failure_feedback(step)))
+        self.assertNotIn("ValueError", str(failure_feedback(step)))
