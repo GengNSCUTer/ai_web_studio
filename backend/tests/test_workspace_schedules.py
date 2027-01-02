@@ -4,6 +4,8 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from types import SimpleNamespace
 import unittest
@@ -14,7 +16,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, make_url, select, text
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app.api.deps import get_db, get_current_user
 from app.api.routes import conversations, messages, projects, shares
@@ -102,9 +103,25 @@ class Fixture(unittest.TestCase):
 
 class ScheduleTests(Fixture):
     def database(self):
-        engine = create_engine('sqlite://', poolclass=StaticPool, connect_args={'check_same_thread': False})
+        # 心跳和结算使用独立事务。共享一条内存连接会让心跳回滚尚未提交的结算。
+        folder = self.enterContext(TemporaryDirectory(prefix='schedule-'))
+        engine = create_engine(f"sqlite:///{Path(folder) / 'runs.db'}")
+        with engine.connect() as conn:
+            conn.exec_driver_sql('PRAGMA journal_mode=WAL')
         Base.metadata.create_all(engine)
         return engine
+
+    def test_worker_commit_is_isolated_from_heartbeat_rollback(self):
+        self.confirm()
+        run_id = self.manual().json()['run_id']
+        with self.sessions.begin() as writer:
+            writer.get(ChatRun, run_id).status = 'running'
+            writer.flush()
+            with self.sessions() as heartbeat:
+                observed = heartbeat.get(ChatRun, run_id).status
+                heartbeat.rollback()
+        with self.sessions() as db:
+            self.assertEqual((observed, db.get(ChatRun, run_id).status), ('queued', 'running'))
 
     def test_weekdays_weekly_and_dst(self):
         task = SimpleNamespace(schedule='weekly', weekday=0, timezone='Asia/Shanghai', at='09:00')
