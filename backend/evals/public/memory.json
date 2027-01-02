@@ -244,6 +244,146 @@
       "category": "temporal-reasoning",
       "title": "查询网球装备下单到收货的间隔",
       "split": "test"
+    },
+    {
+      "id": "37f165cf",
+      "category": "multi-session",
+      "title": "两本小说的页数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "10d9b85a",
+      "category": "multi-session",
+      "title": "四月参会天数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "e56a43b9",
+      "category": "multi-session",
+      "title": "下次购物折扣",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "a3332713",
+      "category": "multi-session",
+      "title": "给同事和家人的礼物总价",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "ef9cf60a",
+      "category": "multi-session",
+      "title": "给姐妹的礼品开销",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "gpt4_59c863d7",
+      "category": "multi-session",
+      "title": "经手的模型套件数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "6456829e",
+      "category": "multi-session",
+      "title": "初种两类蔬菜的株数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "edced276",
+      "category": "multi-session",
+      "title": "两地度假天数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "c4a1ceb8",
+      "category": "multi-session",
+      "title": "调饮用的柑橘种类",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "6c49646a",
+      "category": "multi-session",
+      "title": "四次自驾总里程",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "2ebe6c92",
+      "category": "temporal-reasoning",
+      "title": "上周读完的书",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "8c18457d",
+      "category": "temporal-reasoning",
+      "title": "毕业礼物购买时间间隔",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "71017277",
+      "category": "temporal-reasoning",
+      "title": "上周六赠送首饰的人",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "gpt4_af6db32f",
+      "category": "temporal-reasoning",
+      "title": "观看比赛距今几天",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "gpt4_8e165409",
+      "category": "temporal-reasoning",
+      "title": "吊兰换盆与转赠的时间差",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "0bb5a684",
+      "category": "temporal-reasoning",
+      "title": "培训和部门会议相隔天数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "gpt4_18c2b244",
+      "category": "temporal-reasoning",
+      "title": "三项活动的发生顺序",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "gpt4_c27434e8",
+      "category": "temporal-reasoning",
+      "title": "两项模型工程开工顺序",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "gpt4_70e84552",
+      "category": "temporal-reasoning",
+      "title": "修篱笆与照料山羊的先后",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "370a8ff4",
+      "category": "temporal-reasoning",
+      "title": "恢复到第十次户外跑的周数",
+      "split": "test",
+      "cohort": "added"
     }
   ]
 }

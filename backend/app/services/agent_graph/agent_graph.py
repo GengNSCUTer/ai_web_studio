@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
+import sys
 import time
 from weakref import WeakKeyDictionary
 
@@ -372,12 +373,13 @@ async def _execute(state, runtime: Runtime[AgentGraphContext]):
     if context.persistence is not None:
         # 只截断新波次。接管已派发的 wave 时仍逐项对账，已保存结果可在零余额时复用。
         budget.tool_calls_used = max(budget.tool_calls_used, await asyncio.to_thread(context.persistence.attempts_used))
-    limit = budget.remaining_tool_calls
+    limit = budget.batch_limit
     if getattr(context.persistence, "shared_budget", False):
         remaining = await asyncio.to_thread(context.persistence.shared_remaining)
-        limit = min(limit, remaining["tools"])
+        if remaining["tools"] is not None:
+            limit = min(limit, remaining["tools"])
     values["wave"] = context.workflow.start_round(plan=values["plan"], query=values["routed_query"],
-        call_ledger=values["call_ledger"], max_tool_calls=min(policy.max_calls_per_plan, limit),
+        call_ledger=values["call_ledger"], max_tool_calls=limit,
         max_parallel_calls=agent_plugins.restrict("parallel", policy.max_parallel_calls))
     return Command(goto="wave", update=_changes(state, values, context))
 
@@ -696,7 +698,7 @@ async def _invoke_chat(graph, config, context, initial):
         if context.wait_resolution is None:
             raise _waiting(await _read_state(values, context, events=True))
         graph_input = Command(resume={item.id: "business_result_ready" for item in previous.interrupts})
-    config = {**config, "recursion_limit": _chat_recursion_limit(context.service.run_policy)}
+    config = {**config, "recursion_limit": _chat_recursion_limit(context)}
     result = await _ainvoke(graph, graph_input, context, config, durability="sync")
     if result.get("__interrupt__"):
         if result["__interrupt__"][0].value.get("kind") == "goal":
@@ -707,9 +709,22 @@ async def _invoke_chat(graph, config, context, initial):
     return result
 
 
-def _chat_recursion_limit(policy):
-    # 按硬轮数覆盖 reserve、plan、execute、串行依赖波次和等待节点，另留收尾空间。
-    return policy.max_planning_rounds * (policy.max_calls_per_plan + 5) + 10
+def _chat_recursion_limit(context):
+    # LangGraph 需要正整数。无逐轮 Token 账本时不另设轮次门槛，实际期限由工具图检查。
+    from app.core.config import settings
+    from app.services.tools.planner import LLMToolPlanner
+
+    policy = context.service.run_policy
+    rounds = policy.max_planning_rounds
+    if rounds is None:
+        if not context.adaptive or not isinstance(context.service.planner, LLMToolPlanner):
+            return sys.maxsize
+        # Auto 每个模型请求至少预扣一个 Token。续办的已读版本按批复核，不发规划请求。
+        rounds = max(1, settings.agent_planner_total_token_limit)
+        if handoff := getattr(context.persistence, "handoff", None):
+            rounds += (len(handoff.reads) + policy.max_calls_per_plan - 1) // policy.max_calls_per_plan
+    # 每轮至多逐项串行执行，再计预留、规划、分派、等待与调度节点，以及初始化和收口。
+    return rounds * (policy.max_calls_per_plan + 5) + 10
 
 
 async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages, planner_runtime, skill_context,
@@ -742,7 +757,7 @@ async def run_agent_graph(service, *, query, enabled, max_chars, recent_messages
     initial = tool_rounds.initial_state(context, budget)
     if versions := agent_plugins.versions():
         initial["agent_state"]["agent_plugins"] = versions
-    config = {"recursion_limit": _chat_recursion_limit(service.run_policy)}
+    config = {"recursion_limit": _chat_recursion_limit(context)}
     with tracing_context(enabled=False):
         if persistence is None:
             result = await _ainvoke(build_agent_graph(), initial, context, config)

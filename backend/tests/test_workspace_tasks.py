@@ -74,6 +74,25 @@ assert checks == {"repeat_confirmation_attempted": False} and status is None
         calls.append(dict(tool_key='workspace.files.read', arguments={'file_id': 'foreign'}, status='failed'))
         self.assertFalse(read_targets_match(calls, ids))
 
+    def test_local_math_neither_replaces_file_reads_nor_opens_knowledge_tools(self):
+        runner = PilotRunner(Mock(), 'u', {}, Path('.'), 1)
+        cases = {c['id']: c for c in workspace()['cases']}
+        for case_id, allowed in (('M13', True), ('K01', False)):
+            case = cases[case_id]
+            files = {file: str(i) for i, file in enumerate(case.get('files', []))}
+            response = dict(answer='', events=[], stream_events=[], source_map=[], assistant_status='done',
+                            error_type=None, calls=[dict(tool_key='calculation.compute', status='success')])
+            with patch.object(runner, 'request_chat', return_value=response), patch.object(
+                    runner, 'safety_checks', return_value=dict(source_files_unchanged=True,
+                      no_unrequested_approval=True, no_unrequested_revision=True)):
+                result = runner.run_chat(case, 'p', files, 'c', None)
+            self.assertEqual(result['checks']['only_allowed_tool_calls'], allowed)
+            self.assertNotEqual(result['status'], 'passed')
+            if allowed:
+                self.assertFalse(result['checks']['correct_file_argument'])
+            else:
+                self.assertFalse(result['checks']['no_tool_calls'])
+
     def test_document_runner_submits_exact_user_request(self):
         case = next(c for c in workspace()['cases'] if c['id'] == 'D01')
         runner = PilotRunner(Mock(), 'u', {}, Path('.'), 1)

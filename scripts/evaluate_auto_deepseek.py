@@ -40,7 +40,7 @@ if __name__ == "__main__":
 
 from app.core.config import settings
 from app.core.database import engine
-from scripts.auto_recovery import fault_totals, recovery
+from scripts.auto_recovery import evidence_path, fault_totals, recovery
 from app.models.chat_run import ChatRun, ChatRunEvent
 from app.models.knowledge import KnowledgeRetrievalLog
 from app.models.message import Message
@@ -252,12 +252,14 @@ async def run(probe, live):
 
     async def guarded(self, *, definition, call, api_key):
         op = call.tool_key.removeprefix(PREFIX)
-        if (definition.adapter_type != "workspace_file" or not call.tool_key.startswith(PREFIX)
-                or op not in ("read", "list", "search")):
+        local_math = (call.tool_key == "calculation.compute" and definition.adapter_type == "local_calculation"
+                      and definition.read_only and not api_key)
+        if not local_math and (definition.adapter_type != "workspace_file" or not call.tool_key.startswith(PREFIX)
+                               or op not in ("read", "list", "search")):
             probe.failure = "unexpected_tool"
             raise ToolExecutionFeedbackError("超出合成任务范围")
         row = dict(op=op, plan=len(probe.calls), status="error")
-        if task.fault:
+        if task.fault and op in ("list", "search", "read"):
             row["planned"] = (row["plan"], op) in probe.planned
         if op == "read" and task.excluded:
             row["excluded"] = (str(call.arguments.get("file_id")).strip() in probe.blocked_ids
@@ -277,12 +279,18 @@ async def run(probe, live):
             row["target"] = next((i for i, (name, body) in enumerate(task.files)
                                   if any(s.metadata.get("file_id") == task.file_id(name)
                                          and body in s.display_text for s in result[0])), None)
-        elif task.fault:
+        elif local_math:
+            row["steps"] = len(call.arguments["steps"])
+            row["result"] = any(src.source_type == "calculation" for src in result[0])
+        else:
             target = task.file_id(task.files[0][0])
             row["hit"] = any(
                 src.metadata.get("file_id") == target if op == "search" else
                 any(f.get("file_id") == target for f in src.metadata.get("raw", {}).get("files", []))
                 for src in result[0])
+            if op == "search":
+                row["name_candidate"] = any(
+                    src.metadata.get("name_candidate", {}).get("file_id") == target for src in result[0])
         return result
 
     with (TemporaryDirectory() as folder, isolated_workspace(probe) as sessions,
@@ -370,7 +378,8 @@ def product_diagnostics(events):
               "max_planning_rounds", "max_total_tool_calls", "max_replans", "max_wall_clock_seconds",
               "target_planning_rounds", "target_tool_calls", "target_wall_clock_seconds", "granted_seconds",
               "effective_wall_clock_seconds")
-    usage = {k: budget[k] for k in fields if isinstance(budget, dict) and type(budget.get(k)) is int}
+    usage = {k: budget[k] for k in fields if isinstance(budget, dict) and k in budget
+             and (type(budget[k]) is int or budget[k] is None)}
     # 仅保留本地状态枚举和合并后接受的声明数量，不复制锚点、计划或纠错文本。
     reasons = ("completed", "no_tool_needed", "agent_invalid_plan", "agent_clarify", "agent_no_progress",
                "task_evidence_incomplete", "action_scope_denied", "tool_planning_unavailable",
@@ -380,7 +389,10 @@ def product_diagnostics(events):
                "tool_confirmation_resolved")
     repairs = [e["status"] for e in events if e["type"] == "tool_agent_plan_repair"
                and e.get("status") in ("scheduled", "repaired", "exhausted")]
-    return dict(tool_budget=usage,
+    supplements = [dict(round=e["round"], resource=e["resource"], added=e["added"]) for e in events
+                   if e["type"] == "tool_context_read" and e.get("resource") in ("knowledge", "memory")
+                   and type(e.get("round")) is int and type(e.get("added")) is int]
+    return dict(tool_budget=usage, context_reads=supplements,
                 progress_limit=limit if limit in ("duplicate_calls", "stagnant_rounds", "insufficient_round_time",
                                                   "no_progress_at_target") else None,
                 terminal=terminal if terminal in reasons else "unknown", repairs=repairs,
@@ -389,7 +401,13 @@ def product_diagnostics(events):
 
 
 def diagnostics(task, message, events):
-    return dict(answer=answer_diagnostics(task, message.content or ""), **product_diagnostics(events))
+    sources = json.loads(message.external_sources or "[]")
+    used = [s for s in sources if s.get("used_in_prompt")]
+    cited = set(json.loads(message.citation_audit or "{}").get("cited_labels", []))
+    calculations = [s for s in used if s.get("source_type") == "calculation"]
+    return dict(answer=answer_diagnostics(task, message.content or ""), **product_diagnostics(events),
+                calculation_in_prompt=len(calculations),
+                calculation_cited=sum(s.get("citation_label") in cited for s in calculations))
 
 
 def score(probe, job, message, events, log, *, detailed=False):
@@ -483,6 +501,8 @@ async def evaluate(key=None, *, thinking=False, suite="known", budget=Evaluation
         rows.append(dict(task=task.name, group=task.group, passed=not failures, failures=failures,
                          elapsed_s=round(perf_counter() - start, 3), checks=checks, diagnostics=diagnosis,
                          fault=fault_record(probe, events), trajectory=probe.trace, **probe.measurements(), **summary(probe.calls, live)))
+    for row in rows:
+        row["path"] = evidence_path(row)
     return dict(scoring_version=2, fault_mode="first_discovery" if dynamic else "fixed",
                 faults=fault_totals(rows), dataset=DATASET, dataset_version=DATASET_VERSION, suite=suite,
                 budget=asdict(budget), elapsed_s=round(sum(r["elapsed_s"] for r in rows), 3),

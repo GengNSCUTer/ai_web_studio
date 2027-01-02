@@ -21,10 +21,11 @@ class PublicBenchmarksTest(unittest.TestCase):
         cls.rows, cls.data = suite.catalog()
 
     def test_unique_samples_and_public_export(self):
-        self.assertEqual(len(suite.index(self.rows)), 300)
-        self.assertEqual(Counter(r["split"] for r in self.rows), dict(dev=238, test=62))
+        self.assertEqual(len(suite.index(self.rows)), 400)
+        self.assertEqual(Counter(r["split"] for r in self.rows), dict(dev=318, test=82))
+        self.assertEqual(Counter(r["cohort"] for r in self.rows), dict(original=300, added=100))
         for row in self.rows:
-            self.assertEqual(set(row), {"group", "id", "split", "title", "category",
+            self.assertEqual(set(row), {"group", "id", "cohort", "split", "title", "category",
                                         "source", "source_id", "runner", "score", "entry"})
             self.assertNotIn("{", row["runner"] + row["score"])
             if row["group"] == "personal" and row["split"] == "test":
@@ -115,11 +116,18 @@ class PublicBenchmarksTest(unittest.TestCase):
             rows.append(dict(r, result="pass", calls=0 if abstain else 1, action="finish" if abstain else "call",
                              gold_match=True, schema_invalid=False,
                              usage=dict(input_tokens=2, output_tokens=1, cached_input_tokens=None)))
-        report = dict(rows=rows, benchmark=data["version"], revision=data["revision"], total=30, passed=30,
-                      scope="auto_first_decision_independent_score", requests=30, model="deepseek-flash", max_tokens=1024,
+        report = dict(rows=rows, sample_version=2, benchmark=data["version"], revision=data["revision"], total=80, passed=80,
+                      scope="auto_first_decision_independent_score", requests=80, model="deepseek-flash", max_tokens=1024,
+                      usage=dict(input_tokens=160, output_tokens=80, cached_input_tokens=None),
+                      by_category={k: dict(total=16, passed=16, requests=16) for k in suite.BFCL})
+        self.assertIn("80/80", results.bfcl(data, report)[0])
+        legacy = dict(report, rows=rows[:30], total=30, passed=30, requests=30,
                       usage=dict(input_tokens=60, output_tokens=30, cached_input_tokens=None),
                       by_category={k: dict(total=6, passed=6, requests=6) for k in suite.BFCL})
-        self.assertIn("30/30", results.bfcl(data, report)[0])
+        with self.assertRaises(ValueError):
+            results.bfcl(data, legacy)
+        del legacy["sample_version"]
+        self.assertIn("历史原题", results.bfcl(data, legacy)[0])
         for row in [next(r for r in rows if r["calls"]), next(r for r in rows if not r["calls"])]:
             row["calls"] ^= 1
             with self.assertRaises(ValueError):
@@ -134,9 +142,9 @@ class PublicBenchmarksTest(unittest.TestCase):
         rows = [dict(r, evidence=2, hits=1, injected=1, memories=5, mode="lexical", fallback=None) for r in data["rows"]]
         view = dict(rows=rows, summary=results.memory_metrics(rows), by_category={
             k: results.memory_metrics([r for r in rows if r["category"] == k]) for k in suite.MEMORY})
-        report = dict(benchmark="LongMemEval-cleaned", revision=data["revision"], scope="oracle_user_turn_retrieval",
+        report = dict(sample_version=2, benchmark="LongMemEval-cleaned", revision=data["revision"], scope="oracle_user_turn_retrieval",
                       distractors_per_case=20, max_chars=4000, requests=0, lexical=view)
-        self.assertIn("0/40", results.memory(data, report)[0])
+        self.assertIn("0/60", results.memory(data, report)[0])
         rows[0]["injected"] = 0
         with self.assertRaises(ValueError):
             results.memory(data, report)

@@ -154,4 +154,4 @@ async def run(context, initial, graph):
         await member.authorize(sources=sources, planning_scope=own.scope)
         member.guard.remember_sources(sources)
     return await graph._ainvoke(_graph(target), initial, context,
-                                {"recursion_limit": graph._chat_recursion_limit(budget.policy)})
+                                {"recursion_limit": graph._chat_recursion_limit(context)})

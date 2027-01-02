@@ -42,7 +42,7 @@ class WorksetTests(unittest.IsolatedAsyncioTestCase):
 
     def test_call_limit_comes_from_server_and_legacy_boundary_stays_intact(self):
         planner = LLMToolPlanner()
-        policy = replace(resolve_tool_run_policy("auto"), max_calls_per_plan=7)
+        policy = replace(resolve_tool_run_policy("auto"), max_calls_per_plan=7, max_total_tool_calls=18)
         budget = ToolRunBudget(policy)
         context = SimpleNamespace(service=SimpleNamespace(run_policy=policy), skill_context=None)
         key = "workspace.files.read"
@@ -59,6 +59,25 @@ class WorksetTests(unittest.IsolatedAsyncioTestCase):
             AgentDecisionInput(action="call", calls=[calls[0]] * (MAX_CALLS_PER_PLAN + 1))
         with self.assertRaises(ValidationError):
             AgentDecisionInput(action="finish", max_calls_per_plan=32)
+
+    def test_stateful_single_step_follows_batch_budget_not_parallelism(self):
+        tokenizer = TokenizerEstimator(model_name="test")
+        context = SimpleNamespace(query="调整计划", skill_context=None, recent_messages=[])
+        candidates = [dict(tool_key="local.change", description="变更", read_only=False, input_schema={"type": "object"})]
+        policy = replace(resolve_tool_run_policy("auto"), max_parallel_calls=1)
+        for active, used, single in ((policy, 0, False), (replace(policy, max_calls_per_plan=1), 0, True),
+                                     (replace(policy, max_total_tool_calls=10), 9, True)):
+            for seen in (False, True):
+                budget = ToolRunBudget(active, tool_calls_used=used)
+                rows = [{"ref": 1, "tool_key": "local.query", "excerpt": "已查证"}] if seen else []
+                messages, _, _ = _messages({"agent_state": {}, "budget": budget}, context, candidates,
+                                            {"observations": rows}, tokenizer, 8192, "")
+                payload = json.loads(messages[1]["content"])
+                self.assertEqual(payload["progress"]["max_calls_this_plan"], budget.batch_limit)
+                for text in [messages[0]["content"]] + ([payload["next_step"]] if seen else []):
+                    self.assertEqual("同批" in text, not single)
+                    self.assertEqual("只提交第一项" in text, single)
+                    self.assertEqual("targets 保持完整" in text, single)
 
     def test_requirements_and_inspect_have_no_fixed_small_batch_cutoff(self):
         names = [f"case{i}.md" for i in range(40)]

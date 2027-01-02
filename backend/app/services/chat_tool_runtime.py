@@ -37,7 +37,6 @@ current_tool_persistence = current_invocation_runtime
 _task_artifact = ContextVar("chat_tool_task_artifact", default=None)
 _expected_catalog = ContextVar("chat_tool_expected_catalog", default=None)
 _task_round = ContextVar("chat_tool_round", default=0)
-MAX_INVOCATIONS = 128
 INLINE_READ_BYTES = 128 * 1024
 VERSION = "langgraph_chat_tools_v8"
 CHECKPOINT_SCHEMA = 7
@@ -98,8 +97,7 @@ class ChatToolPersistence:
         if self.team_mode:
             from app.services.team_budget import remaining
             return remaining(chat, child=False)
-        from app.services.branch_service import remaining
-        return remaining(chat)
+        return dict(requests=None, tools=None)
 
     def shared_remaining(self):
         with self.sessions() as db:
@@ -109,14 +107,20 @@ class ChatToolPersistence:
         """每次模型请求按账本余额收紧提示与计划校验，不改写检查点的策略。"""
         from app.services.tools.agent_planning import AgentPlanningBudgetExhausted
         left = self.shared_remaining()
+        if left["requests"] is None and left["tools"] is None:
+            return budget
         if self.pending_retry:
             # 仅还原原请求渲染时的共享窗口。发送前仍须核对扣完两笔后的真实余额。
             left["requests"] += 2
         if not left["requests"] or not left["tools"]:
             raise AgentPlanningBudgetExhausted("shared_budget_exhausted")
         policy = budget.policy
-        calls = min(policy.max_total_tool_calls, budget.tool_calls_used + left["tools"])
-        rounds = min(policy.max_planning_rounds, budget.planning_rounds_used - 1 + left["requests"])
+        calls = budget.tool_calls_used + left["tools"]
+        rounds = budget.planning_rounds_used - 1 + left["requests"]
+        if policy.max_total_tool_calls is not None:
+            calls = min(calls, policy.max_total_tool_calls)
+        if policy.max_planning_rounds is not None:
+            rounds = min(rounds, policy.max_planning_rounds)
         return replace(budget, policy=replace(policy, max_planning_rounds=rounds, max_total_tool_calls=calls,
             max_calls_per_plan=min(policy.max_calls_per_plan, calls),
             max_parallel_calls=min(policy.max_parallel_calls, calls)))
@@ -235,7 +239,7 @@ class ChatToolPersistence:
             saved = budget.policy.to_public_dict()
             if (not _same_public_state(state.get("policy"), saved)
                     or "skill" not in state or not _same_public_state(state["skill"], self.skill)
-                    or not any(_same_public_state(saved, item) for item in current.compatible_public_policies())):
+                    or not any(_same_public_state(saved, item) for item in current.compatible_public_policies(saved))):
                 raise ChatToolStateUnavailable("工具策略、Skill 或预算已变化，不能继续旧计划")
             if saved != self.policy:
                 # 仅本次图使用旧硬限，调用方复用的服务仍按当前策略启动新任务。
@@ -288,12 +292,16 @@ class ChatToolPersistence:
         write_attempts = sum(operation.attempts for operation in operations(chat))
         return read_attempts + write_attempts
 
+    def _tool_limit_reached(self, db, chat):
+        cap = self.policy and self.policy["max_total_tool_calls"]
+        return ((self.shared_budget and self._remaining(chat)["tools"] == 0)
+                or (cap is not None and self._attempts(db, chat.id) >= cap))
+
     def reserve_context_read(self):
         """额外上下文读取和接管重查都在检索前计入同一运行与共享预算。"""
         with self.sessions() as db:
             chat = self._lock(db)
-            if (not self.policy or self._attempts(db, chat.id) >= self.policy["max_total_tool_calls"]
-                    or self.shared_budget and not self._remaining(chat)["tools"]):
+            if not self.policy or self._tool_limit_reached(db, chat):
                 return False
             progress = json.loads(chat.tool_progress_json or "{}")
             self._charge(db, tools=1, progress=progress)
@@ -458,7 +466,7 @@ class ChatToolPersistence:
             total = state.get("planning_tokens", 0) + tokens
             if total > maximum:
                 return None
-            if self.shared_budget and not self._remaining(chat)["requests"]:
+            if self.shared_budget and self._remaining(chat)["requests"] == 0:
                 from app.services.tools.agent_planning import AgentPlanningBudgetExhausted
                 raise AgentPlanningBudgetExhausted("shared_budget_exhausted")
             if self.team_mode and tokens > self._remaining(chat)["planning_tokens"]:
@@ -757,8 +765,7 @@ class ChatToolPersistence:
                     result, _ = self._decode_large_read(chat, artifact, expected_call=call, round_index=round_index)
                     # 消费回执时仍会复核当前资源版本。无论结果有效与否，都不重复发送同一请求。
                     return "reuse", self._large_read_receipt(artifact_id, result[0])
-            if (attempts >= 3 or self.shared_budget and not self._remaining(chat)["tools"]
-                    or self.policy and self._attempts(db, chat.id) >= self.policy["max_total_tool_calls"]):
+            if attempts >= 3 or self._tool_limit_reached(db, chat):
                 return "skip", access
             self._charge(db, tools=1, progress=progress)
             counts[key] = attempts + 1
@@ -1234,8 +1241,6 @@ class ChatToolPersistence:
                 if decision.action == "block":
                     return "blocked", decision.reason
             else:
-                if sum(1 for _ in operations(chat)) >= MAX_INVOCATIONS:
-                    return "blocked", "持久化写操作已达到上限。"
                 step = WriteFence(chat, str(uuid4()), key, call.tool_key, signature, tool_execution_snapshot(definition),
                     resource=target_arguments(call.public_arguments()), replacement=replacement_fingerprint(call))
             if not definition.read_only and not step.attempts:
@@ -1247,8 +1252,7 @@ class ChatToolPersistence:
                     return "reused", restored, "business_receipt", artifact_id
                 if blocked:
                     return "blocked", "相同业务动作已发起或目标仍待核实，请查看原回执。"
-            if (self.shared_budget and not self._remaining(chat)["tools"]
-                    or self.policy and self._attempts(db, chat.id) >= self.policy["max_total_tool_calls"]):
+            if self._tool_limit_reached(db, chat):
                 return "blocked", "该任务实际工具请求已达到总预算，不再发起新的调用。"
             step.arguments_hash = signature
             try:

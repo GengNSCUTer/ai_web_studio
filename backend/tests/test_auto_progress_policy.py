@@ -64,6 +64,17 @@ class ProgressPolicyTest(unittest.TestCase):
         for key in ("old", "other", "hidden"):
             self.assertEqual(control_signal(*first_call(key)), "none")
 
+    def test_sync_target_does_not_turn_one_miss_into_a_stop(self):
+        for mode in ("quick_chat", "guided_research", "edit_proposal", "workspace_review"):
+            policy = resolve_tool_run_policy(mode)
+            budget = ToolRunBudget(policy, planning_rounds_used=policy.target_planning_rounds)
+            agent = {}
+            self.assertTrue(budget.at_target)
+            self.assertIsNone(assess_progress(agent, budget, "none", repeated=True))
+            self.assertIsNone(assess_progress(agent, budget, "new_evidence", repeated=False))
+            self.assertIsNone(assess_progress(agent, budget, "none", repeated=True))
+            self.assertEqual(assess_progress(agent, budget, "none", repeated=True), "duplicate_calls")
+
     def test_auto_soft_target_allows_recovery_until_actual_stall_or_deadline(self):
         budget = ToolRunBudget(replace(resolve_tool_run_policy("auto"), target_tool_calls=1),
                                planning_rounds_used=2, tool_calls_used=2)
@@ -109,7 +120,7 @@ class AutoProgressTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("turn", model.requests[0]["progress"])
         second = model.requests[1]["progress"]
         self.assertEqual((second["turn"], second["step"]), (2, 1))
-        self.assertEqual(second["remaining_tool_calls"], policy.max_total_tool_calls - 1)
+        self.assertIsNone(second["remaining_tool_calls"])
         self.assertEqual(second["previous_turn"]["reason"], "progress_at_target")
         self.assertEqual(model.requests[2]["progress"]["step"], 2)
 

@@ -35,6 +35,27 @@ def recovery(trace, *, fault, dynamic, immediate, error, feedback):
     return state
 
 
+def evidence_path(row):
+    """辅助诊断。定位需由后续成功读取同一目标确认，不能把文件名当成全文命中。"""
+    trace = row["trajectory"]
+    fault = row["fault"]
+    named = [r["plan"] for r in trace if r["op"] == "search" and r["status"] == "ok"
+             and r.get("name_candidate") is True and not r.get("hit")]
+    reads = [r for r in trace if r["op"] == "read" and r["status"] == "ok" and r.get("target") is not None]
+    calculations = [r for r in trace if r["op"] == "calculation.compute"]
+    via_name = False
+    if named and fault and fault["bound"] == "list" and not fault["recovered"]:
+        alternative = [dict(r, hit=True) if r["op"] == "search" and r.get("name_candidate") else r for r in trace]
+        via_name = recovery(alternative, fault="list", dynamic=True, immediate=False,
+                            error=fault["error"], feedback=fault["feedback"])["recovered"]
+    return dict(read_targets=sorted({r["target"] for r in reads}),
+                name_then_read=any(r["target"] == 0 and r["plan"] > p for r in reads for p in named),
+                recovered_via_name=via_name,
+                delivered_via_name=via_name and set(row["failures"]) <= {"recovery"} and bool(row["checks"]),
+                calculations=len(calculations), calculation_results=sum(
+                    r["status"] == "ok" and r.get("result") is True for r in calculations))
+
+
 def fault_totals(rows):
     trials = [r for r in rows if r["group"] == "recovery"]
     triggered = sum(bool(r.get("fault", {}).get("triggered")) for r in trials)

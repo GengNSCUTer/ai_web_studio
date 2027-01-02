@@ -236,7 +236,7 @@ class ToolActionGuard:
     def is_network_tool(definition):
         if definition.host_access is HostAccess.LOCAL_READ:
             return False
-        return definition.adapter_type not in {"workspace_file", "agent_artifact", "sandbox", "skill_resource"}
+        return definition.adapter_type not in {"local_calculation", "workspace_file", "agent_artifact", "sandbox", "skill_resource"}
 
     def outside_files(self, definition, arguments):
         files = self.scope.file_scope if self.scope else None

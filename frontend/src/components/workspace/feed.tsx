@@ -27,7 +27,7 @@ const labels: Record<string, string> = {
   interrupted: "已中断",
   cancel_requested: "正在取消",
   user_cancelled: "用户已停止运行",
-  branch_budget_exhausted: "本次并行审阅已达到请求、工具或时间上限",
+  branch_budget_exhausted: "本次并行审阅已超时或预算不可用",
   tool_runtime_changed: "工具版本已变化",
   source_unavailable: "来源已失效或不可访问",
   branch_timeout: "审阅超时",

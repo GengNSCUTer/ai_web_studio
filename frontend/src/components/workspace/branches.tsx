@@ -16,7 +16,7 @@ const reasons: Record<string, string> = {
   branch_failed: "子任务执行失败",
   unsupported_conclusion: "结论无法与原文核对",
   parent_interrupted: "父任务已中断",
-  branch_budget_exhausted: "已达到请求、工具调用或时间上限",
+  branch_budget_exhausted: "已超时或预算不可用",
   source_unavailable: "来源已不可用",
 };
 function Evidence({ item }: { item: Branch }) {
@@ -144,8 +144,8 @@ export function Branches({
         )}
       </header>
       <p className="meta">
-        共享预算 · 模型请求 {budget.requests_used}/{budget.requests_limit} ·
-        工具调用 {budget.tools_used}/{budget.tools_limit}
+        累计用量 · 模型请求 {budget.requests_used}{budget.requests_limit != null && `/${budget.requests_limit}`} ·
+        工具调用 {budget.tools_used}{budget.tools_limit != null && `/${budget.tools_limit}`}
         {budget.deadline_at &&
           " · 截止 " + time(budget.deadline_at) + "（北京时间）"}
       </p>

@@ -328,6 +328,8 @@ class WorkWorker(WorkerFixture):
                 return read("selected")
             with self.sessions.begin() as db:
                 run = db.get(ChatRun, self.rid, with_for_update=True)
+                from backend.tests.test_team_budget import legacy_limits
+                legacy_limits(run)
                 team_budget.charge_child(run, tools=team_budget.remaining(run)["tools"])
             return dict(action="create", ref=1)
 

@@ -151,6 +151,28 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.call("finish", claim, status="succeeded", content="核对完成"))
         self.assertEqual(client.get(f'/api/chat/runs/{new["id"]}/handoff').status_code, 409)
 
+    async def test_handoff_rechecks_documents_beyond_old_total_in_safe_batches(self):
+        from types import SimpleNamespace
+        from app.services.chat_handoff import _spec, Handoff
+        from app.services.tools.catalog import ToolCatalog
+
+        documents = {f"id{i}": f"note{i}.txt" for i in range(53)}
+        query = "请读取并比较以下文件：" + "、".join(documents.values())
+        run = SimpleNamespace(source="chat", project_id="p", schedule_id=None, branch_requests=None,
+            request_json=json.dumps(dict(kind="new", payload=dict(content=query, tool_run_mode="auto"))))
+        self.assertEqual(len(_spec(run).required_files), len(documents))
+        reads = {key: f"rev{key}" for key in documents}
+        handoff = Handoff("source", "p", query, documents, reads)
+        catalog, policy = ToolCatalog(), resolve_tool_run_policy("auto")
+        actual = {}
+        index = 1
+        while plan := handoff.plan(catalog, policy, index):
+            self.assertLessEqual(len(plan.calls), policy.max_calls_per_plan)
+            self.assertTrue(all(call.tool_key == "workspace.files.read" for call in plan.calls))
+            actual.update((call.arguments["file_id"], call.arguments["expected_revision_id"]) for call in plan.calls)
+            index += 1
+        self.assertEqual(actual, reads)
+
     async def test_excluded_file_cannot_become_pending_or_a_handoff_target(self):
         goal = "读取 notes.txt，不要读取工作区文件 file_id=z"
         await self.fixture(goal=goal)

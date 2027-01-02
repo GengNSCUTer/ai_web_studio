@@ -1,4 +1,4 @@
-"""隔离 SQLite，只替换模型。十一份文件分别触发普通和共享预算的收尾路径。"""
+"""隔离 SQLite，只替换模型。十三份文件分别触发普通和共享预算的收尾路径。"""
 
 import asyncio
 import json
@@ -37,7 +37,7 @@ class ParallelBudget(unit.Fixture):
         self.enterContext(patch("app.services.tools.providers.agent_artifacts.settings", replace(settings, upload_dir=root)))
         folder = Path(root) / "owner"
         folder.mkdir()
-        self.files = {f"group{i:02d}": f"第{i}组新增{i*3}个样本" for i in range(1, 13)}
+        self.files = {f"group{i:02d}": f"第{i}组新增{i*3}个样本" for i in range(1, 14)}
         with self.sessions.begin() as db:
             db.add(UserSetting(user_id="owner", provider_type="ollama", default_model="offline"))
             for key, text in self.files.items():
@@ -49,17 +49,16 @@ class ParallelBudget(unit.Fixture):
     def execute(self, *, parallel=True, batch=False, truncated=False):
         keys = list(self.files)
         progress, reads, phases = [], [], []
-        count = 12 if batch or not parallel else 11
+        count = len(keys)
         labels = [f"[T{i}]" for i in range(1, count+1)]
-        answer = ("各组新增样本合计234个" if count == 12 else "前十一组合计198个，第十二组尚未核实") + "".join(labels) + "。"
+        answer = "各组新增样本合计273个" + "".join(labels) + "。"
 
         async def complete(**options):
             messages = options["messages"]
             data = json.loads(messages[-1]["content"])
             phases.append("planner")
             progress.append(data["progress"])
-            # 模拟模型按剩余轮次在最后一轮合并两个独立读取，或始终每轮只读一个。
-            size = 2 if batch and not progress[-1]["remaining_planning_rounds"] else 1
+            size = 2 if batch else 1
             pending = keys[len(reads):len(reads)+size]
             reads.extend(pending)
             calls = [dict(id=key, tool_key="workspace.files.read", arguments=dict(file_id=key)) for key in pending]
@@ -83,12 +82,12 @@ class ParallelBudget(unit.Fixture):
         self.assertTrue(asyncio.run(ChatRunWorker(session_factory=self.sessions).run_once("interactive")))
         with self.sessions() as db:
             run = db.get(ChatRun, response.json()["id"])
-            self.assertEqual(phases, ["planner"] * (11 if parallel else 13) + ["generate"], run.error_code)
+            self.assertEqual(phases, ["planner"] * (8 if batch else 14) + ["generate"], run.error_code)
             self.assertIsNone(db.scalar(select(ChatBranch)))
             if parallel:
-                self.assertEqual((run.branch_requests, run.branch_tools), (12, count))
-                self.assertEqual([p["remaining_planning_rounds"] for p in progress], list(reversed(range(11))))
-                self.assertEqual([p["remaining_tool_calls"] for p in progress], list(range(12, 1, -1)))
+                self.assertEqual((run.branch_requests, run.branch_tools), (len(progress)+1, count))
+                self.assertEqual([p["remaining_planning_rounds"] for p in progress], [None] * len(progress))
+                self.assertEqual([p["remaining_tool_calls"] for p in progress], [None] * len(progress))
             else:
                 self.assertIsNone(run.branch_requests)
             if truncated:
@@ -99,7 +98,7 @@ class ParallelBudget(unit.Fixture):
     def test_auto_without_shared_limit(self):
         self.execute(parallel=False)
 
-    def test_parallel_partial_with_one_generation(self):
+    def test_parallel_beyond_old_limit_with_one_generation(self):
         self.execute()
 
     def test_parallel_batched_reads(self):

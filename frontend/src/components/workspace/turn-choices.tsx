@@ -31,8 +31,8 @@ export function TurnChoices({ ref, history, parallel, team, english }: {
     {
       name: "parallel_analysis", enabled: parallel, title: english ? "Parallel review" : "并行审阅",
       info: english
-        ? "This message only. Up to 12 model requests and 12 tool calls in total. Up to 3 extra model requests may increase time and cost. Requires at least two eligible sources."
-        : "仅本条消息。父子任务合计最多 12 次模型请求、12 次工具调用。审阅最多额外请求模型 3 次，可能增加耗时和费用。不足两份可用资料时仅执行主任务。",
+        ? "This message only. Up to 3 extra model requests may increase time and cost. Requires at least two eligible sources."
+        : "仅本条消息。审阅最多额外请求模型 3 次，可能增加耗时和费用。不足两份可用资料时仅执行主任务。",
     },
     {
       name: "team_mode", enabled: team, title: english ? "Team" : "自主协作",

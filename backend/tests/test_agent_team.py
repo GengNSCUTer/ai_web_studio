@@ -325,6 +325,8 @@ class TeamGraph(fixtures.Fixture):
 
         with self.sessions.begin() as db:
             run = self.runtime._lock(db)
+            from backend.tests.test_team_budget import legacy_limits
+            legacy_limits(run)
             team_budget.charge_child(run, tools=team_budget.remaining(run)["tools"])
 
         async def respond(name, turn, body):

@@ -9,13 +9,13 @@ from app.services.tools.validation import ToolSchemaValidationError
 CREATE = (
     "如需发布共享查证待办，从 member.create_options 选择相关的 decision 原样输出，"
     "ref 是本次搜索命中或已读区间的观察编号，可另加 blocked_by 指定已有查证编号数组。"
-    "发起方应在自己阅读正文前先 create，占一次工具额度。如果另有必读要求，发布后仍须亲自查读。"
+    "发起方应在自己阅读正文前先 create，计一次工具调用。如果另有必读要求，发布后仍须亲自查读。"
 )
 INSTRUCTIONS = (
     "共享查证接单时先输出 member.claim_option，或按 member.work 中其他 claimable 项的 id 和 revision 认领。"
     "认领后用 call 读取 locator 指定版本的正文，搜索命中须从头读完，原文定位须覆盖整个区间。"
     "读完后直接输出 member.complete_option 登记完成。只有 complete 能标记完成，finish 会放回所有未提交项。"
-    "无法继续可按当前 work_id 和 revision 用 release 交回。每个动作占一次工具额度。"
+    "无法继续可按当前 work_id 和 revision 用 release 交回。每个动作计一次工具调用。"
     "member.work_result 是你上次已成功提交的查证动作，勿重复。create 后无需等待或自己认领，"
     "claim 后直接读正文，complete 后无需重提。已完成分工就 finish，不轮询。"
 )
@@ -358,7 +358,7 @@ def public_work_counts(run_id, progress, tasks, limit):
     pool = saved.get("work", [])
     if not pool:
         return {}
-    if type(saved.get("round")) is not int or saved["round"] != progress.get("team_round") or len(pool) > limit:
+    if type(saved.get("round")) is not int or saved["round"] != progress.get("team_round") or (limit is not None and len(pool) > limit):
         raise ChatToolStateUnavailable("共享查证回执无效")
     reconcile(pool, tasks)
     current = {row["id"]: row for row in tasks}

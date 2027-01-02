@@ -28,7 +28,7 @@ SENDING = (
     "可用 relay 向 member.peers 中正在执行的不同成员提供已读原文线索或请求核对。"
     '仅在发送时输出 {"action":"relay","to":"T2","attempt":1,"purpose":"verify","ref":1}。'
     "to 和 attempt 取自对方，purpose 选 verify 请求核对或 lead 提供线索。ref 必须是你本次亲自读取的"
-    " workspace_file_read 观察编号。发送消耗工具额度，勿重复、转发、等待或轮询。"
+    " workspace_file_read 观察编号。发送计入工具调用，勿重复、转发、等待或轮询。"
 )
 RECEIVING = (
     "member.sent 为已发送记录，delivered 仅表示对方已收到。发过就不要再发或等待确认。"

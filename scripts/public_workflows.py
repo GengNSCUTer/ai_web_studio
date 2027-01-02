@@ -20,7 +20,7 @@ ORIGINS = {
     "atlas": ("https://huggingface.co/datasets/ScaleAI/MCP-Atlas", "8c563b55d7c967755f474299848049834d624617"),
     "tau2": ("https://github.com/sierra-research/tau2-bench", "9826b62bc1ef4d00e70339c0d84a083d7e35ec79"),
 }
-SIZES = {"toolathlon": 30, "atlas": 30, "tau2": 40}
+SIZES = {"toolathlon": 30, "atlas": 30, "tau2": 70}
 PATTERNS = {"toolathlon": r"[a-z0-9]+(?:-[a-z0-9]+)*", "atlas": r"[a-f0-9]{24}", "tau2": r"(retail|airline)/(0|[1-9][0-9]*)"}
 
 
@@ -63,7 +63,12 @@ def validate(manifest):
                 or not isinstance(row.get("setup"), list)
                 or not all(isinstance(v, str) and v.strip() for v in row["servers"] + row["setup"])):
             raise ValueError("缺少模拟服务或初始化路径")
-    if groups != SIZES or domains != {"retail": 24, "airline": 16} or tests != {k: v // 5 for k, v in SIZES.items()}:
+    added = Counter((r["source_id"].split("/")[0], r["split"], r["cohort"])
+                    for r in manifest["rows"] if "cohort" in r)
+    if added != {("retail", "dev", "added"): 14, ("retail", "test", "added"): 4,
+                 ("airline", "dev", "added"): 10, ("airline", "test", "added"): 2}:
+        raise ValueError("新增模拟任务领域或分组不符")
+    if groups != SIZES or domains != {"retail": 42, "airline": 28} or tests != {k: v // 5 for k, v in SIZES.items()}:
         raise ValueError("工作流各源、领域或分组数量不符")
     return dict(total=len(seen), dev=len(seen) - sum(tests.values()), test=sum(tests.values()), by_source=dict(groups))
 

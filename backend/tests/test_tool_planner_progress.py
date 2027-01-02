@@ -11,7 +11,7 @@ from app.services.tools.run_policy import ToolRunBudget, resolve_tool_run_policy
 class PlannerProgressTest(unittest.TestCase):
     def test_progress_survives_compaction_and_counts_against_limit(self):
         policy = resolve_tool_run_policy()
-        budget = ToolRunBudget(policy, planning_rounds_used=policy.max_planning_rounds, tool_calls_used=1)
+        budget = ToolRunBudget(policy, planning_rounds_used=policy.target_planning_rounds, tool_calls_used=1)
         state = {"budget": budget, "agent_state": {"stagnant_rounds": 2, "arguments": "私有原文"}}
         context = SimpleNamespace(query="核对资料", skill_context=None, recent_messages=[])
         tokenizer = TokenizerEstimator(model_name="test")
@@ -30,8 +30,8 @@ class PlannerProgressTest(unittest.TestCase):
         self.assertGreater(progress.pop("remaining_wall_clock_ms"), 0)
         self.assertEqual(progress, {
             "planning_tokens_reserved": 0, "progress_signal": "none",
-            "at_target": True, "remaining_tool_calls": policy.max_total_tool_calls - 1,
-            "max_calls_this_plan": policy.max_calls_per_plan, "remaining_planning_rounds": 0, "stagnant_rounds": 2,
+            "at_target": True, "remaining_tool_calls": None,
+            "max_calls_this_plan": policy.max_calls_per_plan, "remaining_planning_rounds": None, "stagnant_rounds": 2,
         })
         self.assertNotIn("私有原文", messages[1]["content"])
         with self.assertRaises(AgentPlanningBudgetExhausted):

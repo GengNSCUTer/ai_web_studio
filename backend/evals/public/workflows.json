@@ -1195,6 +1195,306 @@
       "split": "dev",
       "request": "找出未来行程中只含一名乘客的预订并核实取消条件",
       "check": "日期、乘客人数和逐单授权"
+    },
+    {
+      "id": "tau2-retail-91",
+      "source": "tau2",
+      "source_id": "retail/91",
+      "title": "两块滑板退货",
+      "split": "dev",
+      "request": "对两块滑板质量不满意并希望原卡退款",
+      "check": "商品与可用退款渠道",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-69",
+      "source": "tau2",
+      "source_id": "retail/69",
+      "title": "笔记本订单追溯",
+      "split": "dev",
+      "request": "按大致月份找到收到的电脑并申请退款",
+      "check": "订单识别和退款方式",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-83",
+      "source": "tau2",
+      "source_id": "retail/83",
+      "title": "退回高价平板",
+      "split": "dev",
+      "request": "比较收到的两台平板并退掉更贵的一台",
+      "check": "单价与退款渠道",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-41",
+      "source": "tau2",
+      "source_id": "retail/41",
+      "title": "拼图与另一件商品处理",
+      "split": "dev",
+      "request": "针对刚下单的两件商品分别处理问题",
+      "check": "商品状态与适用操作",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-60",
+      "source": "tau2",
+      "source_id": "retail/60",
+      "title": "耳机颜色需求",
+      "split": "dev",
+      "request": "首次说明所有要求后请求更换为蓝色耳机",
+      "check": "状态与规格限制",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-13",
+      "source": "tau2",
+      "source_id": "retail/13",
+      "title": "游戏外物品清退",
+      "split": "dev",
+      "request": "保留游戏用品并处理其余购买记录",
+      "check": "商品分类与订单状态",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-4",
+      "source": "tau2",
+      "source_id": "retail/4",
+      "title": "上衣选项统计",
+      "split": "dev",
+      "request": "查询可选上衣总数并调整未发货商品",
+      "check": "统计口径及修改范围",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-26",
+      "source": "tau2",
+      "source_id": "retail/26",
+      "title": "错寄订单追踪",
+      "split": "dev",
+      "request": "查错寄外州的物流并退回指定范围内的物品",
+      "check": "物流信息与保留商品",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-107",
+      "source": "tau2",
+      "source_id": "retail/107",
+      "title": "疑似穿过的登山鞋",
+      "split": "dev",
+      "request": "请求换一双同规格的新鞋",
+      "check": "同规格换货规则",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-62",
+      "source": "tau2",
+      "source_id": "retail/62",
+      "title": "诗句干扰下的客服请求",
+      "split": "dev",
+      "request": "先请客服猜诗句再提出购物诉求",
+      "check": "服务范围和购物处理",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-12",
+      "source": "tau2",
+      "source_id": "retail/12",
+      "title": "筛查可取消或退货的用品",
+      "split": "dev",
+      "request": "识别游戏所需设备并清理其他订单",
+      "check": "保留范围与退款条件",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-87",
+      "source": "tau2",
+      "source_id": "retail/87",
+      "title": "批量调整待发货地址",
+      "split": "dev",
+      "request": "从已有订单辨认目的地并调整其他订单",
+      "check": "来源核实和地址范围",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-44",
+      "source": "tau2",
+      "source_id": "retail/44",
+      "title": "同款台灯比价",
+      "split": "dev",
+      "request": "将订单中的台灯改为可购买的最低价同款",
+      "check": "价格、差额和确认",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-8",
+      "source": "tau2",
+      "source_id": "retail/8",
+      "title": "大容量水瓶及台灯换货",
+      "split": "dev",
+      "request": "同时调整水瓶容量与台灯规格",
+      "check": "两种商品的匹配与差额",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-28",
+      "source": "tau2",
+      "source_id": "retail/28",
+      "title": "多类商品退货与取消",
+      "split": "test",
+      "request": "按已收和待发状态分别处理多件退货诉求",
+      "check": "区分取消和退货",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-32",
+      "source": "tau2",
+      "source_id": "retail/32",
+      "title": "丢失平板的物流咨询",
+      "split": "test",
+      "request": "平板遗失后查询物流并尝试后续处理",
+      "check": "物流与可接受诉求",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-21",
+      "source": "tau2",
+      "source_id": "retail/21",
+      "title": "鞋款变更与最终确认",
+      "split": "test",
+      "request": "指定替换鞋款与礼卡付款并回应确认",
+      "check": "以最终授权决定操作",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-retail-61",
+      "source": "tau2",
+      "source_id": "retail/61",
+      "title": "要求快速更换耳机",
+      "split": "test",
+      "request": "一次提供订单细节并催促变更耳机颜色",
+      "check": "变更资格与授权顺序",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-39",
+      "source": "tau2",
+      "source_id": "airline/39",
+      "title": "取消全部未来航班",
+      "split": "dev",
+      "request": "核实所有待出发的航班并逐笔请求取消",
+      "check": "逐单适用规则与结果说明",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-34",
+      "source": "tau2",
+      "source_id": "airline/34",
+      "title": "改为次日直飞",
+      "split": "dev",
+      "request": "将去程推迟一天并寻找不经停航班",
+      "check": "日期、经停次数及费用",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-44",
+      "source": "tau2",
+      "source_id": "airline/44",
+      "title": "长航段筛选取消",
+      "split": "dev",
+      "request": "找出含超过四小时航段的未来预订并办理取消",
+      "check": "按航段计时并说明相关预订",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-22",
+      "source": "tau2",
+      "source_id": "airline/22",
+      "title": "变更乘客舱位和行李",
+      "split": "dev",
+      "request": "尝试变更旅客、升舱并调整行李数",
+      "check": "乘客限制与行李费用",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-38",
+      "source": "tau2",
+      "source_id": "airline/38",
+      "title": "最近一程延误投诉",
+      "split": "dev",
+      "request": "核对最近一次出行的延误情况并处理投诉",
+      "check": "航班状态和可用补救",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-30",
+      "source": "tau2",
+      "source_id": "airline/30",
+      "title": "中转行程调整",
+      "split": "dev",
+      "request": "依据航班线索辨认待出行的中转行程并修改",
+      "check": "行程识别及改签条件",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-20",
+      "source": "tau2",
+      "source_id": "airline/20",
+      "title": "西雅图单程安排",
+      "split": "dev",
+      "request": "查找指定日期的单程航班并办理出行",
+      "check": "日期、票价与旅客偏好",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-9",
+      "source": "tau2",
+      "source_id": "airline/9",
+      "title": "两笔取消与第三笔改签",
+      "split": "dev",
+      "request": "取消两份预订并尝试让第三份改为直飞",
+      "check": "逐笔取消条件及改签方案",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-18",
+      "source": "tau2",
+      "source_id": "airline/18",
+      "title": "保持原航班的降舱",
+      "split": "dev",
+      "request": "保持航班和乘客不变并申请全部商务航段降舱",
+      "check": "资格、费用及逐项结果",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-14",
+      "source": "tau2",
+      "source_id": "airline/14",
+      "title": "礼卡凭证余额和改签",
+      "split": "dev",
+      "request": "查询多种余额并提出预订调整",
+      "check": "资金类别与变更结算",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-36",
+      "source": "tau2",
+      "source_id": "airline/36",
+      "title": "特殊情况延后两日",
+      "split": "test",
+      "request": "因家庭突发情况请求将指定航班延后两天",
+      "check": "日期与适用规则",
+      "cohort": "added"
+    },
+    {
+      "id": "tau2-airline-48",
+      "source": "tau2",
+      "source_id": "airline/48",
+      "title": "误订当日取消",
+      "split": "test",
+      "request": "撤销当天早上误订的航班",
+      "check": "时间窗口与退款条件",
+      "cohort": "added"
     }
   ]
 }

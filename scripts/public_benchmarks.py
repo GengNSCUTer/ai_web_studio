@@ -1,4 +1,4 @@
-"""离线核对 300 个 Agent 样本。只读题本和显式指定的报告，绝不启动评测。"""
+"""离线核对 400 个 Agent 样本。只读题本和显式指定的报告，绝不启动评测。"""
 
 import argparse
 from collections import Counter
@@ -12,8 +12,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
 EVALS = ROOT / "backend/evals"
-GROUPS = {"workspace": (80, 20), "workflows": (80, 20), "bfcl": (24, 6),
-          "memory": (32, 8), "auto": (18, 6), "personal": (4, 2)}
+GROUPS = {"workspace": (80, 20), "workflows": (104, 26), "bfcl": (64, 16),
+          "memory": (48, 12), "auto": (18, 6), "personal": (4, 2)}
 BFCL = ("simple_python", "multiple", "parallel", "parallel_multiple", "irrelevance")
 MEMORY = ("knowledge-update", "multi-session", "single-session-user", "temporal-reasoning")
 PUBLIC = {
@@ -51,7 +51,7 @@ def public_rows(group, manifest):
         raise ValueError(f"{group} 来源、许可或版本不符")
     rows = manifest["rows"]
     index(rows)
-    if any(set(r) != {"id", "title", "category", "split"} or not r["title"].strip() for r in rows):
+    if any(set(r) - {"cohort"} != {"id", "title", "category", "split"} or not r["title"].strip() for r in rows):
         raise ValueError(f"{group} 题目字段不符")
     if group == "bfcl":
         if any(not r["id"].startswith(r["category"] + "_") for r in rows):
@@ -59,9 +59,13 @@ def public_rows(group, manifest):
         quotas = {c: (4, 2) if c == "parallel_multiple" else (5, 1) for c in BFCL}
     else:
         quotas = dict.fromkeys(MEMORY, (8, 2))
-    expected = {(c, s): n for c, sizes in quotas.items() for s, n in zip(("dev", "test"), sizes)}
-    if Counter((r["category"], r["split"]) for r in rows) != expected:
-        raise ValueError(f"{group} 题型或拆分数量不符")
+    expected = {(c, s, "original"): n for c, sizes in quotas.items() for s, n in zip(("dev", "test"), sizes)}
+    extra = BFCL if group == "bfcl" else ("multi-session", "temporal-reasoning")
+    for c in extra:
+        expected[c, "dev", "added"] = 8
+        expected[c, "test", "added"] = 2
+    if Counter((r["category"], r["split"], r.get("cohort", "original")) for r in rows) != expected:
+        raise ValueError(f"{group} 题型、批次或拆分数量不符")
     return rows
 
 
@@ -78,7 +82,7 @@ def catalog():
 
     def add(group, item, category, runner, score, entry, *, source=None):
         # 只导出可公开的说明和定位字段。原始问题、环境、凭据和预期答案均不进入清单。
-        rows.append(dict(group=group, id=item["id"], split=item["split"], title=item["title"],
+        rows.append(dict(group=group, cohort=item.get("cohort", "original"), id=item["id"], split=item["split"], title=item["title"],
                          category=category, source=source or group, source_id=str(item.get("source_id", item["id"])),
                          runner=runner, score=score, entry=entry))
 
@@ -156,6 +160,7 @@ def export(rows, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", action="store_true", help="与默认入口相同")
+    parser.add_argument("--cohort", choices=("original", "added"), help="原 300 题或新增 100 题")
     parser.add_argument("--group", choices=GROUPS)
     parser.add_argument("--split", choices=("dev", "test"))
     parser.add_argument("--id", action="append", help="按题号筛选，可重复")
@@ -167,17 +172,18 @@ def main():
     try:
         rows, data = catalog()
         selected = [r for r in rows if (not args.group or r["group"] == args.group)
+                    and (not args.cohort or r["cohort"] == args.cohort)
                     and (not args.split or r["split"] == args.split) and (not args.id or r["id"] in args.id)]
         if not selected or args.id and set(args.id) != set(index(selected)):
             raise ValueError("未匹配题号或题号不在筛选范围内")
-        lines = ["Agent 300 题 · dev 238 / test 62 · 已见题按用途划分，非盲测",
+        lines = ["Agent 400 题 · dev 318 / test 82 · 按用途划分，非盲测",
                  f"筛选后 {len(selected)} 题。委托时点、执行轮次与重复运行不另计题数。"]
         for group in GROUPS:
             sizes = Counter(r["split"] for r in selected if r["group"] == group)
             if sizes:
                 lines.append(f"{group:<12} {sizes.total():>3} 题  dev {sizes['dev']:>2}  test {sizes['test']:>2}")
         if args.list or args.id:
-            lines.extend(f"{r['group']}  {r['id']}  {r['split']}  {r['category']}  {r['title']}  {r['entry']}"
+            lines.extend(f"{r['group']}  {r['id']}  {r['split']}  {r['cohort']}  {r['category']}  {r['title']}  {r['entry']}"
                          for r in selected)
         lines.append("仅校验题本，不执行任务。未提供报告的组无成绩。workflows 由上游环境执行与评分。")
         if args.result:

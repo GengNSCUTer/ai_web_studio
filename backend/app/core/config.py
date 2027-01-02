@@ -35,15 +35,6 @@ def _auto_limit(name: str, default: int, low: int, high: int) -> int:
     raise ValueError(f"{name} 必须是 {low}..{high} 范围内的整数")
 
 
-def _tool_run_headroom_percent() -> int:
-    raw = os.getenv("TOOL_RUN_HEADROOM_PERCENT", "100")
-    if raw.isascii() and raw.isdecimal():
-        digits = raw.lstrip("0") or "0"
-        if len(digits) <= 3 and int(digits) <= 200:
-            return int(digits)
-    raise ValueError("TOOL_RUN_HEADROOM_PERCENT 必须是 0..200 范围内的整数")
-
-
 def _context_input_margin_percent() -> int | None:
     raw = os.getenv("CONTEXT_INPUT_MARGIN_PERCENT", "").strip()
     if not raw:
@@ -107,7 +98,6 @@ class Settings:
     context_input_margin_percent: int | None = field(default_factory=_context_input_margin_percent)
     provider_model_token_limits: str = os.getenv("PROVIDER_MODEL_TOKEN_LIMITS", "[]")
     summary_source_token_target: int = int(os.getenv("SUMMARY_SOURCE_TOKEN_TARGET", "8192"))
-    tool_run_headroom_percent: int = field(default_factory=_tool_run_headroom_percent)
     auto_target_rounds: int = field(default_factory=lambda: _auto_limit("AUTO_TARGET_ROUNDS", 30, 2, 256))
     auto_target_calls: int = field(default_factory=lambda: _auto_limit("AUTO_TARGET_CALLS", 24, 1, 512))
     auto_calls_per_plan: int = field(default_factory=lambda: _auto_limit("AUTO_CALLS_PER_PLAN", 8, 1, MAX_CALLS_PER_PLAN))

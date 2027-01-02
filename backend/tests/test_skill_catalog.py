@@ -48,6 +48,8 @@ class SkillCatalogTest(unittest.TestCase):
         self.assertFalse(method.requires_tool_execution)
         body, = method.planner_instructions
         self.assertIn("逐字短引文", body)
+        self.assertIn("备稿条件", body)
+        self.assertIn("不应让已成立的提醒降为备稿", body)
         self.assertIn("转载", body)
         self.assertNotRegex(body, r"~[/\\]|cronjob|web_search|web_extract|https?://|\bdeliver=")
         self.assertNotIn(method.skill_key, SkillCatalog()._definitions)

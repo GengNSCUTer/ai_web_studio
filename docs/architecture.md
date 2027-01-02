@@ -64,7 +64,7 @@ flowchart LR
 
 Auto 借鉴 DeepSeek Harness 的[目标轮次提醒](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/goal/goal-round-driver/src/prompt.ts)与[整份清单更新](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/subsystems/todo.md)。[目标核验](../backend/app/services/tools/agent_goals.py)每轮从[原任务和已审核的 Skill 条件](../backend/app/services/tools/task_spec.py)拆出可查证的步骤，按文件逐项核对，并用当前有效证据重算模型声明的条件。恢复后过期证据不再计入，待审批不算已写入。时间线的步骤只含类别与核验状态，最终仍以回答实际保留的证据为准。
 
-规划器根据本轮缺口调整下一步，长清单优先展示待验项并保留总数。模型声明和失败回执都不能授权。Auto 按步骤保留有效证据，失败反馈仅含当前可见的工具标识、执行和质量状态、失败类别、建议动作及能否重试。外部错误原文、实参和调用 ID 不进入该反馈。下一次执行后替换旧反馈，恢复时沿用本次运行的调用账本。若模型提前结束，[执行循环](../backend/app/services/agent_graph/tool_rounds.py)会检查仍可核实的缺项。首次漏读可提示使用已获授权的只读文件工具。再次提示前要求取得进展且缺项严格减少。[进展判断](../backend/app/services/agent_graph/tool_progress.py)区分发现工具、取得新证据和重复空转。Auto 达到常规目标后仍将失败反馈交给模型决定下一步，继续受空转阈值与累计硬限约束。实际时长、调用和规划额度见[工具预算](tools.md#选择模式与预算)。
+规划器根据本轮缺口调整下一步，长清单优先展示待验项并保留总数。模型声明和失败回执都不能授权。Auto 按步骤保留有效证据，失败反馈仅含当前可见的工具标识、执行和质量状态、失败类别、建议动作及能否重试。外部错误原文、实参和调用 ID 不进入该反馈。下一次执行后替换旧反馈，恢复时沿用本次运行的调用账本。若模型提前结束，[执行循环](../backend/app/services/agent_graph/tool_rounds.py)会检查仍可核实的缺项。首次漏读可提示使用已获授权的只读文件工具。再次提示前要求取得进展且缺项严格减少。[进展判断](../backend/app/services/agent_graph/tool_progress.py)区分发现工具、取得新证据和重复空转。同步任务达到常规目标后仍可根据反馈继续规划，实际受空转、截止时间、授权和适用的 Token 预算约束。实际时长、调用和规划额度见[工具预算](tools.md#选择模式与预算)。
 
 Auto 将原始问题和预算内的会话历史交给模型。普通模式保留[地图追问改写](../backend/app/services/tools/query_rewriter.py)。[工具目录](../backend/app/services/tools/selector.py)先按权限、Skill 范围和用户禁令筛选。规划器按剩余上下文展开参数定义和摘要，优先保留点名和当前需要的工具，提示哪些文件已定位但尚未读取。模型可用 `discover` 指定可见工具，下一轮取得定义后再调用。排查漏选时，对照 [`schema_keys` 和 `summary_count`](tools.md#模型能看到哪些工具)。执行前仍要检查实际参数、[原任务范围](../backend/app/services/tools/action_guard.py)、数据外发限制与审批。
 
@@ -80,7 +80,7 @@ Auto 将原始问题和预算内的会话历史交给模型。普通模式保留
 
 **部署生命周期插件**。在所有 [Chat Worker](../backend/app/services/chat_run_worker.py) 和[固定步骤后台 Worker](../backend/app/services/durable_tool_runtime.py) 的[环境配置](../backend/.env.example)中设置 `AIWS_TRUSTED_AGENT_PLUGINS=serial_tools` 并重启。默认留空，不扫描入口。插件拥有宿主进程权限，部署前须审核代码和依赖，禁止阻塞、访问凭据或自行发起请求。
 
-- `serial_tools` 把工具波次并发上限降到 1，沿用原成员槽位和总调用额度。升级前检查并移除已停用的 `require_knowledge_review`。保留旧名称会在解析插件时失败，不能再依赖该插件复核答案。旧检查点若绑定不同插件版本仍会阻止复用。
+- `serial_tools` 把工具波次并发上限降到 1，沿用原成员槽位和运行预算。升级前检查并移除已停用的 `require_knowledge_review`。保留旧名称会在解析插件时失败，不能再依赖该插件复核答案。旧检查点若绑定不同插件版本仍会阻止复用。
 - 作用域从成功领取到本次执行退出，覆盖交互、后台聊天、定时跟进和固定步骤任务。独立的索引构建、定时调度、审批接口和脱离 Worker 的直接调用不在其中。固定步骤后台任务只观察自身的装配、执行、工具和提交等阶段。失败后的队列重排和租约清理由宿主负责。
 - 例如普通聊天启用知识库时，`start` 后进入 `assemble`，其中 `memory` 与 `knowledge` 可交错，随后进入 `execution`。装配完成后依次经过 `answer_request`、`commit`，各阶段在退出时发出对应的 `_finish` 事件，最后发出 `finish`。召回阶段可能因未启用而立即返回。接管时起始事件为 `resume`。这些进程内通知不持久化，异常退出可能缺少结束通知，恢复判断仍以业务回执和[检查点布局](../backend/app/services/agent_graph/checkpoint_layout.py)为准。
 
@@ -143,7 +143,7 @@ Auto 父任务的规划请求按 [DSH 的步骤级补试原则](https://github.c
 
 [子任务](../backend/app/services/branch_service.py)只返回可以核对的摘录。不能调用工具、申请审批、另行外发或生成长期记忆。主任务在本轮共享预算内按原有权限处理完整证据、决定如何回答，并负责唯一的正式交付。取消父任务会撤销子任务的执行资格，已经提交的外部操作仍须核对实际回执。
 
-在任务中心打开父运行，页面通过 `GET /api/chat/runs/{run_id}/branches` 读取状态、共享预算、依据和产物引用。来源授权变化后重新核对可见范围。历史引用本身不授予下载权限。
+在任务中心打开父运行，页面通过 `GET /api/chat/runs/{run_id}/branches` 读取状态、累计用量、依据和产物引用。来源授权变化后重新核对可见范围。历史引用本身不授予下载权限。
 
 ## 旧历史与当前执行的边界
 

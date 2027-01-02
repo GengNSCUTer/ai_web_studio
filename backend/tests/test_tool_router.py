@@ -931,9 +931,9 @@ class ToolRouterTest(unittest.TestCase):
                 policy = resolve_tool_run_policy(mode).to_public_dict()
                 self.assertEqual(policy["target_planning_rounds"], rounds)
                 self.assertEqual(policy["target_tool_calls"], calls)
-                self.assertEqual(policy["max_planning_rounds"], rounds * 2)
-                self.assertEqual(policy["max_total_tool_calls"], calls * 2)
-                self.assertEqual(policy["max_replans"], rounds * 2 - 1)
+                self.assertIsNone(policy["max_planning_rounds"])
+                self.assertIsNone(policy["max_total_tool_calls"])
+                self.assertIsNone(policy["max_replans"])
 
     def test_tool_wall_clock_budget_stops_workflow_before_followup(self) -> None:
         async def run_test() -> None:

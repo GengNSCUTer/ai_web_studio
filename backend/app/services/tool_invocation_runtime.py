@@ -359,6 +359,8 @@ class ToolInvocationRuntime:
                     raise InvocationRuntimeError("artifact_scope_changed", "文件审批来源已变化。")
                 refs = [{"file_id": draft.project_file_id, "content_hash": draft.base_content_hash,
                          "revision_id": draft.base_revision_id}]
+            elif source.source_type == "workspace_file_search" and "name_candidate" in metadata:
+                refs = [metadata["name_candidate"]]
             elif (source.source_type in {"workspace_file_read", "workspace_csv_profile", "workspace_file_revision", "workspace_file_edit_preview"}
                     or (source.source_type == "workspace_file_search" and metadata.get("file_id"))):
                 refs = [metadata]

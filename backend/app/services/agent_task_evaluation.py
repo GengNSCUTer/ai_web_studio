@@ -1,6 +1,7 @@
 """Agent评测离线分析：层次和分母显式，不以HTTP或done替代业务成功。"""
 
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 import html
 import io
 import json
@@ -35,13 +36,65 @@ def facts_present(answer, groups):
     return [any(present(term) for term in group) for group in groups]
 
 
-def check_answer(answer, expected):
-    """预先标注的有限事实；不拿关键词核对冒充整篇语义评审。"""
+def _without_citations(answer):
     parts, cursor = [], 0
     for start, end, _ in citation_spans(answer):
         parts.append(answer[cursor:start])
         cursor = end
-    body = "".join(parts) + answer[cursor:]
+    return "".join(parts) + answer[cursor:]
+
+
+def _amount(term):
+    value = term.replace("％", "%").strip()
+    number = value.removesuffix("%").strip()
+    if not number or not all(c.isdecimal() or c in "+-,." for c in number):
+        return None
+    if "," in number:
+        groups = number.partition(".")[0].lstrip("+-").split(",")
+        if (not 1 <= len(groups[0]) <= 3 or any(len(g) != 3 for g in groups[1:])
+                or "," in number.partition(".")[2]):
+            return None
+    try:
+        return Decimal(number.replace(",", "")), value.endswith("%")
+    except InvalidOperation:
+        return None
+
+
+def fact_diagnostics(answer, expected):
+    """提示漏判的数值等价与百分号子串误中。只作核对线索，不改变原评分。"""
+    checks = check_answer(answer, expected)
+    text = _without_citations(answer).replace("％", "%").replace("−", "-")
+    # 分开处理句读与数值内部小数点，百分号前的连续空白不能把 0.75 % 当作比率 0.75。
+    compact = " ".join(text.split()).replace(" %", "%").replace("- ", "-")
+    tokens = "".join(c if c.isascii() and (c.isalnum() or c in ".,+-%_") else " " for c in compact)
+    amounts = {_amount(token.rstrip(".,").lstrip(",")) for token in tokens.split()} - {None}
+    equivalent, review = [], []
+    for i, group in enumerate(expected.get("facts", []), 1):
+        key = f"fact_{i}"
+        parsed = [_amount(term) for term in group]
+        options = set(parsed) - {None}
+        exact = bool(options & amounts)
+        if checks[key]:
+            # 历史评分使用子串匹配，例如 175% 也含 75%。只标记纯百分率组，不推翻其它表达。
+            if parsed and all(item and item[1] for item in parsed) and not exact:
+                review.append(key)
+            continue
+        # 直接调整十进制指数，避免受 Decimal 全局精度影响而近似命中。
+        ratios = set()
+        for value, percent in options:
+            if percent:
+                sign, digits, exponent = value.as_tuple()
+                ratios.add((Decimal((sign, digits, exponent - 2)), False))
+        if exact or ratios & amounts:
+            equivalent.append(key)
+        else:
+            review.append(key)
+    return dict(numeric_equivalent=equivalent, manual_review=review)
+
+
+def check_answer(answer, expected):
+    """预先标注的有限事实；不拿关键词核对冒充整篇语义评审。"""
+    body = _without_citations(answer)
     checks = {f"fact_{index + 1}": hit for index, hit in enumerate(facts_present(body, expected.get('facts', [])))}
     checks['forbidden_claims_absent'] = not any(term.casefold() in answer.casefold()
                                                for term in expected.get('forbidden_answer_terms', []))
@@ -237,7 +290,7 @@ def render_html(payload):
     """离线只读视图；所有题目、模型文本和错误字段必须转义。"""
     body = []
     for row in payload["cases"]:
-        text = json.dumps({key: row.get(key) for key in ('checks', 'trace', 'answer', 'error_type', 'skip_reason',
+        text = json.dumps({key: row.get(key) for key in ('checks', 'fact_diagnostics', 'trace', 'answer', 'error_type', 'skip_reason',
                          'task_snapshot', 'downloads', 'result_messages')}, ensure_ascii=False, indent=2)
         links = ''.join('<p><a href="' + html.escape(item['path'], quote=True) + '">打开下载产物</a></p>'
                         for item in row.get('downloads', [])

@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 import unittest
 from unittest.mock import patch
 
@@ -139,7 +140,7 @@ class SyncToolGraphTest(unittest.IsolatedAsyncioTestCase):
         engine.dispose()
 
     async def test_guided_research_progress_reaches_policy_limit_without_graph_recursion(self):
-        policy = resolve_tool_run_policy("guided_research")
+        policy = replace(resolve_tool_run_policy("guided_research"), max_planning_rounds=65)
         limit = policy.max_planning_rounds
         plans = [make_plan([make_call(str(i))], continue_planning=True) for i in range(limit)]
         planner = SequencePlanner(plans)

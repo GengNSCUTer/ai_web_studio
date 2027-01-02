@@ -68,8 +68,9 @@ class DeadlineExecutor:
                     ExternalSource(
                         source_type="web_search",
                         provider="tavily",
-                        title=f"证据 {call.call_id}",
-                        display_text=f"已获取的有效证据 {call.call_id}",
+                        # 调用标识每轮会重新分配，同一检索不能因此产生新证据。
+                        title=f"证据 {call.arguments['query']}",
+                        display_text=f"已获取的有效证据 {call.arguments['query']}",
                         metadata={"call_id": call.call_id},
                     )
                 ],

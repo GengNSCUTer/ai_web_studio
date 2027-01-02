@@ -12,7 +12,7 @@ export function ParallelChoice({ input }: { input: Ref<HTMLInputElement> }) {
       />
       <span>
         <strong className="mr-2 text-[var(--ink-strong)]">并行审阅资料</strong>
-        仅本次试跑，自动执行不启用。父子任务合计最多 12 次模型请求、12 次工具调用。
+        仅本次试跑，自动执行不启用。
         审阅最多额外请求模型 3 次，可能增加耗时和费用。
       </span>
     </label>

@@ -219,7 +219,7 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
                 result = await service.build_context(query="请用 fixture.lookup 逐页查询样本，直到下一页编号为零。",
                     enabled=True, max_chars=8000, planner_runtime=PlannerRuntime(
                         "openai-compatible", "https://api.example.test/v1", None, "test"))
-            count = min(policy.max_total_tool_calls, pages)
+            count = min(policy.max_total_tool_calls or pages, pages)
             self.assertEqual(received, cursors[:count], result.diagnostics["external_agent_terminal_reason"])
             self.assertEqual(result.diagnostics["external_tool_run_budget"]["tool_calls_used"], count)
             # 规划器和执行器各校验一次，按实际执行时的调用标识核对。
@@ -229,10 +229,10 @@ class TrustedAdapterTests(unittest.IsolatedAsyncioTestCase):
                         if e.type == "tool_call_end" and e.payload["status"] == "success"}
             self.assertEqual(len(executed), count)
             self.assertTrue(executed <= checked)
-            self.assertEqual(len(model.requests), count + int(pages < policy.max_total_tool_calls))
+            self.assertEqual(len(model.requests), count + int(policy.max_total_tool_calls is None or pages < policy.max_total_tool_calls))
             return result.diagnostics["external_agent_terminal_reason"]
 
         policy = resolve_tool_run_policy("auto")
-        self.assertEqual(await exercise(policy, 32), "completed")
+        self.assertEqual(await exercise(policy, 65), "completed")
         self.assertEqual(await exercise(replace(policy, target_tool_calls=4, max_total_tool_calls=8), 12),
                          "tool_call_budget_exhausted")

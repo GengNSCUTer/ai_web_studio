@@ -4,6 +4,7 @@ from dataclasses import replace
 import unittest
 
 from app.services.external_context_service import ExternalContextService
+from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.tools.schemas import ExternalSource, PlannedToolCall, ToolCallResult, ToolPlan
 
 
@@ -58,8 +59,8 @@ class ToolLoopProgressTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(added, [])
                 self.assertEqual(duplicates, 2)
 
-    async def run_search(self, scenario, rounds, attempts, reason):
-        service = ExternalContextService(planner=scenario, executor=scenario)
+    async def run_search(self, scenario, rounds, attempts, reason, *, policy=None):
+        service = ExternalContextService(planner=scenario, executor=scenario, run_policy=policy)
         result = await service.build_context(query="搜索并核对公开报告", enabled=True, max_chars=6000)
         self.assertEqual(result.diagnostics["external_agent_terminal_reason"], reason)
         self.assertEqual((scenario.rounds, scenario.attempts), (rounds, attempts))
@@ -81,20 +82,24 @@ class ToolLoopProgressTest(unittest.IsolatedAsyncioTestCase):
             (3, 7, 20, "tool_call_budget_exhausted"),
         ):
             with self.subTest(width=width):
-                result = await self.run_search(SearchScenario(width), rounds, attempts, reason)
+                policy = replace(resolve_tool_run_policy(), max_planning_rounds=10, max_total_tool_calls=20)
+                result = await self.run_search(SearchScenario(width), rounds, attempts, reason, policy=policy)
                 self.assertEqual(len(result.sources), attempts)
 
-    async def test_duplicate_after_target_stops_immediately_and_keeps_prior_evidence(self):
-        result = await self.run_search(SearchScenario(repeat_at={6}), 6, 6, "agent_no_progress")
+    async def test_consecutive_stalls_after_target_stop_and_keep_prior_evidence(self):
+        result = await self.run_search(SearchScenario(repeat_at={6, 7, 8}), 8, 8, "agent_no_progress")
         self.assertEqual(len(result.sources), 5)
         self.assertIn("报告1-0", result.context_text)
         self.assertTrue(result.details["execution_status_text"])
         self.assertIn(result.details["execution_status_text"], result.context_text)
 
-    async def test_call_target_applies_before_round_target(self):
-        scenario = SearchScenario(width=3, repeat_at={4})
-        result = await self.run_search(scenario, 4, 12, "agent_no_progress")
-        self.assertEqual(len(result.sources), 9)
+    async def test_call_target_is_visible_without_blocking_recovery(self):
+        scenario = SearchScenario(width=3, repeat_at={4}, finish_at=5)
+        result = await self.run_search(scenario, 5, 15, "completed")
+        self.assertEqual(len(result.sources), 12)
+        progress = [e.payload for e in result.tool_events if e.type == "tool_agent_progress"]
+        self.assertTrue(progress[3]["at_target"])
+        self.assertEqual(progress[3]["stagnant_rounds"], 1)
 
     async def test_new_evidence_resets_stagnation_before_target(self):
         result = await self.run_search(SearchScenario(repeat_at={2, 3}, finish_at=5), 5, 5, "completed")

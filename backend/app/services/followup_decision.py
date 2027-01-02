@@ -59,7 +59,7 @@ class FollowupDecision(_Strict):
 def instructions() -> str:
     return (
         '只返回一个 JSON 对象。先写 reason，向用户简述决定性条件和本轮事实（最多 400 字），再写 action 和 events。'
-        'action 只选 quiet、prepare、notify。quiet 示例：{"reason":"资料没有说明必要条件是否满足","action":"quiet","events":[]}。'
+        'action 只选 quiet、prepare、notify。quiet 示例：{"reason":"没有影响当前委托的新变化","action":"quiet","events":[]}。'
         '其余动作给 1 至 8 个完整事件。subject 沿用稳定名称，明确有发布版本才另填 version，照录完整原文，不填日期或编号。多版本资料须逐项引用对应版本和事实所在的原句。'
         'next_step 只写在事件内。每项给 1 至 8 条本轮 label 和连续逐字引文（最多 240 字）。'
         '示例：{"reason":"新事实符合提醒条件","action":"notify","events":['

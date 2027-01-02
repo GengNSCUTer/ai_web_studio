@@ -99,6 +99,32 @@ class WorkspaceFileToolProviderTest(unittest.TestCase):
         self.assertNotIn("file-other-user", sources[0].display_text)
         self.assertNotIn("private-agent-design", str(sources[0].metadata))
 
+    def test_empty_search_name_candidate_is_scoped_unique_and_not_a_hit(self):
+        from app.services.tools.file_scope import FileScope, ToolRestriction, current_file_scope
+
+        def empty(name):
+            call = build_call("workspace.files.search", {"file_name": name, "query": "zznotfound"})
+            (source,), page = asyncio.run(self.provider.run(call=call))
+            self.assertEqual(page["matched_files"], 0)
+            self.assertEqual(source.metadata["result_semantics"], "empty_answer")
+            self.assertEqual(source.metadata["raw"], {"matches": []})
+            self.assertNotIn("file_id", source.metadata)
+            self.assertNotIn("Architecture", str(source))
+            return source.metadata.get("name_candidate")
+
+        self.assertEqual(empty("agent-design.md")["file_id"], "file-current")
+        self.assertIsNone(empty("other-project.md"))
+        self.assertIsNone(empty("secret.md"))
+        token = current_file_scope.set(FileScope(ToolRestriction(deny=frozenset({"file-current"})), frozenset()))
+        try:
+            self.assertIsNone(empty("agent-design.md"))
+        finally:
+            current_file_scope.reset(token)
+        self.db.add(ProjectFile(id="dup", project_id="project-current", user_id="user-1", kind="file",
+                                file_name="agent-design.md", storage_key="tests/dup", parsed_text="other"))
+        self.db.commit()
+        self.assertIsNone(empty("agent-design.md"))
+
     def test_search_tie_breaks_by_title_only_within_visible_page(self):
         from app.services.tools.file_scope import FileScope, ToolRestriction, current_file_scope
 

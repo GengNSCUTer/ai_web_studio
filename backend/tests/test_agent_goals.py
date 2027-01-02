@@ -123,6 +123,19 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("a.md", str(initial["requirements"]))
         self.assertIn("b.md", str(initial["requirements"]))
 
+    async def test_calculation_is_optional_after_verified_file_reads(self):
+        calc = "calculation.compute"
+        data = await self.request(sources=[read("a.md"), read("b.md")], keys=[READ, calc])
+        self.assertIn(calc, data["file_goal_hint"])
+        self.assertIn("无需计算", data["file_goal_hint"])
+        self.assertNotIn("只剩比较或回答", data["file_goal_hint"])
+
+    async def test_independent_operations_are_explained_to_real_read_only_candidates(self):
+        await self.request(query="求两组平均数的差值", keys=["calculation.compute"])
+        self.assertIn("叙述先后不等于参数依赖", self.messages[0]["content"])
+        await self.request(keys=[READ])
+        self.assertNotIn("叙述先后不等于参数依赖", self.messages[0]["content"])
+
     async def test_verified_files_without_planner_excerpts_can_go_to_answer(self):
         full = [read("a.md"), read("b.md")]
         data = await self.request(sources=full)

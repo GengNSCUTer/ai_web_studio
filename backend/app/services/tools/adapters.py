@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from app.services.tools.mcp_client import McpHttpClient, McpResponseError
 from app.services.tools.mcp_security import McpEndpointPolicyError, enforce_mcp_endpoint_target_policy, validate_mcp_endpoint_url
 from app.services.tools.public_research import validate_public_lookup_arguments
+from app.services.tools.providers.calculation import compute
 from app.services.tools.providers.amap import AmapResponseError, AmapToolProvider
 from app.services.tools.providers.agent_artifacts import AgentArtifactToolProvider
 from app.services.tools.providers.feishu_docs import read_feishu_docx
@@ -104,6 +105,7 @@ class ToolAdapterRunner:
             "skill_resource": self._run_skill,
             "mcp_http": self._run_mcp,
             "workspace_file": self._run_workspace,
+            "local_calculation": compute,
             "agent_artifact": self._run_artifact,
         }
         self._extensions: dict[str, _Registration] = {}

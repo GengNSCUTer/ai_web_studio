@@ -23,15 +23,22 @@ def fixture(i):
 class MemoryTest(unittest.TestCase):
     def test_sampling(self):
         manifest = json.loads(m.MANIFEST.read_text())
-        self.assertEqual(Counter(r["category"] for r in manifest["rows"]), {c: 10 for c in m.CATEGORIES})
-        self.assertEqual(len({r["id"] for r in manifest["rows"]}), 40)
-        self.assertTrue(all(set(r) == {"id", "category", "title", "split"} for r in manifest["rows"]))
+        self.assertEqual(Counter(r["category"] for r in manifest["rows"]), {c: (20 if c in ("multi-session", "temporal-reasoning") else 10) for c in m.CATEGORIES})
+        self.assertEqual(len({r["id"] for r in manifest["rows"]}), 60)
+        self.assertTrue(all(set(r) - {"cohort"} == {"id", "category", "title", "split"} for r in manifest["rows"]))
         item = fixture(1)
         self.assertTrue(m.eligible(item))
         item["haystack_sessions"][0][1]["has_answer"] = True
         self.assertFalse(m.eligible(item))
         self.assertFalse(m.eligible(dict(fixture(1), question_id="1_abs")))
         self.assertFalse(m.eligible(dict(fixture(1), question="What is my password?")))
+
+    def test_independent_distractors_preserve_original_inputs(self):
+        cases = [fixture(i) for i in range(60)]
+        original = list(m.histories(cases[:40]))
+        all_rows = list(m.histories(cases))
+        self.assertEqual(original, all_rows[:40])
+        self.assertEqual(list(m.histories(cases[40:])), all_rows[40:])
 
     def test_no_leakage(self):
         cases = [fixture(i) for i in range(11)]
@@ -77,7 +84,11 @@ class MemoryTest(unittest.TestCase):
         self.assertTrue(all(r["embedding_cache_hits"] == 22 for r in report["rows"]))
         self.assertNotIn("telescope", json.dumps(report))
         with self.assertRaises(ValueError):
-            asyncio.run(m.precompute(["test"] * 481, "mock", httpx.MockTransport(mock)))
+            asyncio.run(m.precompute(["test", "test"], "mock", httpx.MockTransport(mock)))
+
+        with self.assertRaises(ValueError):
+            asyncio.run(m.precompute(["text"], "mock", httpx.MockTransport(mock), approved={"different"}))
+        self.assertEqual(sent, texts)
 
     def test_failure_stops_without_retry(self):
         calls = []
@@ -87,5 +98,5 @@ class MemoryTest(unittest.TestCase):
             return httpx.Response(429)
 
         with self.assertRaises(httpx.HTTPStatusError):
-            asyncio.run(m.precompute(["text"] * 10, "mock", httpx.MockTransport(denied)))
+            asyncio.run(m.precompute([str(i) for i in range(10)], "mock", httpx.MockTransport(denied)))
         self.assertEqual(calls, [1])

@@ -116,8 +116,4 @@ def assess_progress(agent, budget: ToolRunBudget, signal: str, *, repeated: bool
         return "duplicate_calls"
     if stagnant >= policy.stagnant_limit:
         return "stagnant_rounds"
-    # Auto 的常规目标是提示。第一次发现缺口可能恰好在此时，仍须让模型看到真实反馈。
-    # 不以历史平均耗时代替截止时间，所有规划和执行仍共享实际超时与累计硬限。
-    if policy.mode != "auto" and budget.at_target:
-        return "no_progress_at_target"
     return None

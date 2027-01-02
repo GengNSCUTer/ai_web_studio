@@ -28,7 +28,7 @@ def enabled(run):
 
 
 def _limits():
-    return dict(requests=_AUTO.max_planning_rounds + FINAL_REQUESTS, tools=_AUTO.max_total_tool_calls,
+    return dict(requests=None, tools=None,
                 planning_tokens=max(1, settings.agent_planner_total_token_limit))
 
 
@@ -43,18 +43,31 @@ def _balance(run, progress, *, child, final=False):
     if not enabled(run) or run.status != "running" or not run.deadline_at or aware(run.deadline_at) <= utcnow():
         raise TeamBudgetExceeded()
     ledger = progress.get("team_budget")
-    if not ledger:
+    if not isinstance(ledger, dict) or not all(isinstance(ledger.get(k), dict) for k in ("limits", "used")):
+        raise TeamBudgetExceeded()
+    limits = ledger["limits"]
+    if (limits.get("requests") is None) != (limits.get("tools") is None):
         raise TeamBudgetExceeded()
     result = {}
     for key, limit in _limits().items():
         # 恢复任务既不能利用配置放宽追加授权，也受新配置收紧约束。
-        cap = min(limit, ledger["limits"][key])
+        cap = limits.get(key)
+        used = ledger["used"].get(key)
+        if key not in limits or type(used) is not int or used < 0:
+            raise TeamBudgetExceeded()
+        if cap is None and limit is None:
+            result[key] = None
+            continue
+        if type(cap) is not int or cap < 1:
+            raise TeamBudgetExceeded()
+        if limit is not None:
+            cap = min(limit, cap)
         if key == "requests" and not final:
             cap = max(0, cap - FINAL_REQUESTS)
         if child:
             # 预留至少四分之一给父任务补查原文及核验子任务提供的线索。
             cap = cap * 3 // 4
-        result[key] = max(0, cap - ledger["used"][key])
+        result[key] = max(0, cap - used)
     return result
 
 
@@ -65,7 +78,7 @@ def remaining(run, *, child=True):
 def _charge(run, progress, *, child, final=False, requests=0, tools=0, planning_tokens=0):
     cost = dict(requests=requests, tools=tools, planning_tokens=planning_tokens)
     left = _balance(run, progress, child=child, final=final)
-    if any(type(n) is not int or n < 0 or n > left[key] for key, n in cost.items()):
+    if any(type(n) is not int or n < 0 or (left[key] is not None and n > left[key]) for key, n in cost.items()):
         raise TeamBudgetExceeded()
     for key, n in cost.items():
         progress["team_budget"]["used"][key] += n

@@ -108,6 +108,30 @@ class ContextReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.requests[-1]["context_reads"][0]["added"], 0)
         self.assertNotEqual(model.requests[-1]["progress"]["progress_signal"], "new_evidence")
 
+    async def test_mixed_task_can_finish_without_repeating_invisible_knowledge(self):
+        _, _, persistence = self.fixture()
+        task = assembly("读取工作区文件 notes.txt，按知识库中的单价核算金额。")
+        model = ScriptedModel({"action": "finish"}, {"action": "clarify"})
+        with patch("app.services.chat_context_readers.KnowledgeReview.verify", return_value=False):
+            await self.run_context(task, persistence, model)
+        self.assertIn("不向规划器展示知识正文", model.calls[0]["messages"][0]["content"])
+        self.assertNotIn("已有材料", str(model.requests))
+
+    async def test_empty_supplement_keeps_prior_candidates_and_corrects_duplicate(self):
+        _, _, persistence = self.fixture()
+        task = assembly("参考知识库中的 Redis，核对工作区文件。")
+        check = {"action": "context", "resource": "knowledge", "focus": "Redis"}
+        model = ScriptedModel(check, check, {"action": "finish"})
+        with patch("app.services.chat_context_readers.KnowledgeReview.verify", return_value=False), patch(
+                "app.services.chat_context_readers.KnowledgeContextService.build_context",
+                return_value=KnowledgeContextResult(context_text=None)) as lookup:
+            await self.run_context(task, persistence, model)
+        self.assertEqual(lookup.await_count, 1)
+        self.assertIn("新增 0 不等于总命中 0", model.requests[1]["context_hint"])
+        self.assertIn("已有候选", model.requests[1]["context_hint"])
+        self.assertIn("不同子问题", model.requests[2]["correction"])
+        self.assertNotIn("已有材料", str(model.requests))
+
     async def test_mixed_rechecks_without_sending_text(self):
         _, _, persistence = self.fixture()
         task = assembly("对比Redis和Memcached，参考资料")

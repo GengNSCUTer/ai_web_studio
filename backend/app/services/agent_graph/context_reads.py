@@ -51,7 +51,7 @@ def request(context, agent, resource, focus):
     history = agent.get("context_reads", ())
     if any(row["resource"] == resource and context.query[row["start"]:row["end"]].casefold() == focus.casefold()
            for row in history):
-        raise ToolSchemaValidationError("已查过此资源和片段，请使用已有信息。")
+        raise ToolSchemaValidationError("已查过此资源和片段，请勿重复。若已具备依据可 finish；仍有缺口只补查不同子问题或使用其他获准工具。")
     return {"resource": resource, "start": start, "end": start + len(focus),
             **({"version": reader.version(focus)} if reader.version else {})}
 

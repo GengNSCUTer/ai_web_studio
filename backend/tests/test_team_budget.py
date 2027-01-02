@@ -14,6 +14,12 @@ from app.services.research_scope import current_scope
 from backend.tests import test_workspace_schedules as unit
 
 
+def legacy_limits(run):
+    progress = json.loads(run.tool_progress_json)
+    progress["team_budget"]["limits"].update(requests=61, tools=48)
+    run.tool_progress_json = json.dumps(progress)
+
+
 class TeamBudget(unit.Fixture):
     database = unit.ScheduleTests.database
 
@@ -83,6 +89,37 @@ class TeamBudget(unit.Fixture):
             self.assertEqual(ledger["used"], dict(requests=2, tools=0, planning_tokens=106))
             self.assertEqual(run.model_attempts, 0)
 
+    def test_shared_counts_continue_past_old_caps_after_recovery(self):
+        self.start()
+        with self.sessions.begin() as db:
+            run = self.runtime._lock(db)
+            for _ in range(64):
+                team_budget.charge_child(run, requests=1, tools=1, planning_tokens=4)
+            left = team_budget.remaining(run)
+            self.assertIsNone(left["requests"])
+            self.assertIsNone(left["tools"])
+            with self.assertRaises(team_budget.TeamBudgetExceeded):
+                team_budget.charge_child(run, planning_tokens=left["planning_tokens"] + 1)
+        resumed = ChatToolPersistence(self.sessions, self.runtime.claim)
+        resumed.verify()
+        resumed.reserve_planning_tokens(10, 100)
+        with self.sessions.begin() as db:
+            run = resumed._lock(db)
+            team_budget.charge_parent(run, tools=1)
+            self.assertEqual(json.loads(run.tool_progress_json)["team_budget"]["used"],
+                             dict(requests=65, tools=65, planning_tokens=266))
+            progress = json.loads(run.tool_progress_json)
+            ledger = progress["team_budget"]
+            for malformed in ([], {"limits": {}, "used": {}}, {"limits": dict(ledger["limits"], tools=True),
+                                                               "used": ledger["used"]}):
+                run.tool_progress_json = json.dumps({**progress, "team_budget": malformed})
+                with self.assertRaises(team_budget.TeamBudgetExceeded):
+                    team_budget.charge_child(run, requests=1)
+            run.tool_progress_json = json.dumps(progress)
+            run.status = "cancel_requested"
+            with self.assertRaises(team_budget.TeamBudgetExceeded):
+                team_budget.charge_child(run, requests=1)
+
     def test_shared_across_parent_child_and_recovery(self):
         self.start()
         runtime = self.runtime
@@ -94,6 +131,7 @@ class TeamBudget(unit.Fixture):
             self.assertTrue(scope.allows("workspace.files.read"))
             for key in ["workspace.files.apply_edit", "web.exa.search", "sandbox.execute", "mcp.example"]:
                 self.assertFalse(scope.allows(key))
+            legacy_limits(run)
             left = team_budget.remaining(run)
             self.assertTrue(all(n > 0 for n in left.values()))
             team_budget.charge_child(run, **left)

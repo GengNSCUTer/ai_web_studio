@@ -138,7 +138,7 @@ class BranchTests(SharedSlotTests, BranchFixture):
             self.assertNotIn('parallel_analysis', db.get(ChatRun, old['id']).request_json)
         self.assertEqual(self.client.post('/chat/runs', json=dict(payload, parallel_analysis=True)).status_code, 409)
 
-    def test_limited_capacity_and_budget_reserve_final_request(self):
+    def test_limited_capacity_with_unbounded_cumulative_usage(self):
         claim = self.create_parallel()
         with patch.object(branch, 'settings', replace(settings, chat_worker_concurrency=1)):
             self.assertFalse(self.park(claim))
@@ -148,17 +148,16 @@ class BranchTests(SharedSlotTests, BranchFixture):
         self.addCleanup(current_tool_persistence.reset, token)
         with self.sessions.begin() as db:
             branch.reserve(db, self.key, tools=12, requests=11)
-        for over in (dict(requests=1), dict(tools=1)):
-            with self.assertRaises(branch.BranchBudgetExceeded), self.sessions.begin() as db:
-                branch.reserve(db, self.key, **over)
-        self.assertFalse(self.park(claim))
-        self.assertTrue(self.call('start_generation', claim))
+        with self.sessions.begin() as db:
+            branch.reserve(db, self.key, tools=1, requests=2)
         with self.assertRaises(branch.BranchBudgetExceeded), self.sessions.begin() as db:
-            branch.reserve(db, self.key, requests=1)
-        with self.assertRaises(branch.BranchBudgetExceeded):
-            self.call('start_generation', claim)
+            branch.reserve(db, self.key, requests=-1)
+        self.assertTrue(self.call('start_generation', claim))
         detail = self.client.get(self.path+'/branches').json()
-        self.assertEqual(detail['budget']['requests_used'], 12)
+        self.assertEqual(detail['budget']['requests_used'], 14)
+        self.assertEqual(detail['budget']['tools_used'], 13)
+        self.assertIsNone(detail['budget']['requests_limit'])
+        self.assertIsNone(detail['budget']['tools_limit'])
         self.assertEqual(detail['items'], [])
 
     def test_cancel_in_flight_and_reconcile_submitted_jobs(self):

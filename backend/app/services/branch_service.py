@@ -21,10 +21,6 @@ from app.services.personal_tasks import owner_id
 from app.services.resource_quota_service import quota_lock
 from app.services.runtime_lease import aware, owns_live_lease, utcnow, watch_lease
 
-REQUESTS = 12
-TOOLS = 12
-# 规划、改写与摘录不能占用父任务最终回答额度。
-FINAL_REQUESTS = 1
 MAX_SECONDS = 60
 FINAL_SECONDS = 30
 LIVE = ('queued', 'running')
@@ -38,16 +34,11 @@ def enabled(uid):
     return bool(uid and uid == owner_id() and os.getenv('AIWS_PARALLEL_ANALYSIS') == '1')
 
 
-def remaining(run):
-    return dict(requests=max(0, REQUESTS - run.branch_requests - FINAL_REQUESTS),
-                tools=max(0, TOOLS - run.branch_tools))
-
-
-def _charge(run, *, requests=0, tools=0, final=False):
+def _charge(run, *, requests=0, tools=0):
     if run.branch_requests is None:
         return
-    if (min(requests, tools) < 0 or not run.deadline_at or aware(run.deadline_at) <= utcnow()
-            or run.branch_requests + requests > REQUESTS - (0 if final else FINAL_REQUESTS) or run.branch_tools + tools > TOOLS):
+    if (any(type(n) is not int or n < 0 for n in (requests, tools))
+            or not run.deadline_at or aware(run.deadline_at) <= utcnow()):
         raise BranchBudgetExceeded()
     run.branch_requests += requests
     run.branch_tools += tools
@@ -64,7 +55,7 @@ def reserve(db, run_id, *, requests=0, tools=0):
     if (run.status != 'running' or not claim or claim.run_id != run.id
             or not owns_live_lease(run, owner=claim.owner, version=claim.version)):
         raise ChatLeaseLost()
-    _charge(run, requests=requests, tools=tools, final=run.phase in ('generate', 'review'))
+    _charge(run, requests=requests, tools=tools)
 
 
 def _scope(db, run):
@@ -101,12 +92,11 @@ def prepare_branches(db, run, context, claim):
             branch_analysis.merge(db, parent, context, results)
         db.commit()
         return False
-    size = min(3, remaining(parent)['requests'])
-    if (size < 2 or _capacity() < 1 or context.verified_file_edit_answer is not None
+    if (_capacity() < 1 or context.verified_file_edit_answer is not None
             or aware(parent.deadline_at) <= utcnow() + timedelta(seconds=FINAL_SECONDS)):
         db.commit()
         return False
-    inputs = branch_analysis.select_inputs(db, parent, context)[:size]
+    inputs = branch_analysis.select_inputs(db, parent, context)[:3]
     if len(inputs) < 2:
         db.commit()
         return False
@@ -213,12 +203,6 @@ def claim_next(db, owner):
     slots = occupancy(db, now)
     if (sum(slots.values()) >= settings.chat_run_global_concurrency - 1
             or slots.get(uid, 0) >= settings.user_chat_concurrency):
-        return None
-    if not remaining(run)['requests']:
-        # 旧版本可能已排入超出可用额度的摘录。释放等待，让父任务继续收口。
-        _stop(row, 'cancelled', 'branch_budget_exhausted', now)
-        db.flush()
-        service.resume_waiting(run, now=now, waiting=waiting)
         return None
     _charge(run, requests=1)
     row.status, row.lease_owner, row.lease_version = 'running', owner, row.lease_version + 1
@@ -354,4 +338,4 @@ def detail(db, run):
                 item.update(kind='unavailable', label='来源已不可用', error_code='source_unavailable')
             items.append(item)
     return dict(parallel_analysis=parallel, items=items, budget=dict(requests_used=run.branch_requests or 0,
-        requests_limit=REQUESTS, tools_used=run.branch_tools or 0, tools_limit=TOOLS, deadline_at=run.deadline_at))
+        requests_limit=None, tools_used=run.branch_tools or 0, tools_limit=None, deadline_at=run.deadline_at))

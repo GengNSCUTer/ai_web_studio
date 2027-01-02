@@ -531,7 +531,7 @@ class ChatRunService:
             charge_parent(run, requests=1, final=True)
         if uses_model and run.branch_requests is not None:
             from app.services.branch_service import _charge
-            _charge(run, requests=1, final=True)
+            _charge(run, requests=1)
         if run.model_attempts:
             from app.services.chat_tool_runtime import archive_partial_generation
             archive_partial_generation(self.db, run)
@@ -743,8 +743,8 @@ class ChatRunService:
                 "context_summary_rebuild_failed": "历史摘要恢复失败，本轮未使用不完整历史回答。请重试摘要恢复，或检查模型设置。",
             }
             public_errors = {**summary_errors, **PROVIDER_ERRORS,
-                "team_budget_exhausted": "本次自主协作已达到共享请求、工具或时间上限。",
-                "branch_budget_exhausted": "本次并行分析已达到请求、工具或时间上限。",
+                "team_budget_exhausted": "本次自主协作的共享预算不可用或已超时。",
+                "branch_budget_exhausted": "本次并行分析已超时或预算不可用。",
                 "memory_scope_changed": "长期记忆已变化，请重试本轮回答。",
                 "knowledge_scope_changed": "知识库权限或片段已变化，请重新核对资料后重试。",
                 "schedule_scope_changed": "计划资料或范围已变化，请重新核对计划。",

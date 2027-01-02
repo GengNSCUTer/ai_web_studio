@@ -267,6 +267,14 @@ class WorkspaceFileToolProvider:
                 )
             )
         if not sources:
+            # 完整、唯一的精确名称过滤与全文检索分开报告，不伪造命中或附送正文。
+            locator = {}
+            exact = (call.arguments.get("file_name") or "").strip()
+            if (exact and len(candidates) == 1 and not page["has_more"] and not call.arguments.get("cursor")
+                    and not ranked):
+                current = self._refresh_provenance(candidates, listing=True).get(candidates[0].id)
+                if current and current[0].file_name == exact:
+                    locator["name_candidate"] = {**current[1], "file_name": exact}
             return (
                 [
                     ExternalSource(
@@ -276,6 +284,7 @@ class WorkspaceFileToolProvider:
                         display_text="当前已检查范围未找到与本次查询匹配的文件。\n" + self._page_notice(page),
                         metadata={
                             **page,
+                            **locator,
                             "empty_reason": "no_matching_files",
                             "result_semantics": "empty_answer",
                             "raw": {"matches": []},

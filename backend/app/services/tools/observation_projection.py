@@ -267,7 +267,7 @@ class PlannerObservationProjection:
                 if isinstance(value, list):
                     facts.update(cls._file_pairs(value))
             elif (source_type == "workspace_file_search" and facts.get("tool_key") == "workspace.files.search"
-                  and fact_name == "file_name"):
+                  and fact_name in {"file_name", "locator_name"}):
                 cls._add_file_name(facts, fact_name, value, cls.MAX_FILE_NAME_BYTES)
             elif isinstance(value, (str, int, float, bool)):
                 facts[fact_name] = cls._compact_scalar(value)

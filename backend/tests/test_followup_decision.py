@@ -46,6 +46,17 @@ class DecisionTests(unittest.TestCase):
             event = {**EVENT, "evidence": [dict(label=label, quote=quote)]}
             self.assertEqual(candidate({**NOTICE, "events": [event]})["outcome"], "incomplete")
 
+    def test_evidence_can_warrant_preparation_before_notification(self):
+        event = dict(EVENT, next_step="核实是否支持所需环境")
+        pending = candidate(dict(action="prepare", reason="有实质变化，尚待确认", events=[event]))
+        self.assertEqual(pending["outcome"], "prepare")
+        self.assertEqual(pending["events"][0]["next_step"], event["next_step"])
+        # 有后续行动建议不等于尚未达到提醒条件。是否符合委托由模型按当轮证据判断。
+        notice = candidate(dict(action="notify", reason="已满足当前条件", events=[event]))
+        self.assertEqual(notice["outcome"], "notify")
+        for data in (notice, pending):
+            self.assertEqual(data["events"][0]["evidence"][0]["quote"], EVENT["evidence"][0]["quote"])
+
     def test_reject_invalid_or_truncated_candidates_without_echoing_them(self):
         raw = json.dumps(NOTICE)
         for invalid in (raw[:-1], "推理过程" + raw, raw + raw,

@@ -11,7 +11,7 @@ from unittest.mock import patch, Mock
 from types import SimpleNamespace
 
 from app.services.agent_task_evaluation import (facts_present, inspect_trace, report, summarize, classify,
-                                               check_answer, check_chat_evidence, inspect_download, render_html)
+                                               check_answer, check_chat_evidence, fact_diagnostics, inspect_download, render_html)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 from evaluate_agent_tasks import validate_dataset, validate_results
@@ -19,6 +19,29 @@ from agent_task_batch_runner import PilotRunner, input_names, unchanged_baseline
 
 
 class AgentTaskEvaluationTest(unittest.TestCase):
+    def test_numeric_forms_are_separate_from_strict_and_semantic_review(self):
+        expected = {"facts": [["75%", "75 %"], ["冲突", "不一致"]]}
+        for token in ("75.0%", "75.00 ％", "0.75"):
+            answer = f"通过率 {token}，记录对不上。[T1]"
+            self.assertFalse(check_answer(answer, expected)["fact_1"])
+            self.assertEqual(fact_diagnostics(answer, expected),
+                             dict(numeric_equivalent=["fact_1"], manual_review=["fact_2"]))
+        for token in ("75", "175.0%", "0.75%", "v0.75", "-75.0%", "74.99%"):
+            self.assertEqual(fact_diagnostics(token, expected)["numeric_equivalent"], [])
+        self.assertEqual(fact_diagnostics("1,250.00 项", {"facts": [["1250"]]})["numeric_equivalent"], ["fact_1"])
+        self.assertEqual(fact_diagnostics("[T1]", {"facts": [["1"]]})["numeric_equivalent"], [])
+
+    def test_percent_diagnostic_detects_substrings_without_changing_legacy_score(self):
+        expected = {"facts": [["75%", "75 %"]]}
+        for token in ("175%", "0.75%", "-75%", "375.0%", "0.75   ％", "−75.0%", ".75%", "74.99999999999999999%"):
+            with self.subTest(token=token):
+                self.assertEqual(fact_diagnostics(token, expected),
+                                 {"numeric_equivalent": [], "manual_review": ["fact_1"]})
+        self.assertTrue(check_answer("175%", expected)["fact_1"])
+        for token in ("75.000 %", "0.7500", "75.0％"):
+            self.assertEqual(fact_diagnostics(token, expected)["numeric_equivalent"], ["fact_1"])
+        self.assertFalse(fact_diagnostics("- 登录占比：**75%**。", expected)["manual_review"])
+
     def test_candidate_and_planner_denominator_are_separate(self):
         trace = inspect_trace(
             [{"type": "tool_candidate_selection", "candidates": [{"tool_key": "amap.maps.weather"}]},

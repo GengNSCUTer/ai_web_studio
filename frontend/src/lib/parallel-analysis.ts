@@ -57,9 +57,9 @@ export type BranchReport = {
   items: Branch[];
   budget: {
     requests_used: number;
-    requests_limit: number;
+    requests_limit: number | null;
     tools_used: number;
-    tools_limit: number;
+    tools_limit: number | null;
     deadline_at?: string;
   };
 };

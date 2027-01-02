@@ -22,17 +22,17 @@ TOOL_RUN_MODES = frozenset(
 class ToolRunPolicy:
     """代码侧定义的一种工具运行模式。
 
-    Planner 只能在这些固定上限内产生计划，不能通过 Prompt、Tool 返回或自身
-    JSON 扩大轮次、调用次数、并发度或时长。``durable_task`` 仅作为后续显式
+    同步模式默认只统计规划与调用次数，None 表示不按累计次数中断。
+    单批结构、并发、时长和旧检查点的显式额度不能由模型扩大。``durable_task`` 仅作为后续显式
     handoff 的目标模式，不能直接在同步 Chat 中运行。
     """
 
     mode: str
-    max_planning_rounds: int
-    max_total_tool_calls: int
+    max_planning_rounds: int | None
+    max_total_tool_calls: int | None
     max_calls_per_plan: int
     max_parallel_calls: int
-    max_replans: int
+    max_replans: int | None
     max_wall_clock_seconds: int
     max_evidence_chars: int
     synchronous: bool = True
@@ -60,6 +60,10 @@ class ToolRunPolicy:
             "duplicate_limit": self.duplicate_limit,
             "productive_threshold": self.productive_threshold,
         }
+        if self.synchronous:
+            for name in ("max_planning_rounds", "max_total_tool_calls", "max_replans"):
+                if values[name] is None:
+                    del values[name]
         invalid = [name for name, value in values.items() if type(value) is not int or value < 1]
         for name in ("target_planning_rounds", "target_tool_calls", "target_wall_clock_seconds"):
             target = getattr(self, name)
@@ -72,15 +76,15 @@ class ToolRunPolicy:
             raise ValueError(f"Invalid tool run policy fields: {', '.join(invalid)}")
         if self.max_calls_per_plan > MAX_CALLS_PER_PLAN:
             raise ValueError("max_calls_per_plan exceeds structural limit")
-        if self.max_calls_per_plan > self.max_total_tool_calls:
+        if self.max_total_tool_calls is not None and self.max_calls_per_plan > self.max_total_tool_calls:
             raise ValueError("max_calls_per_plan cannot exceed max_total_tool_calls")
         if self.max_parallel_calls > self.max_calls_per_plan:
             raise ValueError("max_parallel_calls cannot exceed max_calls_per_plan")
 
-    def to_public_dict(self) -> dict[str, int | str | bool]:
+    def to_public_dict(self) -> dict[str, int | str | bool | None]:
         """返回安全的预算配置，不包含用户输入、工具参数或 Provider 信息。"""
 
-        payload: dict[str, int | str | bool] = {
+        payload: dict[str, int | str | bool | None] = {
             "mode": self.mode,
             "max_planning_rounds": self.max_planning_rounds,
             "max_total_tool_calls": self.max_total_tool_calls,
@@ -101,7 +105,7 @@ class ToolRunPolicy:
                            productive_threshold=self.productive_threshold)
         return payload
 
-    def legacy_public_dict(self) -> dict[str, int | str | bool]:
+    def legacy_public_dict(self) -> dict[str, int | str | bool | None]:
         """仅完整匹配默认同步策略时，允许恢复层比对旧检查点。"""
         legacy = _LEGACY_POLICIES[self.mode]
         if legacy.synchronous and self == _default_policy(legacy) and self._covers(legacy):
@@ -109,23 +113,44 @@ class ToolRunPolicy:
         return self.to_public_dict()
 
     def _covers(self, previous: ToolRunPolicy) -> bool:
-        return all(getattr(self, name) >= getattr(previous, name) for name in (
+        return all(getattr(self, name) is None or getattr(self, name) >= getattr(previous, name) for name in (
             "max_planning_rounds", "max_total_tool_calls", "max_calls_per_plan", "max_parallel_calls",
             "max_replans", "max_wall_clock_seconds", "max_evidence_chars", "stagnant_limit", "duplicate_limit",
-        )) and (self.target_wall_clock_seconds or self.max_wall_clock_seconds) >= previous.max_wall_clock_seconds
+        )) and (self.target_wall_clock_seconds or self.max_wall_clock_seconds) >= (
+            previous.target_wall_clock_seconds or previous.max_wall_clock_seconds)
 
-    def compatible_public_policies(self):
+    def compatible_public_policies(self, saved):
         """仅接管完整匹配的历史策略，配置收紧后不能借旧任务突破现行上限。"""
         yield self.to_public_dict()
         yield self.legacy_public_dict()
         legacy = _LEGACY_POLICIES[self.mode]
-        if self.mode == "auto" and self == _default_policy(legacy):
-            previous = _with_headroom(legacy)
+        if not legacy.synchronous or self != _default_policy(legacy):
+            return
+        # 旧检查点保存了实际硬限。仅接受当时可生成的整份策略，沿用旧值，不给新任务设限。
+        hard_rounds, hard_calls = saved.get("max_planning_rounds"), saved.get("max_total_tool_calls")
+        if type(hard_rounds) is not int or type(hard_calls) is not int or hard_rounds <= 1:
+            return
+        for base in (self, legacy) if self.mode == "auto" else (self,):
+            rounds = base.target_planning_rounds or base.max_planning_rounds
+            calls = base.target_tool_calls or base.max_total_tool_calls
+            if calls < base.max_calls_per_plan:
+                continue
+            # 旧值为 target + floor(target * percent / 100)，两项须来自同一个合法整数百分比。
+            low, high = 0, 200
+            for target, hard in ((rounds, hard_rounds), (calls, hard_calls)):
+                extra = (hard - target) * 100
+                low = max(low, (extra + target - 1) // target)
+                high = min(high, (extra + 99) // target)
+            if low > high:
+                continue
+            previous = replace(base, target_planning_rounds=rounds, target_tool_calls=calls,
+                               max_planning_rounds=hard_rounds, max_total_tool_calls=hard_calls,
+                               max_replans=hard_rounds - 1)
             if self._covers(previous):
                 yield previous.to_public_dict()
 
 
-# 这些常量是当前产品的明确能力边界，不从模型输出、请求体或数据库自由读取。
+# 同步旧检查点的原始策略。新同步运行只沿用其软目标和非累计安全边界。
 _LEGACY_POLICIES: dict[str, ToolRunPolicy] = {
     "auto": ToolRunPolicy(
         mode="auto", max_planning_rounds=30, max_total_tool_calls=24,
@@ -188,38 +213,22 @@ _LEGACY_POLICIES: dict[str, ToolRunPolicy] = {
 
 
 def _default_policy(legacy: ToolRunPolicy) -> ToolRunPolicy:
-    if legacy.mode == "auto":
-        if not settings.auto_parallel_calls <= settings.auto_calls_per_plan <= settings.auto_target_calls:
-            raise ValueError("需要 AUTO_PARALLEL_CALLS <= AUTO_CALLS_PER_PLAN <= AUTO_TARGET_CALLS")
-        if settings.auto_target_seconds > settings.auto_max_seconds:
-            raise ValueError("需要 AUTO_TARGET_SECONDS <= AUTO_MAX_SECONDS")
-        legacy = replace(legacy, max_planning_rounds=settings.auto_target_rounds,
-                         max_total_tool_calls=settings.auto_target_calls,
-                         max_calls_per_plan=settings.auto_calls_per_plan,
-                         max_parallel_calls=settings.auto_parallel_calls,
-                         stagnant_limit=settings.auto_stagnant_limit, duplicate_limit=settings.auto_duplicate_limit,
-                         productive_threshold=settings.auto_productive_threshold,
-                         target_wall_clock_seconds=settings.auto_target_seconds,
-                         max_wall_clock_seconds=settings.auto_max_seconds)
-    return _with_headroom(legacy)
-
-
-def _with_headroom(legacy: ToolRunPolicy) -> ToolRunPolicy:
     if not legacy.synchronous:
         return legacy
-
-    def with_headroom(target: int) -> int:
-        return target + target * settings.tool_run_headroom_percent // 100
-
-    rounds = with_headroom(legacy.max_planning_rounds)
-    return replace(
-        legacy,
-        target_planning_rounds=legacy.max_planning_rounds,
-        target_tool_calls=legacy.max_total_tool_calls,
-        max_planning_rounds=rounds,
-        max_total_tool_calls=with_headroom(legacy.max_total_tool_calls),
-        max_replans=rounds - 1,
-    )
+    policy = replace(legacy, target_planning_rounds=legacy.max_planning_rounds,
+                     target_tool_calls=legacy.max_total_tool_calls, max_planning_rounds=None,
+                     max_total_tool_calls=None, max_replans=None)
+    if policy.mode != "auto":
+        return policy
+    if settings.auto_parallel_calls > settings.auto_calls_per_plan:
+        raise ValueError("需要 AUTO_PARALLEL_CALLS <= AUTO_CALLS_PER_PLAN")
+    if settings.auto_target_seconds > settings.auto_max_seconds:
+        raise ValueError("需要 AUTO_TARGET_SECONDS <= AUTO_MAX_SECONDS")
+    return replace(policy, target_planning_rounds=settings.auto_target_rounds,
+                   target_tool_calls=settings.auto_target_calls, max_calls_per_plan=settings.auto_calls_per_plan,
+                   max_parallel_calls=settings.auto_parallel_calls, stagnant_limit=settings.auto_stagnant_limit,
+                   duplicate_limit=settings.auto_duplicate_limit, productive_threshold=settings.auto_productive_threshold,
+                   target_wall_clock_seconds=settings.auto_target_seconds, max_wall_clock_seconds=settings.auto_max_seconds)
 
 
 TOOL_RUN_POLICIES = {mode: _default_policy(policy) for mode, policy in _LEGACY_POLICIES.items()}
@@ -293,12 +302,24 @@ class ToolRunBudget:
         )
 
     @property
-    def remaining_tool_calls(self) -> int:
-        return max(0, self.policy.max_total_tool_calls - self.tool_calls_used)
+    def remaining_tool_calls(self) -> int | None:
+        cap = self.policy.max_total_tool_calls
+        return None if cap is None else max(0, cap - self.tool_calls_used)
 
     @property
-    def remaining_replans(self) -> int:
-        return max(0, self.policy.max_replans - self.replans_used)
+    def remaining_planning_rounds(self) -> int | None:
+        cap = self.policy.max_planning_rounds
+        return None if cap is None else max(0, cap - self.planning_rounds_used)
+
+    @property
+    def remaining_replans(self) -> int | None:
+        cap = self.policy.max_replans
+        return None if cap is None else max(0, cap - self.replans_used)
+
+    @property
+    def batch_limit(self) -> int:
+        remaining = self.remaining_tool_calls
+        return self.policy.max_calls_per_plan if remaining is None else min(remaining, self.policy.max_calls_per_plan)
 
     @property
     def elapsed_ms(self) -> int:
@@ -328,9 +349,9 @@ class ToolRunBudget:
     def terminal_limit_reason(self) -> str | None:
         if self.elapsed_ms >= self.effective_seconds * 1000:
             return "tool_wall_clock_budget_exhausted"
-        if self.planning_rounds_used >= self.policy.max_planning_rounds:
+        if self.remaining_planning_rounds == 0:
             return "tool_round_budget_exhausted"
-        if self.remaining_tool_calls <= 0:
+        if self.remaining_tool_calls == 0:
             return "tool_call_budget_exhausted"
         return None
 
@@ -341,37 +362,26 @@ class ToolRunBudget:
         self.planning_rounds_used += 1
 
     def record_attempted_tool_calls(self, count: int) -> None:
-        normalized = max(0, int(count))
-        self.tool_calls_used = min(
-            self.policy.max_total_tool_calls,
-            self.tool_calls_used + normalized,
-        )
+        self.tool_calls_used += max(0, int(count))
+        if self.policy.max_total_tool_calls is not None:
+            self.tool_calls_used = min(self.tool_calls_used, self.policy.max_total_tool_calls)
 
     def can_replan(self) -> bool:
-        return bool(
-            self.replans_used < self.policy.max_replans
-            and self.remaining_tool_calls > 0
-            and self.remaining_wall_clock_ms > 0
-            and self.planning_rounds_used < self.policy.max_planning_rounds
-        )
+        return self.replan_limit_reason() is None
 
     def consume_replan(self) -> None:
-        if not self.can_replan():
-            raise ValueError(self.replan_limit_reason() or "tool_replan_budget_exhausted")
+        if reason := self.replan_limit_reason():
+            raise ValueError(reason)
         self.replans_used += 1
 
     def replan_limit_reason(self) -> str | None:
-        if self.remaining_wall_clock_ms <= 0:
-            return "tool_wall_clock_budget_exhausted"
-        if self.planning_rounds_used >= self.policy.max_planning_rounds:
-            return "tool_round_budget_exhausted"
-        if self.remaining_tool_calls <= 0:
-            return "tool_call_budget_exhausted"
-        if self.replans_used >= self.policy.max_replans:
+        if reason := self.terminal_limit_reason():
+            return reason
+        if self.remaining_replans == 0:
             return "tool_replan_budget_exhausted"
         return None
 
-    def to_trace_payload(self) -> dict[str, int | str | bool]:
+    def to_trace_payload(self) -> dict[str, int | str | bool | None]:
         return {
             **self.policy.to_public_dict(),
             "planning_rounds_used": self.planning_rounds_used,

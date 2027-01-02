@@ -1619,6 +1619,40 @@
     "read_only": false
   },
   {
+    "tool_key": "calculation.compute",
+    "provider": "local",
+    "category": "calculation",
+    "display_name": "本地精确计算",
+    "description": "按 steps 顺序计算合计、差额、乘除、整除或百分比。只计算给出的数值，不读取资料或换算单位。可用 @1 引用第一步结果。输入依据仍须核对并引用原始资料。",
+    "when_to_use": ["从已核实数据计算总数、余额、增减、比率、价格或所需数量时。Arithmetic, totals, percentage and rounding."],
+    "input_schema": {
+      "type": "object", "required": ["steps"], "additionalProperties": false,
+      "properties": {
+        "steps": {"type": "array", "minItems": 1, "maxItems": 16,
+          "items": {"type": "object", "required": ["op", "operands"], "additionalProperties": false,
+            "properties": {
+              "op": {"type": "string", "enum": ["add", "subtract", "multiply", "divide", "floor_divide", "ceil_divide", "percent"],
+                "description": "前四项从左到右运算。后三项仅接受 [a,b]，分别为 a/b 向下取整、向上取整、a/b×100%。"},
+              "operands": {"type": "array", "minItems": 2, "maxItems": 64,
+                "description": "数字、精确十进制字符串或 @步骤号，序号从 1 开始。不要写表达式。",
+                "items": {"anyOf": [{"type": "number", "minimum": -1e30, "maximum": 1e30}, {"type": "string", "minLength": 1, "maxLength": 64}]}},
+              "unit": {"type": "string", "maxLength": 12, "description": "结果单位，仅标注。percent 自动带 %。"},
+              "places": {"type": "integer", "minimum": 0, "maximum": 18, "description": "本步四舍五入保留的小数位，后续沿用舍入值。省略则精确计算。"}
+            }
+          }
+        }
+      }
+    },
+    "adapter_type": "local_calculation",
+    "adapter": {"auth_type": "none"},
+    "read_only": true,
+    "quality_contract": {"min_sources": 1},
+    "evidence_projection": {
+      "version": "evidence_projection_v1", "mode": "facts_only", "allowed_source_types": ["calculation"],
+      "fact_paths": {"value": "/metadata/value", "unit": "/metadata/unit", "results": "/metadata/results"}
+    }
+  },
+  {
     "tool_key": "workspace.files.list",
     "provider": "workspace",
     "category": "workspace_file",
@@ -1668,7 +1702,7 @@
     "category": "workspace_file",
     "display_name": "工作区文件搜索",
     "description": "按页搜索当前用户当前项目文件的文件名及解析文本（每页检查最多 120 个文件，返回最多 5 个匹配片段和 file_id）。已知准确文件名或 ID 时传 file_name/file_id 定向搜索，不受旧文件顺序影响。has_more=true 表示还有未检查文件，请用 next_cursor 作为 cursor、保持 query 和筛选条件继续搜索；空结果只表示已检查范围未命中，不能宣称整个项目没有文件。results_truncated 表示本页匹配超过返回上限，可进一步收窄条件。",
-    "when_to_use": ["用户要求从当前项目文件、报告、文档或资料中寻找内容时使用。"],
+    "when_to_use": ["按关键词找相关文件时使用。仅定位准确名称可用文件列表按 file_name 筛选。搜索未命中时如有 locator_id，仅代表同名文件可定位，仍需读取正文。"],
     "when_not_to_use": ["不能搜索任意磁盘文件、用户没有权限的项目或未解析的二进制内容。"],
     "input_schema": {
       "type": "object",
@@ -1708,6 +1742,8 @@
         "has_more": "/metadata/has_more",
         "next_cursor": "/metadata/next_cursor",
         "coverage_complete": "/metadata/coverage_complete",
+        "locator_id": "/metadata/name_candidate/file_id",
+        "locator_name": "/metadata/name_candidate/file_name",
         "matched_files_total": "/metadata/matched_files_total",
         "results_truncated": "/metadata/results_truncated"
       }

@@ -128,8 +128,6 @@ def project(board):
 def public_board(run):
     from app.services.agent_team.work import public_work_counts
     from app.services.chat_tool_runtime import ChatToolStateUnavailable
-    from app.services.tools.run_policy import resolve_tool_run_policy
-
     progress = json.loads(run.tool_progress_json or "{}")
     board = progress.get("team", {"version": 0, "tasks": []})
     result = {"version": board["version"], "tasks": [
@@ -140,7 +138,7 @@ def public_board(run):
     if "team_receipt" in progress:
         # 回执缺失或解密失败不妨碍用户查看进度和取消任务。恢复任务时仍须严格验证。
         try:
-            limit = resolve_tool_run_policy("auto").max_total_tool_calls
+            limit = progress.get("team_budget", {}).get("limits", {}).get("tools")
             counts = public_work_counts(run.id, progress, board["tasks"], limit)
         except (ChatToolStateUnavailable, KeyError, TypeError, ValueError):
             counts = {}
@@ -318,7 +316,7 @@ def propose(board, decision, policy):
         row.pop("dependency_owners", None)
         row.update(member=member, guidance=item.goal if item.op == "continue" else "", attempt=row["attempt"] + 1,
                    status="queued", reason="")
-    if max(len(rows), len(new["members"])) > policy.max_total_tool_calls:
+    if policy.max_total_tool_calls is not None and max(len(rows), len(new["members"])) > policy.max_total_tool_calls:
         raise ToolSchemaValidationError("任务或成员数量超出总工具预算。")
     validate_dependencies(rows)
     if new != board:

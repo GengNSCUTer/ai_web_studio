@@ -170,7 +170,8 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
         result = await self.run_agent(resumed, model, query)
         self.assertEqual(model.requests[0]["requirements"][0]["status"], "verified")
         self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
-        self.assertIn('{"action":"finish"}', model.requests[0]["file_goal_hint"])
+        self.assertIn("无需计算", model.requests[0]["file_goal_hint"])
+        self.assertIn("要求均已满足时 finish", model.requests[0]["file_goal_hint"])
         self.assertEqual(resumed.attempts_used(), 1)
 
     async def test_discovery_without_declaration_preserves_next_round_file_tools(self):
@@ -262,6 +263,31 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(model.calls), store.attempts_used()), (1, 0))
         self.assert_no_private_read()
 
+    async def test_exact_scope_without_keyword_hit_can_locate_then_read_and_compute(self):
+        _, _, store = self.fixture()
+        with self.sessions() as db:
+            db.get(ProjectFile, "f").parsed_text = "本期已收 125，未收 25。"
+            db.commit()
+        first = auto.plan_call("workspace.files.search", {"query": "nonexistingword", "file_name": "notes.txt"})
+
+        def read_candidate(request):
+            row = request["execution"]["observations"][0]
+            self.assertEqual(row["metadata"]["locator_name"], "notes.txt")
+            self.assertNotIn("file_id", row["metadata"])
+            self.assertNotIn("本期已收", str(row))
+            return auto.plan_call(READ, {"file_id": row["metadata"]["locator_id"]}, "read")
+
+        def calculate(request):
+            self.assertIn("calculation.compute", {item["tool_key"] for item in request["tools"]})
+            return auto.plan_call("calculation.compute", {"steps": [{"op": "add", "operands": [125, 25]}]}, "sum")
+
+        model = auto.ScriptedModel(first, read_candidate, calculate, FINISH)
+        result = await self.run_agent(store, model, "读取 notes.txt，核算已收和未收一共多少。")
+        self.assertEqual(store.attempts_used(), 3)
+        self.assertEqual(result.sources[-1].source_type, "calculation")
+        self.assertEqual(result.sources[-1].metadata["value"], "150")
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
     async def test_empty_search_explains_name_filter_only_for_last_result(self):
         _, _, store = self.fixture()
         search = "workspace.files.search"
@@ -313,7 +339,8 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((store.attempts_used(), len(model.calls)), (2, 4))
         self.assertIn("按定位返回的准确 ID", model.requests[2]["file_goal_hint"])
         self.assertNotIn("finish", model.requests[2]["file_goal_hint"])
-        self.assertIn('{"action":"finish"}', model.requests[3]["file_goal_hint"])
+        self.assertIn("无需计算", model.requests[3]["file_goal_hint"])
+        self.assertIn("要求均已满足时 finish", model.requests[3]["file_goal_hint"])
         self.assertEqual(result.details["tool_task_completion"]["reason"], "completed")
         self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
         system = model.calls[0]["messages"][0]["content"]

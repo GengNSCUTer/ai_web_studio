@@ -18,7 +18,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_public_manifest(self):
         self.assertEqual(tasks.validate(self.manifest), {
-            "total": 100, "dev": 80, "test": 20, "by_source": {"toolathlon": 30, "atlas": 30, "tau2": 40}})
+            "total": 130, "dev": 104, "test": 26, "by_source": {"toolathlon": 30, "atlas": 30, "tau2": 70}})
         for row in self.rows:
             url, path = tasks._location(row)
             self.assertIn(self.sources[row["source"]]["revision"], url)

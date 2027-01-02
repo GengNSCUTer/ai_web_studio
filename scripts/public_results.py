@@ -22,8 +22,27 @@ def align(expected, rows, field="id"):
         raise ValueError("报告题型不符")
 
 
+def public_batch(data, report):
+    if "sample_version" not in report:
+        return [r for r in data["rows"] if r.get("cohort") != "added"]
+    if type(report["sample_version"]) is not int or report["sample_version"] != 2:
+        raise ValueError("不支持的公开题样本版本")
+    return data["rows"]
+
+
+def breakdown(items, rows, passed):
+    added = {r["id"] for r in items if r.get("cohort") == "added"}
+    if not added:
+        return "（历史原题报告，未测新增题）"
+    parts = []
+    for name, new in (("原题", False), ("新增", True)):
+        group = [r for r in rows if (r["id"] in added) == new]
+        parts.append(f"{name} {sum(map(passed, group))}/{len(group)}")
+    return "（" + "，".join(parts) + "）"
+
+
 def bfcl(data, report):
-    items = data["rows"]
+    items = public_batch(data, report)
     rows = report["rows"]
     align(items, rows)
     if (report["revision"] != data["revision"] or report["benchmark"] != data["version"]
@@ -53,7 +72,8 @@ def bfcl(data, report):
     if report["usage"] != usage or report["passed"] != passed.total() or report["by_category"] != {
             c: dict(total=n, passed=passed[c], requests=n) for c, n in totals.items()}:
         raise ValueError("首步题汇总不符")
-    return [f"bfcl · 首步规划通过 {passed.total()}/{len(items)}，不执行函数"]
+    return [f"bfcl · 首步规划通过 {passed.total()}/{len(items)}，不执行函数"
+            + breakdown(items, rows, lambda r: r["result"] == "pass")]
 
 
 def memory(data, report):
@@ -68,7 +88,8 @@ def memory(data, report):
     for mode in (("lexical", "hybrid") if "hybrid" in report else ("lexical",)):
         view = report[mode]
         rows = view["rows"]
-        align(data["rows"], rows)
+        items = public_batch(data, report)
+        align(items, rows)
         for r in rows:
             if (r["mode"] != mode or not 0 <= r["hits"] <= r["injected"] <= r["memories"]
                     or not 0 < r["evidence"] <= r["memories"] or r["hits"] > r["evidence"]
@@ -78,7 +99,8 @@ def memory(data, report):
         if stats != view["summary"] or view["by_category"] != {
                 c: memory_metrics([r for r in rows if r["category"] == c]) for c in {r["category"] for r in rows}}:
             raise ValueError("记忆检索汇总不符")
-        lines.append(f"memory · {mode} 全命中 {stats['full']}/{stats['total']}，证据 {stats['hits']}/{stats['evidence']}")
+        lines.append(f"memory · {mode} 全命中 {stats['full']}/{stats['total']}，证据 {stats['hits']}/{stats['evidence']}"
+                     + breakdown(items, rows, lambda r: r["hits"] == r["evidence"]))
     return lines
 
 
@@ -106,7 +128,7 @@ def auto(data, report):
     if version == 1:
         checks.add("review")
     else:
-        from scripts.auto_recovery import fault_totals, recovery
+        from scripts.auto_recovery import evidence_path, fault_totals, recovery
         if report["faults"] != fault_totals(rows):
             raise ValueError("故障分母或汇总不符")
     live = report["mode"] == "deepseek"
@@ -123,6 +145,8 @@ def auto(data, report):
                 raise ValueError("旧版 Auto 报告缺少复核")
         else:
             item = tasks[row["task"]]
+            if "path" in row and row["path"] != evidence_path(row):
+                raise ValueError("Auto 工具诊断链与轨迹不符")
             if ("review" in row["checks"] or "review" in details or "answer_review_status" in details
                     or ("answer" in stages and "plan" in stages[stages.index("answer"):])
                     or row["passed"] and (details["answer"]["strict"] is not True or details["completion"] != "complete"
@@ -153,6 +177,11 @@ def auto(data, report):
         f = report["faults"]
         lines.append(f"故障题 {f['total']}，触发 {f['triggered']}，未触发 {f['untriggered']}，"
                      f"自主换路 {f['changed']}，换路后读到正文 {f['recovered']}，完整交付 {f['delivered']}")
+        if all("path" in r for r in rows):
+            paths = [r["path"] for r in rows]
+            lines.append(f"另列诊断 · 经同名定位读到目标且交付 {sum(p['delivered_via_name'] for p in paths)} 题，"
+                         f"计算调用 {sum(p['calculations'] for p in paths)} 次，"
+                         f"获得结果 {sum(p['calculation_results'] for p in paths)} 次")
     return lines
 
 

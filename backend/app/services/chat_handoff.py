@@ -28,7 +28,6 @@ from app.services.tools.catalog import ToolCatalog
 from app.services.tools.file_edit_intent import edit_requested
 from app.services.tools.file_intent import parse_file_intent
 from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
-from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.tools.schemas import PlannedToolCall, ToolPlan
 from app.services.tools.task_spec import build_task_spec, missing_file_targets
 from app.services.workspace_file_provenance import content_hash
@@ -48,7 +47,7 @@ def _spec(run):
     query = options["content"]
     spec = build_task_spec(query=query, auto=True)
     if (not spec or spec.required_tools != (READ,) or spec.evidence_mode != "required_tools"
-            or not 1 <= len(spec.required_files) <= resolve_tool_run_policy("auto").max_total_tool_calls or edit_requested(query)
+            or not spec.required_files or edit_requested(query)
             or artifact_requested(query) or contains_secret(query)
             or any(term in query.lower() for term in ("审批", "写回", "删除", "上传到", "发送", "另存", "导出", "http://", "https://"))):
         return None

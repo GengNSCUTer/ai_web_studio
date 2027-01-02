@@ -100,9 +100,9 @@ export function chatRunFailureMessage(code?: string | null): string | null {
   if (code === "context_budget_exceeded")
     return "系统提示、当前问题或图片超过本轮输入预算。请缩短问题或系统提示、减少图片，或将大段材料作为文件附件上传。";
   if (code === "team_budget_exhausted")
-    return "自主协作已达到共享请求、工具调用或时间上限。";
+    return "自主协作的共享预算不可用或已超时。";
   if (code === "branch_budget_exhausted")
-    return "本次并行审阅已达到模型请求、工具调用或时间上限。";
+    return "本次并行审阅已超时或预算不可用。";
   if (code === "tool_runtime_changed")
     return "工具运行版本已变更，旧执行已中断，请核对原有成果后重新发起。";
   if (code === "knowledge_scope_changed")

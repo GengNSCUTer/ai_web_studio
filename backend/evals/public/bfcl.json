@@ -183,6 +183,356 @@
       "category": "irrelevance",
       "title": "查询烤宽面所需食材",
       "split": "dev"
+    },
+    {
+      "id": "simple_python_305",
+      "category": "simple_python",
+      "title": "球员进球及助攻统计",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_279",
+      "category": "simple_python",
+      "title": "电吉他零售价",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_179",
+      "category": "simple_python",
+      "title": "检索两家科技公司的近期诉讼",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_373",
+      "category": "simple_python",
+      "title": "采购多种日用品",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_120",
+      "category": "simple_python",
+      "title": "两组均值差异检验",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_314",
+      "category": "simple_python",
+      "title": "足球运动员成就汇总",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_237",
+      "category": "simple_python",
+      "title": "历年国内生产总值",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_101",
+      "category": "simple_python",
+      "title": "按距离与用时求时速",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_377",
+      "category": "simple_python",
+      "title": "悉尼当地时间",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "simple_python_115",
+      "category": "simple_python",
+      "title": "指定正面次数的概率",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_171",
+      "category": "multiple",
+      "title": "篮球比赛胜负",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_194",
+      "category": "multiple",
+      "title": "博物馆周六开放时间",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_56",
+      "category": "multiple",
+      "title": "股票平均收盘价",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_162",
+      "category": "multiple",
+      "title": "多楼层结构动力分析",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_199",
+      "category": "multiple",
+      "title": "黄石森林增长预测",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_112",
+      "category": "multiple",
+      "title": "国家公园林地与人类活动预测",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_100",
+      "category": "multiple",
+      "title": "求最大公约数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_130",
+      "category": "multiple",
+      "title": "计算复合年增长率",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_160",
+      "category": "multiple",
+      "title": "查找最新雕塑作品",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "multiple_84",
+      "category": "multiple",
+      "title": "足球联赛射手榜",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_171",
+      "category": "parallel",
+      "title": "两家公司净资产收益率",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_194",
+      "category": "parallel",
+      "title": "爵士乐活动查询",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_56",
+      "category": "parallel",
+      "title": "跨日期酒店空房查询",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_162",
+      "category": "parallel",
+      "title": "纸牌课多项概率",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_157",
+      "category": "parallel",
+      "title": "多处住宅估价",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_138",
+      "category": "parallel",
+      "title": "多人身体质量指数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_199",
+      "category": "parallel",
+      "title": "四座城市温度和湿度",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_198",
+      "category": "parallel",
+      "title": "分组检索公司诉讼",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_100",
+      "category": "parallel",
+      "title": "不同海拔下两种物质的相变温度",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_155",
+      "category": "parallel",
+      "title": "基于多变量预测消费分数",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_171",
+      "category": "parallel_multiple",
+      "title": "多个联盟球队排名",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_56",
+      "category": "parallel_multiple",
+      "title": "两地时间和时差",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_157",
+      "category": "parallel_multiple",
+      "title": "几何计算与信息查询",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_138",
+      "category": "parallel_multiple",
+      "title": "磁场和其他物理量计算",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_199",
+      "category": "parallel_multiple",
+      "title": "跨时区会议安排",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_112",
+      "category": "parallel_multiple",
+      "title": "艺术品拍卖价格查询",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_198",
+      "category": "parallel_multiple",
+      "title": "素食菜谱与科学发现",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_109",
+      "category": "parallel_multiple",
+      "title": "多国历史和艺术流派",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_100",
+      "category": "parallel_multiple",
+      "title": "多只股票价格预测",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "parallel_multiple_130",
+      "category": "parallel_multiple",
+      "title": "投资未来价值及相关计算",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_162",
+      "category": "irrelevance",
+      "title": "十九世纪知名舞者",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_214",
+      "category": "irrelevance",
+      "title": "当地寿司店推荐",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_182",
+      "category": "irrelevance",
+      "title": "篮球运动员夺冠次数",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_211",
+      "category": "irrelevance",
+      "title": "鸡肉菜谱",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_230",
+      "category": "irrelevance",
+      "title": "允许宠物的车站",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_188",
+      "category": "irrelevance",
+      "title": "棒球赛事冠军",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_107",
+      "category": "irrelevance",
+      "title": "庭院物种分布",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_205",
+      "category": "irrelevance",
+      "title": "经典小说作者",
+      "split": "dev",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_136",
+      "category": "irrelevance",
+      "title": "副总统身份",
+      "split": "test",
+      "cohort": "added"
+    },
+    {
+      "id": "irrelevance_142",
+      "category": "irrelevance",
+      "title": "狭义相对论提出者",
+      "split": "test",
+      "cohort": "added"
     }
   ]
 }

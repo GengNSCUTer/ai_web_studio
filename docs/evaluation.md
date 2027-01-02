@@ -1,21 +1,21 @@
-# Agent 300 题与专项验证
+# Agent 400 题与专项验证
 
-只想查看任务时，从仓库根运行 `python3 scripts/public_benchmarks.py --list`。这个[统一入口](../scripts/public_benchmarks.py)只读清单和显式提供的报告，不启动业务任务、下载或模型请求。六组共 **300 道唯一题**。开发 238 题、测试 62 题按已见样本的用途人工划分，不能作为盲测。多轮任务按整场计，重复运行、不同策略和跟进时点均不增加题量。
+只想查看任务时，从仓库根运行 `python3 scripts/public_benchmarks.py --list`。这个[统一入口](../scripts/public_benchmarks.py)只读清单和显式提供的报告，不启动业务任务、下载或模型请求。六组共 **400 道唯一题**。原 300 题保留题号、拆分和判分，新加 100 题。开发 318 题、测试 82 题按用途划分，不能作为盲测。多轮任务按整场计，重复运行、不同策略和跟进时点均不增加题量。
 
 | 组名 | 开发 | 测试 | 任务 | 主要判断 |
 | --- | ---: | ---: | --- | --- |
 | [workspace](#工作区任务) | 80 | 20 | 单文件自主查找、工作区分析、文档交付、知识取证、文件审批各 20 题 | 业务检查项与实际交付 |
-| [workflows](#外部工作流) | 80 | 20 | Toolathlon 30、MCP-Atlas 30、τ² 40 | 各上游独立运行和评分 |
-| [bfcl](#首步工具规划) | 24 | 6 | BFCL v4 五类各 6 题 | 首步工具与参数，或不调用 |
-| [memory](#记忆检索) | 32 | 8 | LongMemEval 四类各 10 题 | 目标证据是否全部进入上下文 |
+| [workflows](#外部工作流) | 104 | 26 | Toolathlon 30、MCP-Atlas 30、τ² 70 | 各上游独立运行和评分 |
+| [bfcl](#首步工具规划) | 64 | 16 | BFCL v4 五类各 16 题 | 首步工具与参数，或不调用 |
+| [memory](#记忆检索) | 48 | 12 | LongMemEval 跨会话和时间推理各 20 题，知识更新和单会话用户信息各 10 题 | 目标证据是否全部进入上下文 |
 | [auto](#自动规划和恢复) | 18 | 6 | 文件比较、知识与文件联合取证、故障换路 | 工具、证据、回答、引文和交付 |
 | [personal](#个人跟进离线回放) | 4 | 2 | 六条跨时点委托 | 各时点的决策、引用及重复提醒 |
 
-**按组报告成绩。** 未提供报告的组没有成绩。材料可读、脚本回放通过、模型首步选对工具、最终交付合格分别回答不同问题，不合并成总通过率。旧批次及其说明可从对应 Git 版本查看，不能直接换算到本题库。
+**按组报告成绩。** 未提供报告的组没有成绩。材料可读、脚本回放通过、模型首步选对工具、最终交付合格分别回答不同问题，不合并成总通过率。BFCL 和记忆新报告用 `sample_version=2`，复核时分别列出原题与新增题。旧报告缺少此字段时只接受完整原题，缺题不能按扩容后的分母报成绩。
 
 ## 查看和复核
 
-统一清单只需 Python 3.11 和标准库。`--agent` 与默认入口相同。`--group`、`--split` 和可重复的 `--id` 共同筛选清单。`--export` 新建 JSON 或 CSV，不覆盖原文件。导出内容含中文目标、来源、原题号、执行和核验入口，不能用作给模型的完整输入。
+统一清单只需 Python 3.11 和标准库。`--agent` 与默认入口相同。`--group`、`--split`、`--cohort original`（原题）或 `--cohort added`（新增）与可重复的 `--id` 共同筛选清单。`--export` 新建 JSON 或 CSV，不覆盖原文件。导出内容含中文目标、来源、原题号、执行和核验入口，不能用作给模型的完整输入。
 
 ```bash
 mkdir -p .runtime
@@ -52,7 +52,7 @@ PY=backend/.venv/bin/python
 
 [执行入口](../scripts/evaluate_agent_tasks.py)返回 `validated_only` 仅表示题本结构有效。实测时改用 `--execute --base-url "$API" --email "$ACCOUNT" --output "$OUT/run/report.json"`，确认当前数据库、API 和 Worker 均指向同一隔离部署。账号须有可用在线模型，知识题须匹配指定版本及原文位置。可先用 `--case-ids S01,S02` 跑子集，完整实测去掉子集参数并更换输出目录。
 
-[执行器](../scripts/agent_task_batch_runner.py)检查调用与证据、产物下载、文件版本及审批，可能创建和清理临时项目。对照[评分实现](../backend/app/services/agent_task_evaluation.py)核对各项业务条件，部分完成和跳过均不算完整通过。已有完整报告可交给 `--result workspace=路径`。需要详细分析时，给执行入口传 `--results 路径 --output 新文件`。
+[执行器](../scripts/agent_task_batch_runner.py)检查调用与证据、产物下载、文件版本及审批，可能创建和清理临时项目。对照[评分实现](../backend/app/services/agent_task_evaluation.py)核对各项业务条件，部分完成和跳过均不算完整通过。新运行在 `fact_diagnostics` 单列严格匹配漏项的数字等价候选和需人工复查的事实编号。数值形式差异、疑似子串误判或人工判定的同义表达都不改变原始 `checks` 与得分。已有完整报告可交给 `--result workspace=路径`。需要详细分析时，给执行入口传 `--results 路径 --output 新文件`。
 
 ## 外部工作流
 
@@ -67,30 +67,32 @@ python3 -m scripts.public_workflows --id atlas-68940d8355faa0b720f0b485
 python3 -m scripts.public_workflows --id tau2-retail-0
 ```
 
-默认只检查元数据。[加载器](../scripts/public_workflows.py)在 `.runtime/public-workflows/` 按版本缓存 30 份任务说明、Atlas Parquet 和两份 τ² 任务文件。已验证 100 题能按原题标识加载，未执行上游工作流。单题默认输出 `agent` 视图。只有隔离的模拟用户可取 `--role simulator`，评分进程单独取 `--role evaluator`。这两个选项仅控制导出内容，运行时仍要隔离进程和目录，不能把完整下载缓存挂给助手。
+默认只检查元数据。[加载器](../scripts/public_workflows.py)在 `.runtime/public-workflows/` 按版本缓存 30 份任务说明、Atlas Parquet 和两份 τ² 任务文件。`--check` 会加载全部 130 题，加载成功仅说明找到了相应材料。单题默认输出 `agent` 视图。只有隔离的模拟用户可取 `--role simulator`，评分进程单独取 `--role evaluator`。这两个选项仅控制导出内容，运行时仍要隔离进程和目录，不能把完整下载缓存挂给助手。
 
 | 来源与许可 | 助手可见内容 | 在固定上游版本中运行与核验 |
 | --- | --- | --- |
 | [Toolathlon](https://github.com/hkust-nlp/Toolathlon/tree/702e7ff5a0c49c341097642e42218431fca19018)，MIT | 原始 `docs/task.md` | 在 `tasks/finalpool/{source_id}/` 查 `task_config.json`，对照清单的 `servers` 和 `setup` 准备模拟服务、初始化和所需文件。上游注明公共服务暂停，需按本地容器说明配置，使用 `scripts/run_single_containerized.sh` 指定任务、输出和模型。评分调用各题 `evaluation/main.py`。本地仅提供入口，不分发附件和评分代码。 |
 | [MCP-Atlas](https://huggingface.co/datasets/ScaleAI/MCP-Atlas/tree/8c563b55d7c967755f474299848049834d624617)，ScaleAI，CC BY 4.0 | 按 `TASK` 取 `PROMPT` 与 `ENABLED_TOOLS` | 在[官方工具环境](https://github.com/scaleapi/mcp-atlas/tree/a0b3c97962e5b5e5b5dd7c519cdd699e9804ac16)部署 Docker 与 TypeScript 服务，按选中 ID 生成本地 CSV 给 `run_eval.py --input`。另用 `services/scoring/score_claims.py` 比对回复与 `GTFA_CLAIMS`，分别看断言覆盖和不同阈值的通过率。参考轨迹不导出。 |
-| [τ²-bench](https://github.com/sierra-research/tau2-bench/tree/9826b62bc1ef4d00e70339c0d84a083d7e35ec79)，MIT | 领域与空对话，由用户模拟器根据私有目标生成实际发言 | 零售 24、航空 16。按 `领域/题号` 选择各自的 `tasks.json`，使用同版本领域政策和模拟数据库，运行 `tau2 run --domain 领域 --task-ids 题号` 并配置双方模型。按题中 `reward_basis` 由上游评分器核验数据库、沟通内容或自然语言条件。 |
+| [τ²-bench](https://github.com/sierra-research/tau2-bench/tree/9826b62bc1ef4d00e70339c0d84a083d7e35ec79)，MIT | 领域与空对话，由用户模拟器根据私有目标生成实际发言 | 零售 42、航空 28。按 `领域/题号` 选择各自的 `tasks.json`，使用同版本领域政策和模拟数据库，运行 `tau2 run --domain 领域 --task-ids 题号` 并配置双方模型。按题中 `reward_basis` 由上游评分器核验数据库、沟通内容或自然语言条件。 |
+
+新增 τ² 题按固定上游顺序对每个领域分别使用 Python `Random(20261231).shuffle`，跳过旧题以及归一化空白、大小写后重复的用户目标，依次取零售 18 和航空 12，末 4 和末 2 题划入测试。只在隔离模拟器执行。项目的本地对照由 Python 3.11 使用 Auto 的规划提示与预检，Python 3.13 在禁网环境运行官方内存模拟器，沿用用户与裁判提示。双方用 deepseek-flash，温度 0、top_p 1，关闭思考，要求额外判分时用独立上下文的低强度思考裁判。每次决策最多一个工具，按官方严格回放评分。保留官方 100 事件、10 次工具错误和 600 秒超时边界，参与方累计 524,288 token 为本地费用保护，单次输出最多 1,024 token，独立裁判最多 4,096 token。旧 35 次参与请求限制仅供历史对照，裁判请求另计。该对照不经过完整 Worker。
 
 中文概述与分组由项目整理。数据、框架和第三方附件的授权可能不同，重新分发前核对[第三方说明](../third_party/README.md)。真实服务、付费模型或不可用素材缺失时标记未运行，不用参考动作补全被测轨迹。
 
 ## 首步工具规划
 
-[BFCL v4 清单](../backend/evals/public/bfcl.json)固定 Apache-2.0 来源和版本。单函数、多候选、同函数并行、多函数并行及无关请求各 6 题。
+[BFCL v4 清单](../backend/evals/public/bfcl.json)固定 Apache-2.0 来源和版本。单函数、多候选、同函数并行、多函数并行及无关请求各 16 题。新增样本按每类上游原序独立执行 Python `Random(20261231).shuffle`，排除本项目原题及早期 120 题清单（`efa2820`），沿用敏感内容过滤、输入完整性、Schema 校验及参考调用最多 5 次的单轮范围。每类取首批 10 题，末 2 题归测试。
 
 ```bash
 "$PY" -m scripts.public_bfcl --download
 "$PY" -m scripts.public_bfcl
 ```
 
-[脚本](../scripts/public_bfcl.py)下载后预演请求，第二条只用本地缓存，均不调用模型。付费实测在已有缓存时另传 `--deepseek-fd`，最多 30 次请求，关闭思考。输出 `.runtime/public-bfcl/result.json`。评分只核对首步选择、调用次数、参数及应否调用，不实际执行样本函数。
+[脚本](../scripts/public_bfcl.py)下载后预演请求，第二条只用本地缓存，均不调用模型。付费实测在已有缓存时另传 `--deepseek-fd`，每题一次请求，关闭思考。默认新建 `.runtime/public-bfcl/result.json`，也可用 `--output` 指定新文件。评分只核对首步选择、调用次数、参数及应否调用，不实际执行样本函数。
 
 ## 记忆检索
 
-[LongMemEval 清单](../backend/evals/public/memory.json)使用 MIT 许可的 cleaned Oracle 版本，知识更新、跨会话、单会话用户信息和时间推理各 10 题。[脚本](../scripts/public_memory.py)将用户历史和每题 20 条干扰项放入隔离库，检查在 4,000 字符内实际注入的证据。分别看全部命中、任意命中、证据召回和注入总量，不据此评价最终回答。
+[LongMemEval 清单](../backend/evals/public/memory.json)使用 MIT 许可的 cleaned Oracle 版本，保留知识更新、跨会话、单会话用户信息和时间推理原题各 10。跨会话及时间推理各从剩余合格样本独立运行 `Random(20261231).sample(pool, 10)`，末 2 题归测试。原 40 题、新 20 题分别生成干扰池、记录编号与排序，避免改变早期输入。[脚本](../scripts/public_memory.py)将用户历史和每题 20 条干扰项放入隔离库，检查在 4,000 字符内实际注入的证据。分别看全部命中、任意命中、证据召回和注入总量，不据此评价最终回答。
 
 ```bash
 "$PY" -m scripts.public_memory --download
@@ -98,7 +100,7 @@ python3 -m scripts.public_workflows --id tau2-retail-0
 python3 scripts/public_benchmarks.py --result memory="$OUT/lexical.json"
 ```
 
-第一条下载并运行词法对照。第二条使用缓存。要比较混合召回，可在第二条改用新输出路径并加 `--siliconflow-fd`，嵌入调用会计费。
+第一条下载并运行词法对照。第二条使用缓存。要比较混合召回，可在第二条改用新输出路径并加 `--siliconflow-fd`，嵌入调用会计费。仅发送固定样本去重后的用户原文、记录标题和查询，每批至多 8 条，调用失败即停。
 
 ## 自动规划和恢复
 
@@ -122,7 +124,9 @@ Auto 评分第 2 版（`scoring_version=2`）核对规划、历史、工具与�
 python3 scripts/public_benchmarks.py --result auto="$OUT/dynamic-recovery.json"
 ```
 
-单独加 `--thinking` 仍离线。付费实测使用受控 `DEEPSEEK_API_KEY` 和 `--deepseek`，此专项仅在加 `--thinking` 时为最终生成开启思考。[默认外发预算](../scripts/evaluation_budget.py)每题最多 7 次请求、每次 20,000 字节，含重规划和补试。使用 `--budget extended` 会变为 16 次、65,536 字节，应另列结果。
+诊断链 `trajectory` 记录实际工具调用、定位是否命中、读取目标序号以及计算步骤数量。故障轨迹的 `planned` 仅核对发现和读取动作，不能据此判断计算请求。`path` 分别列出目标正文读取、同名定位后成功读取、计算调用及取得结果的次数。`diagnostics` 记录上下文补查新增数、计算是否进入最终提示和引用。计算器只允许本地 `calculation.compute`，不能替代原文证据。全文未命中但经同名定位后换路读到目标的情况只作诊断，不计入严格的换路命中。
+
+单独加 `--thinking` 仍离线。付费实测使用受控 `DEEPSEEK_API_KEY` 和 `--deepseek`，此专项仅在加 `--thinking` 时为最终生成开启思考。[默认外发预算](../scripts/evaluation_budget.py)每次最多 20,000 字节。默认不按累计请求次数截断，报告中的 `null` 表示未配置该上限，仍受运行时间、有效进展和令牌预算约束。费用授权限定次数时传 `--max-requests`。历史对照使用 `--budget legacy`（7 次、20,000 字节）或 `--budget extended`（16 次、65,536 字节），应另列结果。
 
 ## 个人跟进离线回放
 
@@ -143,7 +147,7 @@ python3 scripts/public_benchmarks.py --result personal="$OUT/followup.json" --re
 
 ## 专项验证
 
-以下操作按具体部署和功能单独验证，不增加 300 题的分母。
+以下操作按具体部署和功能单独验证，不增加 400 题的分母。
 
 ### 项目知识库检索与回答
 

@@ -193,6 +193,40 @@ class AutoTaskTests(unittest.TestCase):
         job.status = job.error_code = "不应写入报告"
         self.assertEqual(set(auto.job_diagnostics(job).values()), {"unknown"})
 
+    def test_local_calculation_is_optional_and_does_not_replace_file_evidence(self):
+        task = auto.TASKS[0]
+        probe = auto.AutoProbe(task, None)
+        original = auto.offline_reply
+
+        def calculate(t, step):
+            reply = original(t, step)
+            if step != 2:
+                return reply
+            body = reply.json()
+            args = dict(steps=[dict(op="add", operands=[1, 2])])
+            body["choices"][0]["message"]["content"] = json.dumps(
+                dict(action="call", calls=[dict(tool_key="calculation.compute", arguments=args)]))
+            return httpx.Response(200, json=body)
+
+        with patch.object(auto, "offline_reply", calculate):
+            result = asyncio.run(auto.run(probe, False))
+        self.assertEqual(auto.score(probe, *result), [])
+        self.assertTrue(probe.trace[-1]["result"])
+        probe.trace = [probe.trace[-1]]
+        self.assertIn("reads", auto.score(probe, *result))
+
+    def test_locator_can_explain_delivery_but_never_counts_as_full_text_hit(self):
+        trace = [dict(op="list", plan=1, status="injected", planned=True),
+                 dict(op="search", plan=2, status="ok", planned=True, hit=False, name_candidate=True),
+                 dict(op="read", plan=3, status="ok", target=0, planned=True)]
+        row = dict(trajectory=trace, fault=dict(bound="list", error=True, feedback=[2], recovered=False),
+                   failures=["recovery"], checks={"recovery": False})
+        self.assertTrue(auto.evidence_path(row)["delivered_via_name"])
+        self.assertFalse(auto.recovery(trace, fault="list", dynamic=True, immediate=False,
+                                       error=True, feedback=[2])["recovered"])
+        trace[-1]["target"] = None
+        self.assertFalse(auto.evidence_path(row)["delivered_via_name"])
+
     def test_fault_needs_new_model_decision(self):
         probe = auto.AutoProbe(auto.TASKS[-1], None)
         events = [dict(type="tool_call_error", tool_key=auto.PREFIX + "search")]
@@ -338,6 +372,18 @@ class AutoTaskTests(unittest.TestCase):
         self.assertNotIn("Authorization", bad.headers)
         self.assertIsNone(probe.refusal)
 
+    def test_no_default_count_ceiling_and_explicit_legacy(self):
+        from scripts.evaluation_budget import PRESETS
+
+        budget = auto.EvaluationBudget()
+        self.assertIsNone(budget.max_requests)
+        self.assertIsNone(budget.refusal(1000, 1024))
+        self.assertEqual(budget.refusal(1000, 20001), "request_size")
+        self.assertEqual(PRESETS["legacy"].refusal(7, 1), "request_count")
+        for invalid in (0, -1, False):
+            with self.assertRaises(ValueError):
+                auto.EvaluationBudget(invalid)
+
     def test_local_limit_blocks_only_valid_eighth_request(self):
         original = auto.run
 
@@ -375,7 +421,7 @@ class AutoTaskTests(unittest.TestCase):
             with (patch.object(auto, "run", run),
                   patch.object(httpx.AsyncHTTPTransport, "handle_async_request", transport),
                   patch.object(socket.socket, "connect", side_effect=AssertionError("禁止联网")) as connect):
-                report = await auto.evaluate("fake-credential")
+                report = await auto.evaluate("fake-credential", budget=auto.EvaluationBudget(7))
             connect.assert_not_called()
             self.assertEqual(len(sent), 1 if mode == "missing_usage" else 7)
             self.assertEqual(report["rows"][0]["requests"], len(sent))

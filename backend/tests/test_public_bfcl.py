@@ -32,9 +32,9 @@ class BFCLTests(unittest.TestCase):
 
     def test_manifest(self):
         rows = json.loads(b.MANIFEST.read_text())["rows"]
-        self.assertEqual(Counter(r["category"] for r in rows), {c: 6 for c in b.CATEGORIES})
-        self.assertEqual(len({r["id"] for r in rows}), 30)
-        self.assertTrue(all(set(r) == {"id", "category", "title", "split"} for r in rows))
+        self.assertEqual(Counter(r["category"] for r in rows), {c: 16 for c in b.CATEGORIES})
+        self.assertEqual(len({r["id"] for r in rows}), 80)
+        self.assertTrue(all(set(r) - {"cohort"} == {"id", "category", "title", "split"} for r in rows))
 
     def test_prompt(self):
         self.assertNotIn("secret_", json.dumps(self.messages))

@@ -75,6 +75,11 @@ def sample(data):
     for category in CATEGORIES:
         pool = [r for r in data if r["question_type"] == category and eligible(r)]
         cases.extend(rng.sample(pool, 10))
+    original = {r["question_id"] for r in cases}
+    for category in ("multi-session", "temporal-reasoning"):
+        pool = [r for r in data if r["question_type"] == category
+                and r["question_id"] not in original and eligible(r)]
+        cases.extend(random.Random(SEED).sample(pool, 10))
     from scripts.public_benchmarks import public_rows, read
 
     manifest = read(MANIFEST)
@@ -85,6 +90,12 @@ def sample(data):
 
 
 def histories(cases):
+    """两批分别取干扰项，原 40 题的中性编号、排序及上下文不变。"""
+    yield from _histories(cases[:40])
+    yield from _histories(cases[40:])
+
+
+def _histories(cases):
     """只读公开对话的用户原文和时间，不读取证据标记或参考答案。"""
     rng = random.Random(SEED)
     pools = [list(turns(item)) for item in cases]
@@ -114,10 +125,11 @@ def embedding_inputs(cases):
     return list(dict.fromkeys(t for t in docs + queries if t))
 
 
-async def precompute(texts, key, transport=None):
+async def precompute(texts, key, transport=None, *, approved=None):
     """一次性只取公开输入对应的向量。失败即停，向量仅驻留内存。"""
-    if not key or not texts or len(texts) > 8 * 60:
-        raise ValueError("凭据或请求上限异常")
+    if (not key or not texts or len(texts) != len(set(texts))
+            or (transport is None or approved is not None) and approved != set(texts)):
+        raise ValueError("凭据或授权输入集合不符")
     vectors = {}
     endpoint = "https://api.siliconflow.cn/v1/embeddings"
     async with httpx.AsyncClient(transport=transport or httpx.AsyncHTTPTransport(retries=0, trust_env=False),
@@ -220,7 +232,7 @@ async def main():
         path.write_bytes(response.content)
     _, cases = sample(json.loads(path.read_text()))
     texts = embedding_inputs(cases)
-    report = dict(benchmark="LongMemEval-cleaned", revision=REV, scope="oracle_user_turn_retrieval",
+    report = dict(sample_version=2, benchmark="LongMemEval-cleaned", revision=REV, scope="oracle_user_turn_retrieval",
                   distractors_per_case=20, max_chars=4000, requests=0, lexical=await evaluate(cases, None))
     fd = args.siliconflow_fd
     if fd is None:
@@ -236,7 +248,7 @@ async def main():
     with os.fdopen(fd, "rb") as pipe:
         key = pipe.read(2048).decode("ascii").strip()
     start = time.monotonic()
-    vectors = await precompute(texts, key)
+    vectors = await precompute(texts, key, approved=set(embedding_inputs(cases)))
     report.update(model=CONFIG["model"], inputs=len(texts), requests=(len(texts) + 7) // 8,
                   embedding_seconds=round(time.monotonic() - start, 3), hybrid=await evaluate(cases, vectors))
     output.write_text(json.dumps(report, indent=2) + "\n")

@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from app.core.config import Settings, settings
+from app.core.config import Settings
 from app.services.tools import run_policy
 
 from app.services.tools.run_policy import ToolRunBudget, ToolRunPolicy, resolve_tool_run_policy
@@ -26,7 +26,7 @@ class ToolRunPolicyTest(unittest.TestCase):
                 policy = resolve_tool_run_policy(mode)
                 legacy = ToolRunPolicy(mode, rounds, calls, per_plan, parallel, rounds - 1, seconds, chars)
                 self.assertEqual(policy.legacy_public_dict(), legacy.to_public_dict())
-                percent = settings.tool_run_headroom_percent
+                percent = 100
                 hard_rounds = rounds + rounds * percent // 100
                 expected = dict(
                     legacy.to_public_dict(), target_planning_rounds=rounds, target_tool_calls=calls,
@@ -34,31 +34,26 @@ class ToolRunPolicyTest(unittest.TestCase):
                     max_replans=hard_rounds - 1,
                 )
                 if mode == "auto":
-                    self.assertIn(expected, policy.compatible_public_policies())
+                    self.assertIn(expected, policy.compatible_public_policies(expected))
                     expected.update(max_calls_per_plan=8, target_wall_clock_seconds=120, max_wall_clock_seconds=240,
                                     stagnant_limit=3, duplicate_limit=2, productive_threshold=2)
+                self.assertIn(expected, policy.compatible_public_policies(expected))
+                expected.update(max_planning_rounds=None, max_total_tool_calls=None, max_replans=None)
                 self.assertEqual(policy.to_public_dict(), expected)
                 trace = ToolRunBudget(policy).to_trace_payload()
                 self.assertEqual({key: trace[key] for key in expected}, expected)
                 self.assertEqual(decode(encode(policy)).legacy_public_dict(), legacy.to_public_dict())
 
-    def test_headroom_environment_and_rounding(self) -> None:
-        key = "TOOL_RUN_HEADROOM_PERCENT"
-        with patch.dict(os.environ):
-            os.environ.pop(key, None)
-            self.assertEqual(Settings().tool_run_headroom_percent, 100)
-        legacy = ToolRunPolicy("quick_chat", 5, 10, 3, 2, 4, 35, 6000)
-        durable = resolve_tool_run_policy("durable_task")
-        for raw, rounds, calls in (("0", 5, 10), ("33", 6, 13), ("100", 10, 20), ("200", 15, 30)):
-            with self.subTest(raw=raw), patch.dict(os.environ, {key: raw}):
-                with patch.object(run_policy, "settings", Settings()):
-                    policy = run_policy._default_policy(legacy)
-                    self.assertEqual(policy, replace(
-                        legacy, target_planning_rounds=5, target_tool_calls=10,
-                        max_planning_rounds=rounds, max_total_tool_calls=calls, max_replans=rounds - 1,
-                    ))
-                    self.assertEqual(policy.legacy_public_dict(), legacy.to_public_dict())
-                    self.assertEqual(run_policy._default_policy(durable), durable)
+    def test_historical_percentages_must_match_both_limits(self):
+        policy = resolve_tool_run_policy("quick_chat")
+        for rounds, calls in ((5, 10), (6, 13), (10, 20), (15, 30)):
+            saved = replace(policy, max_planning_rounds=rounds, max_total_tool_calls=calls,
+                            max_replans=rounds - 1).to_public_dict()
+            self.assertIn(saved, policy.compatible_public_policies(saved))
+            for change in (dict(max_total_tool_calls=calls + 4), dict(max_replans=rounds),
+                           dict(max_planning_rounds=rounds + 1), dict(max_wall_clock_seconds=32)):
+                invalid = {**saved, **change}
+                self.assertNotIn(invalid, policy.compatible_public_policies(invalid))
 
     def test_configured_auto_policy_and_legacy_safety(self):
         legacy = run_policy._LEGACY_POLICIES["auto"]
@@ -67,11 +62,10 @@ class ToolRunPolicyTest(unittest.TestCase):
             with patch.object(run_policy, "settings", Settings()):
                 policy = run_policy._default_policy(legacy)
                 self.assertEqual((policy.target_planning_rounds, policy.max_total_tool_calls,
-                                  policy.max_calls_per_plan, policy.max_parallel_calls), (6, 64, 32, 10))
-                self.assertNotIn(legacy.to_public_dict(), policy.compatible_public_policies())
-                self.assertNotIn(run_policy._with_headroom(legacy).to_public_dict(), policy.compatible_public_policies())
+                                  policy.max_calls_per_plan, policy.max_parallel_calls), (6, None, 32, 10))
+                self.assertNotIn(legacy.to_public_dict(), policy.compatible_public_policies(legacy.to_public_dict()))
         for invalid in (dict(AUTO_TARGET_SECONDS="0"), dict(AUTO_MAX_SECONDS="100"),
-                        dict(AUTO_CALLS_PER_PLAN="33"), dict(AUTO_TARGET_CALLS="2"),
+                        dict(AUTO_CALLS_PER_PLAN="33"),
                         dict(AUTO_PARALLEL_CALLS="9"), dict(AUTO_TARGET_ROUNDS="2.0"),
                         dict(AUTO_STAGNANT_LIMIT="0"), dict(AUTO_DUPLICATE_LIMIT="17"), dict(AUTO_PRODUCTIVE_THRESHOLD="1")):
             with self.subTest(invalid=invalid), patch.dict(os.environ, invalid), self.assertRaises(ValueError):
@@ -96,11 +90,32 @@ class ToolRunPolicyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(restored, granted_seconds=121)
 
-    def test_invalid_headroom_fails_at_startup(self) -> None:
-        for raw in ("-1", "201", "", "abc", "1.5", "1_0", " 10", "+5"):
-            with self.subTest(raw=raw), patch.dict(os.environ, {"TOOL_RUN_HEADROOM_PERCENT": raw}):
-                with self.assertRaisesRegex(ValueError, r"TOOL_RUN_HEADROOM_PERCENT.*0\.\.200"):
-                    Settings()
+    def test_ignored_historical_env_and_soft_target_smaller_than_a_batch(self):
+        with patch.dict(os.environ, TOOL_RUN_HEADROOM_PERCENT="obsolete", AUTO_TARGET_CALLS="1"):
+            with patch.object(run_policy, "settings", Settings()):
+                policy = run_policy._default_policy(run_policy._LEGACY_POLICIES["auto"])
+                self.assertEqual(policy.target_tool_calls, 1)
+                self.assertIsNone(policy.max_total_tool_calls)
+
+    def test_uncapped_budget_survives_checkpoint_and_time_remains_binding(self):
+        for mode, policy in run_policy.TOOL_RUN_POLICIES.items():
+            if not policy.synchronous:
+                continue
+            budget = ToolRunBudget(policy)
+            for _ in range(135):
+                budget.begin_round()
+                budget.record_attempted_tool_calls(1)
+                budget.consume_replan()
+            restored = decode(encode(budget))
+            self.assertEqual((restored.planning_rounds_used, restored.replans_used, restored.tool_calls_used),
+                             (135, 135, 135), mode)
+            self.assertTrue(restored.at_target)
+            self.assertTrue(restored.can_replan())
+            self.assertIsNone(restored.remaining_tool_calls)
+            self.assertIsNone(restored.remaining_planning_rounds)
+            self.assertEqual(restored.batch_limit, policy.max_calls_per_plan)
+            with self.assertRaisesRegex(ValueError, "tool_wall_clock_budget_exhausted"):
+                replace(restored, wall_deadline=0).begin_round()
 
     def test_targets_are_positive_integers_independent_of_hard_limits(self) -> None:
         policy = resolve_tool_run_policy()
@@ -162,7 +177,7 @@ class ToolRunPolicyTest(unittest.TestCase):
             budget.begin_round()
 
     def test_hard_limits_still_validate_and_stop_replanning(self) -> None:
-        policy = resolve_tool_run_policy()
+        policy = run_policy._LEGACY_POLICIES["quick_chat"]
         for changes in ({"max_replans": 0}, {"max_calls_per_plan": policy.max_total_tool_calls + 1}, {"max_parallel_calls": 4}):
             with self.assertRaises(ValueError):
                 replace(policy, **changes)
@@ -176,7 +191,7 @@ class ToolRunPolicyTest(unittest.TestCase):
             resolve_tool_run_policy("unbounded_agent")
 
     def test_budget_counts_attempts_without_allowing_overdraw(self) -> None:
-        policy = resolve_tool_run_policy("edit_proposal")
+        policy = run_policy._LEGACY_POLICIES["edit_proposal"]
         budget = ToolRunBudget(policy=policy)
 
         budget.begin_round()
@@ -187,7 +202,7 @@ class ToolRunPolicyTest(unittest.TestCase):
         self.assertEqual(budget.terminal_limit_reason(), "tool_call_budget_exhausted")
 
     def test_replan_budget_is_bounded_by_round_and_replan_limits(self) -> None:
-        policy = resolve_tool_run_policy("quick_chat")
+        policy = run_policy._LEGACY_POLICIES["quick_chat"]
         budget = ToolRunBudget(policy=policy)
 
         for _ in range(policy.max_replans):

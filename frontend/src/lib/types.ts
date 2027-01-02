@@ -602,11 +602,11 @@ export type ContextDiagnosticDetails = {
   } | null;
   tool_run_policy?: {
     mode?: string;
-    max_planning_rounds?: number;
-    max_total_tool_calls?: number;
+    max_planning_rounds?: number | null;
+    max_total_tool_calls?: number | null;
     max_calls_per_plan?: number;
     max_parallel_calls?: number;
-    max_replans?: number;
+    max_replans?: number | null;
     max_wall_clock_seconds?: number;
     max_evidence_chars?: number;
     synchronous?: boolean;
@@ -618,13 +618,13 @@ export type ContextDiagnosticDetails = {
     terminal_reason?: string;
     next_action?: string;
     planning_rounds_used?: number;
-    max_planning_rounds?: number;
+    max_planning_rounds?: number | null;
     tool_calls_used?: number;
-    max_total_tool_calls?: number;
-    remaining_tool_calls?: number;
+    max_total_tool_calls?: number | null;
+    remaining_tool_calls?: number | null;
     replans_used?: number;
-    max_replans?: number;
-    remaining_replans?: number;
+    max_replans?: number | null;
+    remaining_replans?: number | null;
     max_calls_per_plan?: number;
     max_parallel_calls?: number;
     elapsed_ms?: number;

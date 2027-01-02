@@ -148,7 +148,7 @@ def score(raw, gold, schemas):
     elif actual != expected:
         result = "duplicate" if info["duplicate"] and actual - expected else "wrong_count"
     else:
-        # 项目结构最多允许五次调用，穷举一对一匹配可避免贪心误判和重复消费答案。
+        # 此题本参考调用最多五次，穷举一对一匹配可避免贪心误判和重复消费答案。
         correct = any(all(matches(c, g) for c, g in zip(calls, order)) for order in permutations(gold))
         info["gold_match"] = correct
         if correct:
@@ -201,7 +201,7 @@ async def run(cases, provider, output):
         usage = [r["usage"] for r in rows if "usage" in r]
         totals = {k: sum(u[k] for u in usage) if all(u[k] is not None for u in usage) else None
                   for k in ("input_tokens", "output_tokens", "cached_input_tokens")}
-        report = dict(benchmark="BFCL_v4", revision=REV, scope="auto_first_decision_independent_score",
+        report = dict(sample_version=2, benchmark="BFCL_v4", revision=REV, scope="auto_first_decision_independent_score",
                       model=provider.model, max_tokens=provider.output_limit, requests=len(provider.calls),
                       elapsed_seconds=round(time.monotonic() - start, 3), usage=totals, by_category=by_category,
                       passed=sum(r["result"] == "pass" for r in rows), total=len(rows), rows=rows)
@@ -244,6 +244,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--download", action="store_true", help="仅下载官方固定版本并离线预演")
     mode.add_argument("--deepseek-fd", type=int, help="显式付费，仅读取匿名管道")
+    parser.add_argument("--output", type=Path, help="付费实测写入的新报告路径")
     args = parser.parse_args()
     CACHE.mkdir(parents=True, exist_ok=True)
     if not args.download:
@@ -259,7 +260,7 @@ def main():
         raise ValueError("需要测试环境和匿名管道")
     with os.fdopen(fd, "rb") as pipe:
         provider = Probe(pipe.read(2048).decode("ascii"), limit=len(cases))
-    asyncio.run(run(cases, provider, CACHE / "result.json"))
+    asyncio.run(run(cases, provider, args.output or CACHE / "result.json"))
 
 
 if __name__ == "__main__":
