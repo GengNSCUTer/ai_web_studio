@@ -2,14 +2,14 @@
 
 import json
 
-from sqlalchemy import case, cast, func, select
+from sqlalchemy import String, case, cast, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
 
 from app.models.chat_run import ChatRun, ChatRunEvent
 from app.repositories.previous_chat_turn import previous_chat_run
 from app.services.tools.run_policy import MAX_CALLS_PER_PLAN
-from app.services.tools.task_progress import public_argument, valid_summary
+from app.services.tools.task_progress import public_argument, unresolved, valid_summary
 
 
 def _field(db, raw, *path):
@@ -29,7 +29,9 @@ def _previous_run(db, turn, executor, run_id):
         current.project_id == executor.project_id, current.user_message_id == turn.current_user_message_id,
         current.assistant_message_id == executor.assistant_message_id,
         ChatRun.events_pruned_through == 0,
-        reason.in_(("agent_clarify", "task_evidence_incomplete", "agent_no_progress", "no_tool_needed")))
+        reason.in_(("agent_clarify", "task_evidence_incomplete", "agent_no_progress", "no_tool_needed"))
+        | ((reason == "completed") &
+           (cast(_field(db, ChatRun.context_json, "stats", "external_agent_unresolved"), String) == "1")))
     for run in (ChatRun, current):
         statement = statement.where(
             run.source == "chat", run.execution_mode == "interactive", run.branch_requests.is_(None),
@@ -78,6 +80,8 @@ def pending_reads(db, turn, executor, run_id, visible, ranked=(), *, repeated=Fa
             return [], None
     elif not clarification:
         return [], None
+    if reason == "completed" and (action != "finish" or not unresolved(summary) or not (repeated or ranked)):
+        return [], None
     if ranked or not clarification:
         # 本轮已有独立路由时，只提示与该路由相交的明确缺口，不改变排序。
         if not summary:
@@ -87,7 +91,7 @@ def pending_reads(db, turn, executor, run_id, visible, ranked=(), *, repeated=Fa
         if field := summary.get("clarification"):
             related.add(field["tool_key"])
         if ranked:
-            renewed = repeated and any(tool.tool_key not in keys for tool in ranked)
+            renewed = repeated and (reason == "completed" or any(tool.tool_key not in keys for tool in ranked))
             if not renewed and not related.intersection(tool.tool_key for tool in ranked):
                 return [], None
             return [], {"previous_task": summary}
@@ -104,6 +108,11 @@ def pending_reads(db, turn, executor, run_id, visible, ranked=(), *, repeated=Fa
                 and status in ("succeeded", "failed", "timed_out", "cancelled", "blocked")):
             steps.append(dict(tool_key=key, execution_status=status, retryable=row.retryable in (1, "true")))
     prior = dict(awaiting_input=True, steps=steps[::-1])
+    if unresolved(summary):
+        unfinished = [row for row in summary["steps"] if row["status"] != "returned"
+                      and row["tool_key"] in visible and visible[row["tool_key"]].read_only]
+        if unfinished:
+            prior["unfinished"] = unfinished
     field = (summary or {}).get("clarification")
     focus = []
     if field:

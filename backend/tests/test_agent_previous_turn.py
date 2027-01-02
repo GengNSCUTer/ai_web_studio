@@ -35,7 +35,8 @@ class OfflineProvider:
         item = json.loads(kwargs["messages"][-1]["content"])
         if "tools" in item:
             self.requests.append(item)
-            return json.dumps(next(self.plan, {"action": "finish"}))
+            decision = next(self.plan, {"action": "finish"})
+            return json.dumps(decision(item) if callable(decision) else decision)
         result = dict(supported=True)
         if "body_labels" in item:
             result["check"] = dict(expected=None, exact=False, labels=item["body_labels"], verdict="match")
@@ -90,7 +91,8 @@ class PreviousTurnTests(unittest.IsolatedAsyncioTestCase):
         prompt = requests[0]
         self.assertEqual([row["role"] for row in prompt["history"][-2:]], ["user", "assistant"])
         self.assertEqual(prompt["prior_turn"], dict(awaiting_input=True, steps=[
-            dict(tool_key="workspace.files.read", execution_status="failed", retryable=False)]))
+            dict(tool_key="workspace.files.read", execution_status="failed", retryable=False)], unfinished=[
+            dict(tool_key="workspace.files.read", status="failed", count=1, failures={"tool_execution_failed": 1})]))
         self.assertIn("workspace.files.read", [tool["tool_key"] for tool in prompt["tools"]])
         self.assertFalse(prompt["execution"]["observations"])
         self.assertNotIn("私有失败详情", json.dumps(prompt, ensure_ascii=False))
@@ -137,10 +139,51 @@ class PreviousTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("previous_task", requests[0], json.loads(run.context_json)["stats"]["external_agent_terminal_reason"])
         task = requests[0]["previous_task"]
         self.assertEqual(task["action"], "finish")
-        self.assertEqual(task["steps"], [dict(tool_key="workspace.files.read", status="failed", count=1)])
+        self.assertEqual(task["steps"], [dict(tool_key="workspace.files.read", status="failed", count=1, failures={"tool_execution_failed": 1})])
         self.assertTrue(all(tool["read_only"] for tool in requests[0]["tools"]))
         self.assertNotIn("隐私", json.dumps(requests[0], ensure_ascii=False))
         self.assertFalse(requests[0]["execution"]["observations"])
+
+    async def test_completed_turn_with_independent_failure_keeps_only_real_gap(self):
+        query = "请列出工作区文件。"
+        ok = plan_call("workspace.files.list")
+        failed = plan_call("workspace.files.read", {"file_id": "x"})
+        adapter = ToolAdapterRunner.run
+
+        async def fail_only_read(runner, *, definition, call, api_key):
+            if call.tool_key == "workspace.files.read":
+                raise ToolExecutionFeedbackError("私有错误")
+            return await adapter(runner, definition=definition, call=call, api_key=api_key)
+
+        with patch.object(ToolAdapterRunner, "run", fail_only_read):
+            run, _ = await self.chat(query, ok, failed, dict(action="finish"), first=True, reply="见文件清单。[T1]")
+        stats = json.loads(run.context_json)["stats"]
+        self.assertEqual(stats["external_agent_terminal_reason"], "completed")
+        self.assertEqual(int(stats["external_agent_unresolved"]), 1)
+        current, requests = await self.chat(query, ok, dict(action="finish"), reply="见文件清单。[T1]")
+        steps = requests[0]["previous_task"]["steps"]
+        self.assertEqual({row["tool_key"] for row in steps if row["status"] != "returned"}, {"workspace.files.read"})
+        self.assertNotIn("私有错误", json.dumps(steps, ensure_ascii=False))
+        self.assertFalse(requests[0]["execution"]["observations"])
+        self.assertEqual(int(json.loads(current.context_json)["stats"]["external_agent_unresolved"]), 0)
+        with self.sessions() as db:
+            user = db.get(Message, run.user_message_id)
+            turn = PreviousChatTurn("chat", current.user_message_id, user.id, user.generation_id,
+                                    run.assistant_message_id, run.generation_id)
+            executor = SimpleNamespace(user_id=OWNER, project_id=current.project_id,
+                                       assistant_message_id=current.assistant_message_id)
+            read, listing = "workspace.files.read", "workspace.files.list"
+            visible = {key: SimpleNamespace(tool_key=key, read_only=True) for key in (read, listing)}
+            args = db, turn, executor, current.id, visible
+            self.assertEqual(pending_reads(*args), ([], None))
+            self.assertEqual(pending_reads(*args, ranked=[visible[listing]]), ([], None))
+            self.assertIsNotNone(pending_reads(*args, ranked=[visible[read]])[1])
+            previous = db.get(ChatRun, run.id)
+            context = json.loads(previous.context_json)
+            del context["stats"]["external_agent_unresolved"]
+            previous.context_json = json.dumps(context)
+            db.flush()
+            self.assertEqual(pending_reads(*args, repeated=True), ([], None))
 
     async def test_current_user_forbids_tools_after_clarification(self):
         await self.chat("请读取工作区文件。", dict(action="clarify"), first=True, reply="请提供标识。")

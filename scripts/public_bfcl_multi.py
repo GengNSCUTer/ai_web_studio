@@ -196,9 +196,12 @@ class Turn:
                 await self.workflow.run_wave(wave, **options, deadline=None,
                                              dispatch=lambda call: lambda: self._execute(call))
             result = self.workflow.finish_round(wave, plan)
-            settle_steps(self.state["agent_state"], result.step_outcomes, calls=plan.calls)
             self._observe(result.step_outcomes)
             self.state["sources"].extend(result.sources)
+            settle_steps(self.state["agent_state"], result.step_outcomes, calls=plan.calls,
+                         write_keys=plan.agent_write_keys, sources=self.state["sources"],
+                         incoming=result.sources, events=result.events,
+                         resolve=self.context.service.registry.get_or_none)
             self.state["observations"].extend(
                 f.to_planner_observation(round_index=self.state["round_index"]) for f in result.feedback)
             self.state["agent_state"]["recent_call_ids"] = [c.call_id for c in plan.calls]

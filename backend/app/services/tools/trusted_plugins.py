@@ -14,6 +14,7 @@ from jsonschema.exceptions import SchemaError
 from app.services.tools.adapters import AdapterHandler
 from app.services.tools.evidence_projection_profile import valid_projection_name
 from app.services.tools.schemas import ToolDefinition
+from app.services.tools.preconditions import ToolGuard, validate_guards
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class TrustedToolPlugin:
     definitions: tuple[ToolDefinition, ...]
     handler: AdapterHandler
     timeout_s: float = 5.0
+    guards: tuple[ToolGuard, ...] = ()
 
 
 def _validate(name: str, plugin: TrustedToolPlugin) -> None:
@@ -57,6 +59,8 @@ def _validate(name: str, plugin: TrustedToolPlugin) -> None:
             raise ValueError(f"本地插件 {name} 的 JSON Schema 无效") from exc
         if any(not isinstance(schema, dict) for schema in tool.input_schema.get("properties", {}).values()):
             raise ValueError(f"本地插件 {name} 的参数定义必须为对象")
+
+    validate_guards(plugin)
 
 
 def validate_version(name: str, version: str) -> None:

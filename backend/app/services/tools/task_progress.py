@@ -23,48 +23,193 @@ def remember_targets(agent, targets, calls):
     agent["pending_targets"] = [key for key in pending if key not in scheduled]
 
 
-def settle_steps(agent, outcomes, *, calls=()):
-    """只有相同最终参数的有效回执才能解决原失败，其他操作不能代为核销。"""
-    bound = {call.call_id for call in calls if call.result_bindings}
+FAILURE_CATEGORIES = frozenset({
+    "business_rejected_no_effect", "side_effect_unknown", "precondition_unmet",
+    "tool_execution_failed", "executor_exception", "quality_result_not_usable", "duplicate_across_run",
+    "duplicate_within_plan", "already_returned", "result_binding_invalid", "dependency_quality_not_usable", "dependency_not_succeeded",
+    "duplicate_call_id", "unresolved_or_cyclic_dependencies", "schema_or_scope_blocked",
+})
+
+
+DUPLICATE = frozenset({"already_returned", "duplicate_across_run", "duplicate_within_plan", "duplicate_call_id"})
+TIMINGS = frozenset({"earlier_read", "same_batch", "later_read", "earlier_receipt", "write_receipt"})
+
+
+def rejected_repeat(agent, tool_key, fingerprint):
+    """重复阻断只作提醒，不把原回执改写为失败，也不算一次实际执行。"""
+    if not fingerprint:
+        return
+    for row in reversed(agent.get("step_status", ())):
+        if row["tool_key"] == tool_key and row["fingerprint"] == fingerprint:
+            row["rejected"] = row.get("rejected", 0) + 1
+            return
+
+
+def _settle(agent, step, fingerprint, batch, write):
+    status = step.execution_status
+    if status == "succeeded":
+        status = "returned" if step.unlocks_strict_dependents else "unverified"
+    if status not in STATES:
+        return  # 审批由现有等待回执收口。
+    if step.error_category in DUPLICATE:
+        rejected_repeat(agent, step.tool_key, fingerprint)
+        return
     rows = agent.setdefault("step_status", [])
-    for step in outcomes:
-        status = step.execution_status
-        if status == "succeeded":
-            status = "returned" if step.unlocks_strict_dependents else "unverified"
-        if status not in STATES or step.error_category in {
-            "already_returned", "duplicate_across_run", "duplicate_within_plan", "duplicate_call_id",
-        }:
-            # 审批由现有等待回执收口，重复拦截也不是另一次业务操作。
-            continue
-        fingerprint = step.call_fingerprint
-        if status == "blocked" and step.call_id in bound:
-            # 上游失败时尚未执行结果绑定，模板实参不能标识实际操作。
-            fingerprint = ""
-        if fingerprint:
-            # 同参再次尝试失败时仍保留之前的有效回执。新成功只解决同参缺口。
-            matching = [row for row in rows if row["fingerprint"] == fingerprint and row["tool_key"] == step.tool_key]
-            if status == "blocked" and matching:
+    current = dict(tool_key=step.tool_key, status=status, fingerprint=fingerprint, batch=batch, write=write)
+    if fingerprint:
+        # 保留同参旧成功与新失败；只有有效成功能核销所有同参旧缺口。
+        for row in rows[:]:
+            if row["fingerprint"] != fingerprint or row["tool_key"] != step.tool_key:
                 continue
-            rows[:] = [row for row in rows if row not in matching
-                       or (row["status"] == "returned" and status != "returned")]
-        rows.append(dict(tool_key=step.tool_key, status=status, fingerprint=fingerprint))
+            if status != "returned":
+                if row["status"] == "returned":
+                    continue
+                current["failures"] = row.get("failures", {}).copy()
+                if row.get("rejected"):
+                    current["rejected"] = row["rejected"]
+            rows.remove(row)
+    reason = None
+    if status != "returned":
+        errors = current.setdefault("failures", {})
+        reason = step.error_category if step.error_category in FAILURE_CATEGORIES else "other"
+        if write and (status in ("cancelled", "timed_out", "unverified") or reason == "side_effect_unknown"):
+            reason = "side_effect_unknown"
+        errors[reason] = errors.get(reason, 0) + 1
+    if write and (status == "returned" or reason == "side_effect_unknown"):
+        agent["last_change_batch"] = max(batch, agent.get("last_change_batch", 0))
+    rows.append(current)
+    return current
 
 
-def _steps(agent, visible):
-    # 同工具不同参数的未解决项分别计数。指纹只驻留本次运行的检查点。
-    counts = Counter((row["tool_key"], row["status"]) for row in agent.get("step_status", ())
-                     if row["tool_key"] in visible and row["status"] in STATES)
-    return [dict(tool_key=key, status=status, count=n) for (key, status), n in
-            sorted(counts.items(), key=lambda item: item[0][1] == "returned")[:MAX_CALLS_PER_PLAN]]
+def settle_steps(agent, outcomes, *, calls=(), write_keys=(), sources=(), incoming=(), events=(), resolve=None):
+    """批次以实际工作流为准。同一并发批内不能凭回执排列顺序断定先后。"""
+    bound = {call.call_id for call in calls if call.result_bindings}
+    batches = {}
+    counter = agent.get("settled_batches", 0)
+    for event in events:
+        if event.type == "tool_workflow_batch":
+            counter += 1
+            batches.update(dict.fromkeys(event.payload["call_ids"], counter))
+    if not batches:
+        counter += 1
+    agent["settled_batches"] = counter
+    completed = {}
+    planned = {call.call_id: call for call in calls} if resolve else {}
+    lookups = {row["expected_lookup"] for row in agent.get("step_status", ()) if row.get("expected_lookup")}
+    for step in outcomes:
+        fingerprint = step.call_fingerprint
+        if step.execution_status == "blocked" and step.call_id in bound:
+            fingerprint = ""  # 上游阻断时尚未完成绑定，模板实参不代表最终目标。
+        batch = batches.get(step.call_id, counter)
+        write = step.tool_key in write_keys
+        row = _settle(agent, step, fingerprint, batch, write)
+        call = planned.get(step.call_id)
+        if (row and call and step.error_category == "precondition_unmet" and step.execution_status == "blocked"
+                and call.tool_key == step.tool_key and fingerprint):
+            from app.services.tools.guard_review import expected_lookup
+            if expected := expected_lookup(call, fingerprint, resolve):
+                row["expected_lookup"] = expected
+                lookups.add(expected)
+        if step.unlocks_strict_dependents:
+            completed[step.call_id] = step, batch, write
+
+    # 只对本批实际进入工作集的对象绑定引用，旧引用不会因调用 ID 重用或 URL 去重变成新证据。
+    accepted = {id(source) for source in incoming}
+    for ref, source in enumerate(sources, 1):
+        if id(source) not in accepted:
+            continue
+        refs = agent.setdefault("step_refs", {})
+        refs.pop(str(ref), None)
+        result = completed.get(source.metadata.get("call_id"))
+        if result and result[0].tool_key == source.metadata.get("tool_key"):
+            step, batch, write = result
+            record = dict(tool_key=step.tool_key, batch=batch, write=write)
+            if step.prompt_eligible and step.call_fingerprint in lookups and (call := planned.get(step.call_id)):
+                from app.services.tools.guard_review import matches_lookup
+                if matches_lookup(call, step.call_fingerprint, source):
+                    record["lookup"] = step.call_fingerprint
+            refs[str(ref)] = record
 
 
-def progress_hint(agent, visible):
-    pending = [key for key in agent.get("pending_targets", ()) if key in visible]
-    steps = _steps(agent, visible)
-    if pending or any(row["status"] != "returned" for row in steps):
-        return dict(tools=pending[:MAX_CALLS_PER_PLAN], steps=steps,
-                    hint="tools 尚未安排。按最新结果复核未完成步骤；同工具可能有不同目标。returned 仅表示执行通过，勿盲目重做。")
+def _timing(agent, row):
+    change = agent.get("last_change_batch")
+    if not change or not row.get("batch"):
+        return None
+    if row["write"]:
+        return "earlier_receipt" if row["batch"] < change else "write_receipt"
+    if row["batch"] == change:
+        return "same_batch"
+    return "earlier_read" if row["batch"] < change else "later_read"
+
+
+def observation_timing(agent, ref, source):
+    row = agent.get("step_refs", {}).get(str(ref))
+    if row and row["tool_key"] == source.metadata.get("tool_key"):
+        return _timing(agent, row)
     return None
+
+
+def _steps(agent, visible, *, include_rejections=False):
+    # 相同失败分布才能合并计数，不能将同工具不同参数的失败相加成“同参重试”。
+    counts = Counter()
+    for row in agent.get("step_status", ()):
+        if row["tool_key"] not in visible or row["status"] not in STATES:
+            continue
+        errors = tuple(sorted(row.get("failures", {}).items()))
+        timing = _timing(agent, row) if row["status"] == "returned" else None
+        denied = row.get("rejected", 0) if include_rejections or errors else 0
+        counts[row["tool_key"], row["status"], errors, timing, denied] += 1
+    result = []
+    for (key, status, errors, timing, denied), count in sorted(
+            counts.items(), key=lambda item: item[0][1] == "returned")[:MAX_CALLS_PER_PLAN]:
+        item = dict(tool_key=key, status=status, count=count)
+        if errors:
+            item["failures"] = dict(errors)
+        if timing:
+            item["timing"] = timing
+        if denied:
+            item["rejected"] = denied
+        result.append(item)
+    return result
+
+
+def progress_hint(agent, visible, *, review=None):
+    pending = [key for key in agent.get("pending_targets", ()) if key in visible]
+    steps = _steps(agent, visible, include_rejections=True)
+    if not pending and not any(row["status"] != "returned" or row.get("rejected") for row in steps):
+        return None
+    hint = "tools 尚未安排。failures 为同参各类失败次数，rejected 为重复被拦截次数。按最新回执复核未完成项。"
+    reasons = {key for row in steps for key in row.get("failures", {})}
+    if "side_effect_unknown" in reasons:
+        hint += "影响未知，禁止重发，必要时只读核实。"
+    if any(row.get("rejected") for row in steps):
+        hint += "原样重发已被拦截，请核对原回执和前提变化。"
+    result = dict(tools=pending[:MAX_CALLS_PER_PLAN], steps=steps)
+    repair = {"business_rejected_no_effect", "precondition_unmet"}
+    if review and any(row["tool_key"] == review["target"] and "precondition_unmet" in row.get("failures", {})
+                      for row in steps):
+        result["guard_review"] = review
+        hint += ("guard_review 的目标当时未执行，当前核验已返回。若原请求允许用当前值且对象一致，"
+                 "用 ref 中 fields 提交原目标，无需重复核验。指定值不得擅自替换。")
+        if any(row["tool_key"] != review["target"] and repair.intersection(row.get("failures", {}))
+               for row in steps):
+            hint += "其他明确未生效的项仍须先修复前提。"
+    elif reasons.intersection(repair):
+        hint += "明确未生效的项，须先修复前提，再判断是否仍需提交。"
+    return dict(**result, hint=hint)
+
+
+def unresolved(summary):
+    return bool(summary and (summary["pending"] or any(row["status"] != "returned" for row in summary["steps"])))
+
+
+def write_notice(agent):
+    failed = [row for row in agent.get("step_status", ()) if row.get("write") and row["status"] != "returned"]
+    if any("side_effect_unknown" in row.get("failures", {}) for row in failed):
+        return "有变更操作影响未知，不能断言成功或未生效。请按实际回执分别说明。"
+    if failed:
+        return "有变更操作失败或未执行。仅按实际回执说明各项结果，不把其他操作或查询成功当作该项已完成。"
+    return ""
 
 
 def turn_summary(agent, action, tools):
@@ -100,9 +245,20 @@ def valid_summary(summary):
         if (summary["action"] != "clarify" or not isinstance(field, dict) or field.keys() != {"tool_key", "argument"}
                 or field["tool_key"] not in keys or not isinstance(field["argument"], str)):
             return False
-    return all(isinstance(row, dict) and row.keys() == {"tool_key", "status", "count"}
-               and row["tool_key"] in keys and isinstance(row["status"], str) and row["status"] in STATES
-               and type(row["count"]) is int and row["count"] > 0 for row in steps)
+    for row in steps:
+        if (not isinstance(row, dict) or row.keys() - {"tool_key", "status", "count", "failures", "timing", "rejected"}
+                or row.get("tool_key") not in keys or not isinstance(row.get("status"), str) or row["status"] not in STATES
+                or type(row.get("count")) is not int or row["count"] < 1):
+            return False
+        failures = row.get("failures", {})
+        if not isinstance(failures, dict) or any((key not in FAILURE_CATEGORIES and key != "other")
+                or type(count) is not int or count < 1 for key, count in failures.items()):
+            return False
+        if "timing" in row and (not isinstance(row["timing"], str) or row["timing"] not in TIMINGS):
+            return False
+        if "rejected" in row and (type(row["rejected"]) is not int or row["rejected"] < 1):
+            return False
+    return True
 
 
 def repeated_request(context):
@@ -123,8 +279,7 @@ def previous_hint(summary, candidates, *, repeated=False):
     keys, pending, steps = (summary[key] for key in ("tools", "pending", "steps"))
     tools = {tool["tool_key"]: tool for tool in candidates}
     common = tools.keys() & set(keys)
-    steps = [dict(tool_key=row["tool_key"], status=row["status"], count=row["count"])
-             for row in steps if row["tool_key"] in common]
+    steps = [row for row in steps if row["tool_key"] in common]
     pending = [key for key in pending if key in common]
     action = summary["action"]
     result = dict(action=action, steps=steps, pending=pending)

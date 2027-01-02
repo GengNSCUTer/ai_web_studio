@@ -15,7 +15,7 @@ from app.services.tools.agent_requirements import apply_requirement_report, chec
 from app.services.tools.agent_goals import current_goals, goal_steps, FILE_LOOKUP_SCOPE
 from app.services.tools.file_edit_intent import edit_requested
 from app.services.tools.planner import LLMToolPlanner
-from app.services.tools.task_progress import settle_steps, turn_summary
+from app.services.tools.task_progress import settle_steps, turn_summary, unresolved, write_notice
 
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
 from app.services.tools.workflow import (ToolRunCallLedger, ToolWorkflowAggregate,
@@ -509,7 +509,10 @@ def observe_round(state, context, workflow_result) -> bool:
     quality_feedback = list(getattr(workflow_result, "feedback", []) or [])
     if context.adaptive:
         if steps and _ordinary_task(context):
-            settle_steps(state["agent_state"], steps, calls=state["plan"].calls)
+            settle_steps(state["agent_state"], steps, calls=state["plan"].calls,
+                         write_keys=state["plan"].agent_write_keys, sources=state["sources"],
+                         incoming=newly_added_sources, events=workflow_result.events,
+                         resolve=context.service.registry.get_or_none)
         # 原始反馈只保留最近一批。跨批复核依靠检查点中的脱敏步骤状态。
         state["observations"] = [item for item in state["observations"]
                                  if item.get("source_type") not in {"tool_error_feedback", "tool_quality_feedback"}]
@@ -807,6 +810,7 @@ def finish(state, context) -> ExternalContextResult:
         terminal = state["events"][-1]
     else:
         terminal.payload.setdefault("budget", state["budget"].to_trace_payload())
+    summary = None
     if (plan := state.get("plan")) and _ordinary_task(context):
         keys = next((event.get("schema_keys", ()) for event in plan.trace_events
                      if event.get("type") == "tool_candidate_selection"), ())
@@ -814,7 +818,9 @@ def finish(state, context) -> ExternalContextResult:
         if summary := turn_summary(state["agent_state"], plan.agent_action, tools):
             terminal.payload["task_progress"] = summary
     execution_status_text = ""
-    if state["terminal_reason"] == "tool_wall_clock_budget_exhausted":
+    if state["terminal_reason"] == "completed" and _ordinary_task(context) and (notice := write_notice(state["agent_state"])):
+        execution_status_text = ("[工具执行状态（系统记录）]\n" + notice)[:max(0, context.max_chars)]
+    elif state["terminal_reason"] == "tool_wall_clock_budget_exhausted":
         # 状态来自代码，不是工具正文；最终模型也需知道本次任务没有全部完成。
         execution_status_text = (
             "[工具执行状态（系统记录）]\n"
@@ -896,6 +902,7 @@ def finish(state, context) -> ExternalContextResult:
             "external_context_error": int(bool(state["error_message"] and not state["sources"])),
             "external_tool_events_total": len(state["events"]),
             "external_agent_terminal_reason": state["terminal_reason"],
+            "external_agent_unresolved": int(unresolved(summary)),
             "external_tool_next_action": state["next_action"],
             "external_tool_run_policy": context.service.run_policy.to_public_dict(),
             "external_tool_run_budget": final_budget,

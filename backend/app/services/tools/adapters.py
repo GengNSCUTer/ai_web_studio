@@ -155,6 +155,10 @@ class ToolAdapterRunner:
             registration = runner._extensions[plugin.name]
             for definition in registration.definitions.values():
                 definition.plugin_identity = (plugin.name, plugin.version)
+            for guard in plugin.guards:
+                tool = registration.definitions[guard.tool_key]
+                tool.precondition = guard.declaration(plugin.timeout_s)
+                catalog._plugin_guards[guard.tool_key] = (guard, plugin.timeout_s, tool.plugin_identity)
             handlers[plugin.name] = registration.invoke
         return handlers
 

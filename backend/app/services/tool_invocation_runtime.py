@@ -177,7 +177,19 @@ class ToolInvocationRuntime:
         require_access = verify_access(result) if callable(verify_access) else verify_access
         if require_access and not cls.reuse_allowed(db, executor, ToolCredentialResolver(db), definition, call):
             raise InvocationRuntimeError("artifact_permission_changed", "当前权限、凭据或资源范围已变化。")
+        if require_access and definition.precondition.get("kind") == "local_guard":
+            cls.verify_guard(executor.catalog, definition, call)
         return result
+
+    @staticmethod
+    def verify_guard(catalog, definition, call):
+        from app.services.tools.preconditions import GuardResult, recheck_guard
+
+        result = recheck_guard(catalog, definition, call)
+        if result is GuardResult.UNMET:
+            raise InvocationRuntimeError("artifact_scope_changed", "结果所需业务条件已变化。")
+        if result is not GuardResult.SATISFIED:
+            raise InvocationRuntimeError("artifact_permission_changed", "不能核验结果所需业务条件。")
 
     @staticmethod
     def verify_snapshot(definition, stored_snapshot):
@@ -251,33 +263,36 @@ class ToolInvocationRuntime:
 
     @staticmethod
     def reuse_allowed(db, executor, resolver, definition, call):
+        return ToolInvocationRuntime.access_denial(db, executor, resolver, definition, call) is None
+
+    @staticmethod
+    def access_denial(db, executor, resolver, definition, call):
         """复用同样受当前动作范围、项目配置、凭据与文件ACL约束。"""
-        from app.models.project_file import ProjectFile
         from app.services.tools.providers.workspace_files import WorkspaceFileToolProvider
         from app.services.research_scope import check_execution
         if not check_execution(db, executor, call, replay=True):
-            return False
+            return "policy"
         if not definition.enabled_by_default or not executor.action_guard.check(definition, call.arguments).allowed:
-            return False
+            return "policy"
         if (not definition.read_only and not definition.private_artifact_output
                 and resolver.get_workspace_permission_mode(project_id=executor.project_id) == "read_only"):
-            return False
+            return "policy"
         if not resolver.is_tool_enabled_for_workspace(project_id=executor.project_id, tool_key=call.tool_key):
-            return False
+            return "policy"
         if not ToolInvocationRuntime.credential_allowed(resolver, executor.user_id, definition):
-            return False
-        if call.arguments.get("file_id"):
-            item = db.get(ProjectFile, str(call.arguments["file_id"]), populate_existing=True)
-            if (not item or item.user_id != executor.user_id or item.project_id != executor.project_id
-                    or WorkspaceFileToolProvider.is_sensitive_file_name(item.file_name)):
-                return False
+            return "policy"
         if call.arguments.get("artifact_id"):
             store = AgentArtifactStore(db)
             item = store.get(executor.user_id, str(call.arguments["artifact_id"]), project_id=executor.project_id or "global")
             run = store.owner(item) if item else None
             if not item or not run or item.user_id != executor.user_id or run.user_id != executor.user_id or run.project_id != executor.project_id:
-                return False
-        return True
+                return "policy"
+        if call.arguments.get("file_id"):
+            name = db.scalar(select(ProjectFile.file_name).where(ProjectFile.id == str(call.arguments["file_id"]),
+                ProjectFile.user_id == executor.user_id, ProjectFile.project_id == executor.project_id))
+            if not name or WorkspaceFileToolProvider.is_sensitive_file_name(name):
+                return "file_unavailable"
+        return None
 
     @staticmethod
     def validate_sources(db, chat, sources, *, check_revision=False):

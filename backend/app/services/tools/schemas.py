@@ -153,7 +153,7 @@ class ToolDefinition:
     independent_approval: bool = False
     external_network_side_effect: bool = False
     sandbox_workspace_action: bool = False
-    precondition: dict[str, str] = field(default_factory=dict)
+    precondition: dict[str, Any] = field(default_factory=dict)
 
     @property
     def private_artifact_output(self) -> bool:
@@ -178,7 +178,10 @@ class ToolDefinition:
         )
 
     def to_public_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        public = asdict(self)
+        if self.precondition.get("kind") == "local_guard":
+            public["precondition"] = {k: public["precondition"][k] for k in ("kind", "fields")}
+        return public
 
 
 def tool_execution_snapshot(definition: ToolDefinition) -> dict[str, Any]:

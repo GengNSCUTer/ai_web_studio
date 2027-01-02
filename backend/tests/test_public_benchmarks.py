@@ -143,6 +143,22 @@ class PublicBenchmarksTest(unittest.TestCase):
             with patch.dict(target, changes), self.assertRaises(ValueError):
                 verify(report, manifest)
 
+    def test_drift_separates_realignments_and_remaining_bad_turns(self):
+        from scripts.public_bfcl_report import drift_diagnostics
+
+        bad = dict(state_ok=False, flags=["state", "missing_call"], expected=["cd"], actual=["cd"],
+                   failed=["cd"], passed=False, exact_calls=False)
+        stop = dict(bad, flags=["state"], actual=[], failed=[], expected=[], exact_calls=True)
+        recovered = dict(bad, actual=["cd", "ls"], failed=[], flags=["extra_call"], state_ok=True)
+        rows = [dict(category="miss_func", scores=[bad, stop, recovered, bad]),
+                dict(category="base", scores=[bad, bad])]
+        result = drift_diagnostics(rows)
+        self.assertEqual(result["restored"], {2: 1})
+        self.assertEqual(result["unresolved"], {1: 1, 2: 1})
+        self.assertEqual(result["onset"]["missing_call"], 3)
+        self.assertEqual(result["carried"], dict(read=1, write=1, exact=1, passed=0, miss_func=1, other=2))
+        self.assertEqual(result["resumed"], {"miss_func": 1})
+
     def test_extra_write_errors_are_not_all_errors_in_the_turn(self):
         from scripts.public_bfcl_report import extra_write_diagnostics
 

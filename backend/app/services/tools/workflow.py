@@ -1205,7 +1205,7 @@ class ToolWorkflowService:
             )
         events.extend(call_events)
         error_message = call_result.error_message or ""
-        # 只有执行器处理受信异常时才会赋予错误结果这两种语义。业务拒绝不进入质量兜底。
+        # 宿主前置拒绝和受信业务异常不能进入质量兜底。只有客观缺条件可重规划。
         rejection = getattr(call_result, "result_semantics", None)
         if call_result.status == "skipped" and rejection == "precondition_unmet":
             return ToolStepResult(
@@ -1232,15 +1232,19 @@ class ToolWorkflowService:
             else ("valid" if quality_status == "unknown" and result_usable else quality_status)
         )
         definition = self.registry.get_or_none(call.tool_key)
+        # 权限和前置检查拒绝不能走备用工具。其他只读失败仍按原质量决策处理。
+        denied = (call_result.status == "skipped" and bool(getattr(definition, "precondition", None))
+                  or any(event.type in {"tool_policy_check", "tool_action_intent_check"}
+                         and event.payload.get("status") == "denied" for event in call_events))
         fallback_available = bool(
             plan.fallback_tool_key
-            and allow_fallback
+            and not denied and allow_fallback
             and self._fallback_definition_is_safe(plan.fallback_tool_key)
         )
         quality_decision = decide_tool_result_action(
             status=decision_status,
             reasons=quality_reasons,
-            retryable=call_result.retryable,
+            retryable=call_result.retryable and not denied,
             fallback_available=fallback_available,
             # Sync Tool Workflow has no hidden retry budget. Durable Runtime owns
             # retry attempts; this path can only fallback or request re-planning.

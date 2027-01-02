@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.services.tools.adapters import ToolAdapterRunner
 from app.services.tools.catalog import ToolCatalog
-from app.services.tools.preconditions import EDIT_REQUIREMENT, READ, current_revision_hash
+from app.services.tools.preconditions import EDIT_REQUIREMENT, READ, GuardResult, check_guard, current_revision_hash
 from app.services.tools.credentials import ToolCredentialResolver
 from app.services.tools.quality import evaluate_tool_result_quality
 from app.services.tools.validation import ToolSchemaValidationError
@@ -99,6 +99,12 @@ class ToolExecutor:
         definition = self.catalog.get_or_none(call.tool_key)
         if not definition:
             return self._skipped(call, f"未知工具：{call.tool_key}")
+
+        guarded = (definition.precondition.get("kind") == "local_guard"
+                   or call.tool_key in getattr(self.catalog, "_plugin_guards", {}))
+        if guarded:
+            # 校验等待期间，调用者不能替换已验证的参数。
+            call = deepcopy(call)
 
         # Planner and Durable Runtime both validate arguments, but Executor is
         # the final boundary shared by fallback calls and direct internal callers.
@@ -474,7 +480,17 @@ class ToolExecutor:
             result, skipped_events = self._skipped(call, f"工具 provider {definition.credential_provider} 未启用或未配置凭证。")
             return result, [*events, *skipped_events]
 
-        if definition.precondition:
+        if guarded:
+            release_read_transaction(self.db)
+            decision = await check_guard(self.catalog, definition, call)
+            if decision is not GuardResult.SATISFIED:
+                missing = decision is GuardResult.UNMET
+                result, skipped = self._skipped(call, "未执行。请先核实当前业务条件。" if missing else "无法核验业务条件，已阻止执行。")
+                result.result_semantics = "precondition_unmet" if missing else "precondition_unavailable"
+                result.retryable = False
+                return result, [*events, *skipped]
+            await check_chat_execution()
+        elif definition.precondition:
             _, blocked = self._check_revision(call, definition.precondition, events)
             if blocked:
                 return blocked

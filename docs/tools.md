@@ -51,6 +51,8 @@ Auto 处理有状态工具时，模型可在同次决策中用 `preflight` 声�
 
 借鉴 [DeepSeek Harness 的任务清单](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/todo/tool-todo/README.md)，普通 Auto 在同一次运行中合并 `preflight.targets` 已声明但尚未安排的工具。`pending_targets` 单列失败、阻断和已返回的步骤。只有相同工具和最终参数通过执行及质量校验，才可消除对应失败。无法确认参数一致时仍需复核。提示只使用剩余预算，不能自动重试或证明用户目标已完成。见[步骤结算测试](../backend/tests/test_tool_task_progress.py)。
 
+`failures` 按同一组最终参数累计各类失败次数，`rejected` 单列重复提交被拦截次数。提示不含参数、指纹或错误正文。明确未生效时先修复前提，影响未知时不得重发。读取结果按实际执行批次标记与最近一次已返回或影响未知的变更的先后关系。同批并发无法判断先后，较早的读取可能已失效，较晚的读取也须核对是否涉及同一对象和目标。
+
 缺少用户才能给出的信息时，`clarify` 可用 `clarification` 标明一个已披露的 `tool_key` 和输入字段名 `argument`，不附参数值。未声明字段仍可正常追问。下一条回复只在[聊天补参检查](../backend/app/services/tools/previous_turn.py)通过后参考上轮动作和相关步骤，按本轮工具和权限重新规划。已给的参数可直接使用，未授权写入仍需确认。见[补参测试](../backend/tests/test_agent_previous_turn.py)。
 
 同一次 Auto 运行中，最近一笔通过执行和质量校验的变更会保留回执。只读核验不会清除它。再次提交相同工具和最终参数会被拦截，用户确实要求重复时可用 `preflight.repeat_of` 引用上一笔回执。其他变更可能已改变状态，因此系统只比较最近一笔。引用回执不会解除权限、审批或不可重试的失败。空回执不能证明操作失败，工具返回也不能证明业务目标已经达成。见[前置条件与回执测试](../backend/tests/test_agent_preflight.py)。
@@ -64,6 +66,16 @@ Auto 处理有状态工具时，模型可在同次决策中用 `preflight` 声�
 文件参数必须是必填项。两个映射字段不能相同，不能使用敏感名、默认值或固定参数。仅在本轮候选中有 `workspace.files.read` 时，规划器才提示该工具名。模型可显式先读后调用，同批时用 `depends_on` 指定顺序，必要时用 `result_bindings` 从 `/sources/0/metadata/raw/revision_id` 绑定版本。工具描述和插件自报的成功信息都不能代替本次运行中通过质量校验的内置正文读取。读取一页只证明读过该版本，不证明读完全文。
 
 执行前复核文件权限、最新版本和正文。资料更新后需重读并重新判断原动作是否仍适用。`precondition_unmet` 表示缺少有效读取证据，本次没有执行目标动作，不产生变更回执，也不解锁下游。模型可在预算内补读后显式重提。系统保留尝试记录，不自动读取或写入，审批和最终版本比较仍按原规则执行。映射变化会改变工具执行快照。见[前置条件与接管测试](../backend/tests/test_tool_preconditions.py)。
+
+普通 Auto 首次按 `file_id` 定位时，找不到、无权读取或属于敏感文件均返回同一种失败。系统不调用读取工具，不解锁下游，不自动换工具。模型可在权限范围内查目录后改用正确标识。已尝试过的请求、旧证据复用和 Worker 接管仍执行严格核验。见[首次定位测试](../backend/tests/test_first_file_lookup.py)。
+
+经运维审核的本地只读插件还可通过 [`TrustedToolPlugin.guards`](../backend/app/services/tools/trusted_plugins.py) 为自己的工具注册业务守卫。沿用 DeepSeek Harness 的 [ToolGuard 设计](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/core/tools/src/index.ts#L589-L597)和[调用顺序](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/core/tools/src/pipeline.ts#L328-L341)，宿主仅在原策略放行后、调用工具前增加拒绝条件。普通清单、手工注册、MCP 和生命周期插件都不能借此授权。
+
+例如报价插件可声明 `ToolGuard("stock.quote", "current_batch", ("product", "batch"), check, verify_with="stock.lookup")`。每个目标只能有一个前置条件。可选的核验工具必须来自同一插件、只读且没有前置条件。仅当该工具在本轮可见时，规划器才会收到 `verify_with`。系统不会替模型执行核验。见[完整示例及接管测试](../backend/tests/test_tool_plugin_guards.py)。
+
+- 同步函数 `check` 只接收声明字段的只读副本，限非敏感字符串、数值和布尔值。宿主不传数据库连接、凭据、历史消息和结果正文。函数应根据可信的当前状态判定，不能把调用方声称已核验当作事实。
+- [`GuardResult`](../backend/app/services/tools/preconditions.py) 的 `SATISFIED` 表示前提成立，`UNMET` 允许模型核实后重新规划。`UNAVAILABLE`、超时、异常和非法返回均阻断本次调用及同参重试，不触发备用工具。
+- 校验器在进程内共用工作线程池，沿用插件的 `timeout_s`。超时会取消排队任务并丢弃迟到结果。运行中的 Python 线程无法强制终止，校验器必须无副作用、线程安全且能及时返回。复用聊天检查点及后台结果时重新检查。守卫名称、字段、核验工具、超时或插件版本变化都会使原快照失效，校验逻辑变化时须更新插件版本。
 
 受信适配器收到明确的业务拒绝时，应抛出 [`ToolBusinessRejection`](../backend/app/services/tools/schemas.py)。默认按可能已部分生效处理，阻断同参重发。只有能证明操作完全未生效时才传 `no_effect=True`。此时模型可以修正参数或核实前提。原参数须等后续业务写入成功且通过质量校验，才能由模型重新提交。并发同批的写入和只读查询都不能解除阻断。拒绝不会产生成功来源或变更回执，不解锁严格依赖，不触发自动重试或兜底。规划反馈只含受控类别与建议动作。工具正文和普通元数据里的 `error` 不能声明执行状态。见[业务拒绝与恢复测试](../backend/tests/test_tool_business_rejection.py)。
 

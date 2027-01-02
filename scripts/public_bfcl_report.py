@@ -65,6 +65,36 @@ def execution_diagnostics(rows):
     return dict(same_write=dict(same_write), first_flags=dict(first_flags), carried=carried)
 
 
+def drift_diagnostics(rows):
+    """以连续轮末偏差为一段。复原轮不计入段长，会话结束时仍有偏差则单列。"""
+    restored, unresolved, onset, carried, resumed = (Counter() for _ in range(5))
+    for row in rows:
+        length = 0
+        stopped = False
+        for turn in row["scores"]:
+            returned = Counter(turn["actual"]) - Counter(turn["failed"])
+            if stopped and returned:
+                resumed[row["category"]] += 1
+            if length:
+                carried[row["category"] if stopped else "other"] += 1
+                carried["read"] += bool(READS.intersection(returned))
+                carried["write"] += bool(WRITES.intersection(returned))
+                carried["exact"] += turn["exact_calls"]
+                carried["passed"] += turn["passed"]
+            elif not turn["state_ok"]:
+                onset.update(turn["flags"])
+            stopped = not turn["expected"]
+            if not turn["state_ok"]:
+                length += 1
+            elif length:
+                restored[length] += 1
+                length = 0
+        if length:
+            unresolved[length] += 1
+    return dict(restored=dict(sorted(restored.items())), unresolved=dict(sorted(unresolved.items())),
+                onset=onset, carried=carried, resumed=resumed)
+
+
 def extra_write_diagnostics(rows):
     """只对已校验的分步记录给出额外模拟写的报错下界。没有报错不代表实际改变了状态。"""
     counts = Counter()

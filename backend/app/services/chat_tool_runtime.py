@@ -26,7 +26,7 @@ from app.services.tools.agent_goals import goal_progress
 from app.services.tools.business_receipt import current_business_invocation, restore_business_receipt
 from app.services.tools.run_policy import ToolRunBudget, ToolRunPolicy
 from app.services.tools.quality import is_usable_tool_result
-from app.services.tools.preconditions import EDIT, current_revision_hash
+from app.services.tools.preconditions import EDIT, READ, current_revision_hash
 from app.services.tools.schemas import tool_execution_snapshot, ExternalSource, ToolTraceEvent, PlannedToolCall, ToolCallResult, redact_sensitive_arguments
 from app.services.tool_invocation_runtime import (
     InvocationOutcome, InvocationReceipt, InvocationRecoveryPolicy, InvocationRuntimeError, ToolInvocationRuntime, current_invocation_runtime,
@@ -45,6 +45,10 @@ CHECKPOINT_SCHEMA = 7
 
 class ChatToolStateUnavailable(ValueError):
     """没有可安全继续执行的工具状态。"""
+
+
+class _FileUnavailable(ChatToolStateUnavailable):
+    """不区分文件不存在、属于其他用户或不可读取。"""
 
 
 async def charge_auxiliary_request():
@@ -739,7 +743,9 @@ class ChatToolPersistence:
                 self._verify_read_access(db, chat, executor, catalog, proof, sources=[])
                 executor.action_guard.public_urls[url] = proof
         self._verify_call_access(db, executor, definition, call, {"tool_snapshot": access["snapshot"]})
-        if definition.precondition:
+        if definition.precondition.get("kind") == "local_guard":
+            ToolInvocationRuntime.verify_guard(catalog, definition, call)
+        elif definition.precondition:
             from app.services.tools.credentials import ToolCredentialResolver
             try:
                 current = current_revision_hash(db, executor, ToolCredentialResolver(db), catalog, call, definition.precondition)
@@ -771,7 +777,16 @@ class ChatToolPersistence:
             return ToolCallResult(call, "success", [current], 0, quality_status="valid"), [event]
         return None
 
-    def _prepare_native_read(self, executor, call, round_index, expected):
+    def _first_file_lookup(self, executor, call, counts, fingerprint, prior_sources):
+        scope = getattr(executor.action_guard.scope, "research_scope", None) or executor.research_scope
+        if (call.tool_key != READ or not self.policy or self.policy["mode"] != "auto"
+                or self.claim.version != 1 or self.shared_budget or self.skill or self.handoff or self.pending_retry
+                or scope and (scope.task_id or scope.team_mode or scope.handoff_id)
+                or prior_sources or call.result_bindings or set(call.arguments) != {"file_id"}):
+            return False
+        return not any(key.endswith(":" + fingerprint) for key in counts)
+
+    def _prepare_native_read(self, executor, call, round_index, expected, prior_sources=()):
         from app.services.tools.catalog import ToolCatalog
         from app.services.tools.workflow import ToolWorkflowService
 
@@ -785,10 +800,17 @@ class ChatToolPersistence:
             self._verify_skill(db, chat)
             if self.skill and call.tool_key not in self.skill["allowed_tool_keys"]:
                 raise ChatToolStateUnavailable("工具已不在当前 Skill 权限内。")
-            self._verify_call_access(db, executor, current, call, {"tool_snapshot": snapshot})
             progress = json.loads(chat.tool_progress_json or "{}")
             counts = progress.setdefault("read_attempts", {})
             fingerprint = ToolWorkflowService.call_fingerprint_for(call)
+            try:
+                self._verify_call_access(db, executor, current, call, {"tool_snapshot": snapshot})
+            except _FileUnavailable:
+                # 仅普通 Auto 首次定位允许换路径。已记账、复用、接管均保持原拒绝。
+                if not self._first_file_lookup(executor, call, counts, fingerprint, prior_sources):
+                    raise
+                ToolInvocationRuntime.validate_arguments(current, call.arguments)
+                return "unavailable", None
             key = f"{round_index}:{call.call_id}:{fingerprint}"
             attempts = counts.get(key, 0)
             public_call = replace(call, arguments=call.public_arguments(), _argument_ref=None)
@@ -832,7 +854,13 @@ class ChatToolPersistence:
                 access = {**source_access, "call": replace(call, arguments=call.public_arguments(), _argument_ref=None)}
                 return await self._native_reply(round_index, response, events, access)
         async with self.write_lock:
-            action, access = await asyncio.to_thread(self._prepare_native_read, executor, call, round_index, expected)
+            action, access = await asyncio.to_thread(self._prepare_native_read, executor, call, round_index, expected, prior_sources)
+        if action == "unavailable":
+            reason = "未执行。请核对文件标识或在授权范围内重新定位。"
+            response = ToolCallResult(call, "error", [], 0, error_message=reason, retryable=False)
+            event = ToolTraceEvent("tool_policy_check", {"call_id": call.call_id, "tool_key": call.tool_key,
+                                                       "status": "denied", "reason": reason})
+            return {"response": response, "events": [event]}
         if action == "reuse":
             return {**access, "reused": True}
         if action == "skip":
@@ -969,9 +997,13 @@ class ChatToolPersistence:
     def _verify_call_access(db, executor, definition, call, saved):
         from app.services.tools.credentials import ToolCredentialResolver
 
-        if definition is None or not ToolInvocationRuntime.reuse_allowed(db, executor, ToolCredentialResolver(db), definition, call):
+        if definition is None:
             raise ChatToolStateUnavailable("当前权限、凭据或资源范围已变化")
         ToolInvocationRuntime.verify_snapshot(definition, saved.get("tool_snapshot"))
+        denial = ToolInvocationRuntime.access_denial(db, executor, ToolCredentialResolver(db), definition, call)
+        if denial:
+            error = _FileUnavailable if denial == "file_unavailable" else ChatToolStateUnavailable
+            raise error("当前权限、凭据或资源范围已变化")
 
     @staticmethod
     def _hydrate_evidence(entries, verify, *, allow_stale):

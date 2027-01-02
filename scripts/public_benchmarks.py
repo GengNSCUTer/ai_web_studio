@@ -195,7 +195,7 @@ def audit_followup(dataset, report):
 
 
 def agent_lines():
-    from scripts.public_bfcl_report import execution_diagnostics, extra_write_diagnostics, verify
+    from scripts.public_bfcl_report import drift_diagnostics, execution_diagnostics, extra_write_diagnostics, verify
 
     root = EVALS / "results/public"
     names = ("bfcl", "memory")
@@ -209,6 +209,19 @@ def agent_lines():
     cases = sum(len(manifests[k]["rows"]) for k in names)
     total = cases + len(manifest["rows"])
     turns = cases + sum(row["turns"] for row in manifest["rows"])
+
+    def drift_lines(rows):
+        data = drift_diagnostics(rows)
+        onset, carried, resumed = data["onset"], data["carried"], data["resumed"]
+        return [
+            f"  新偏差 {onset['state']} 段，起始轮漏调 {onset['missing_call']}、澄清 {onset['clarify']}、"
+            f"报错 {onset['tool_error']}。按连续偏差轮数统计段数，已复原 {data['restored']}，场末未复原 {data['unresolved']}",
+            f"  承接偏差时有未报错读 {carried['read']} 轮、未报错写 {carried['write']} 轮、"
+            f"调用完全匹配 {carried['exact']} 轮、通过 {carried['passed']} 轮",
+            f"  承接轮中工具恢复 {carried['miss_func']}、补参 {carried['miss_param']}、其他 {carried['other']} 轮",
+            f"  恢复工具后有未报错调用 {resumed['miss_func']} 轮，补参后有未报错调用 {resumed['miss_param']} 轮",
+        ]
+
     batches = (("bfcl_multi_before", "9738c63"), ("bfcl_multi_intermediate", "argument_validation"),
                ("bfcl_multi", "working_tree"), ("bfcl_multi_workspace", "2516a67"),
                ("bfcl_multi_preflight", "action_preflight"), ("bfcl_multi_stateful", "stateful_prompt"),
@@ -220,7 +233,8 @@ def agent_lines():
                ("bfcl_multi_flow_replay", "9254d4f"),
                ("bfcl_multi_flow_progress", "task_progress"),
                ("bfcl_multi_flow_renewed", "renewed_tools"),
-               ("bfcl_multi_flow_recovery", "task_recovery"))
+               ("bfcl_multi_flow_recovery", "task_recovery"),
+               ("bfcl_multi_flow_reconciliation", "reconciliation"))
     for filename, implementation in batches:
         report = read(root / f"{filename}.json")
         if report["implementation"] != implementation:
@@ -274,15 +288,17 @@ def agent_lines():
                 f"  停与恢复均过 {d['stop_resume']}，仅停对 {d['stop_miss']}，"
                 f"仅恢复对 {d['miss_resume']}，均未过 {d['miss_miss']}",
             ])
+            lines.extend(drift_lines(report["rows"]))
     lines.append(f"公开样本 {total} 个，共 {turns} 个问题或交互轮。相同题目的不同版本与模式只计一次。")
     holdout = read(root / "bfcl_multi_holdout.json")
     if holdout["seed"] != 20270102:
         raise ValueError("BFCL 独立组抽样种子不符")
-    followups = [read(root / name) for name in ("bfcl_multi_holdout_flow.json", "bfcl_multi_holdout_flow_recovery.json")]
+    followups = [read(root / f"bfcl_multi_holdout_flow{suffix}.json")
+                 for suffix in ("", "_recovery", "_reconciliation")]
     if any("diagnostics" not in run for run in followups):
         raise ValueError("缺少 BFCL 独立组分步诊断")
-    for implementation, report in zip(("2516a67", "continuation_check", "failure_feedback", "task_recovery"),
-                                      [*holdout["runs"], *followups], strict=True):
+    versions = ("2516a67", "continuation_check", "failure_feedback", "task_recovery", "reconciliation")
+    for implementation, report in zip(versions, [*holdout["runs"], *followups], strict=True):
         if report["implementation"] != implementation:
             raise ValueError("BFCL 独立组执行版本错配")
         summary = verify(report, holdout["manifest"], holdout_of=manifest)
@@ -290,6 +306,8 @@ def agent_lines():
         lines.append(f"BFCL 独立组另列 {implementation} · 会话 {summary['passed']}/{summary['total']}，"
                      f"交互轮 {summary['passed_turns']}/{summary['turns']}，规划请求 {report['requests']} 次，"
                      f"应停仍写 {summary['write_on_stop']} 轮，同参重复写 {sum(detail['same_write'].values())} 次")
+        if "diagnostics" in report:
+            lines.extend(drift_lines(report["rows"]))
     dataset = read(EVALS / "personal_followup_v1.json")
     personal = read(EVALS / "results/personal_followup_inbox.json")
     counts = audit_followup(dataset, personal)

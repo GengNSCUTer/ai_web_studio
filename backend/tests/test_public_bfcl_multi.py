@@ -54,8 +54,12 @@ class MultiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await turn.step(json.dumps(dict(action="call", calls=calls)), issues), "call")
         self.assertFalse(issues)
         self.assertEqual([e.name for e in turn.events], ["touch", "cat"])
-        self.assertIn("file_content", str(turn.messages()))
-        self.assertIn("x.txt", str(turn.messages()))
+        prompt = json.loads(turn.messages()[1]["content"])
+        self.assertIn("file_content", str(prompt))
+        self.assertIn("x.txt", str(prompt))
+        observed = prompt["execution"]["observations"]
+        self.assertEqual({o["metadata"]["tool_key"]: o["timing"] for o in observed},
+                         {"bfcl.touch": "write_receipt", "bfcl.cat": "later_read"})
 
     async def test_illegal_and_missing_never_run(self):
         turn = Turn("test", [], self.docs, self.world)

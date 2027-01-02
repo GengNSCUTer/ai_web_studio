@@ -69,19 +69,13 @@ def _ranked_sources(state, context):
         index, source = entry
         body = (source.title + " " + source.display_text[:2000]).lower()
         overlap = sum(term in body for term in terms)
-        return index in requested, source.metadata.get("call_id") in recent, index in linked, overlap, index
+        timing = task_progress.observation_timing(state["agent_state"], index, source)
+        current = timing not in {"earlier_read", "earlier_receipt", "same_batch"}
+        return index in requested, current, source.metadata.get("call_id") in recent, index in linked, overlap, index
 
     # 同一调用可以命中多个不同对象。摘录的份数与总长度由各工具审核过的投影配置决定，
     # 结构化事实和索引随后按本轮实际上下文取舍，inspect 始终使用原始编号。
     return entries, sorted(entries, key=score, reverse=True)
-
-
-_FAILURE_CATEGORIES = frozenset({
-    "business_rejected_no_effect", "side_effect_unknown", "precondition_unmet",
-    "tool_execution_failed", "executor_exception", "quality_result_not_usable", "duplicate_across_run",
-    "duplicate_within_plan", "already_returned", "result_binding_invalid", "dependency_quality_not_usable", "dependency_not_succeeded",
-    "duplicate_call_id", "unresolved_or_cyclic_dependencies", "schema_or_scope_blocked",
-})
 
 
 def failure_feedback(step):
@@ -89,7 +83,7 @@ def failure_feedback(step):
     category = step.error_category
     return {"source_type": "tool_quality_feedback", "tool_key": step.tool_key,
             "outcome": step.execution_status, "quality_status": step.quality_status,
-            "error_category": category if category in _FAILURE_CATEGORIES else "other",
+            "error_category": category if category in task_progress.FAILURE_CATEGORIES else "other",
             "next_action": step.next_action, "retryable": step.retryable is True}
 
 
@@ -107,6 +101,8 @@ def prepare_observations(state, context, goals=()):
     for pos, ((index, source), item) in enumerate(zip(selected, projected)):
         # 仅精简本次规划的副本。投影中的 index 是临时排名，inspect 始终用原始 ref。
         item["ref"] = index
+        if timing := task_progress.observation_timing(agent, index, source):
+            item["timing"] = timing
         del item["display_text"], item["index"], item["round"]
         excerpt = item.get("excerpt")
         if not excerpt:
@@ -138,7 +134,7 @@ def prepare_observations(state, context, goals=()):
                 category = item.get("error_category")
                 feedback.append({"source_type": kind, "tool_key": item["tool_key"], "outcome": item["outcome"],
                     "quality_status": item["quality_status"], "next_action": item["next_action"],
-                    "error_category": category if category in _FAILURE_CATEGORIES else "other",
+                    "error_category": category if category in task_progress.FAILURE_CATEGORIES else "other",
                     "retryable": item.get("retryable") is True})
         elif kind == "agent_wait_result":
             feedback.append(item)
@@ -367,8 +363,12 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
     if conditions := planner_conditions(candidates):
         base["tools"] = [{k: v for k, v in item.items() if k != "precondition"} for item in candidates]
         base["preconditions"] = conditions
-        system += ("preconditions 指明本次运行须已读同一文件当前版本的参数映射。precondition_unmet 表示未执行。"
-                   "在授权范围内先读取，使用返回的版本标识；版本变化后重读并重新判断是否仍需提交。")
+        if any(rule["kind"] == "workspace_read_revision" for rule in conditions.values()):
+            system += ("preconditions 指明本次运行须已读同一文件当前版本的参数映射。precondition_unmet 表示未执行。"
+                       "在授权范围内先读取，使用返回的版本标识；版本变化后重读并重新判断是否仍需提交。")
+        if any(rule["kind"] == "local_guard" for rule in conditions.values()):
+            system += ("local_guard 按 fields 核实操作前提。precondition_unmet 表示未执行。"
+                       "仅在 verify_with 可见且获准时按需查证，不能绕过限制或使用隐藏工具。")
     if readers := context_reads.available(context, agent):
         if coordination and "knowledge" in readers:
             system += ('首次委派需要查库的分工时加 resources=["knowledge"]。成员仅本地检索已选库。'
@@ -543,6 +543,8 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             disclosed = {tool["tool_key"] for tool in candidates}
             data["prior_turn"] = {**prior_turn, "steps": [
                 step for step in prior_turn["steps"] if step["tool_key"] in disclosed]}
+            if "unfinished" in prior_turn:
+                data["prior_turn"]["unfinished"] = [row for row in prior_turn["unfinished"] if row["tool_key"] in disclosed]
             instruction += ("\nhistory 最后一对 user 是未完成的原请求，assistant 是追问，task 是本轮回复。"
                             "先判断是否换题，换题则独立处理。若直接回答追问，将给出的值填入对应参数，区分值本身与句末标点。"
                             "历史步骤不作本轮证据或授权。")
@@ -560,6 +562,8 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             failures = {row.get("error_category") for row in execution.get("recent_feedback", ())
                         if row.get("source_type") == "tool_quality_feedback" and row.get("outcome") == "failed"
                         and row.get("quality_status") == "not_applicable"}
+            if any(row.get("timing") in {"earlier_read", "same_batch"} for row in execution.get("observations", ())):
+                data["next_step"] += "earlier_read 在变更前，same_batch 与变更并发，均不能证明现状。后续查询也须核对对象，不能代替变更回执。"
             if "business_rejected_no_effect" in failures:
                 data["next_step"] += "业务拒绝的操作未生效，不能当作成功。勿重查已知状态，先修复并核实前提，再提交仍未完成的操作。"
             if "side_effect_unknown" in failures:
@@ -574,7 +578,11 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             hints["file_goal_hint"] = hint
         if ordinary:
             disclosed = {tool["tool_key"] for tool in candidates}
-            if progress := task_progress.progress_hint(agent, disclosed):
+            review = None
+            if conditions and any(row.get("expected_lookup") for row in agent.get("step_status", ())):
+                from app.services.tools.guard_review import review as guard_review
+                review = guard_review(agent, conditions, candidates, execution, state["sources"])
+            if progress := task_progress.progress_hint(agent, disclosed, review=review):
                 hints["pending_targets"] = progress
             if previous_task and not prior_turn:
                 prior = task_progress.previous_hint(previous_task, candidates, repeated=task_progress.repeated_request(context))
@@ -984,7 +992,7 @@ def independent_file_read_ids(calls):
     return {call.call_id for call in calls if call.tool_key == "workspace.files.read" and call.call_id in independent}
 
 
-def _check_failed_retries(calls, planner, ledger):
+def _check_failed_retries(calls, planner, ledger, agent):
     """仅纠正已知失败的独立只读调用。依赖解析、写入和最终去重仍由工作流负责。"""
     if not ledger or not calls:
         return
@@ -995,6 +1003,7 @@ def _check_failed_retries(calls, planner, ledger):
             continue
         prior = ledger.blocking_outcome_for(fingerprint=ToolWorkflowService.call_fingerprint_for(call))
         if prior and prior.execution_status == "failed" and not prior.retryable and not prior.depends_on:
+            task_progress.rejected_repeat(agent, call.tool_key, prior.call_fingerprint)
             raise ToolSchemaValidationError("calls 中有不可原样重试的失败调用。请核对参数、改用获准的其他方法或澄清。")
 
 
@@ -1099,7 +1108,7 @@ def _checked_plan(planner, data, allowed, candidates, state, context):
             if all(type(args[k]) is int and args[k] == props[k].get("default") for k in fields):
                 call.arguments = {"file_id": args["file_id"]}
     ledger = state.get("call_ledger")
-    _check_failed_retries(plan.calls, planner, ledger)
+    _check_failed_retries(plan.calls, planner, ledger, state.get("agent_state", {}))
     if writes:
         from app.services.tools.workflow import ToolWorkflowService
         plan.agent_write_keys = writes
@@ -1113,6 +1122,7 @@ def _checked_plan(planner, data, allowed, candidates, state, context):
             raise ToolSchemaValidationError("重复调用须引用此前已返回的最新同工具变更回执。")
         if (ledger and not first.result_bindings
                 and ledger.repeats_write(ToolWorkflowService.call_fingerprint_for(first), plan.agent_repeat_of)):
+            task_progress.rejected_repeat(state.get("agent_state", {}), first.tool_key, ToolWorkflowService.call_fingerprint_for(first))
             raise ToolSchemaValidationError("同参变更已返回。请核对已有回执，必要时只读验证，勿原样重发。")
     # Auto 由后续模型决策选择其他路径，禁止执行器据旧默认值自行切换服务。
     plan.fallback_tool_key = None

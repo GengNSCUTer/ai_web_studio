@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 
 from app.services.tokenizer_service import TokenizerEstimator
-from app.services.tools import runtime_codec
+from app.services.tools import runtime_codec, task_progress
 from app.services.tools.agent_planning import (
     _checked_plan, _messages, _native_decision, _native_request, prepare_observations,
 )
@@ -240,7 +240,8 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         original = call("apply", "private-value")
         plan = self.plan(original)
         replay = self.plan(original)
-        await self.execute(plan, executor)
+        outcomes = await self.execute(plan, executor)
+        task_progress.settle_steps(self.state["agent_state"], outcomes, write_keys=plan.agent_write_keys)
         snapshot = runtime_codec.dumps(self.state["call_ledger"])
         self.assertNotIn("private-value", snapshot)
         self.state["call_ledger"] = runtime_codec.loads(snapshot)
@@ -253,6 +254,9 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         await self.execute(self.plan(call("peek", "x")), executor)
         with self.assertRaisesRegex(ToolSchemaValidationError, "已返回"):
             self.plan(original)
+        messages, *_ = _messages(self.state, self.context, self.tools, observation, TokenizerEstimator(), 8192, "")
+        self.assertEqual(json.loads(messages[-1]["content"])["pending_targets"]["steps"][0]["rejected"], 1)
+        self.assertNotIn("private-value", str(messages))
         self.assertEqual((await self.execute(replay, executor))[0].error_category, "already_returned")
         for step in (self.plan(original, check=dict(missing="none", repeat_of=1)), self.plan(call("apply", "y"))):
             await self.execute(step, executor)

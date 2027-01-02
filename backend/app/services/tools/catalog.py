@@ -47,6 +47,7 @@ class ToolCatalog:
             )
         # 先保留账号 MCP 的标识，再让工作区禁用规则覆盖所有已安装工具。
         self._plugin_handlers = {}
+        self._plugin_guards = {}
         if settings.trusted_tool_plugins.strip():
             from app.services.tools.adapters import ToolAdapterRunner
             self._plugin_handlers = ToolAdapterRunner.install_plugins(self, settings.trusted_tool_plugins)
