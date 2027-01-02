@@ -88,11 +88,20 @@ class ActionPreflight(BaseModel):
     repeat_of: Annotated[int, Field(gt=0)] | None = None
 
 
+class ClarificationInput(BaseModel):
+    """只标明待用户补充的已披露参数，不能携带参数值。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    tool_key: str = Field(min_length=1, max_length=220)
+    argument: str = Field(min_length=1, max_length=256)
+
+
 class AgentDecisionInput(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     action: AgentAction
     preflight: ActionPreflight | None = None
+    clarification: ClarificationInput | None = None
     resource: str = Field(default="", max_length=32)
     calls: list[AgentPlanCallInput] = Field(default_factory=list, max_length=MAX_CALLS_PER_PLAN)
     evidence_needs: list[EvidenceNeed] | None = Field(default=None, max_length=6)

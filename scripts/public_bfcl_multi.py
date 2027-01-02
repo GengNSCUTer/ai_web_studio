@@ -18,6 +18,7 @@ from app.services.tools.catalog import ToolCatalog
 from app.services.tools.executor import ToolExecutor
 from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.tools.schemas import ExternalSource, HostAccess, ToolBusinessRejection, ToolDefinition
+from app.services.tools.task_progress import settle_steps, turn_summary
 from app.services.tools.validation import ToolSchemaValidationError
 from app.services.tools.workflow import ToolRunCallLedger, ToolWorkflowService
 from scripts.evaluate_planner_deepseek import LLMToolPlanner
@@ -57,7 +58,8 @@ class ObservedLedger(ToolRunCallLedger):
 
 
 class Turn:
-    def __init__(self, query, history, docs, world):
+    def __init__(self, query, history, docs, world, *, previous_task=None):
+        self.previous_task = previous_task
         self.world = world
         self.events = []
         self.markers = []
@@ -128,7 +130,8 @@ class Turn:
                 untrusted=True, display_text=text[:PROJECTION["max_chars_per_source"]]))
         limit = WINDOW - Probe.output_limit
         messages, size, _ = _messages(self.state, self.context, self.tools, observation, TOK, limit, self.correction,
-                                      runtime=RUNTIME)
+                                      runtime=RUNTIME,
+                                      previous_task=self.previous_task if self.state["round_index"] == 1 else None)
         payload = json.loads(messages[1]["content"])
         if size > limit or payload["tools"] != self.tools or payload["task"] != self.context.query:
             raise RuntimeError("题面或工具缺失")
@@ -193,6 +196,7 @@ class Turn:
                 await self.workflow.run_wave(wave, **options, deadline=None,
                                              dispatch=lambda call: lambda: self._execute(call))
             result = self.workflow.finish_round(wave, plan)
+            settle_steps(self.state["agent_state"], result.step_outcomes, calls=plan.calls)
             self._observe(result.step_outcomes)
             self.state["sources"].extend(result.sources)
             self.state["observations"].extend(
@@ -217,8 +221,9 @@ async def conversation(case, provider=None):
     meta, item, docs, gold = case
     world, reference = World(item), World(item)
     history, scores = [], []
+    previous = None
     for (query, visible), answers in zip(turns(item, docs), gold, strict=True):
-        turn = Turn(query, history, visible, world)
+        turn = Turn(query, history, visible, world, previous_task=previous)
         issues = set()
         steps = []
         if provider is None:
@@ -236,6 +241,9 @@ async def conversation(case, provider=None):
             steps.append(dict(action=action, events=turn.markers[start:]))
             if action not in ("call", "inspect", "discover", "repair"):
                 break
+        # 相邻用户轮只传实际决策和工作流状态。耗尽预算或无效输出不能作为已结束的任务。
+        previous = (turn_summary(turn.state["agent_state"], action, turn.tools)
+                    if action in ("finish", "clarify") else None)
         history.extend([dict(role="user", content=query),
                         dict(role="assistant", content="\n".join([*(receipt(e) for e in turn.events), action]))])
         expected = [reference.invoke(*reference.parse(c)) for c in answers]

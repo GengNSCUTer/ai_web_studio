@@ -65,6 +65,28 @@ def execution_diagnostics(rows):
     return dict(same_write=dict(same_write), first_flags=dict(first_flags), carried=carried)
 
 
+def extra_write_diagnostics(rows):
+    """只对已校验的分步记录给出额外模拟写的报错下界。没有报错不代表实际改变了状态。"""
+    counts = Counter()
+    for row in rows:
+        for turn in row["scores"]:
+            if "unexpected_write" not in turn["flags"]:
+                continue
+            events = (e for step in turn["steps"] for e in step["events"])
+            writes = Counter((name, "error" in e) for name, e in zip(turn["actual"], events, strict=True)
+                             if name in WRITES)
+            # 参数已脱敏。同名调用无论先后都可能匹配，只能用参考总次数推断下界。
+            states = {failed for _, failed in writes}
+            if len(states) > 1:
+                expected = Counter(turn["expected"])
+                states = {failed for (name, failed), count in writes.items() if count > expected[name]}
+                counts["uncertain"] += len(states) < 2
+            counts["failed"] += True in states
+            counts["not_failed"] += False in states
+            counts["aligned"] += turn["state_ok"]
+    return counts
+
+
 def _check_steps(turn, counts):
     # 事件顺序与 actual 一致。重复标记引用本轮前面的同名调用，从 1 起算。
     steps = turn.get("steps")

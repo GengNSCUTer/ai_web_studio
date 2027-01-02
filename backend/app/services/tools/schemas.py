@@ -153,6 +153,7 @@ class ToolDefinition:
     independent_approval: bool = False
     external_network_side_effect: bool = False
     sandbox_workspace_action: bool = False
+    precondition: dict[str, str] = field(default_factory=dict)
 
     @property
     def private_artifact_output(self) -> bool:
@@ -224,6 +225,8 @@ def tool_execution_snapshot(definition: ToolDefinition) -> dict[str, Any]:
         "quality_contract": definition.quality_contract,
         "evidence_projection": definition.evidence_projection,
     }
+    if definition.precondition:
+        canonical["precondition"] = definition.precondition
     if definition.adapter_type == "sandbox":
         canonical["sandbox_capabilities"] = {
             "requires_worker": definition.requires_sandbox_worker,

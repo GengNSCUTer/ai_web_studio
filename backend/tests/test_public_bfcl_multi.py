@@ -87,6 +87,41 @@ class MultiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("x.txt", prompts[-1]["history"][-1]["content"])
         self.assertNotIn("x.txt", str(prompts[0]))
 
+    async def test_recovery_uses_last_decision_and_current_disclosure_only(self):
+        prompts = []
+        replies = iter([dict(action="clarify", clarification=dict(tool_key="bfcl.cat", argument="file_name")),
+                        dict(action="call", calls=[dict(tool_key="bfcl.touch", arguments={"file_name": "x.txt"})]),
+                        dict(action="finish"), dict(action="finish")])
+
+        class Fake:
+            async def ask(self, messages):
+                prompts.append(json.loads(messages[1]["content"]))
+                return json.dumps(next(replies))
+
+        self.item.update(question=[[dict(role="user", content="create")], [], [dict(role="user", content="done")]],
+                         missed_function={"1": ["touch"]})
+        await conversation((dict(id="hidden-case"), self.item, self.docs, [[], ["touch('x.txt')"], []]), Fake())
+        self.assertNotIn("bfcl.touch", str(prompts[0]))
+        self.assertNotIn("previous_task", prompts[0])
+        previous = prompts[1]["previous_task"]
+        self.assertEqual(previous["newly_disclosed"], ["bfcl.touch"])
+        self.assertNotIn("action", previous)
+        self.assertNotIn("clarification", previous)
+        self.assertNotIn("x.txt", str(prompts[1]))
+        self.assertNotIn("previous_task", prompts[2])
+        self.assertNotIn("hidden-case", str(prompts))
+        self.assertNotIn("previous_task", prompts[-1])
+        self.assertFalse(prompts[-1]["execution"].get("returned_writes"))
+
+        prompts.clear()
+        question = dict(tool_key="bfcl.cat", argument="file_name")
+        replies = iter([dict(action="clarify", clarification=question), dict(action="finish")])
+        self.item.pop("missed_function")
+        self.item["question"] = [[dict(role="user", content=q)] for q in ("read", "example.txt")]
+        await conversation(({}, self.item, self.docs, [[], []]), Fake())
+        self.assertEqual(prompts[1]["previous_task"]["clarification"], question)
+        self.assertNotIn("newly_disclosed", prompts[1]["previous_task"])
+
     def test_no_masking_by_final_state(self):
         read = Event("cat", {"file_name": "x"}, {"file_content": "a"})
         wrong = Event("cat", {"file_name": "y"}, read.response)

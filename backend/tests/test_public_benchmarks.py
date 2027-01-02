@@ -143,6 +143,25 @@ class PublicBenchmarksTest(unittest.TestCase):
             with patch.dict(target, changes), self.assertRaises(ValueError):
                 verify(report, manifest)
 
+    def test_extra_write_errors_are_not_all_errors_in_the_turn(self):
+        from scripts.public_bfcl_report import extra_write_diagnostics
+
+        def sample(actual, expected, *flags):
+            return dict(actual=actual, expected=expected, flags=["unexpected_write", *flags], state_ok=True,
+                        steps=[dict(events=[{"error": {}}, {}])])
+
+        retry = sample(["startEngine", "startEngine"], ["startEngine"])
+        # 可能第一次错参、第二次匹配，也可能第一次匹配、第二次多调。
+        self.assertEqual(extra_write_diagnostics([dict(scores=[retry])]),
+                         dict(failed=0, not_failed=0, uncertain=1, aligned=1))
+        mixed = sample(["cd", "touch"], [])
+        ambiguous = sample(["cd", "touch"], ["cd", "touch"], "wrong_arguments")
+        partial = sample(["cd", "touch"], ["touch"], "wrong_arguments")
+        single = sample(["cd", "cd"], ["cd"])
+        single["steps"][0]["events"] = [{}, {}]
+        self.assertEqual(extra_write_diagnostics([dict(scores=[mixed, ambiguous, partial, single])]),
+                         dict(failed=2, not_failed=2, uncertain=2, aligned=4))
+
     def test_followup_matches_ordered_cases_and_real_cards(self):
         dataset = suite.read(suite.EVALS / "personal_followup_v1.json")
         report = suite.read(suite.EVALS / "results/personal_followup_inbox.json")

@@ -1207,6 +1207,11 @@ class ToolWorkflowService:
         error_message = call_result.error_message or ""
         # 只有执行器处理受信异常时才会赋予错误结果这两种语义。业务拒绝不进入质量兜底。
         rejection = getattr(call_result, "result_semantics", None)
+        if call_result.status == "skipped" and rejection == "precondition_unmet":
+            return ToolStepResult(
+                call=call, execution_status="blocked", error_category=rejection, quality_reasons=[rejection],
+                quality_action="replan", call_fingerprint=call_fingerprint, events=events, error_message=error_message,
+            )
         if call_result.status == "error" and rejection in ("business_rejected_no_effect", "side_effect_unknown"):
             return ToolStepResult(
                 call=call, error_category=rejection, quality_reasons=[rejection],

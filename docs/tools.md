@@ -49,9 +49,21 @@ Auto 的 `AUTO_TARGET_ROUNDS`、`AUTO_TARGET_CALLS`、`AUTO_CALLS_PER_PLAN`、`A
 
 Auto 处理有状态工具时，模型可在同次决策中用 `preflight` 声明剩余目标所需的工具和缺失条件。[规划器](../backend/app/services/tools/agent_planning.py)发现缺用户输入、缺必要能力或目标工具未加载时拒绝整批调用，要求澄清、查目录或结束。能通过只读查询补齐条件时，该批只能查询。已知参数的顺序操作可设 `ordered=true`，系统会补入 `depends_on`，前一步未通过则阻断后续步骤。仍需按回执判断的操作应分开规划。旧式调用可省略声明，系统无法据此识别所有未说明的条件。
 
-借鉴 [DeepSeek Harness 的任务清单](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/todo/tool-todo/README.md)，`pending_targets` 只保留最近一次有效调用计划声明但尚未安排的工具，仅在预算有余时提示仍可见的项，不跨用户请求、不授予权限。
+借鉴 [DeepSeek Harness 的任务清单](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/todo/tool-todo/README.md)，普通 Auto 在同一次运行中合并 `preflight.targets` 已声明但尚未安排的工具。`pending_targets` 单列失败、阻断和已返回的步骤。只有相同工具和最终参数通过执行及质量校验，才可消除对应失败。无法确认参数一致时仍需复核。提示只使用剩余预算，不能自动重试或证明用户目标已完成。见[步骤结算测试](../backend/tests/test_tool_task_progress.py)。
+
+缺少用户才能给出的信息时，`clarify` 可用 `clarification` 标明一个已披露的 `tool_key` 和输入字段名 `argument`，不附参数值。未声明字段仍可正常追问。下一条回复只在[聊天补参检查](../backend/app/services/tools/previous_turn.py)通过后参考上轮动作和相关步骤，按本轮工具和权限重新规划。已给的参数可直接使用，未授权写入仍需确认。见[补参测试](../backend/tests/test_agent_previous_turn.py)。
 
 同一次 Auto 运行中，最近一笔通过执行和质量校验的变更会保留回执。只读核验不会清除它。再次提交相同工具和最终参数会被拦截，用户确实要求重复时可用 `preflight.repeat_of` 引用上一笔回执。其他变更可能已改变状态，因此系统只比较最近一笔。引用回执不会解除权限、审批或不可重试的失败。空回执不能证明操作失败，工具返回也不能证明业务目标已经达成。见[前置条件与回执测试](../backend/tests/test_agent_preflight.py)。
+
+工具还可通过 [`precondition`](../backend/app/services/tools/preconditions.py) 声明必须由宿主查证的前置条件。以 Auto 文件修订和本地只读插件为例，下面把插件的两个字符串输入字段映射到工作区文件和版本。
+
+```json
+{"precondition":{"kind":"workspace_read_revision","file_id":"document","revision_id":"version"}}
+```
+
+文件参数必须是必填项。两个映射字段不能相同，不能使用敏感名、默认值或固定参数。仅在本轮候选中有 `workspace.files.read` 时，规划器才提示该工具名。模型可显式先读后调用，同批时用 `depends_on` 指定顺序，必要时用 `result_bindings` 从 `/sources/0/metadata/raw/revision_id` 绑定版本。工具描述和插件自报的成功信息都不能代替本次运行中通过质量校验的内置正文读取。读取一页只证明读过该版本，不证明读完全文。
+
+执行前复核文件权限、最新版本和正文。资料更新后需重读并重新判断原动作是否仍适用。`precondition_unmet` 表示缺少有效读取证据，本次没有执行目标动作，不产生变更回执，也不解锁下游。模型可在预算内补读后显式重提。系统保留尝试记录，不自动读取或写入，审批和最终版本比较仍按原规则执行。映射变化会改变工具执行快照。见[前置条件与接管测试](../backend/tests/test_tool_preconditions.py)。
 
 受信适配器收到明确的业务拒绝时，应抛出 [`ToolBusinessRejection`](../backend/app/services/tools/schemas.py)。默认按可能已部分生效处理，阻断同参重发。只有能证明操作完全未生效时才传 `no_effect=True`。此时模型可以修正参数或核实前提。原参数须等后续业务写入成功且通过质量校验，才能由模型重新提交。并发同批的写入和只读查询都不能解除阻断。拒绝不会产生成功来源或变更回执，不解锁严格依赖，不触发自动重试或兜底。规划反馈只含受控类别与建议动作。工具正文和普通元数据里的 `error` 不能声明执行状态。见[业务拒绝与恢复测试](../backend/tests/test_tool_business_rejection.py)。
 

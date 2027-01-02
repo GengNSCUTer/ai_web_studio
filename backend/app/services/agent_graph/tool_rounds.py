@@ -15,6 +15,7 @@ from app.services.tools.agent_requirements import apply_requirement_report, chec
 from app.services.tools.agent_goals import current_goals, goal_steps, FILE_LOOKUP_SCOPE
 from app.services.tools.file_edit_intent import edit_requested
 from app.services.tools.planner import LLMToolPlanner
+from app.services.tools.task_progress import settle_steps, turn_summary
 
 from app.services.tools.schemas import ExternalContextResult, ToolTraceEvent
 from app.services.tools.workflow import (ToolRunCallLedger, ToolWorkflowAggregate,
@@ -472,6 +473,12 @@ def _process_agent_decision(state, context):
     return False
 
 
+def _ordinary_task(context):
+    return (context.adaptive and not context.skill_context and not getattr(context, "team_member", None)
+            and getattr(context, "team_board", None) is None
+            and not getattr(getattr(context, "persistence", None), "shared_budget", False))
+
+
 def observe_round(state, context, workflow_result) -> bool:
     """合并质量、依赖和完成反馈；返回是否需要下一轮。"""
     persistence = context.persistence
@@ -501,7 +508,9 @@ def observe_round(state, context, workflow_result) -> bool:
     steps = getattr(workflow_result, "step_outcomes", ())
     quality_feedback = list(getattr(workflow_result, "feedback", []) or [])
     if context.adaptive:
-        # 只保留最近一次执行的失败。后续定位成功时，旧失败不能挤占新证据。
+        if steps and _ordinary_task(context):
+            settle_steps(state["agent_state"], steps, calls=state["plan"].calls)
+        # 原始反馈只保留最近一批。跨批复核依靠检查点中的脱敏步骤状态。
         state["observations"] = [item for item in state["observations"]
                                  if item.get("source_type") not in {"tool_error_feedback", "tool_quality_feedback"}]
         failures = [failure_feedback(step) for step in steps if step.execution_status in {"failed", "blocked"}]
@@ -795,8 +804,15 @@ def finish(state, context) -> ExternalContextResult:
     terminal = next((event for event in reversed(state["events"]) if event.type == "tool_agent_terminal"), None)
     if terminal is None:
         _agent_stop(state, context, state["terminal_reason"], action=state["next_action"])
+        terminal = state["events"][-1]
     else:
         terminal.payload.setdefault("budget", state["budget"].to_trace_payload())
+    if (plan := state.get("plan")) and _ordinary_task(context):
+        keys = next((event.get("schema_keys", ()) for event in plan.trace_events
+                     if event.get("type") == "tool_candidate_selection"), ())
+        tools = [{"tool_key": key} for key in keys]
+        if summary := turn_summary(state["agent_state"], plan.agent_action, tools):
+            terminal.payload["task_progress"] = summary
     execution_status_text = ""
     if state["terminal_reason"] == "tool_wall_clock_budget_exhausted":
         # 状态来自代码，不是工具正文；最终模型也需知道本次任务没有全部完成。

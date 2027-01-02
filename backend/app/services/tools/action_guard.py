@@ -200,7 +200,9 @@ class ToolActionGuard:
             metadata = source.get("metadata", {}) if isinstance(source, dict) else getattr(source, "metadata", {})
             metadata = metadata if isinstance(metadata, dict) else {}
             if (kind == "workspace_file_read" and metadata.get("tool_key") == "workspace.files.read"
-                    and metadata.get("file_id") and metadata.get("content_hash")
+                    and getattr(source, "provider", "") == "workspace" and metadata.get("quality_status") == "valid"
+                    and metadata.get("result_semantics", "evidence") == "evidence" and metadata.get("page_body_chars")
+                    and all(isinstance(metadata.get(k), str) and metadata[k] for k in ("file_id", "revision_id", "content_hash"))
                     and not metadata.get("agent_evidence_stale")):
                 self.read_revisions[metadata["file_id"], metadata.get("revision_id")] = metadata["content_hash"]
             raw = metadata.get("raw") or {}

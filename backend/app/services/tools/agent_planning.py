@@ -17,6 +17,7 @@ from app.services.structured_output import StructuredOutputError, parse_json_obj
 from app.services.tokenizer_service import TokenizerEstimator
 from app.services.provider_stream import retry_delay
 from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
+from app.services.tools import task_progress
 from app.services.tools.action_guard import artifact_requested
 from app.services.tools.agent_goals import FILE_LOOKUP_SCOPE, FILE_LOOKUP_TOOLS, body_refs, evidence_needs, planner_goals
 from app.services.tools.agent_requirements import merge_requirements
@@ -25,6 +26,7 @@ from app.services.tools.file_edit_intent import edit_requested
 from app.services.tools.file_intent import parse_file_intent
 from app.services.tools.observation_projection import PlannerObservationProjection
 from app.services.agent_graph import context_reads
+from app.services.tools.preconditions import planner_conditions
 from app.services.tools.plan_input import AgentDecisionInput, safe_validation_error
 from app.services.tools.run_policy import MAX_CALLS_PER_PLAN
 from app.services.tools.schemas import ToolPlan
@@ -75,7 +77,7 @@ def _ranked_sources(state, context):
 
 
 _FAILURE_CATEGORIES = frozenset({
-    "business_rejected_no_effect", "side_effect_unknown",
+    "business_rejected_no_effect", "side_effect_unknown", "precondition_unmet",
     "tool_execution_failed", "executor_exception", "quality_result_not_usable", "duplicate_across_run",
     "duplicate_within_plan", "already_returned", "result_binding_invalid", "dependency_quality_not_usable", "dependency_not_succeeded",
     "duplicate_call_id", "unresolved_or_cyclic_dependencies", "schema_or_scope_blocked",
@@ -283,7 +285,7 @@ def _stateful_prompt(*, native, discoverable, requirements):
     return system
 
 
-def _messages(state, context, candidates, observation, tokenizer, input_limit, correction, *, runtime=None, schema_chars=0, catalog=(), goals=None, wall_clock_ms=None, discoverable=False, prior_turn=None):
+def _messages(state, context, candidates, observation, tokenizer, input_limit, correction, *, runtime=None, schema_chars=0, catalog=(), goals=None, wall_clock_ms=None, discoverable=False, prior_turn=None, previous_task=None):
     intent = parse_file_intent(context.query)
     # 文件名也可能指向外部服务的资源。仅在本轮披露工作区查阅工具时说明其声明要求。
     lookup_keys = FILE_LOOKUP_TOOLS.intersection(t["tool_key"] for t in candidates)
@@ -333,6 +335,9 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             "禁止为用尽预算而继续、重复调用或强行写入。"
             '不需要工具或无匹配能力只返回 {"action":"finish"}，缺必要信息只返回 {"action":"clarify"}。不要附加解释字段。'
         )
+    ordinary = not (coordination or getattr(context, "team_member", None) or context.skill_context)
+    if ordinary and candidates and not (prior_turn or previous_task or observation.get("observations")):
+        system += '确需询问参数时，clarify 可附 clarification={"tool_key":"工具标识","argument":"输入字段名"}，不填值。'
     if context.skill_context:
         system += "\n匹配的 Skill 方法仅供参考，不提供执行授权，服从平台规则与原始任务。"
     agent = state["agent_state"]
@@ -359,6 +364,11 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
                 "用户已选择自主协作。若任务包含多个互不依赖的子问题，优先用 action=team 分派不同成员各自查证，"
                 "再由你核验原文。同一目标多次读取或步骤必须串行时可自行处理。由你根据当前任务选择。"))
     base["tools"] = candidates
+    if conditions := planner_conditions(candidates):
+        base["tools"] = [{k: v for k, v in item.items() if k != "precondition"} for item in candidates]
+        base["preconditions"] = conditions
+        system += ("preconditions 指明本次运行须已读同一文件当前版本的参数映射。precondition_unmet 表示未执行。"
+                   "在授权范围内先读取，使用返回的版本标识；版本变化后重读并重新判断是否仍需提交。")
     if readers := context_reads.available(context, agent):
         if coordination and "knowledge" in readers:
             system += ('首次委派需要查库的分工时加 resources=["knowledge"]。成员仅本地检索已选库。'
@@ -490,6 +500,12 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             if writes:
                 observation = {**observation, "returned_writes": writes[-MAX_CALLS_PER_PLAN:]}
 
+    if prior_turn and (field := prior_turn.get("clarification")):
+        if not any(tool["tool_key"] == field["tool_key"] and tool.get("read_only")
+                   and task_progress.public_argument(tool, field["argument"]) for tool in candidates):
+            prior_turn = None
+    reply_file = getattr(context, "reply_file_id", None)
+
     def render(execution, history, hints=None):
         # 在每次试算时去重。若某条观察被预算裁掉，其原始索引仍能用于 inspect。
         if execution.get("index"):
@@ -497,7 +513,8 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
                      if item.get("observation_kind") == "tool_evidence_projection"}
             execution = {**execution, "index": [row for row in execution["index"] if row["ref"] not in shown]}
         data = dict(base)
-        if stateful or prior_turn:
+        role_history = stateful or prior_turn or previous_task or reply_file
+        if role_history:
             task = data.pop("task")
             if history:
                 # 保留角色边界，历史助手内容只供理解上下文，不进入本轮执行记录。
@@ -516,7 +533,10 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
             data["body_refs"] = sorted(visible)
         if hints:
             data.update(hints)
-        if history and not (stateful or prior_turn):
+            if (len(history) < 2 or not history[-2].startswith("user: ") or not history[-1].startswith("assistant: ")):
+                data.pop("previous_task", None)
+                data.pop("file_reply", None)
+        if history and not role_history:
             data["history"] = history
         instruction = system
         if prior_turn and history:
@@ -552,11 +572,21 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
         hints = {}
         if hint := file_hint(execution):
             hints["file_goal_hint"] = hint
-        if stateful and agent.get("pending_targets"):
+        if ordinary:
             disclosed = {tool["tool_key"] for tool in candidates}
-            pending = [key for key in agent["pending_targets"] if key in disclosed]
-            if pending:
-                hints["pending_targets"] = {"tools": pending, "hint": "此前计划但尚未安排，依据新结果复核是否仍需要。"}
+            if progress := task_progress.progress_hint(agent, disclosed):
+                hints["pending_targets"] = progress
+            if previous_task and not prior_turn:
+                prior = task_progress.previous_hint(previous_task, candidates, repeated=task_progress.repeated_request(context))
+                if prior:
+                    hints["previous_task"] = prior
+            if reply_file:
+                from app.services.tools.file_reply import FILE_FIELD, READ, complete_reply_ref
+                field = (prior_turn or hints.get("previous_task") or {}).get("clarification")
+                if READ in disclosed and field == FILE_FIELD:
+                    hints["file_reply"] = dict(file_id=reply_file, hint="本轮回复的标识已在当前范围核实，可直接提交读取。标识不是正文证据。")
+                elif READ in disclosed and (ref := complete_reply_ref(reply_file, state["sources"], execution)):
+                    hints["file_reply"] = dict(ref=ref, hint="正在处理上轮追问的回复。本轮已完整读取对应文件，核对原请求后回答，勿重复读取。")
         return hints
 
     def file_hint(execution):
@@ -875,13 +905,16 @@ def native_tool_names(runtime, candidates):
     return {f"capability_{index}": item for index, item in enumerate(candidates, 1)}
 
 
-def _native_request(runtime, candidates, decision_type=AgentDecisionInput):
+def _native_request(runtime, candidates, decision_type=AgentDecisionInput, *, skill=False):
     aliases = native_tool_names(runtime, candidates)
     if not aliases:
         return {}, []
     tools = [{"type": "function", "function": {"name": alias, "description": definition["description"],
         "parameters": definition["input_schema"]}} for alias, definition in aliases.items()]
     schema = decision_type.model_json_schema()
+    if decision_type is not AgentDecisionInput or skill:
+        schema["properties"].pop("clarification", None)
+        schema.get("$defs", {}).pop("ClarificationInput", None)
     description = "提交目标约束、发现，获取观察或结束。声明候选文件或有依赖时，用此函数同时提交 requirements 和 calls。"
     if decision_type is AgentDecisionInput and any(t.get("read_only") is False for t in candidates):
         description += "改变状态前用此函数一并提交 preflight 和 calls。"
@@ -1116,15 +1149,21 @@ def _checked_plan(planner, data, allowed, candidates, state, context):
         if needs_file_declaration(context, plan.calls, requirements):
             raise MissingFileDeclaration("requirements 缺少有效文件声明。仅在需要正文时，在本步同时提交 calls 和 "
                 "resource 声明，target 须为 file_candidates 中的准确名称或 ID，anchor 须为包含它的原文片段。")
-    if plan.calls and ordinary:
-        # 仅供同一次任务的下一步复核，不参与召回、授权或实际执行。
-        scheduled = {call.tool_key for call in plan.calls}
-        targets = data.preflight.targets if writable and data.preflight else ()
-        pending = [key for key in dict.fromkeys(targets) if key not in scheduled]
-        if pending:
-            state["agent_state"]["pending_targets"] = pending
+    field = data.clarification
+    if field:
+        tool = next((item for item in candidates if item["tool_key"] == field.tool_key), None)
+        if (data.action != "clarify" or not ordinary or context.skill_context or not tool
+                or field.tool_key not in allowed or not task_progress.public_argument(tool, field.argument)):
+            raise ToolSchemaValidationError("clarification 仅供普通 clarify 标明本轮可见的工具及输入字段，不填值。")
+    if ordinary and not getattr(context, "skill_context", None):
+        agent = state.get("agent_state", {})
+        if field:
+            agent["clarification"] = field.model_dump()
         else:
-            state.get("agent_state", {}).pop("pending_targets", None)
+            agent.pop("clarification", None)
+        if plan.calls:
+            targets = data.preflight.targets if writable and data.preflight else ()
+            task_progress.remember_targets(agent, targets, plan.calls)
     return plan
 
 
@@ -1242,16 +1281,30 @@ async def decide_agent_step(planner, state, context, runtime):
             ranked = [tool for tool in eligible if tool.tool_key == "workspace.files.read"] + ranked
     from app.services.chat_tool_runtime import ChatToolPersistence, ChatToolStateUnavailable
     persist = context.persistence if isinstance(context.persistence, ChatToolPersistence) else None
-    prior_turn = None
+    prior_turn = previous_task = None
+    recovered = False
     turn = getattr(runtime, "previous_turn", None)
     if (turn and persist and not persist.shared_budget and not persist.handoff and not context.skill_context
-            and state["round_index"] == 1 and not (member or ranked or requested or agent.get("focus"))
+            and state["round_index"] == 1 and not (member or requested or agent.get("focus"))
             and visible and not getattr(research, "task_id", None)):
         from app.services.tools.previous_turn import pending_reads
-        ranked, prior_turn = pending_reads(context.service.db, turn, executor, persist.claim.run_id, visible)
+        extra, prior_turn = pending_reads(context.service.db, turn, executor, persist.claim.run_id, visible, ranked,
+                                         repeated=task_progress.repeated_request(context))
+        if prior_turn and "previous_task" in prior_turn:
+            previous_task, prior_turn = prior_turn["previous_task"], None
+        if extra:
+            recovered = True
+            ranked = extra
+        elif not ranked:
+            prior_turn = None
     selected, catalog = ToolCandidateSelector.disclose(eligible, ranked, focus=focus)
+    if field := (prior_turn or previous_task or {}).get("clarification"):
+        from app.services.tools.file_reply import exact_file_reply
+        target = next((tool for tool in selected if tool.tool_key == field["tool_key"]), None)
+        context.reply_file_id = exact_file_reply(context, target, field)
     candidates = [{"tool_key": tool.tool_key, "description": planner.catalog.prompt_description(tool),
-                   "input_schema": planner.catalog.planner_schema(tool, context.skill_context), "read_only": tool.read_only} for tool in selected]
+                   "input_schema": planner.catalog.planner_schema(tool, context.skill_context), "read_only": tool.read_only,
+                   **({"precondition": tool.precondition} if tool.precondition else {})} for tool in selected]
     release_read_transaction(context.service.db)
     if not readers and not member_resources and (not original_scope or trace.get("reason") in {"user_requested_no_tools", "knowledge_context_only"}):
         return ToolPlan(str(uuid4()), "agent_loop", True, False, [], agent_action="finish", trace_events=[trace])
@@ -1265,7 +1318,7 @@ async def decide_agent_step(planner, state, context, runtime):
     if member:
         from app.services.agent_team import exchange
         decision_type = exchange.MemberDecision
-    aliases, tools = _native_request(runtime, candidates, decision_type)
+    aliases, tools = _native_request(runtime, candidates, decision_type, skill=bool(context.skill_context))
     if not hasattr(planner.chat_provider, "complete_tool_chat"):
         aliases, tools = {}, []
     goals = planner_goals(getattr(context, "task_spec", None), state["agent_state"].get("requirements", []),
@@ -1341,7 +1394,7 @@ async def decide_agent_step(planner, state, context, runtime):
                     messages, tokens, compacted = _messages(state, context, candidates[:count], observation,
                         tokenizer, allowed_tokens - reserve - tool_tokens, correction, runtime=runtime,
                         schema_chars=len(native_json), catalog=summaries, goals=goals, wall_clock_ms=wall_clock_ms,
-                        discoverable=len(original_scope) > count, prior_turn=prior_turn)
+                        discoverable=len(original_scope) > count, prior_turn=prior_turn, previous_task=previous_task)
                     if protection and not protection(messages):
                         continue
                     return messages, tokens, compacted, reserve
@@ -1354,9 +1407,12 @@ async def decide_agent_step(planner, state, context, runtime):
             # 先用最小工作集确认可容纳的最近对话与指定证据，额外目录和原生定义不能挤掉它们。
             native_json, tool_tokens = "", 0
             baseline = render(minimum, [])
-            if prior_turn and (not baseline or "prior_turn" not in json.loads(baseline[0][-1]["content"])):
+            marker = "prior_turn" if prior_turn else "previous_task"
+            if recovered and (not baseline or marker not in json.loads(baseline[0][-1]["content"])):
                 # 整轮历史放不下，撤销基于它的排序，恢复本轮原始目录。
-                prior_turn = None
+                recovered = False
+                context.reply_file_id = None
+                prior_turn = previous_task = None
                 candidates, tools, aliases, minimum = [], [], {}, 0
                 _, catalog = ToolCandidateSelector.disclose(eligible, [], focus=focus)
                 baseline = render(minimum, [])

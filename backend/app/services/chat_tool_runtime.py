@@ -26,6 +26,7 @@ from app.services.tools.agent_goals import goal_progress
 from app.services.tools.business_receipt import current_business_invocation, restore_business_receipt
 from app.services.tools.run_policy import ToolRunBudget, ToolRunPolicy
 from app.services.tools.quality import is_usable_tool_result
+from app.services.tools.preconditions import EDIT, current_revision_hash
 from app.services.tools.schemas import tool_execution_snapshot, ExternalSource, ToolTraceEvent, PlannedToolCall, ToolCallResult, redact_sensitive_arguments
 from app.services.tool_invocation_runtime import (
     InvocationOutcome, InvocationReceipt, InvocationRecoveryPolicy, InvocationRuntimeError, ToolInvocationRuntime, current_invocation_runtime,
@@ -738,6 +739,14 @@ class ChatToolPersistence:
                 self._verify_read_access(db, chat, executor, catalog, proof, sources=[])
                 executor.action_guard.public_urls[url] = proof
         self._verify_call_access(db, executor, definition, call, {"tool_snapshot": access["snapshot"]})
+        if definition.precondition:
+            from app.services.tools.credentials import ToolCredentialResolver
+            try:
+                current = current_revision_hash(db, executor, ToolCredentialResolver(db), catalog, call, definition.precondition)
+            except PermissionError:
+                raise InvocationRuntimeError("artifact_permission_changed", "读取前置条件的当前权限已变化。") from None
+            if not current:
+                raise InvocationRuntimeError("artifact_scope_changed", "读取前置条件引用的版本已变化。")
 
     def reuse_native_file_read(self, executor, call, sources):
         from app.services.tools.workflow import ToolWorkflowService
@@ -1305,6 +1314,10 @@ class ChatToolPersistence:
                 continue
             if prior.tool_snapshot != tool_execution_snapshot(definition):
                 return True, None, None
+            # 仅略过已结算、未进入审批服务的缺证据步骤。其他同意图的栅栏仍须逐个核对。
+            if (prior.tool_key == EDIT and prior.status == "precondition_unmet"
+                    and prior.artifact_id and prior.business_receipt is None):
+                continue
             receipt = prior.business_receipt
             return True, restore_business_receipt(db, chat, call, receipt), receipt
         return False, None, None
@@ -1330,6 +1343,10 @@ class ChatToolPersistence:
             artifact_type="chat_tool_result", content_json=codec.dumps(result),
             preview=f"{step.tool_key}：{result[0].status}", max_bytes=2 * 1024 * 1024)
         step.status = InvocationOutcome.from_result(result[0]).step_status
+        if (step.tool_key == EDIT and step.business_receipt is None and result[0].status == "skipped"
+                and result[0].result_semantics == "precondition_unmet" and not result[0].sources
+                and not any(event.type == "tool_call_start" for event in result[1])):
+            step.status = "precondition_unmet"
         step.artifact_id = artifact.id
         save_operation(step)
         return artifact.id

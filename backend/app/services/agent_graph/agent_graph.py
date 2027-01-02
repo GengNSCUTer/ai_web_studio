@@ -63,6 +63,8 @@ class AgentGraphContext:
     team_member: object = None
     # 仅本次图调用内标记已进入的 Task，原生缓存命中时不会进入 Task 函数。
     entered_tasks: set = field(default_factory=set)
+    # 只在当前图内关联补参后的读取，不进入检查点或事件。
+    reply_file_id: str | None = field(default=None, repr=False)
 
     @property
     def adaptive(self):

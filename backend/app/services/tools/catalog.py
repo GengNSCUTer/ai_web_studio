@@ -15,6 +15,7 @@ from app.services.tools.evidence_projection_profile import (
     valid_projection_name,
     validate_evidence_projection_profile,
 )
+from app.services.tools.preconditions import validate_precondition
 from app.services.tools.quality import validate_quality_contract
 from app.services.tools.onboarding import (
     ToolOnboardingContractError,
@@ -86,6 +87,8 @@ class ToolCatalog:
                 raise ValueError("工具标识无效或已存在")
             # 和内置清单共用质量与观察投影校验，嵌套结构不与调用方共享。
             installed[key] = self._parse_record(asdict(tool))
+            if installed[key].precondition and access is not HostAccess.LOCAL_READ:
+                raise ValueError("文件版本前置条件只允许用于本地只读扩展")
             installed[key].host_access = access
         self._definitions.update(installed)
         return installed
@@ -253,6 +256,7 @@ class ToolCatalog:
             read_only=bool(record.get("read_only", True)),
             quality_contract=dict(quality_contract),
             evidence_projection=evidence_projection,
+            precondition=validate_precondition(record),
             requires_sandbox_worker=record.get("requires_sandbox_worker") is True,
             sandbox_session=record.get("sandbox_session"),
             managed_authorization=record.get("managed_authorization") is True,

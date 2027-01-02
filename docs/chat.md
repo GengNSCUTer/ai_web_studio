@@ -201,7 +201,11 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 
 如果最近一轮问答放不下，普通和自动规划会尝试缩减可选索引、较低优先级的摘录，再减少次要条目。已选的反馈、指定证据和首要证据保持不变。仍放不下时保留原观察，不拆开问答，也不改动历史记录。这一处理借鉴了 [DeepSeek Harness 的工具结果裁剪](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/compaction/compaction-tool-result-pruner/src/index.ts)和 [Deep Agents 的近期上下文保留策略](https://github.com/langchain-ai/deepagents/blob/a0d4e8c9654b84e019c25752a01e9cdfe023260c/libs/deepagents/deepagents/middleware/summarization.py#L1238)。具体边界见[规划压缩测试](../backend/tests/test_planner_compaction.py)。
 
-普通 Auto 聊天收到简短回复时，本轮规则和语义排序优先。首步没有匹配工具，且上轮以追问结束时，[补参检查](../backend/app/services/tools/previous_turn.py)会核对同一会话紧邻的完整问答、生成版本和事件。历史已被摘要替代、裁剪或版本不符时跳过。检查通过后只提示本轮仍允许的只读工具和上批执行状态。旧失败供排查，原参数、结果和回执不带入本轮证据，写入须有本轮授权。是否换题仍由模型结合回复判断。见[补参测试](../backend/tests/test_agent_previous_turn.py)。
+普通前台 Auto 追问缺少的参数时，可以直接回复该值。[补参检查](../backend/app/services/tools/previous_turn.py)只关联同一会话紧邻的完整问答，核对用户、项目、消息和生成版本。问答已被摘要替代、历史或事件被裁剪、版本不符时跳过。连续追问只关联最近一次，模型仍需判断回复是否换题。
+
+本轮已匹配工具时，保留原排序，只提示与当前工具相关的缺口。原样重提请求且本次披露了新工具时，按当前能力重新核对前提。没有匹配工具时，上轮的追问或未解决的失败可帮助找回当前仍允许的只读候选。上一轮的结果、参数和回执不会成为本轮证据或授权。写入仍须本轮允许，缺少授权时可能再次追问。见[补参测试](../backend/tests/test_agent_previous_turn.py)。
+
+若上轮明确追问工作区读取工具的 `file_id`，可直接回复文件标识。[本地核对](../backend/app/services/tools/file_reply.py)仅在原请求与当前请求都允许的范围内，用整条回复或去掉一个句末标点的原值精确匹配。只有唯一、非敏感的匹配才会提示模型可以读取，不会自动执行。核对标识时不读取正文，实际读取仍需通过权限和参数检查。当前请求已取得完整正文且规划器仍能看到完整摘录时，可提示避免重复读取。见[文件补答测试](../backend/tests/test_file_reply.py)。
 
 检查长任务时，对照[历史覆盖检查](../backend/app/services/chat_summary_coverage.py)和实际发送的输入。记录摘要覆盖到哪里、最近保留了哪些轮次及哪些资料被裁剪。早期上下文有缺口时先走摘要恢复。保留的必要内容本身已超窗时，缩小目标或输入范围再试。
 

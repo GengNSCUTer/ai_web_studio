@@ -1866,6 +1866,7 @@
   },
   {
     "tool_key": "workspace.files.apply_edit",
+    "precondition": {"kind": "workspace_read_revision", "file_id": "file_id", "revision_id": "expected_revision_id"},
     "provider": "workspace",
     "category": "workspace_file",
     "display_name": "工作区文件受控修改",

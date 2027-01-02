@@ -11,7 +11,7 @@ from sqlalchemy import Text, column, create_engine, select, table, text
 from sqlalchemy.orm import Session
 
 from app.core.database import engine
-from app.models.chat_run import ChatRun
+from app.models.chat_run import ChatRun, ChatRunEvent
 from app.models.message import Message
 from app.models.user import User
 from app.repositories.previous_chat_turn import PreviousChatTurn
@@ -99,6 +99,49 @@ class PreviousTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("prior_turn", requests[1])
         self.check_scope(previous, current)
 
+    async def test_exact_id_in_reply_is_verified_and_followed_by_current_page_only(self):
+        field = dict(tool_key="workspace.files.read", argument="file_id")
+        await self.chat("请读取工作区文件。", dict(action="clarify", clarification=field),
+                        first=True, reply="请提供文件标识。")
+        _, requests = await self.chat("x。", plan_call("workspace.files.read", {"file_id": "x"}),
+                                      reply="文件标记 QZ913。[T1]")
+        self.assertEqual(requests[0]["prior_turn"]["clarification"], field)
+        self.assertEqual(requests[0]["file_reply"]["file_id"], "x")
+        self.assertFalse(requests[0]["execution"]["observations"])
+        self.assertNotIn("QZ913", json.dumps(requests[0]))
+        self.assertNotIn("prior_turn", requests[1])
+        self.assertEqual(requests[1]["file_reply"]["ref"], 1)
+        self.assertNotIn("file_id", requests[1]["file_reply"])
+
+    async def test_structured_reply_uses_current_rank_and_disclosed_field_only(self):
+        field = {"tool_key": "workspace.files.read", "argument": "file_id"}
+        clarify = dict(action="clarify", clarification=field)
+        run, _ = await self.chat("请读取工作区文件。", clarify, first=True, reply="请提供文件标识。")
+        with self.sessions() as db:
+            events = [json.loads(raw) for raw in db.scalars(select(ChatRunEvent.event_json).filter_by(run_id=run.id))]
+        summary = next(event["task_progress"] for event in events if event.get("task_progress"))
+        self.assertEqual(summary["clarification"], field)
+        _, requests = await self.chat("请读取工作区文件 file_id=x。", plan_call("workspace.files.read", {"file_id": "x"}),
+                                      reply="文件标记 QZ913。[T1]")
+        self.assertEqual(requests[0]["previous_task"]["clarification"], field)
+        self.assertNotIn("prior_turn", requests[0])
+        self.assertNotIn("previous_task", requests[1])
+        self.assertIn("QZ913", json.dumps(requests[1]["execution"]))
+
+    async def test_followup_to_failed_finish_can_resume_without_new_authority(self):
+        read = plan_call("workspace.files.read", dict(file_id="x"))
+        with patch.object(ToolAdapterRunner, "run", side_effect=ToolExecutionFeedbackError("隐私")):
+            run, _ = await self.chat("读取工作区文件 file_id=x。", read, dict(action="finish"), first=True,
+                                     reply="未能核实文件。")
+        _, requests = await self.chat("x。", read, reply="文件标记 QZ913。[T1]")
+        self.assertIn("previous_task", requests[0], json.loads(run.context_json)["stats"]["external_agent_terminal_reason"])
+        task = requests[0]["previous_task"]
+        self.assertEqual(task["action"], "finish")
+        self.assertEqual(task["steps"], [dict(tool_key="workspace.files.read", status="failed", count=1)])
+        self.assertTrue(all(tool["read_only"] for tool in requests[0]["tools"]))
+        self.assertNotIn("隐私", json.dumps(requests[0], ensure_ascii=False))
+        self.assertFalse(requests[0]["execution"]["observations"])
+
     async def test_current_user_forbids_tools_after_clarification(self):
         await self.chat("请读取工作区文件。", dict(action="clarify"), first=True, reply="请提供标识。")
         with patch("app.services.tools.previous_turn.pending_reads", side_effect=AssertionError("禁止恢复")):
@@ -119,6 +162,21 @@ class PreviousTurnTests(unittest.IsolatedAsyncioTestCase):
                 return pending_reads(db, snapshot, executor, current.id, visible)
 
             self.assertTrue(load()[0])
+            events = db.scalars(select(ChatRunEvent).filter_by(run_id=previous.id))
+            terminal = next(row for row in events if json.loads(row.event_json)["type"] == "tool_agent_terminal")
+            event = json.loads(terminal.event_json)
+            for damaged in (dict(event, reason="other"),
+                            dict(event, task_progress=dict(event["task_progress"], pending=None))):
+                terminal.event_json = json.dumps(damaged)
+                db.flush()
+                self.assertEqual(load(), ([], None))
+                db.rollback()
+            # 旧式事件没有摘要，仍须核验相同的明确追问、生成和权限。
+            del event["task_progress"]
+            terminal.event_json = json.dumps(event)
+            db.flush()
+            self.assertTrue(load()[0])
+            db.rollback()
             self.assertEqual(load(replace(turn, conversation_id="other")), ([], None))
             self.assertEqual(load(replace(turn, assistant_generation_id="other")), ([], None))
             self.assertEqual(load(replace(turn, user_generation_id="other")), ([], None))

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.services.tools.adapters import ToolAdapterRunner
 from app.services.tools.catalog import ToolCatalog
+from app.services.tools.preconditions import EDIT_REQUIREMENT, READ, current_revision_hash
 from app.services.tools.credentials import ToolCredentialResolver
 from app.services.tools.quality import evaluate_tool_result_quality
 from app.services.tools.validation import ToolSchemaValidationError
@@ -235,11 +236,10 @@ class ToolExecutor:
                 await check_chat_execution()
                 read_hash = None
                 if self.action_guard.scope and self.action_guard.scope.require_read_before_write:
-                    key = (call.arguments.get("file_id"), call.arguments.get("expected_revision_id") or None)
-                    read_hash = self.action_guard.read_revisions.get(key)
-                    if read_hash is None:
-                        result, skipped = self._skipped(call, "请先读取目标文件当前版本，然后使用读取返回的版本标识。")
-                        return result, [*events, *skipped]
+                    # 旧清单即使缺少声明，也不能降低 Auto 的原有文件写入约束。
+                    read_hash, blocked = self._check_revision(call, definition.precondition or EDIT_REQUIREMENT, events)
+                    if blocked:
+                        return blocked
                 from app.services.agent_runtime_service import AgentRuntimeError, AgentRuntimeService
 
                 # 该工具在审批服务内执行，不经过普通适配器；同样记录实际尝试的脱敏参数。
@@ -474,6 +474,11 @@ class ToolExecutor:
             result, skipped_events = self._skipped(call, f"工具 provider {definition.credential_provider} 未启用或未配置凭证。")
             return result, [*events, *skipped_events]
 
+        if definition.precondition:
+            _, blocked = self._check_revision(call, definition.precondition, events)
+            if blocked:
+                return blocked
+
         events.append(
             ToolTraceEvent(
                 type="tool_call_start",
@@ -538,6 +543,9 @@ class ToolExecutor:
                 events=events,
                 request_context=quality_request_context,
             )
+            if call.tool_key == READ:
+                for source in sources:
+                    source.metadata["quality_status"] = quality.status
             self.action_guard.remember_sources(sources)
             events.append(
                 ToolTraceEvent(
@@ -745,6 +753,20 @@ class ToolExecutor:
             else value
             for key, value in context.items()
         }
+
+    def _check_revision(self, call, condition, events):
+        try:
+            current = current_revision_hash(self.db, self, self.credential_resolver, self.catalog, call, condition)
+        except PermissionError:
+            result, skipped = self._skipped(call, "当前权限或资料范围不允许核验该文件。")
+        else:
+            key = (call.arguments.get(condition["file_id"]), call.arguments.get(condition["revision_id"]))
+            if current and self.action_guard.read_revisions.get(key) == current:
+                return current, None
+            result, skipped = self._skipped(call, "未执行。请先读取目标文件当前版本，然后使用读取返回的版本标识。")
+            result.result_semantics = "precondition_unmet"
+            result.retryable = False
+        return None, (result, [*events, *skipped])
 
     @staticmethod
     def _skipped(call: PlannedToolCall, reason: str) -> tuple[ToolCallResult, list[ToolTraceEvent]]:

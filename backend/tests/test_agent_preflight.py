@@ -96,6 +96,9 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("未完成的原请求", system)
         self.assertIn("句末标点", system)
         self.assertEqual(payload["prior_turn"], prior)
+        for field in (dict(tool_key="apply", argument="item"), dict(tool_key="peek", argument="withdrawn")):
+            _, payload = render(self.tools[:1], dict(prior, clarification=field))
+            self.assertNotIn("prior_turn", payload)
         self.context.recent_messages[-1]["content"] = "很长的回答。" * 2200
         for tools, marker in ((self.tools, None), (self.tools[:1], prior)):
             system, payload = render(tools, marker)
@@ -118,7 +121,7 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("未生效", hint(tool="hidden"))
         self.assertNotIn("未生效", hint(outcome="succeeded"))
 
-    def test_pending_targets_are_optional_and_replaced_only_after_valid_calls(self):
+    def test_pending_targets_are_optional_and_consumed_only_by_matching_valid_calls(self):
         observation = prepare_observations(self.state, self.context)
 
         def prompt(tools, limit=8192):
@@ -138,6 +141,53 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prompt(self.tools)[0]["pending_targets"]["tools"], ["peek"])
         self.plan(call("peek", "y"))
         self.assertNotIn("pending_targets", prompt(self.tools)[0])
+
+    def test_clarification_can_only_name_a_disclosed_non_secret_input(self):
+        field = {"tool_key": "peek", "argument": "item"}
+        self.tools[0]["input_schema"]["properties"]["api_key"] = {"type": "string"}
+
+        def check(value, action="clarify"):
+            decision = AgentDecisionInput(action=action, clarification=value)
+            return _checked_plan(self.planner, decision, {"peek"}, self.tools[:1], self.state, self.context)
+
+        self.assertFalse(check(field).calls)
+        self.assertEqual(self.state["agent_state"]["clarification"], field)
+        for value in (dict(field, tool_key="hidden"), dict(field, argument="absent"), dict(field, argument="api_key")):
+            with self.assertRaises(ToolSchemaValidationError):
+                check(value)
+        with self.assertRaises(ToolSchemaValidationError):
+            check(field, "finish")
+        with self.assertRaises(ValueError):
+            check(dict(field, value="private"))
+        other = dict(field, argument="unit")
+        self.tools[0]["input_schema"]["properties"]["unit"] = {"type": "string"}
+        check(other)
+        self.assertEqual(self.state["agent_state"]["clarification"], other)
+        with self.assertRaises(ValueError):
+            check([field, other])
+        check(None)
+        self.assertNotIn("clarification", self.state["agent_state"])
+
+    def test_previous_task_requires_complete_pair_and_spare_budget(self):
+        summary = dict(action="clarify", steps=[], pending=[], tools=["peek"],
+                       clarification=dict(tool_key="peek", argument="item"))
+        history = [dict(role="user", content="原请求"), dict(role="assistant", content="请提供标识。")]
+        observation = prepare_observations(self.state, self.context)
+
+        def render(rows, previous=None, limit=8192):
+            self.context.recent_messages = rows
+            messages, size, _ = _messages(self.state, self.context, self.tools, observation,
+                                          TokenizerEstimator(), limit, "", previous_task=previous)
+            return json.loads(messages[-1]["content"]), size
+
+        baseline, size = render(history)
+        self.assertEqual(render(history, summary, size)[0], baseline)
+        self.assertNotIn("previous_task", render(history[:1], summary)[0])
+        payload = render(history, summary)[0]
+        self.assertNotIn("prior_turn", payload)
+        self.assertEqual(payload["previous_task"]["clarification"], summary["clarification"])
+        self.assertNotIn("previous_task", render(history, dict(summary, steps=None))[0])
+        self.assertNotIn("previous_task", render(history, dict(summary, pending=None))[0])
 
     def test_non_call_actions_with_writable_candidates(self):
         for action in ("finish", "clarify", "discover"):
