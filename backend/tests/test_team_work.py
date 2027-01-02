@@ -582,19 +582,19 @@ class WorkRules(unittest.TestCase):
         from app.services.agent_team.board import seal
         from app.services.chat_tool_runtime import ChatToolStateUnavailable
         progress = dict(team_round=1, team_receipt=seal("run", dict(round=1, work=pool)))
-        self.assertEqual(work.review_counts("run", progress, tasks, 2), {"completed": 2, "pending": 0})
+        self.assertEqual(work.public_work_counts("run", progress, tasks, 2), {"completed": 2, "in_progress": 0})
         with self.assertRaises(ChatToolStateUnavailable):
-            work.review_counts("other", progress, tasks, 2)
+            work.public_work_counts("other", progress, tasks, 2)
         with self.assertRaises(ChatToolStateUnavailable):
-            work.review_counts("run", dict(progress, team_round=2), tasks, 2)
+            work.public_work_counts("run", dict(progress, team_round=2), tasks, 2)
         tasks[1].update(status="failed", reason="access_denied")
-        self.assertEqual(work.review_counts("run", progress, tasks, 2), {"completed": 0, "pending": 2})
+        self.assertEqual(work.public_work_counts("run", progress, tasks, 2), {"completed": 0, "in_progress": 0})
         self.assertTrue(work.reconcile(pool, tasks))
         self.assertEqual([item["ready"] for item in work.view(pool)], [True, False])
         self.assertTrue(all("owner" not in item and item["revision"] == 4 for item in pool))
         tasks[0]["status"] = "cancelled"
         self.assertTrue(work.reconcile(pool, tasks))
         self.assertEqual(list(work.view(pool)), [])
-        self.assertFalse(work.review_counts("run", progress, tasks, 2))
+        self.assertEqual(work.public_work_counts("run", progress, tasks, 2), {"completed": 0, "in_progress": 0})
         self.assertTrue(all("locator" not in item for item in pool))
         self.assertFalse(work.reconcile(pool, tasks))

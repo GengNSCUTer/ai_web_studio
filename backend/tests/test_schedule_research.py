@@ -86,7 +86,7 @@ class WeeklyTests(unit.Fixture):
         return self.client.post(self.path + '/grants', json=dict(action='report.replace', resource_id='report',
             recipient='self', max_uses=1, expires_at=(utcnow() + timedelta(days=3)).isoformat()))
 
-    def execute(self, rounds, answer, key='manual', *, restart=False, rid=None):
+    def execute(self, rounds, answer, key='manual', *, restart=False, rid=None, revoked=False):
         start = time.monotonic()
         if rid is None:
             response = self.manual(key)
@@ -123,6 +123,17 @@ class WeeklyTests(unit.Fixture):
             self.assertTrue(asyncio.run(worker.run_once('background')))
         with self.sessions() as db:
             chat = db.get(ChatRun, rid)
+            if revoked:
+                from app.models.chat_run import ChatRunEvent
+                self.assertEqual((chat.status, chat.error_code), ("failed", "schedule_scope_changed"))
+                self.assertIn("公开研究已关闭", chat.content)
+                self.assertNotIn(answer, chat.content)
+                self.assertEqual(json.loads(chat.sources_json), [])
+                events = list(db.scalars(select(ChatRunEvent.event_json).filter_by(run_id=rid)))
+                self.assertNotIn(answer, str(events))
+                self.assertFalse(any(json.loads(e)["type"] in {"answer_delta", "tool_sources"} for e in events))
+                self.assertFalse(any(r["kind"] == "attachment" for r in deliveries(db, self.uid, run_id=rid)))
+                return
             self.assertEqual(chat.status, 'succeeded', chat.error_code)
             rows = deliveries(db, self.uid, run_id=rid)
             usage = json.loads(chat.public_progress_json)['usage']
@@ -234,10 +245,8 @@ class WeeklyTests(unit.Fixture):
         self.confirm(**NETWORK, **REPORT, urls=[URL], goal='比较所选资料和公开发布记录，提交报告')
         self.assertEqual(self.grant().status_code, 200)
         self.observe = lambda: self.enable(False)
-        row = self.execute([[FILE, READ]], '综合资料 [T1] 和 [T2]')
+        self.execute([[FILE, READ]], '综合资料 [T1] 和 [T2]', revoked=True)
         self.assertEqual(self.documents, [URL])
-        self.assertIn('公开研究已关闭', str(row['gaps']))
-        self.assertFalse(row['can_replace'] or row['deliveries'])
         self.assertEqual(self.client.get(self.path + '/grants').json()[0]['used'], 0)
         with self.sessions() as db:
             self.assertEqual(db.get(ProjectFile, 'report').parsed_text, '原报告')
@@ -257,6 +266,9 @@ class WeeklyTests(unit.Fixture):
         self.observe = lambda: self.client.post(self.path + '/grants/' + grant['id'] + '/revoke')
         result = self.execute([[FILE]], '核对报告 [T1]')
         self.assertEqual(result['deliveries'][0]['status'], 'pending')
+        with self.sessions() as db:
+            self.assertEqual(db.get(ProjectFile, 'report').parsed_text, '原报告')
+        self.assertEqual(self.client.get(self.path + '/grants').json()[0]['used'], 0)
         (self.folder / 'selected.txt').write_text('已变动')
         with self.sessions() as db:
             service = AgentRuntimeService(db)

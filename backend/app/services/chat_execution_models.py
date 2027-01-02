@@ -48,7 +48,7 @@ class ChatExecutionContext:
     generation_id: str | None = None
     # 专门编辑模式直接展示真实执行状态，避免最终模型虚构审批或写入成功。
     verified_file_edit_answer: str | None = None
-    review_required: bool = False
+    protect_answer: bool = False
     knowledge_review: KnowledgeReview | None = None
     question_history: Any = None
     schedule_evidence: dict | None = None

@@ -88,7 +88,7 @@ def begin_turn(agent, completed_rounds):
                  focus="", refs=[])
 
 
-def assess_progress(agent, budget: ToolRunBudget, signal: str, *, repeated: bool, failed_tools=()) -> str | None:
+def assess_progress(agent, budget: ToolRunBudget, signal: str, *, repeated: bool) -> str | None:
     """返回停止原因。探查可以推进规划，但只有连续取得实际成果才追加时间。"""
     policy = budget.policy
     agent["progress_signal"] = signal
@@ -103,7 +103,6 @@ def assess_progress(agent, budget: ToolRunBudget, signal: str, *, repeated: bool
     agent["stagnant_rounds"] = stagnant
     if signal in PRODUCTIVE:
         agent["productive_rounds"] = agent.get("productive_rounds", 0) + 1
-        agent["route_credit"] = True
         if agent["productive_rounds"] >= policy.productive_threshold:
             budget.grant_time_for_progress()
     elif not progressed:
@@ -113,27 +112,12 @@ def assess_progress(agent, budget: ToolRunBudget, signal: str, *, repeated: bool
 
     agent["progress_hint"] = ("尚无新增证据，请核对上轮结果，换用能补齐缺项的方法。"
                               if stagnant == 1 else "连续未取得进展。仅尝试尚未核实的可行路径，否则结束或澄清。")
-    seen = set(agent.get("failed_tool_keys", ()))
-    fresh_failure = bool(set(failed_tools) - seen)
-    if failed_tools:
-        agent["failed_tool_keys"] = sorted(seen | set(failed_tools))
     if repeated and stagnant >= policy.duplicate_limit:
         return "duplicate_calls"
-    if policy.mode == "auto" and budget.remaining_wall_clock_ms <= budget.round_cost_ms:
-        return "insufficient_round_time"
-    if budget.at_target or stagnant >= policy.stagnant_limit:
-        # 有过实质进展且仍有具体缺口时，首次失败的工具可换路一次。改参数不算换路。
-        if (policy.mode == "auto" and not repeated and fresh_failure and agent.get("route_credit")
-                and stagnant <= policy.stagnant_limit and budget.can_replan()):
-            agent["route_credit"] = False
-            agent["progress_signal"] = "change_route"
-            agent["progress_hint"] = "仍有明确缺项。请用不同的授权方法核实，无法补齐时结束或澄清。"
-            return None
-        if stagnant >= policy.stagnant_limit:
-            return "stagnant_rounds"
-        # 语义召回只能在下一轮看到结果。最多给一次探索机会，不为其追加时间。
-        if agent.get("pending_discovery") and not agent.get("discovery_grace_used") and stagnant == 1:
-            agent["discovery_grace_used"] = True
-            return None
+    if stagnant >= policy.stagnant_limit:
+        return "stagnant_rounds"
+    # Auto 的常规目标是提示。第一次发现缺口可能恰好在此时，仍须让模型看到真实反馈。
+    # 不以历史平均耗时代替截止时间，所有规划和执行仍共享实际超时与累计硬限。
+    if policy.mode != "auto" and budget.at_target:
         return "no_progress_at_target"
     return None

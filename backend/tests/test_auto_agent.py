@@ -147,15 +147,18 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(item["source_type"] == "task_completion_feedback" and
                             "missing.txt" in str(item["metadata"].get("missing_targets", [])) for item in feedback))
 
-    async def test_reused_read_at_target_stops_without_an_extra_plan(self):
+    async def test_reused_read_at_target_still_allows_model_to_clarify(self):
         _, _, persistence = self.fixture()
         policy = replace(resolve_tool_run_policy("auto"), target_planning_rounds=2,
                          max_planning_rounds=4, max_replans=3)
         model = ScriptedModel(plan_call("workspace.files.read", {"file_id": "f"}),
-                              plan_call("workspace.files.read", {"file_id": "f"}, "again"))
+                              plan_call("workspace.files.read", {"file_id": "f"}, "again"),
+                              {"action": "clarify"})
         result = await self.run_agent(persistence, model, "请读取 notes.txt 和 missing.txt。", policy=policy)
-        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_no_progress")
-        self.assertEqual(len(model.requests), 2)
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "agent_clarify")
+        self.assertEqual(len(model.requests), 3)
+        self.assertEqual(persistence.attempts_used(), 1)
+        self.assertTrue(model.requests[-1]["progress"]["at_target"])
         self.assertIn("短事务", result.context_text)
 
     async def test_discovery_without_evidence_stops_after_three_rounds_without_tool_calls(self):
@@ -236,8 +239,9 @@ class AutoAgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("requirements.0.<extra>:extra_forbidden", correction)
         self.assertNotIn("private-value", correction)
         self.assertIn("缺少必填参数：text", model.requests[3]["correction"])
-        self.assertGreater(model.calls[3]["max_tokens"], 1400)
+        self.assertEqual(model.calls[3]["max_tokens"], model.calls[2]["max_tokens"])
         self.assertIn("不是完整 JSON", model.requests[5]["correction"])
+        self.assertGreater(model.calls[5]["max_tokens"], model.calls[4]["max_tokens"])
         self.assertEqual(persistence.attempts_used(), 2)
         self.assertTrue(any(s.source_type == "agent_artifact_file" for s in result.sources))
 

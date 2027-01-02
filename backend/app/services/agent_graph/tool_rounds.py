@@ -321,11 +321,11 @@ def _progress(state, count, decision, reason):
 
 
 def _continue_action(state, context, action, count, *, signal=None,
-                     verified_complete=False, repeated=False, advanced=False, failed_tools=()):
+                     verified_complete=False, repeated=False, advanced=False):
     """仅在申请续轮时消耗预算，真实硬限优先于无进展提示。"""
     agent, budget = state["agent_state"], state["budget"]
     signal = signal or ("goal_verified" if advanced else "new_evidence" if count else "none")
-    stop = assess_progress(agent, budget, signal, repeated=repeated, failed_tools=failed_tools)
+    stop = assess_progress(agent, budget, signal, repeated=repeated)
     limit = budget.replan_limit_reason()
     has_sources = bool(_usable(state["sources"]))
     if context.adaptive and verified_complete and limit in {
@@ -638,15 +638,12 @@ def observe_round(state, context, workflow_result) -> bool:
     elif context.adaptive and workflow_action.reason not in {"waiting_approval", "dependency_blocked"}:
         complete = bool(verified and not missing_targets and workflow_result.aggregate.status == "succeeded"
                         and not state["plan"].need_more_rounds and not quality_replan_required and not completion_replan_required)
-        failed_tools = {step.tool_key for step in steps if missing_targets and
-                        (step.execution_status == "failed" or step.error_category == "quality_result_not_usable")}
         fresh = state["agent_state"].pop("new_call_keys", ())
         discovered = not (count or advanced or repeated) and any(
             step.tool_key in fresh and step.execution_status in {"succeeded", "failed"} for step in steps)
         workflow_action = _continue_action(state, context, ToolWorkflowAction("replan", "agent_call"), count,
                                            verified_complete=complete, repeated=repeated, advanced=advanced,
-                                           signal="new_capability" if discovered else None,
-                                           failed_tools=failed_tools)
+                                           signal="new_capability" if discovered else None)
     elif workflow_action.action == "replan":
         workflow_action = _continue_action(state, context, workflow_action, count, repeated=repeated, advanced=advanced)
     if context.adaptive and workflow_action.action == "replan":

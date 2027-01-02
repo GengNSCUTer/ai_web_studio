@@ -23,8 +23,8 @@ from app.services.runtime_lease import aware, owns_live_lease, utcnow, watch_lea
 
 REQUESTS = 12
 TOOLS = 12
-# 父任务首次审核前不得让规划、改写或摘录占用生成和审核额度。
-FINAL_REQUESTS = 2
+# 规划、改写与摘录不能占用父任务最终回答额度。
+FINAL_REQUESTS = 1
 MAX_SECONDS = 60
 FINAL_SECONDS = 30
 LIVE = ('queued', 'running')

@@ -294,7 +294,7 @@ class MultiLibraryTests(BranchFixture):
                 self.assertEqual(partial.diagnostics["knowledge_retrieval_error"], 1)
             with self.sessions.begin() as db:
                 review = KnowledgeReview(db.get_bind(), self.uid, [s.to_public_dict() for s in result.sources],
-                                         result.bindings, citation_only=False)
+                                         result.bindings)
                 self.assertFalse(review.check(db, lock=True))
                 db.get(KnowledgeDocument, "c").document_version += 1
             with self.sessions() as db, self.assertRaises(KnowledgeScopeChanged):

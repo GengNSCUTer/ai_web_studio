@@ -25,7 +25,6 @@ from app.services.knowledge_read_runtime import KnowledgeScopeChanged
 from app.services.chat_tool_runtime import ChatToolStateUnavailable
 from app.services.chat_persistence_service import ChatPersistenceSnapshot, persist_stream_result
 from app.services.citation_audit_service import audit_answer_citations
-from app.services.agent_answer_review import review_agent_answer
 
 logger = logging.getLogger(__name__)
 
@@ -66,8 +65,6 @@ def _public_stream_error(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, ChatOutputLimitError):
         if exc.args == ("storage",):
             return "output_budget_exhausted", "回答超过本次任务的保存上限。已保存的正文仍可查看。"
-        if exc.args == ("review",):
-            return "answer_review_budget_exhausted", "回答超出可审核范围，本轮未发布未经核实的正文。"
         return "output_token_limit", "模型达到本次输出Token上限，已保留部分回答，请缩小回答范围后重试。"
     if isinstance(exc, ChatStreamTimeoutError):
         messages = {
@@ -250,7 +247,7 @@ def _persist_stream_result(
     )
     knowledge = getattr(context, "knowledge_review", None)
     if knowledge and status_value == "done":
-        knowledge.check_publication(context.message_service.repo.db, audit.get("answer_review_status"))
+        knowledge.check_publication(context.message_service.repo.db)
     persisted = context.message_service.save_generation_result(
         message=context.assistant_message,
         generation_id=getattr(context, "generation_id", None),
@@ -313,11 +310,6 @@ def _stream_citation_audit(context, *, content: str, status_value: str) -> dict:
     audit = audit_answer_citations(content, sources=context.external_sources, generation_status=status_value,
         smalltalk=context.context_details.get("citation_smalltalk", False),
         known_labels=context.context_details.get("known_source_labels", ()))
-    if review_status := context.context_stats.get("answer_review_status"):
-        audit["answer_review_status"] = review_status
-        audit["support_checked"] = review_status in {"passed", "revised"}
-        if not audit["support_checked"] and review_status != "citation_only" and status_value == "done":
-            audit["status"] = "needs_review"
     context.context_details["citation_audit"] = audit
     context.context_stats.update({"citation_audit_status": audit["status"],
         "citation_unknown_count": len(audit["unknown_labels"]), "citation_excluded_count": len(audit["excluded_labels"]),
@@ -514,6 +506,14 @@ async def _answer_events(context, provider_service, retry_provider, verify):
         return
 
 
+def defer_publication(context):
+    """受权限或版本约束的内容与来源在终态事务一起发布。"""
+    return any(getattr(context, key, None) for key in (
+        "protect_answer", "knowledge_review", "question_history",
+        "verify_memory", "verify_tool_evidence",
+    ))
+
+
 def generate_chat_events(
     context: ChatExecutionContext,
     provider_service: ChatProviderService,
@@ -538,11 +538,8 @@ def generate_chat_events(
     assistant_message_id = str(context.assistant_message.id)
     verify_memory = getattr(context, "verify_memory", None)
     verify_tool_evidence = getattr(context, "verify_tool_evidence", None)
-    review_required = getattr(context, "review_required", False) and not getattr(context, "verified_file_edit_answer", None)
     knowledge = getattr(context, "knowledge_review", None)
-    history = getattr(context, "question_history", None)
-    hold_draft = review_required or bool(history)
-    query = str(getattr(context.user_message, "content", "") or "") if review_required else ""
+    hold_draft = defer_publication(context)
     if getattr(context, 'verified_file_edit_answer', None) is not None:
         context.context_stats['answer_origin'] = 'verified_file_edit_status'
 
@@ -552,13 +549,12 @@ def generate_chat_events(
         error = None
         persisted = None
         async def save(status_value):
-            if persist_callback is not None:
-                return await persist_callback(status_value, content_parts, reasoning_parts, error)
-            if knowledge and status_value != "done":
-                # 诊断脚本没有 Worker 的终态事务，失败时同样不得保存候选与旧片段。
+            if hold_draft and status_value != "done":
                 content_parts.clear()
                 reasoning_parts.clear()
                 context.external_sources = []
+            if persist_callback is not None:
+                return await persist_callback(status_value, content_parts, reasoning_parts, error)
             return await _persist_stream_result_nonblocking(
                 context, status_value=status_value, content_parts=content_parts,
                 reasoning_parts=reasoning_parts, assistant_message_id=assistant_message_id,
@@ -566,8 +562,8 @@ def generate_chat_events(
         try:
             if verify_tool_evidence:
                 await verify_tool_evidence()
-            # 含知识库的来源与回答一同发布，避免失效或取消后仍能重放片段。
-            details = context.context_details if not knowledge else {**context.context_details, "external_sources": []}
+            # 受保护的来源与回答一同发布，避免失效或取消后仍能重放片段。
+            details = context.context_details if not hold_draft else {**context.context_details, "external_sources": []}
             # 诊断通过业务事件发送，最终由订阅边界编码为SSE。
             yield _stream_event("context_info", conversation_id=conversation_id, info={
                 "notices": context.context_notices,
@@ -580,7 +576,7 @@ def generate_chat_events(
                 payload = {key: value for key, value in tool_event.items() if key != "type"}
                 if event_type:
                     yield _stream_event(event_type, **payload)
-            if not knowledge and (context.tool_events or context.external_sources):
+            if not hold_draft and (context.tool_events or context.external_sources):
                 if verify_tool_evidence:
                     await verify_tool_evidence()
                 yield _stream_event(
@@ -634,8 +630,6 @@ def generate_chat_events(
                             draft_parts.append(event.text)
                             continue
                         content_parts.append(event.text)
-                        if knowledge:
-                            continue
                         # answer_delta 才是最终回答正文。
                         yield _stream_event("answer_delta", text=event.text)
                         continue
@@ -662,32 +656,7 @@ def generate_chat_events(
                 raise ChatOutputLimitError()
             if not any(text.strip() for text in (draft_parts if hold_draft else content_parts)):
                 raise ChatEmptyResponseError()
-            if review_required:
-                yield _stream_event("run_phase", phase="review")
-                if verify_tool_evidence:
-                    await verify_tool_evidence()
-                approved, status_value = await review_agent_answer(context, provider_service, query=query,
-                    draft="".join(draft_parts))
-                if verify_tool_evidence:
-                    await verify_tool_evidence()
-                if verify_memory:
-                    await verify_memory()
-                context.context_stats["answer_review_status"] = status_value
-                if status_value == "budget_exhausted":
-                    raise ChatOutputLimitError("review")
-                if approved and approved.strip():
-                    if len(approved) > settings.chat_run_max_chars:
-                        raise ChatOutputLimitError("storage")
-                    content_parts.append(approved)
-                else:
-                    message = "本次未能核实完整回答。"
-                    if context.external_sources:
-                        message += "可以查看本轮已取得的来源，或缩小问题范围后重试。"
-                    else:
-                        message += "可以补充可核实的材料，或缩小问题范围后重试。"
-                    content_parts.append(message)
-                # 审核后的正文仅随正式结果写入，避免取消时保存未核实的草稿。
-            elif history:
+            if hold_draft:
                 # 生成期间可能发生删除或撤权。复核前，正文与思考都不得进入可重放事件。
                 await verify()
                 content_parts.extend(draft_parts)
@@ -700,9 +669,9 @@ def generate_chat_events(
                     assistant_message_id=assistant_message_id,
                 )
                 return
-            if knowledge and persist_callback is None:
+            if hold_draft and context.external_sources and persist_callback is None:
                 yield _stream_event("tool_sources", sources=context.external_sources)
-            if hold_draft or knowledge:
+            if hold_draft:
                 yield _stream_event("answer_delta", text="".join(content_parts))
             yield _stream_event("citation_audit", audit=context.context_details["citation_audit"])
             yield _stream_event("done", assistant_message_id=assistant_message_id)

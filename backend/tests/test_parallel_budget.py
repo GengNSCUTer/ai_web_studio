@@ -37,7 +37,7 @@ class ParallelBudget(unit.Fixture):
         self.enterContext(patch("app.services.tools.providers.agent_artifacts.settings", replace(settings, upload_dir=root)))
         folder = Path(root) / "owner"
         folder.mkdir()
-        self.files = {f"group{i:02d}": f"第{i}组新增{i*3}个样本" for i in range(1, 12)}
+        self.files = {f"group{i:02d}": f"第{i}组新增{i*3}个样本" for i in range(1, 13)}
         with self.sessions.begin() as db:
             db.add(UserSetting(user_id="owner", provider_type="ollama", default_model="offline"))
             for key, text in self.files.items():
@@ -46,30 +46,16 @@ class ParallelBudget(unit.Fixture):
                 db.add(ProjectFile(id=key, user_id="owner", project_id="p", kind="text",
                                    storage_key="owner/" + name, file_name=name, parsed_text=text))
 
-    def execute(self, *, parallel=True, batch=False, reject=False):
+    def execute(self, *, parallel=True, batch=False, truncated=False):
         keys = list(self.files)
         progress, reads, phases = [], [], []
-        count = 11 if batch or not parallel else 10
+        count = 12 if batch or not parallel else 11
         labels = [f"[T{i}]" for i in range(1, count+1)]
-        answer = ("各组新增样本合计198个" if count == 11 else "前十组合计165个，第十一组尚未核实") + "".join(labels) + "。"
+        answer = ("各组新增样本合计234个" if count == 12 else "前十一组合计198个，第十二组尚未核实") + "".join(labels) + "。"
 
         async def complete(**options):
             messages = options["messages"]
             data = json.loads(messages[-1]["content"])
-            if "审核候选回答" in messages[0]["content"]:
-                phases.append("review")
-                self.assertNotIn("citation_issues", data)
-                self.assertEqual(data["answer"], answer)
-                evidence = {item["citation_label"]: item["display_text"] for item in data["evidence"]}
-                self.assertEqual(list(evidence), labels)
-                for label, key in zip(labels, keys):
-                    self.assertIn(self.files[key], evidence[label])
-                decision = dict(supported=False, revision="未经二审的修订") if reject else dict(supported=True)
-                if "body_labels" in data:
-                    self.assertEqual(data["body_labels"], labels)
-                    decision["check"] = dict(expected=None, exact=False, labels=labels,
-                                             verdict="conflict" if reject else "match")
-                return json.dumps(decision)
             phases.append("planner")
             progress.append(data["progress"])
             # 模拟模型按剩余轮次在最后一轮合并两个独立读取，或始终每轮只读一个。
@@ -86,7 +72,7 @@ class ParallelBudget(unit.Fixture):
             phases.append("generate")
             self.assertEqual(sum(text in str(options["messages"]) for text in self.files.values()), count)
             yield ChatStreamEvent("answer_delta", answer)
-            yield ChatStreamEvent("provider_finish", data={"finish_reason": "stop"})
+            yield ChatStreamEvent("provider_finish", data={"finish_reason": "length" if truncated else "stop"})
 
         for key, provider in (("complete_chat", complete), ("complete_tool_chat", native), ("stream_chat_events", stream)):
             self.enterContext(patch.object(ChatProviderService, key, side_effect=provider))
@@ -97,27 +83,27 @@ class ParallelBudget(unit.Fixture):
         self.assertTrue(asyncio.run(ChatRunWorker(session_factory=self.sessions).run_once("interactive")))
         with self.sessions() as db:
             run = db.get(ChatRun, response.json()["id"])
-            self.assertEqual(phases, ["planner"] * (10 if parallel else 12) + ["generate", "review"], run.error_code)
+            self.assertEqual(phases, ["planner"] * (11 if parallel else 13) + ["generate"], run.error_code)
             self.assertIsNone(db.scalar(select(ChatBranch)))
             if parallel:
                 self.assertEqual((run.branch_requests, run.branch_tools), (12, count))
-                self.assertEqual([p["remaining_planning_rounds"] for p in progress], list(reversed(range(10))))
-                self.assertEqual([p["remaining_tool_calls"] for p in progress], list(range(12, 2, -1)))
+                self.assertEqual([p["remaining_planning_rounds"] for p in progress], list(reversed(range(11))))
+                self.assertEqual([p["remaining_tool_calls"] for p in progress], list(range(12, 1, -1)))
             else:
                 self.assertIsNone(run.branch_requests)
-            if reject:
-                self.assertEqual((run.status, run.content, run.error_code), ("failed", "", "branch_budget_exhausted"))
+            if truncated:
+                self.assertEqual((run.status, run.content, run.error_code), ("failed", "", "output_token_limit"))
             else:
                 self.assertEqual((run.status, run.content), ("succeeded", answer), run.error_code)
 
     def test_auto_without_shared_limit(self):
         self.execute(parallel=False)
 
-    def test_parallel_partial_with_review(self):
+    def test_parallel_partial_with_one_generation(self):
         self.execute()
 
     def test_parallel_batched_reads(self):
         self.execute(batch=True)
 
-    def test_revision_without_review_budget_stays_private(self):
-        self.execute(reject=True)
+    def test_truncated_generation_stays_private(self):
+        self.execute(truncated=True)

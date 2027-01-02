@@ -10,7 +10,6 @@ import httpx
 from openai import APIStatusError, AsyncOpenAI
 from pydantic import BaseModel
 
-from app.services.agent_answer_review import AnswerReview, review_agent_answer
 from app.services.branch_service import BranchBudgetExceeded
 from app.services.chat_provider_service import ChatProviderService, bounded_requests
 from app.services.knowledge_query_expansion import KnowledgeQueryExpansionService
@@ -174,27 +173,6 @@ class CallSiteTests(unittest.IsolatedAsyncioTestCase):
         self.expander.cache.clear()
         self.addCleanup(self.expander.cache.clear)
 
-    async def test_ambiguous_or_chained_edit_never_gets_a_second_vote(self):
-        for raw in ('{"supported":false,"supported":true}', '{"supported":true,"revision":"替代"}',
-                    '{"supported":false,"revision":"全文","edits":[{"old_text":"a","new_text":"b"}]}',
-                    '{"supported":false,"edits":[{"old_text":"ab","new_text":"x"},{"old_text":"bc","new_text":"y"}]}',
-                    '{"supported":false,"edits":[{"old_text":"a","new_text":"x"},{"old_text":"x","new_text":"y"}]}'):
-            service = provider(raw, OK)
-            answer, status = await review_agent_answer(self.context, service, query="问", draft="abc")
-            self.assertIsNone(answer)
-            self.assertIn(status, ("unsupported", "unavailable"))
-            service.complete_chat.assert_awaited_once()
-        self.assertFalse(AnswerReview(supported=False, edits=[dict(old_text="aa", new_text="b")]).revised("aaa"))
-
-    async def test_disjoint_edits_are_applied_to_original_then_reviewed_once(self):
-        service = provider('{"supported":false,"edits":[{"old_text":"c","new_text":"a"},{"old_text":"a","new_text":"z"}]}', OK)
-        with patch(CHARGE, new_callable=AsyncMock) as charge:
-            result = await review_agent_answer(self.context, service, query="问", draft="abc")
-        self.assertEqual(result, ("zba", "revised"))
-        self.assertEqual(charge.await_count, 2)
-        self.assertEqual(service.complete_chat.await_count, 2)
-        self.assertEqual(json.loads(service.complete_chat.await_args.kwargs["messages"][1]["content"])["answer"], "zba")
-
     async def test_retrieval_rejects_extra_duplicate_and_non_boolean_fields(self):
         for raw in ('{"resolved":true,"standalone_query":"x","extra":1}',
                     '{"resolved":1,"standalone_query":"x"}',
@@ -215,13 +193,8 @@ class CallSiteTests(unittest.IsolatedAsyncioTestCase):
     async def test_no_provider_call_after_charge_failure_or_permission_loss(self):
         service = provider(OK)
         with patch(CHARGE, side_effect=BranchBudgetExceeded), patch.object(ChatProviderService, "complete_chat") as call:
-            for operation in (review_agent_answer(self.context, service, query="问", draft="abc"),
-                              KnowledgeQueryRewriteService().rewrite_async(**self.rewrite, provider_service=service),
+            for operation in (KnowledgeQueryRewriteService().rewrite_async(**self.rewrite, provider_service=service),
                               self.expander.expand(user_id="u", query="解析器")):
                 with self.assertRaises(BranchBudgetExceeded):
                     await operation
             call.assert_not_awaited()
-        self.context.verify_memory = AsyncMock(side_effect=PermissionError)
-        with self.assertRaises(PermissionError):
-            await review_agent_answer(self.context, service, query="问", draft="abc")
-        service.complete_chat.assert_not_awaited()

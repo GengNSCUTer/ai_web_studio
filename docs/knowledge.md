@@ -77,14 +77,14 @@ Markdown 与 MinerU 图片路径区分 Job 和租约版本。只有有效持有�
 3. 同一批保留单元生成 Prompt 和 `context_details.final_source_map`。对照消息 `external_sources`、日志 `sources_json` 与卡片正文。
 4. `matched_child_ids` 记录命中。判断哪些内容实际进入模型时看 `retained_child_ids`、`retained_ranges`、`citation_body_truncated` 及最终正文。
 5. [审计器](../backend/app/services/citation_audit_service.py)在终态解析整份回答的 `[KB1]`、`[T1]` 等标签，忽略转义和代码示例，去重后核对本轮映射。
-6. 只要最终提示含知识证据，生成前、每次模型审核前及[正式提交事务](../backend/app/services/chat_run_service.py)内都会[复核](../backend/app/services/knowledge_read_runtime.py)用户归属、文档版本、活动代次和原始片段。节选按裁剪前的片段核对，父块还检查实际使用的锚点及保留的 Child。旧索引缺少文档版本时，召回查询同时读取所属文档的版本。
+6. 只要最终提示含知识证据，生成前、发布前及[正式提交事务](../backend/app/services/chat_run_service.py)内都会[复核](../backend/app/services/knowledge_read_runtime.py)用户归属、文档版本、活动代次和原始片段。节选按裁剪前的片段核对，父块还检查实际使用的锚点及保留的 Child。旧索引缺少文档版本时，召回查询同时读取所属文档的版本。
 7. 来源、正文与审计随终态一起发布。若出现 `knowledge_scope_changed`，先检查文档是否重建、片段是否删除或归属是否变化，再重新提问。核验失败或运行取消时，草稿和该批来源不会进入聊天快照或 SSE。断流后从历史核对 `citation_audit`，旧消息空值表示没有审计记录。
 
 当最终上下文仍有知识库片段时，[知识库片段引导语](../backend/app/services/knowledge_context_service.py)与[原文短答评测](../backend/app/services/knowledge_e2e_evaluation_service.py)都要求按对象、关系和时间核对证据。聊天在事实旁标注 `[KBn]`，仅在要求原文短答时提取最短完整片段。[公开短答评测](../backend/scripts/public_rag_answer.py)先选直接支持答案的段落，将标签单列在 `citations`，再将足以作答的最短连续原文写入 `answer`，无依据时返回空答案和空列表。普通评测仍要求逐项标注，以便核对每条结论。
 
 排查[公开短答](../backend/scripts/public_rag_answer.py)失分时，先看 `gold_cited` 是否引用标注段，再看 `verbatim_in_cited` 是否能在实际引用的任一段中找到非空答案原文。两项都无法单独证明答案正确。汇总 `answer_matches` 按原评分规则归一化后，区分完全匹配（`exact`）、连续包含完整参考答案但多出词（`extra_context`）、部分词重合（`partial_overlap`）、无词重合（`no_overlap`）和空答（`empty`）。仅记录类别、标志和计数，不保存模型回答原文。
 
-引用审计的 `passed` 只确认标签范围。纯知识库快捷聊天在完整、版本明确、无检索缺口且未开启严格回答等条件均满足时可只查标签，此时 `answer_review_status=citation_only` 且 `support_checked=false`。裁剪、旧格式缺版本、父子块、混合来源和 Auto 仍需模型审核。`needs_review` 可以与回答 `done` 同时出现，保留原文复查。
+开启严格回答后，[生成提示](../backend/app/services/chat_context_assembly_service.py)要求模型仅依据本轮知识库材料回答事实问题，缺少依据时明确说明。多库检索中任一所选库采用严格模式即适用。引用审计的 `passed` 只确认标签范围，`support_checked=false`。模型判断仍可能出错。`needs_review` 可以与回答 `done` 同时出现，保留原答供对照。
 `unknown_citation` 表示编号未注册，`source_not_in_final_prompt` 表示已注册但被排除。缺标签查 `missing_citation`，全被裁掉查 `no_injected_evidence`。
 无需引用时可为 `not_applicable`，取消或失败为 `incomplete`。核对结论是否被原文支持，另用[逐断言评审](../backend/app/services/knowledge_claim_review.py)。
 

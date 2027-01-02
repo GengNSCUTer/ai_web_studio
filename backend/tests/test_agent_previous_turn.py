@@ -34,14 +34,11 @@ class OfflineProvider:
 
     async def complete_chat(self, **kwargs):
         item = json.loads(kwargs["messages"][-1]["content"])
-        if "tools" in item:
-            self.requests.append(item)
-            decision = next(self.plan, {"action": "finish"})
-            return json.dumps(decision(item) if callable(decision) else decision)
-        result = dict(supported=True)
-        if "body_labels" in item:
-            result["check"] = dict(expected=None, exact=False, labels=item["body_labels"], verdict="match")
-        return json.dumps(result)
+        if "tools" not in item:
+            raise AssertionError("unexpected non-planner request")
+        self.requests.append(item)
+        decision = next(self.plan, {"action": "finish"})
+        return json.dumps(decision(item) if callable(decision) else decision)
 
     async def stream_chat_events(self, **kwargs):
         yield ChatStreamEvent("answer_delta", self.reply)
@@ -73,6 +70,139 @@ class PreviousTurnTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.get(Message, run.assistant_message_id).content, reply)
         return run, self.provider.requests
 
+    async def test_download_receipt_is_history_not_a_new_grant(self):
+        import tempfile
+        from app.core.config import settings
+        from app.models.agent_runtime import AgentApproval
+        from app.models.project_file import ProjectFile
+        from app.services.chat_tool_operations import operations
+
+        key = "agent.artifacts.render"
+        call = plan_call(key, dict(format="text", file_name="简报.txt", text="只交给本人。"))
+        with tempfile.TemporaryDirectory() as path, patch.dict(vars(settings), upload_dir=path):
+            first, prompts = await self.chat("给我一份 txt 下载版，不要保存到工作区。", call, dict(action="finish"),
+                                             first=True, reply="已交付。")
+            self.assertIn("returned_writes", prompts[-1]["execution"])
+            self.assertEqual(len([x for x in operations(first) if x.business_receipt]), 1)
+            _, prompts = await self.chat("上一份下载文件是什么格式？", dict(action="finish"), reply="纯文本。")
+            self.assertEqual(prompts[0]["previous_effects"]["receipts"], {key: {"created": 1}})
+            self.assertFalse(prompts[0]["execution"]["observations"])
+            self.assertNotIn("returned_writes", prompts[0]["execution"])
+            _, prompts = await self.chat("改主意了，只预览，不导出。", dict(action="finish"), reply="只展示内容。")
+            self.assertNotIn(key, str(prompts[0]["tools"] + prompts[0].get("catalog", [])))
+            self.assertNotIn("previous_effects", prompts[0])
+            with self.sessions() as db:
+                self.assertIsNone(db.scalar(select(AgentApproval)))
+                self.assertEqual(db.get(ProjectFile, "x").parsed_text, "核对专用标记 QZ913。")
+
+    async def edit_turn(self, query, *, first=False, conversation="chat"):
+        from app.models.agent_runtime import AgentApproval
+
+        def submit(item):
+            facts = item["execution"]["observations"][0]["metadata"]
+            return plan_call("workspace.files.apply_edit", dict(file_id="x", old_string="QZ913", new_string="状态正常",
+                              expected_revision_id=facts["revision_id"]), "edit")
+
+        with self.sessions() as db:
+            if first:
+                rid = seed(db, Task("synthetic", query, (("x", "内部标记 QZ913。"),), "done"), "offline")
+            else:
+                payload = ChatStreamRequest(conversation_id=conversation, content=query, tool_run_mode="auto")
+                rid = ChatRunService(db).create(user=db.get(User, OWNER), payload=payload).id
+        self.provider.plan = iter([plan_call("workspace.files.read", dict(file_id="x")), submit, dict(action="finish")])
+        self.provider.requests, self.provider.reply = [], "已核对。"
+        await self.worker.run_once()
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            self.assertEqual(run.status, "waiting_tool", run.error_code)
+            return run, db.scalars(select(AgentApproval).filter_by(status="pending")).one()
+
+    async def test_rejected_edit_requires_a_new_confirmation_even_with_full_access(self):
+        from app.models.agent_runtime import AgentApproval, FileRevision
+        from app.models.project_file import ProjectFile
+        from app.models.tool_config import WorkspaceAgentPolicy
+        from app.services.agent_runtime_service import AgentRuntimeService, AgentRuntimeError
+
+        query = "请读取 x.md，将 QZ913 替换为状态正常。"
+        first, old = await self.edit_turn(query, first=True)
+        with self.sessions() as db:
+            service = AgentRuntimeService(db)
+            token = service.issue_approval_challenge(user_id=OWNER, approval_id=old.id)
+            service.reject_approval(user_id=OWNER, approval_id=old.id)
+            db.add(WorkspaceAgentPolicy(project_id="project", permission_mode="full_workspace"))
+            db.commit()
+        await self.worker.run_once()
+        second, fresh = await self.edit_turn(query)
+        self.assertNotEqual(first.assistant_message_id, second.assistant_message_id)
+        self.assertNotEqual(old.id, fresh.id)
+        effects = self.provider.requests[0]["previous_effects"]["receipts"]
+        self.assertEqual(effects, {"workspace.files.apply_edit": {"rejected": 1}})
+        with self.sessions() as db:
+            service = AgentRuntimeService(db)
+            self.assertEqual(db.get(AgentApproval, old.id).status, "rejected")
+            self.assertEqual(db.get(ProjectFile, "x").parsed_text, "内部标记 QZ913。")
+            with self.assertRaises(AgentRuntimeError):
+                service.apply_approved_file_edit(user_id=OWNER, approval_id=fresh.id, approval_token=token)
+            new_token = service.issue_approval_challenge(user_id=OWNER, approval_id=fresh.id)
+            applied = service.apply_approved_file_edit(user_id=OWNER, approval_id=fresh.id, approval_token=new_token)
+            again = service.apply_approved_file_edit(user_id=OWNER, approval_id=fresh.id, approval_token=new_token)
+            self.assertEqual(again.revision_id, applied.revision_id)
+            self.assertEqual(len(list(db.scalars(select(FileRevision)))), 2)
+            self.assertEqual(db.get(ProjectFile, "x").parsed_text, "内部标记 状态正常。")
+        await self.worker.run_once()
+        _, prompts = await self.chat("再次读取 x.md，如果还没修改才申请修改。", dict(action="finish"), reply="已处理。")
+        self.assertEqual(prompts[0]["previous_effects"]["receipts"], {"workspace.files.apply_edit": {"applied": 1}})
+
+    async def test_fresh_conversation_can_request_again_but_not_inherit_approval(self):
+        from app.models.agent_runtime import AgentApproval, PatchDraft
+        from app.models.conversation import Conversation
+        from app.models.project_file import ProjectFile
+        from app.services.agent_runtime_service import AgentRuntimeService, AgentRuntimeError
+
+        query = "请读取 x.md，将 QZ913 替换为状态正常。"
+        first, old = await self.edit_turn(query, first=True)
+        with self.sessions() as db:
+            AgentRuntimeService(db).reject_approval(user_id=OWNER, approval_id=old.id)
+            db.add(Conversation(id="other", project_id="project", user_id=OWNER, model_name="offline"))
+            db.commit()
+        await self.worker.run_once()
+        second, fresh = await self.edit_turn(query, conversation="other")
+        self.assertNotEqual(fresh.id, old.id)
+        self.assertNotIn("previous_effects", self.provider.requests[0])
+        with self.sessions() as db:
+            draft = db.scalar(select(PatchDraft).where(PatchDraft.run_id == fresh.run_id))
+            service = AgentRuntimeService(db)
+
+            def replay():
+                service.propose_file_edit(user_id=OWNER, project_id="project", conversation_id="chat",
+                    assistant_message_id=first.assistant_message_id, call_id="replayed", file_id="x",
+                    old_string=draft.old_string, new_string=draft.new_string,
+                    expected_revision_id=draft.base_revision_id, expected_content_hash=draft.base_content_hash)
+
+            # 旧请求既不能取得新审批，也不能在新审批关闭后另建第三份。
+            with self.assertRaises(AgentRuntimeError):
+                replay()
+            service.reject_approval(user_id=OWNER, approval_id=fresh.id)
+            with self.assertRaises(AgentRuntimeError):
+                replay()
+            self.assertEqual(len(list(db.scalars(select(AgentApproval)))), 2)
+            self.assertEqual(db.get(ProjectFile, "x").parsed_text, "内部标记 QZ913。")
+
+    async def test_changed_generation_invalidates_confirmation(self):
+        from app.models.project_file import ProjectFile
+        from app.services.agent_runtime_service import AgentRuntimeService, AgentRuntimeError
+
+        run, approval = await self.edit_turn("请读取 x.md，将 QZ913 替换为状态正常。", first=True)
+        with self.sessions() as db:
+            service = AgentRuntimeService(db)
+            token = service.issue_approval_challenge(user_id=OWNER, approval_id=approval.id)
+            db.get(Message, run.assistant_message_id).generation_id = "new-generation"
+            db.commit()
+            with self.assertRaises(AgentRuntimeError) as caught:
+                service.apply_approved_file_edit(user_id=OWNER, approval_id=approval.id, approval_token=token)
+            self.assertEqual(caught.exception.code, "approval_scope_changed")
+            self.assertEqual(db.get(ProjectFile, "x").parsed_text, "内部标记 QZ913。")
+
     async def test_worker_flash_thinking_uses_default_window_for_each_auto_decision(self):
         from app.models.user_setting import UserSetting
         from app.services.chat_provider_service import ChatProviderService
@@ -93,11 +223,10 @@ class PreviousTurnTests(unittest.IsolatedAsyncioTestCase):
         async def respond(_, request):
             params = json.loads(request.content)
             data = json.loads(params["messages"][-1]["content"])
-            reply = dict(supported=True)
-            if "tools" in data:
-                calls.append(params)
-                reply = (plan_call("workspace.files.read", dict(file_id="x")) if len(calls) == 1
-                         else dict(action="finish"))
+            self.assertIn("tools", data)
+            calls.append(params)
+            reply = (plan_call("workspace.files.read", dict(file_id="x")) if len(calls) == 1
+                     else dict(action="finish"))
             message = dict(content=json.dumps(reply), reasoning_content="private-thinking")
             return httpx.Response(200, json={"choices": [dict(index=0, finish_reason="stop", message=message)]})
 

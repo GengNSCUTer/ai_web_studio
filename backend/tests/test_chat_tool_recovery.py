@@ -592,7 +592,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_nonreadonly_inflight_call_is_not_replayed(self):
         _, _, first = self.fixture()
         with self.sessions() as db:
-            executor = ToolExecutor(db=db, user_id="u", project_id="p")
+            executor = ToolExecutor(db=db, user_id="u", project_id="p", original_task="申请修改 notes.txt。")
             call = self.tool("write", "workspace.files.apply_edit")
             call.arguments.update(old_string="短事务", new_string="新内容")
             decision = first._begin_call(executor, call)
@@ -606,7 +606,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
     def test_switch_to_readonly_blocks_saved_write_approval_result(self):
         _, _, persistence = self.fixture()
         with self.sessions() as db:
-            executor = ToolExecutor(db=db, user_id="u", project_id="p")
+            executor = ToolExecutor(db=db, user_id="u", project_id="p", original_task="申请修改 notes.txt。")
             call = self.tool("write", "workspace.files.apply_edit")
             call.arguments.update(old_string="旧内容", new_string="新内容")
             decision = persistence._begin_call(executor, call)
@@ -615,7 +615,7 @@ class ChatToolRecoveryTest(unittest.IsolatedAsyncioTestCase):
             db.add(WorkspaceAgentPolicy(project_id="p", permission_mode="read_only"))
             db.commit()
         with self.sessions() as db:
-            executor = ToolExecutor(db=db, user_id="u", project_id="p")
+            executor = ToolExecutor(db=db, user_id="u", project_id="p", original_task="申请修改 notes.txt。")
             self.assertEqual(persistence._begin_call(executor, call)[0], "blocked")
 
     async def test_result_binding_recovery_uses_saved_structured_upstream(self):

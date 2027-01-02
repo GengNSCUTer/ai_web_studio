@@ -9,7 +9,7 @@ from app.services.tools.schemas import ToolDefinition
 from app.services.tools.semantic_retrieval import ToolSemanticRetriever
 from app.services.tools.file_edit_intent import edit_requested, preview_requested, approval_requested
 from app.services.tools.action_guard import (
-    ToolActionGuard, artifact_requested, category_requested, external_tools_forbidden,
+    FileActions, ToolActionGuard, artifact_requested, category_requested, external_tools_forbidden,
     tools_forbidden, web_forbidden,
 )
 
@@ -92,7 +92,7 @@ class ToolCandidateSelector:
         forbid_web = web_forbidden(query)
         preview = preview_requested(query)
         edit = edit_requested(query)
-        output = artifact_requested(query)
+        actions = FileActions.for_request(query)
         sandbox = category_requested("sandbox", query)
         eligible = []
         for tool in self.catalog.list_definitions():
@@ -107,9 +107,14 @@ class ToolCandidateSelector:
                 continue
             if (forbid_files and tool.category == "workspace_file") or (preview and not tool.read_only):
                 continue
-            if not tool.read_only or tool.quality_contract.get("semantic_profile") in {"approval_draft", "file_revision"}:
-                render = tool.tool_key == "agent.artifacts.render" and (output or allowed_tool_keys is not None)
-                if not (edit or render or (tool.adapter_type == "sandbox" and sandbox)):
+            if tool.private_artifact_output:
+                if not actions.private_download:
+                    continue
+            elif tool.tool_key == "workspace.files.apply_edit":
+                if not actions.workspace_edit:
+                    continue
+            elif not tool.read_only or tool.quality_contract.get("semantic_profile") in {"approval_draft", "file_revision"}:
+                if not (edit or (tool.adapter_type == "sandbox" and sandbox)):
                     continue
             eligible.append(tool)
         return eligible
@@ -353,9 +358,6 @@ class ToolCandidateSelector:
             # 明确申请审批时给实际审批能力保留位置，避免被同类别的一般只读能力挤出。
             score += 3.0
             reasons.append("explicit_file_approval_request")
-        if tool.private_artifact_output and artifact_requested(query):
-            score += 3.0
-            reasons.append("explicit_artifact_output")
         if skill_scope:
             score += .2
             reasons.append("explicit_skill_capability")

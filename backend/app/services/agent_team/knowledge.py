@@ -112,6 +112,5 @@ class LocalKnowledge:
                                                    "file_name": doc.file_name}, rank_source="lexical")
                 sources.extend(KnowledgeContextService._build_sources(
                     knowledge_base_id=base.id, knowledge_base_name=base.name, results=[hit]))
-            KnowledgeReview(db.get_bind(), run.user_id, [s.to_public_dict() for s in sources], bindings,
-                            citation_only=False).check(db)
+            KnowledgeReview(db.get_bind(), run.user_id, [s.to_public_dict() for s in sources], bindings).check(db)
             return KnowledgeContextResult(None, sources=sources, bindings=bindings)

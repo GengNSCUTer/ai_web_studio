@@ -1,4 +1,4 @@
-"""自动规划整批校验、一次纠正与工具账本边界。全部 HTTP 响应留在模拟传输内。"""
+"""自动规划整批校验、预算内纠正与工具账本边界。全部 HTTP 响应留在模拟传输内。"""
 
 import asyncio
 from dataclasses import replace
@@ -43,13 +43,13 @@ def repairs(events):
 class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
     async def request(self, *replies, native_mode=False, tool=READ, persistence=None,
                       task="根据工作区文件核对内容", file_scope=None, budget=None, runtime=None, round_index=1,
-                      history=()):
+                      history=(), policy=None):
         planner = LLMToolPlanner()
         definition = planner.catalog.get(tool)
         planner.candidate_selector = SimpleNamespace(_eligible=lambda *_: [definition],
             select_async=AsyncMock(return_value=([definition], {"type": "tool_candidate_selection"})))
         executor = SimpleNamespace(action_guard=ToolActionGuard(ActionScope(task, allow_external=False)))
-        service = SimpleNamespace(db=None, registry=planner.catalog, run_policy=resolve_tool_run_policy("auto"),
+        service = SimpleNamespace(db=None, registry=planner.catalog, run_policy=policy or resolve_tool_run_policy("auto"),
                                   executor=executor)
         context = SimpleNamespace(query=task, enabled=True, skill_context=None, recent_messages=list(history),
                                   service=service, persistence=persistence, file_scope=file_scope)
@@ -200,6 +200,23 @@ class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(self.calls), len(listed.calls)), (1, 1))
         self.assertEqual(listed.calls[0].tool_key, "workspace.files.list")
 
+    async def test_two_different_argument_errors_can_be_corrected(self):
+        extra = json.dumps(auto.plan_call(READ, {"file_id": "f", "private-key": "private-value"}))
+        missing = json.dumps(auto.plan_call(READ))
+        plan = await self.request(extra, missing, CALL)
+        self.assertEqual((len(self.calls), len(plan.calls)), (3, 1))
+        self.assertNotIn("private-", str(self.calls))
+        self.assertEqual([e["status"] for e in repairs(plan.trace_events)], ["scheduled", "repaired"])
+        refused = await self.request(extra, missing, extra, CALL)
+        self.assertEqual((len(self.calls), refused.calls), (3, []))
+
+    async def test_different_corrections_share_configured_stall_budget(self):
+        extra = json.dumps(auto.plan_call(READ, {"file_id": "f", "private-key": "private-value"}))
+        policy = replace(resolve_tool_run_policy("auto"), stagnant_limit=1)
+        plan = await self.request(extra, json.dumps(auto.plan_call(READ)), CALL, policy=policy)
+        self.assertEqual((len(self.calls), plan.calls), (2, []))
+        self.assertEqual(plan.router, "agent_invalid_plan")
+
     async def test_invalid_schema_does_not_echo_unknown_key_or_value(self):
         bad = json.dumps(auto.plan_call(READ, {"file_id": "f", "private-key": "private-value"}))
         plan = await self.request(bad, CALL)
@@ -233,12 +250,12 @@ class RepairLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.recorded(rid), [dict(type="tool_agent_plan_repair", round=1,
             reason="invalid_json", status=status) for status in ("scheduled", "repaired")])
 
-    async def test_invalid_twice_and_replay_do_not_execute_any_tool(self):
+    async def test_repeated_invalid_feedback_and_replay_do_not_execute_any_tool(self):
         rid, _, store = self.fixture()
-        model = auto.ScriptedModel('{"action":"call","extra-secret":"private"}', "前缀" + CALL)
+        model = auto.ScriptedModel('{"action":"call","extra-secret":"private"}', "前缀" + CALL, "前缀" + CALL)
         await self.run_agent(store, model, "请读取工作区文件 notes.txt 的内容，不联网。")
-        self.assertEqual((len(model.calls), store.attempts_used()), (2, 0))
-        self.assertNotIn("extra-secret", str(model.calls[1]))
+        self.assertEqual((len(model.calls), store.attempts_used()), (3, 0))
+        self.assertNotIn("extra-secret", str(model.calls[1:]))
         self.assertEqual(self.recorded(rid), [dict(type="tool_agent_plan_repair", round=1,
             reason="invalid_plan", status=status) for status in ("scheduled", "exhausted")])
         with self.assertRaises(ChatToolStateUnavailable):

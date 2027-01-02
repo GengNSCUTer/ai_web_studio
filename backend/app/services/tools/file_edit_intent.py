@@ -76,6 +76,11 @@ def _only_preview(value):
     return "previewonly" in value or "draftonly" in value
 
 
+def preview_only(query):
+    """仅展示内容的约束独立于是否能够识别具体的文件编辑任务。"""
+    return _only_preview(_compact(query))
+
+
 def _no_approval(value):
     return any(tail.startswith(("审批", "创建审批", "生成审批", "发起审批", "申请审批", "approval"))
                for marker in (*_NEGATIVE, "no", "without") for tail in value.split(marker)[1:])
@@ -130,16 +135,19 @@ def approval_requested(query: str) -> bool:
                 and _file_hint(query) and edit_requested(query) and not preview_requested(query))
 
 
-def write_forbidden(goal):
+def write_forbidden(goal, *, proposal=False):
     value = _compact(goal)
-    if "只读" in value or _only_preview(value):
+    if "只读" in value or preview_only(goal):
         return True
     # “未确认前不要写入”仍允许发起审批，后续独立的禁止指令继续生效。
-    for neg in (*_NEGATIVE, "donot", "don't", "never", "no"):
+    for neg in (*_NEGATIVE, "撤回", "取消", "donot", "don't", "never", "no"):
         start = 0
         while (pos := value.find(neg, start)) >= 0:
             start = pos + len(neg)
             if value[max(0, pos-12):pos].rstrip("，,").endswith(("确认前", "确认之前", "未确认", "未经确认", "未经我确认", "未经用户确认")):
+                continue
+            # 申请人工确认与禁止直接应用可以同时成立，禁止修改本身仍优先。
+            if proposal and value.startswith(("直接写入", "自动写入"), start):
                 continue
             if any(value.startswith(prefix, start) and value.startswith(
                     (*_WRITE, "overwrite", "write", "edit", "modify", "replace", "save"), start+len(prefix))

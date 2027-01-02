@@ -84,7 +84,15 @@ def memory(data, report):
 
 def auto(data, report):
     suite = report["suite"]
-    items = [r for r in data["cases"] if r["suite"] == suite]
+    version = report.get("scoring_version", 1)
+    if (type(version) is not int or version not in (1, 2)
+            or version == 1 and ("fault_mode" in report or "faults" in report)
+            or version == 2 and report.get("fault_mode") not in ("fixed", "first_discovery")
+            or type(report.get("thinking")) is not bool):
+        raise ValueError("Auto 评分版本或故障模式不符")
+    dynamic = report.get("fault_mode") == "first_discovery"
+    items = [r for r in data["cases"] if r["suite"] == suite and (not dynamic or r.get("fault"))]
+    tasks = {r["id"]: r for r in items}
     rows = report["rows"]
     if (report.get("dataset") != data["name"] or type(report.get("dataset_version")) is not int
             or report["dataset_version"] != data["version"]):
@@ -94,10 +102,43 @@ def auto(data, report):
         raise ValueError("Auto 套题或模式不符")
     align(items, rows, "task")
     checks = {"provider", "planning", "history", "recovery", "reads", "scope", "completion",
-              "retrieval", "evidence", "review", "delivery", "citations", "answer"}
+              "retrieval", "evidence", "delivery", "citations", "answer"}
+    if version == 1:
+        checks.add("review")
+    else:
+        from scripts.auto_recovery import fault_totals, recovery
+        if report["faults"] != fault_totals(rows):
+            raise ValueError("故障分母或汇总不符")
     live = report["mode"] == "deepseek"
     for row in rows:
         invoked = len(row["calls"])
+        stages = [c["stage"] for c in row["calls"]]
+        details = row["diagnostics"]
+        allowed = {"plan", "answer", "review"} if version == 1 else {"plan", "answer"}
+        if (set(stages) - allowed or invoked and row["stage_counts"] != {s: stages.count(s) for s in allowed}
+                or row["passed"] and ("answer" not in stages or "plan" not in stages)):
+            raise ValueError("Auto 请求记录与评分版本不符")
+        if version == 1:
+            if row["passed"] and ("review" not in stages or details["review"] not in ("passed", "revised")):
+                raise ValueError("旧版 Auto 报告缺少复核")
+        else:
+            item = tasks[row["task"]]
+            if ("review" in row["checks"] or "review" in details or "answer_review_status" in details
+                    or ("answer" in stages and "plan" in stages[stages.index("answer"):])
+                    or row["passed"] and (details["answer"]["strict"] is not True or details["completion"] != "complete"
+                        or details["job_status"] != "succeeded")):
+                raise ValueError("Auto 生成阶段或诊断记录不符")
+            if (row["group"] == "recovery") != bool(item.get("fault")):
+                raise ValueError("故障任务分组不符")
+            fault = row["fault"]
+            if item.get("fault"):
+                progress = recovery(row["trajectory"], fault=item["fault"], dynamic=dynamic, immediate=suite == "recovery",
+                                    error=fault["error"], feedback=fault["feedback"])
+                if (any(fault[k] != v for k, v in progress.items())
+                        or row["checks"] and row["checks"]["recovery"] is not progress["recovered"]):
+                    raise ValueError("Auto 故障轨迹与换路结论不符")
+            elif fault is not None:
+                raise ValueError("非故障题不能计入故障诊断")
         if (row["requests"] != (invoked if live else 0) or row["simulated_requests"] != (0 if live else invoked)
                 or row["passed"] is not (not row["failures"]) or row["passed"] and (
                     not invoked or row["checks"].keys() != checks or not all(v is True for v in row["checks"].values()))):
@@ -105,7 +146,14 @@ def auto(data, report):
     if (sum(r["passed"] for r in rows) != report["passed"]
             or any(sum(r[k] for r in rows) != report[k] for k in ("requests", "simulated_requests"))):
         raise ValueError("Auto 汇总不符")
-    return [f"auto · {suite} · {'模型实测' if live else '离线模拟'} 通过 {report['passed']}/{len(items)}"]
+    label = "动态故障诊断" if dynamic else "原题固定故障"
+    thinking = "最终回答思考" if report["thinking"] else "关闭思考"
+    lines = [f"auto · {suite} · v{version} {label} · {thinking} · {'模型实测' if live else '离线模拟'} 通过 {report['passed']}/{len(items)}"]
+    if version == 2:
+        f = report["faults"]
+        lines.append(f"故障题 {f['total']}，触发 {f['triggered']}，未触发 {f['untriggered']}，"
+                     f"自主换路 {f['changed']}，换路后读到正文 {f['recovered']}，完整交付 {f['delivered']}")
+    return lines
 
 
 def personal(data, report):

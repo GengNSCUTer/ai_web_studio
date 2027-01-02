@@ -26,7 +26,7 @@ class DynamicAssemblyTest(unittest.IsolatedAsyncioTestCase):
         self.state = ChatAssemblyRuntime(SimpleNamespace(id='c', project_id=None, system_prompt='system'), [user],
             user, SimpleNamespace(id='a'), runtime, False, None, False)
 
-    async def test_final_selection_drives_review_preview_warning_and_stream(self):
+    async def test_final_selection_drives_preview_warning_and_stream(self):
         state = self.state
         state.history_mode = 'current_turn_only'
         file = SimpleNamespace(kind='file', storage_path=None, mime_type='text/plain', id='f', file_name='doc', parsed_text='discard ' + 'x' * 1450 + ' needle tail')
@@ -51,11 +51,11 @@ class DynamicAssemblyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.context_stats['budget_max_attachment_tokens'], read.call_args.kwargs['max_tokens'])
         self.assertEqual(govern.call_count, 2)
         self.service.execute_tools.assert_awaited_once()
-        review = result.context_details['review_attachment_context']
-        self.assertIn('needle tail', review)
-        self.assertNotIn('discard', review)
+        retained_body = result.history_messages[-1]['content']
+        self.assertIn('needle tail', retained_body)
+        self.assertNotIn('discard', retained_body)
         self.assertIn('只覆盖部分原文', result.history_messages[0]['content'])
-        self.assertIn(review, result.history_messages[-1]['content'])
+        self.assertTrue(result.protect_answer)
         self.assertEqual(result.context_stats['attachment_chunks_selected'], 1)
         self.assertEqual(result.context_details['attachment_chunks'][0]['index'], 2)
         budget = _summarize_context_details(result.context_details)['context_budget']
@@ -65,7 +65,7 @@ class DynamicAssemblyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retained, result.context_stats['attachment_context_tokens'])
         self.assertLess(retained, budget['requested_reference_tokens']['attachment_context'])
 
-    async def test_dropped_attachment_keeps_review_without_exposing_body(self):
+    async def test_dropped_attachment_keeps_protection_without_exposing_body(self):
         state = self.state
         state.history_mode = 'current_turn_only'
         state.user_message.attachments = [SimpleNamespace(kind='file', storage_path=None, mime_type='text/plain',
@@ -78,9 +78,9 @@ class DynamicAssemblyTest(unittest.IsolatedAsyncioTestCase):
         runtime.governance_service = ContextGovernanceService(runtime.budget, runtime.tokenizer)
         with patch('app.services.chat_context_assembly_service.ChatSummaryCoverage'):
             result = await self.service.assemble(state)
-        self.assertTrue(result.review_required)
+        self.assertTrue(result.protect_answer)
         self.assertIn(PARTIAL_ATTACHMENT_GUIDANCE, result.history_messages[0]['content'])
-        self.assertIsNone(result.context_details['review_attachment_context'])
+        self.assertNotIn('review_attachment_context', result.context_details)
         self.assertEqual(result.context_details['attachment_chunks'], [])
         self.assertEqual(result.context_stats['attachment_context_tokens'], 0)
         self.assertEqual(result.context_stats['prompt_attachment_context_injected'], 0)

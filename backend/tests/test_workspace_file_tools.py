@@ -509,6 +509,7 @@ class WorkspaceFileToolProviderTest(unittest.TestCase):
             catalog=ToolCatalog(),
             db=self.db,
             user_id="user-1",
+            original_task="核对文件后申请修改 file_id=file-current，等我确认。",
             project_id="project-current",
         )
 

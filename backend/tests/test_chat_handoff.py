@@ -178,8 +178,6 @@ class HandoffTest(unittest.IsolatedAsyncioTestCase):
                 yield runs.ChatStreamEvent("answer_delta", "核对完成 [T1] [T2]")
                 yield runs.STOP
 
-            async def complete_chat(self, **kwargs):
-                return '{"supported":true}'
 
         planner = ScriptedModel(plan_call("workspace.files.read", {"file_id": "g"}), {"action": "finish"})
         with (patch.object(httpx.AsyncHTTPTransport, "handle_async_request", side_effect=AssertionError("禁止联网")),

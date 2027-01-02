@@ -51,8 +51,7 @@ class TeamContextReads(fixtures.Fixture):
 
     async def complete_chat(self, **kwargs):
         body = json.loads(kwargs["messages"][-1]["content"])
-        if "execution" not in body:
-            return '{"supported":true}'
+        self.assertIn("execution", body)
         name = body.get("member", {}).get("member", "parent")
         self.seen[name].append(body)
         turn = len(self.seen[name])
@@ -201,8 +200,7 @@ class TeamContextReads(fixtures.Fixture):
         self.revoke = False
         async def decide(**kwargs):
             body = json.loads(kwargs["messages"][-1]["content"])
-            if "execution" not in body:
-                return '{"supported":true}'
+            self.assertIn("execution", body)
             name = body.get("member", {}).get("member", "parent")
             self.seen[name].append(body)
             turn = len(self.seen[name])

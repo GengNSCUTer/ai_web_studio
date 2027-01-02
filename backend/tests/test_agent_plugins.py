@@ -128,7 +128,7 @@ class WorkerAndGraph(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((seen[4].status, seen[-1].status), ("empty", "failed"))
             self.assertNotIn("private-error", str(snapshot))
 
-    async def test_review_cannot_be_approved_by_observer(self):
+    async def test_observer_cannot_modify_answer_or_see_draft(self):
         seen = []
         rid = self.create(tool_run_mode="auto")
 
@@ -144,12 +144,11 @@ class WorkerAndGraph(unittest.IsolatedAsyncioTestCase):
             seen.append(event)
             return {"supported": True}
 
-        with installed(hooks.AgentPlugin("sample", "1", observe)), self.fake_prepare(review_required=True):
+        with installed(hooks.AgentPlugin("sample", "1", observe)), self.fake_prepare(protect_answer=True):
             await ChatRunWorker(session_factory=self.sessions, provider_factory=Provider).run_once()
-        self.assertNotIn("private-draft", str((self.snapshot(rid), seen)))
-        self.assertEqual([e.stage for e in seen if e.stage.startswith("review")],
-                         ["review", "review_request", "review_request_finish", "review_finish"])
-        self.assertNotEqual(seen[-2].status, "passed")
+        self.assertEqual(self.snapshot(rid)["content"], "private-draft")
+        self.assertNotIn("private-draft", str(seen))
+        self.assertFalse(any(e.stage.startswith("review") for e in seen))
         self.assertEqual(seen[-1], hooks.Event("finish", "parent", "completed"))
 
     async def test_cancel_at_commit_takes_precedence_over_model_completion(self):
@@ -317,16 +316,18 @@ class QuickChatLifecycle(unittest.IsolatedAsyncioTestCase):
     knowledge_run = chat.ChatRunTest.knowledge_run
     offline_settings = staticmethod(chat.ChatRunTest.offline_settings)
 
-    async def test_knowledge_review_policy_on_quick_chat(self):
+    async def test_knowledge_scope_on_quick_chat(self):
+        with installed(names="require_knowledge_review"), self.assertRaises(hooks.AgentPolicyError), hooks.run_scope(resumed=False):
+            self.fail("已淘汰的插件不得静默启用")
         seen = []
-        with installed(hooks.AgentPlugin("sample", "1", seen.append), names="sample,require_knowledge_review"):
+        with installed(hooks.AgentPlugin("sample", "1", seen.append)):
             snap, _, calls = await self.knowledge_run("回答[KB1]")
-        self.assertEqual(calls, ["draft", "review"])
-        self.assertEqual(snap["citation_audit"]["answer_review_status"], "passed")
+        self.assertEqual(calls, ["draft"])
+        self.assertFalse(snap["citation_audit"]["support_checked"])
         stages = [e.stage for e in seen]
-        for name in ("assemble", "memory", "knowledge", "execution", "answer_request", "review", "commit"):
+        for name in ("assemble", "memory", "knowledge", "execution", "answer_request", "commit"):
             self.assertLess(stages.index(name), stages.index(name + "_finish"))
-        self.assertLess(stages.index("review_finish"), stages.index("commit"))
+        self.assertLess(stages.index("answer_request_finish"), stages.index("commit"))
         self.assertEqual(seen[-1].status, "completed")
         self.assertNotIn("测试用私有片段", str(seen))
         self.assertEqual(hooks.versions(), [])

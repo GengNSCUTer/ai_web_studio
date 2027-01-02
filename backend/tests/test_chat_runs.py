@@ -55,7 +55,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
     def create(self, key="r1", **values):
         with self.sessions() as db:
             row = ChatRunService(db).create(user=db.get(User, "u"), request_id=key,
-                payload=ChatStreamRequest(content="介绍事务", **values))
+                payload=ChatStreamRequest(content=values.pop("content", "介绍事务"), **values))
             return row.id
 
     def call(self, method, *args, **kwargs):
@@ -556,12 +556,12 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"type": "run_snapshot"', events[0])
         self.assertEqual(self.snapshot(run)["model_attempts"], 0)
 
-    def fake_prepare(self, *, review_required=False, **guards):
+    def fake_prepare(self, *, protect_answer=False, **guards):
         async def prepare(service, data):
             return ChatExecutionContext(service.conversation_repo, service.message_service,
                 data.conversation, data.user_message, data.assistant_message, [], "test", "openai-compatible",
                 "http://not-used.invalid", None, .2, 1, 100, [], {}, {}, None, False, None, [], [],
-                generation_id=data.assistant_message.generation_id, review_required=review_required, **guards)
+                generation_id=data.assistant_message.generation_id, protect_answer=protect_answer, **guards)
         return patch("app.services.chat_execution_service.ChatExecutionService.prepare_existing_turn_execution", prepare)
 
     def events(self, run_id):
@@ -601,7 +601,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
             ChatStreamEvent("provider_usage", data=dict(input_tokens=9, output_tokens=4)), STOP],
             verify_memory=memory, verify_tool_evidence=evidence)
         self.assertEqual((snap["status"], snap["model_attempts"], snap["content"]), ("succeeded", 2, "已核对"))
-        self.assertEqual((memory.await_count, evidence.await_count), (2, 3))
+        self.assertEqual((memory.await_count, evidence.await_count), (3, 4))
         types = [e["type"] for e in events]
         for kind in ("context_info", "run_phase", "provider_retry", "provider_finish", "done", "answer_delta"):
             self.assertEqual(types.count(kind), 1, kind)
@@ -618,7 +618,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         for i, attempts in enumerate((([STOP], [STOP]),
                                       ([ChatStreamEvent("reasoning_delta", "隐藏过程"), STOP],),
                                       ([ChatStreamEvent("answer_delta", " \n"), STOP],))):
-            snap, events = await self.scripted(f"missing-{i}", *attempts, review_required=True)
+            snap, events = await self.scripted(f"missing-{i}", *attempts, protect_answer=True)
             self.assertEqual((snap["status"], snap["error_code"], snap["content"], snap["reasoning_content"]),
                              ("failed", "provider_empty_response", "", ""))
             self.assertNotIn("隐藏过程", str(events))
@@ -723,7 +723,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
              "memory_scope_changed"),
             ("tool", dict(verify_tool_evidence=AsyncMock(side_effect=[None, None, ChatToolStateUnavailable()])),
              "tool_state_unavailable"),
-            ("knowledge", dict(review_required=True, knowledge_review=SimpleNamespace(
+            ("knowledge", dict(protect_answer=True, knowledge_review=SimpleNamespace(
                 verify=AsyncMock(side_effect=[True, KnowledgeScopeChanged()]))), "knowledge_scope_changed"),
         ):
             snap, _ = await self.scripted(key, [STOP], **guards)
@@ -816,7 +816,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("最终完整内容", "".join(events))
 
     async def knowledge_run(self, draft, *, strict=False, partial=False, legacy=False, during=None,
-                            clipped=False, parent=False, auto=False, mixed=False, during_review=None):
+                            clipped=False, parent=False, auto=False, mixed=False):
         """只替换检索排名与模型响应，实际组装、预算裁剪、授权核验和终态提交。"""
         from app.models.knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeChunk
         from app.services.knowledge_index_service import RetrievalResult
@@ -857,6 +857,8 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         class Provider:
             async def stream_chat_events(self, **kwargs):
                 calls.append("draft")
+                if strict:
+                    assert "仅依据本轮知识库资料" in str(kwargs["messages"])
                 yield ChatStreamEvent("reasoning_delta", "私密推理")
                 yield ChatStreamEvent("answer_delta", draft[:-2])
                 if during:
@@ -865,13 +867,8 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
                 yield STOP
 
             async def complete_chat(self, **kwargs):
-                payload = json.loads(kwargs["messages"][1]["content"])
-                calls.append(payload.get("citation_issues", "review"))
-                if during_review:
-                    during_review(rid, chunk.id)
-                if "citation_issues" in payload:
-                    return '{"supported":false,"revision":"已纠正[KB1]"}'
-                return '{"supported":true}'
+                calls.append("unexpected")
+                raise AssertionError("生成后不应再请求模型")
 
         from contextlib import ExitStack
         with ExitStack() as stack:
@@ -904,19 +901,18 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["draft"])
         self.assertEqual(snap["content"], "回答[KB1]")
         audit = snap["citation_audit"]
-        self.assertEqual((audit["status"], audit["answer_review_status"], audit["support_checked"]),
-                         ("passed", "citation_only", False))
+        self.assertNotIn("answer_review_status", audit)
+        self.assertEqual((audit["status"], audit["support_checked"]), ("passed", False))
         self.assertEqual(len([e for e in events if e["type"] == "tool_sources"]), 1)
         self.assertEqual([e["audit"] for e in events if e["type"] == "citation_audit"], [audit])
 
-    async def test_wrong_and_missing_labels_are_repaired_then_semantically_reviewed(self):
-        for draft, reason in (("错误[KB99]", "unknown_citation"), ("无标签", "missing_citation")):
+    async def test_wrong_and_missing_labels_are_audited_without_rewriting(self):
+        for draft, reason in (("错误[KB99]", "unknown_labels"), ("无标签", "missing_citation")):
             snap, events, calls = await self.knowledge_run(draft)
-            self.assertEqual((snap["content"], snap["citation_audit"]["answer_review_status"]), ("已纠正[KB1]", "revised"))
-            self.assertIn(reason, calls[1]["reasons"])
-            self.assertEqual(calls[1]["available_labels"], ["[KB1]"])
-            self.assertEqual(calls[2:], ["review"])
-            self.assertNotIn(draft, str(events))
+            self.assertEqual(calls, ["draft"])
+            self.assertEqual(snap["content"], draft)
+            self.assertTrue(snap["citation_audit"][reason])
+            self.assertFalse(snap["citation_audit"]["support_checked"])
 
     async def test_knowledge_article_changed_just_before_commit_rolls_back_every_event(self):
         from app.models.knowledge import KnowledgeDocument
@@ -949,17 +945,17 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
 
             with patch.object(KnowledgeReview, stage, invalidate):
                 snap, events, calls = await self.knowledge_run("私有回答[KB1]", legacy=True, mixed=True)
-            self.assertEqual(calls, [] if stage == "verify" else ["draft", "review"])
+            self.assertEqual(calls, [] if stage == "verify" else ["draft"])
             self.assertEqual(snap["error_code"], "knowledge_scope_changed")
             self.assertFalse(snap["external_sources"] or snap["content"] or snap["citation_audit"])
             for text in ("测试用私有片段", "私有回答", "外部测试片段"):
                 self.assertNotIn(text, str([snap, events]))
 
-    async def test_partial_and_strict_knowledge_require_model_review(self):
+    async def test_partial_and_strict_knowledge_use_one_answer_request(self):
         for options in ({"strict": True}, {"partial": True}, {"legacy": True}):
             snap, _, calls = await self.knowledge_run("回答[KB1]", **options)
-            self.assertEqual(calls, ["draft", "review"])
-            self.assertTrue(snap["citation_audit"]["support_checked"])
+            self.assertEqual(calls, ["draft"])
+            self.assertFalse(snap["citation_audit"]["support_checked"])
 
     async def test_knowledge_scope_for_partial_legacy_parent_auto_and_revision(self):
         from app.models.knowledge import KnowledgeBase, KnowledgeDocument, KnowledgeChunk
@@ -968,7 +964,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
                         {"mixed": True}):
             with self.subTest(options=options):
                 snap, _, calls = await self.knowledge_run("正常回答[KB1]", **options)
-                self.assertEqual(calls, ["draft", "review"])
+                self.assertEqual(calls, ["draft"])
                 self.assertEqual(snap["status"], "succeeded")
                 if options.get("mixed"):
                     self.assertEqual({s["citation_label"] for s in snap["external_sources"]}, {"[T1]", "[KB1]"})
@@ -976,7 +972,7 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(snap["external_sources"][0]["metadata"]["retained_child_ids"]), 2)
                 if options.get("clipped"):
                     self.assertTrue(snap["external_sources"][0]["metadata"]["citation_body_truncated"])
-                for action in ("version", "delete", "generation", "cancel"):
+                for action in ("version", "delete", "generation", "strict", "cancel"):
                     def invalidate(rid, chunk_id):
                         if action == "cancel":
                             self.call("cancel", rid, "u")
@@ -985,6 +981,8 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
                             chunk = db.get(KnowledgeChunk, chunk_id)
                             if action == "version":
                                 db.get(KnowledgeDocument, chunk.document_id).document_version += 1
+                            elif action == "strict":
+                                db.get(KnowledgeBase, chunk.knowledge_base_id).strict_knowledge_answer = True
                             elif action == "generation":
                                 db.get(KnowledgeBase, chunk.knowledge_base_id).active_index_generation = "other"
                             else:
@@ -1003,10 +1001,10 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
             with self.sessions.begin() as db:
                 db.get(KnowledgeChunk, chunk_id).metadata_json = "{}"
 
-        snap, events, calls = await self.knowledge_run("错误[KB99]", parent=True, during_review=change_parent)
-        self.assertEqual(len(calls), 2)
+        snap, events, calls = await self.knowledge_run("错误[KB99]", parent=True, during=change_parent)
+        self.assertEqual(calls, ["draft"])
         self.assertEqual(snap["error_code"], "knowledge_scope_changed")
-        self.assertNotIn("已纠正", str([snap, events]))
+        self.assertNotIn("错误[KB99]", str([snap, events]))
 
     async def test_knowledge_revoked_changed_or_cancelled_cannot_publish_answer_or_sources(self):
         from app.models.knowledge import KnowledgeChunk
@@ -1032,37 +1030,54 @@ class ChatRunTest(unittest.IsolatedAsyncioTestCase):
             for text in ("测试用私有片段", "私有回答"):
                 self.assertNotIn(text, str([snap, events]))
 
-    async def test_answer_review_persists_only_final_text_after_review(self):
-        run_id = self.create()
-        reviewing, release = asyncio.Event(), asyncio.Event()
+    async def test_file_answer_only_published_once_without_review_or_rewrite(self):
+        from app.services.chat_context_assembly_service import ChatContextAssemblyService
+        from app.services.evidence_context import build_evidence_section
+        from app.services.tools.schemas import ExternalContextResult, ExternalSource
+
+        query = "帮我核算项目五月的毛利和收入环比增加的金额。请注明项目资料来源。"
+        run_id = self.create(tool_run_mode="auto", content=query)
+        ready, release = asyncio.Event(), asyncio.Event()
+        sources = [ExternalSource(source_type="workspace_file_read", provider="workspace",
+                                  title=title, display_text=body, citation_label=f"[T{i}]")
+                   for i, (title, body) in enumerate((("月度收入表", "五月收入一万元，四月九千元"),
+                                                     ("成本月报", "五月成本六千元")), 1)]
+        section = build_evidence_section("external_context", sources, intro="本轮文件")
+        result = ExternalContextResult(section.render(), sources, [], {}, {}, evidence_section=section)
+        answer = "五月毛利 4,000 元[T1][T2]，收入环比增加 1,000 元[T1]。"
+        requests = []
 
         class Provider:
             async def stream_chat_events(self, **kwargs):
-                yield ChatStreamEvent("answer_delta", "未审核草稿")
+                requests.append(kwargs["messages"])
+                yield ChatStreamEvent("answer_delta", answer)
+                ready.set()
+                await release.wait()
                 yield STOP
 
             async def complete_chat(self, **kwargs):
-                answer = json.loads(kwargs["messages"][-1]["content"])["answer"]
-                if answer == "未审核草稿":
-                    reviewing.set()
-                    await release.wait()
-                    return '{"supported":false,"revision":"审核后的正文"}'
-                return '{"supported":true}'
+                requests.append("unexpected")
+                raise AssertionError("禁止额外审核请求")
 
-        worker = ChatRunWorker(session_factory=self.sessions, provider_factory=Provider)
-        with self.fake_prepare(review_required=True):
+        with patch.object(ChatContextAssemblyService, "_build_external_context", return_value=result):
+            worker = ChatRunWorker(session_factory=self.sessions, provider_factory=Provider)
             task = asyncio.create_task(worker.run_once())
-            await asyncio.wait_for(reviewing.wait(), 5)
-            snapshot = self.snapshot(run_id)
-            self.assertEqual(snapshot["phase"], "review")
-            self.assertEqual(snapshot["content"], "")
-            release.set()
-            await asyncio.wait_for(task, 5)
-        self.assertEqual(self.snapshot(run_id)["content"], "审核后的正文")
-        with self.sessions() as db:
-            events = [json.loads(event.event_json) for event in db.scalars(select(ChatRunEvent)
-                .where(ChatRunEvent.run_id == run_id).order_by(ChatRunEvent.sequence))]
-        self.assertEqual([event["text"] for event in events if event["type"] == "answer_delta"], ["审核后的正文"])
+            await asyncio.wait_for(ready.wait(), 5)
+            try:
+                self.assertFalse(self.snapshot(run_id)["content"])
+                self.assertFalse(self.snapshot(run_id)["external_sources"])
+                self.assertNotIn(answer, str(self.events(run_id)))
+            finally:
+                release.set()
+                await asyncio.wait_for(task, 5)
+        self.assertEqual(len(requests), 1)
+        self.assertIn(query, str(requests))
+        self.assertIn("五月收入一万元", str(requests))
+        snap = self.snapshot(run_id)
+        self.assertEqual(snap["content"], answer)
+        self.assertFalse(snap["citation_audit"]["support_checked"])
+        self.assertEqual([e["text"] for e in self.events(run_id) if e["type"] == "answer_delta"], [answer])
+
 
     async def test_stop_cancels_provider_saves_partial_and_allows_new_request(self):
         run = self.create()

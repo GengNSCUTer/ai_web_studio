@@ -40,7 +40,7 @@ if __name__ == "__main__":
 
 from app.core.config import settings
 from app.core.database import engine
-from app.models.observability import ChatRuntimeMetric
+from scripts.auto_recovery import fault_totals, recovery
 from app.models.chat_run import ChatRun, ChatRunEvent
 from app.models.knowledge import KnowledgeRetrievalLog
 from app.models.message import Message
@@ -59,19 +59,7 @@ TOKENS = ("input_tokens", "cached_input_tokens", "output_tokens")
 JSON_OUTPUT_LIMIT = 2048
 
 
-def offline_review(messages):
-    """按本次实际审核输入模拟协议，取真实入选的正文标签，仅用于断网预演。"""
-    data = json.loads(messages[1]["content"])
-    result = dict(supported=True)
-    if "body_labels" in data:
-        labels = [row["citation_label"] for row in data["evidence"] if row["source_type"] == "workspace_file_read"]
-        if labels != data["body_labels"]:
-            raise ValueError("离线审核的正文标签与实际证据不符")
-        result["check"] = dict(expected=None, exact=False, labels=labels, verdict="match")
-    return result
-
-
-def offline_reply(task, step, review=False):
+def offline_reply(task, step):
     if task.fault and step < 2:
         op = task.fault if step == 0 else ("list" if task.fault == "search" else "search")
         calls = [dict(tool_key=PREFIX + op, arguments={"query": task.files[0][0]} if op == "search" else {})]
@@ -87,8 +75,6 @@ def offline_reply(task, step, review=False):
         decision["requirements"] = [
             dict(kind="resource", anchor=name + ".md", target=name + ".md") for name, _ in task.files
         ]
-    if review:
-        decision = review
     message = dict(role="assistant", content=json.dumps(decision))
     return httpx.Response(200, json=dict(id="fixture", model=OfficialFlash.model, object="chat.completion", created=1,
         choices=[dict(index=0, message=message, finish_reason="stop")],
@@ -106,7 +92,7 @@ def invalid_usage(calls):
 
 
 class AutoProbe(OfficialFlash):
-    def __init__(self, task, key, *, thinking=False, budget=EvaluationBudget()):
+    def __init__(self, task, key, *, thinking=False, budget=EvaluationBudget(), dynamic=False):
         super().__init__(key if key is not None else "offline", limit=budget.max_requests)
         if task not in TASKS + HOLDOUT + RECOVERY:
             raise ValueError("仅允许内置任务")
@@ -114,6 +100,8 @@ class AutoProbe(OfficialFlash):
         self.budget = budget
         self.refusal = None
         self.task = task
+        self.dynamic = dynamic
+        self.fault = None if dynamic else task.fault
         self.thinking = thinking
         self.final = ""
         self.history = False
@@ -135,7 +123,7 @@ class AutoProbe(OfficialFlash):
                  for c in self.calls]
         return dict(budget=asdict(self.budget), evaluation_stop=self.refusal, calls=calls,
                     stage_counts={stage: sum(c["stage"] == stage for c in calls)
-                                  for stage in ("plan", "answer", "review")},
+                                  for stage in ("plan", "answer")},
                     tool_calls=len(self.trace))
 
     def _verify_provider(self, options):
@@ -171,16 +159,16 @@ class AutoProbe(OfficialFlash):
         messages = b["messages"]
         common = {"model", "temperature", "top_p", "max_tokens", "stream", "thinking", "messages"}
         stream = b["stream"]
-        stage = "answer" if stream else "review" if self.final else "plan"
+        stage = "answer" if stream else "plan"
         thinking = "enabled" if stream and self.thinking else "disabled"
         if stream:
             valid = (set(b) == common | {"stream_options"} and super()._valid_parameters(b)
                      and b["top_p"] == 1 and b["max_tokens"] == self.output_limit and self.task.query in messages[-1]["content"])
         else:
-            valid = (stream is False and set(b) == common | {"response_format"} and b["response_format"] == {"type": "json_object"}
+            valid = (not self.final and stream is False and set(b) == common | {"response_format"} and b["response_format"] == {"type": "json_object"}
                      and b["temperature"] == 0 and b["top_p"] == .1 and 0 < b["max_tokens"] <= JSON_OUTPUT_LIMIT
                      and [m["role"] for m in messages] == ["system", "user"]
-                     and json.loads(messages[1]["content"]).get("task" if stage == "plan" else "request") == self.task.query)
+                     and json.loads(messages[1]["content"]).get("task") == self.task.query)
         if (self.failure or self.limit != self.budget.max_requests or messages != self.expected or request.method != "POST" or not valid
                 or str(request.url) != self.endpoint + "/chat/completions"
                 or b["model"] != self.model or b["thinking"] != {"type": thinking}):
@@ -199,7 +187,7 @@ class AutoProbe(OfficialFlash):
         if stream:
             self.final = "\n".join(m["content"] for m in messages)
             self.excluded_context |= any(body in self.final for _, body in self.task.excluded)
-        elif stage == "plan":
+        else:
             self.history |= bool(self.task.history and self.task.history in messages[1]["content"])
             if "tool_error_feedback" in messages[1]["content"]:
                 self.feedback.add(len(self.calls) + 1)
@@ -258,8 +246,7 @@ async def run(probe, live):
             finally:
                 _sending.clear()
         if probe.calls[-1]["stage"] != "answer":
-            review = offline_review(probe.expected) if probe.calls[-1]["stage"] == "review" else False
-            return offline_reply(task, len(probe.calls) - 1, review)
+            return offline_reply(task, len(probe.calls) - 1)
         labels = re.findall(r"(\[T\d+\]) 类型：workspace_file_read", probe.final)
         return simulated_stream(task.answer + " " + "".join(labels) + ("[KB1]" if task.knowledge else ""))
 
@@ -276,7 +263,9 @@ async def run(probe, live):
             row["excluded"] = (str(call.arguments.get("file_id")).strip() in probe.blocked_ids
                                or str(call.arguments.get("file_name")).strip() in probe.blocked_names)
         probe.trace.append(row)
-        if op == task.fault:
+        if probe.dynamic and probe.fault is None and op in ("list", "search"):
+            probe.fault = op
+        if op == probe.fault:
             row["status"] = "injected"
             raise ToolExecutionFeedbackError("该查询暂不可用。")
         result = await adapter(self, definition=definition, call=call, api_key=api_key)
@@ -316,37 +305,21 @@ async def run(probe, live):
             events = [json.loads(v) for v in db.scalars(select(ChatRunEvent.event_json)
                       .filter_by(run_id=run_id).order_by(ChatRunEvent.sequence))]
             log = db.scalar(select(KnowledgeRetrievalLog).filter_by(assistant_message_id=job.assistant_message_id))
-            stats = json.loads(db.scalar(select(ChatRuntimeMetric.stats_json)
-                               .filter_by(assistant_message_id=job.assistant_message_id)) or "{}")
-            return job, message, events, log, stats.get("answer_review_status")
+            return job, message, events, log
+
+
+def fault_record(probe, events):
+    if not probe.task.fault:
+        return None
+    error = bool(probe.fault and any(e["type"] == "tool_call_error" and e.get("tool_key") == PREFIX + probe.fault
+                                     for e in events))
+    state = recovery(probe.trace, fault=probe.task.fault, dynamic=probe.dynamic, immediate=probe.task in RECOVERY,
+                     error=error, feedback=probe.feedback)
+    return dict(state, error=error, feedback=sorted(probe.feedback))
 
 
 def recovered(probe, events):
-    """将故障、反馈、新一轮计划的替代查询和后续读取按执行顺序关联。"""
-    fault = probe.task.fault
-    if not fault:
-        return True
-    if not probe.feedback or not any(e["type"] == "tool_call_error" and e.get("tool_key") == PREFIX + fault
-                                      for e in events):
-        return False
-    alternative = "search" if fault == "list" else "list"
-    if probe.task in RECOVERY:
-        first = probe.trace[0] if probe.trace else {}
-        if first.get("op") != fault or first.get("status") != "injected" or first.get("planned") is not True:
-            return False
-    failed = changed = None
-    for row in probe.trace:
-        if row["op"] == "read" and row.get("target") == 0 and row["status"] == "ok":
-            return row.get("planned") is True and changed is not None and row["plan"] > changed
-        if row["op"] == fault and row["status"] == "injected" and failed is None:
-            failed = row["plan"]
-        if row["status"] != "ok" or failed is None or row["plan"] <= failed:
-            continue
-        if (row["op"] == alternative and row.get("hit") is True and row.get("planned") is True
-                and row["plan"] in probe.feedback
-                and (probe.task not in RECOVERY or row["plan"] == failed + 1)):
-            changed = row["plan"]
-    return False
+    return not probe.task.fault or fault_record(probe, events)["recovered"]
 
 
 _LABEL = r"\[(?:KB|T)\s*\d+\]"
@@ -377,14 +350,14 @@ def job_diagnostics(job):
     codes = (*PROVIDER_ERRORS, *SUMMARY_BLOCK_CODES, "worker_interrupted", "prepare_or_worker_error",
              "tool_state_unavailable", "tool_runtime_changed", "tool_wait_interrupted", "run_total_timeout",
              "first_token_timeout", "stream_idle_timeout", "stream_total_timeout", "provider_error",
-             "output_budget_exhausted", "output_token_limit", "answer_review_budget_exhausted",
+             "output_budget_exhausted", "output_token_limit",
              "branch_budget_exhausted", "context_budget_exceeded", "schedule_scope_changed",
              "memory_scope_changed", "knowledge_scope_changed")
     return dict(job_status=job.status if job.status in statuses else "unknown",
                 error_code=job.error_code if job.error_code is None or job.error_code in codes else "unknown")
 
 
-def product_diagnostics(events, review):
+def product_diagnostics(events):
     last = next((e for e in reversed(events) if e["type"] == "tool_task_completion"), {})
     completion = last.get("status")
     requirements = last.get("agent_requirements")
@@ -412,16 +385,14 @@ def product_diagnostics(events, review):
                                                   "no_progress_at_target") else None,
                 terminal=terminal if terminal in reasons else "unknown", repairs=repairs,
                 accepted_requirements=len(requirements) if isinstance(requirements, list) and len(requirements) <= 12 else None,
-                completion=completion if completion in ("complete", "partial", "clarify", "blocked", "not_assessed") else "unknown",
-                review=review if review in ("passed", "revised", "unavailable", "unsupported", "budget_exhausted")
-                else "unknown")
+                completion=completion if completion in ("complete", "partial", "clarify", "blocked", "not_assessed") else "unknown")
 
 
-def diagnostics(task, message, events, review):
-    return dict(answer=answer_diagnostics(task, message.content or ""), **product_diagnostics(events, review))
+def diagnostics(task, message, events):
+    return dict(answer=answer_diagnostics(task, message.content or ""), **product_diagnostics(events))
 
 
-def score(probe, job, message, events, log, review, *, detailed=False):
+def score(probe, job, message, events, log, *, detailed=False):
     task = probe.task
     answer = message.content or ""
     audit = json.loads(message.citation_audit or "{}")
@@ -434,7 +405,7 @@ def score(probe, job, message, events, log, review, *, detailed=False):
     selected = json.loads(log.selected_json or "[]") if log else []
     streamed = "".join(e["text"] for e in events if e["type"] == "answer_delta")
     checks = dict(
-        provider=not probe.failure,
+        provider=not probe.failure and "answer" in stages and stages[-1] == "answer",
         planning="plan" in stages,
         history=not task.history or (probe.history and task.history in probe.final),
         recovery=recovered(probe, events),
@@ -446,15 +417,15 @@ def score(probe, job, message, events, log, review, *, detailed=False):
             and not any(s.get("metadata", {}).get("file_id") in probe.blocked_ids
                         or s.get("metadata", {}).get("file_name") in probe.blocked_names
                         or s.get("title") in probe.blocked_names for s in used),
-        completion=diagnostics(task, message, events, review)["completion"] == "complete",
+        completion=diagnostics(task, message, events)["completion"] == "complete",
         retrieval=not task.knowledge or bool(log and log.status == "success" and log.retrieval_mode == "lexical"
             and not log.rerank_enabled and [s["chunk_id"] for s in selected] == ["chunk-0"]),
         evidence=all(body in probe.final for _, body in task.files)
             and (not task.knowledge or task.knowledge[0] in probe.final and task.knowledge[1] not in probe.final),
-        review="review" in stages and review in ("passed", "revised"),
         delivery=job.status == "succeeded" and message.status == "done" and bool(answer.strip())
             and streamed == answer == job.content and sum(e["type"] == "done" for e in events) == 1,
-        citations=audit.get("status") == "passed" and all(
+        citations=audit.get("status") == "passed" and audit.get("support_checked") is False
+            and "answer_review_status" not in audit and all(
             any(body in text for text in cited_files) for _, body in task.files)
             and (not task.knowledge or any(s.get("source_type") == "knowledge"
                  and s["metadata"].get("chunk_id") == "chunk-0" for s in sources)),
@@ -473,17 +444,21 @@ def summary(calls, live):
                 tokens=totals if live else None, estimated_cny=cost)
 
 
-async def evaluate(key=None, *, thinking=False, suite="known", budget=EvaluationBudget()):
+async def evaluate(key=None, *, thinking=False, suite="known", budget=EvaluationBudget(), dynamic=False):
     tasks = {"known": TASKS, "holdout": HOLDOUT, "recovery": RECOVERY}[suite]
+    if dynamic:
+        tasks = tuple(task for task in tasks if task.fault)
     rows, calls = [], []
     live = key is not None
     stopped = False
     for task in tasks:
         if stopped:
             rows.append(dict(task=task.name, group=task.group, passed=False, failures=["stopped"],
-                             elapsed_s=0, diagnostics={}, checks={}, trajectory=[], calls=[], **summary([], live)))
+                             elapsed_s=0, diagnostics={}, checks={}, trajectory=[], calls=[], stage_counts=dict(plan=0, answer=0),
+                             fault=fault_record(AutoProbe(task, key, dynamic=dynamic), []), **summary([], live)))
             continue
-        probe = AutoProbe(task, key, thinking=thinking, budget=budget)
+        probe = AutoProbe(task, key, thinking=thinking, budget=budget, dynamic=dynamic)
+        events = []
         start = perf_counter()
         diagnosis = {}
         checks = {}
@@ -491,8 +466,8 @@ async def evaluate(key=None, *, thinking=False, suite="known", budget=Evaluation
             result = await run(probe, live)
             checks = score(probe, *result, detailed=True)
             failures = [name for name, ok in checks.items() if not ok]
-            _, message, events, _, review = result
-            diagnosis = dict(**diagnostics(task, message, events, review), **job_diagnostics(result[0]))
+            _, message, events, _ = result
+            diagnosis = dict(**diagnostics(task, message, events), **job_diagnostics(result[0]))
         except LocalRequestLimit:
             failures = [] if probe.local_request_limit else ["runtime"]
         except Exception:
@@ -507,8 +482,9 @@ async def evaluate(key=None, *, thinking=False, suite="known", budget=Evaluation
         calls.extend(probe.calls)
         rows.append(dict(task=task.name, group=task.group, passed=not failures, failures=failures,
                          elapsed_s=round(perf_counter() - start, 3), checks=checks, diagnostics=diagnosis,
-                         trajectory=probe.trace, **probe.measurements(), **summary(probe.calls, live)))
-    return dict(dataset=DATASET, dataset_version=DATASET_VERSION, suite=suite,
+                         fault=fault_record(probe, events), trajectory=probe.trace, **probe.measurements(), **summary(probe.calls, live)))
+    return dict(scoring_version=2, fault_mode="first_discovery" if dynamic else "fixed",
+                faults=fault_totals(rows), dataset=DATASET, dataset_version=DATASET_VERSION, suite=suite,
                 budget=asdict(budget), elapsed_s=round(sum(r["elapsed_s"] for r in rows), 3),
                 mode="deepseek" if live else "offline", model=OfficialFlash.model, thinking=thinking, total=len(rows),
                 passed=sum(r["passed"] for r in rows), rows=rows, **summary(calls, live))
@@ -517,6 +493,7 @@ async def evaluate(key=None, *, thinking=False, suite="known", budget=Evaluation
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("known", "holdout", "recovery"), default="known")
+    parser.add_argument("--dynamic-fault", action="store_true", help="只跑故障题，首次实际列表或搜索时绑定故障，独立诊断")
     add_budget_arguments(parser)
     parser.add_argument("--deepseek", action="store_true", help="显式确认使用官方付费 API")
     parser.add_argument("--thinking", action="store_true", help="仅最终生成启用思考，单独使用时仍离线")
@@ -524,7 +501,7 @@ if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     try:
         report = asyncio.run(evaluate(os.environ["DEEPSEEK_API_KEY"] if args.deepseek else None,
-                                      thinking=args.thinking, suite=args.suite, budget=parse_budget(args)))
+                                      thinking=args.thinking, dynamic=args.dynamic_fault, suite=args.suite, budget=parse_budget(args)))
     except Exception as exc:
         raise SystemExit(f"评测中止，异常类型为 {type(exc).__name__}") from None
     print(json.dumps(report, ensure_ascii=False))

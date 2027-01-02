@@ -343,7 +343,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
 
         async def run():
             context = self._create_stream_context()
-            context.review_required = True
+            context.protect_answer = True
             source = {"citation_label": "[KB1]", "used_in_prompt": True, "display_text": "失效原文",
                       "metadata": {"citation_scope": "final_prompt", "citation_body_chars": 4}}
             context.external_sources = [source]
@@ -352,7 +352,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
                 check_publication=Mock(side_effect=KnowledgeScopeChanged()))
             events = [event async for event in generate_chat_events(context, Provider())]
             self.assertEqual(context.knowledge_review.verify.await_count, 2)
-            context.knowledge_review.check_publication.assert_called_once_with(self.db, "citation_only")
+            context.knowledge_review.check_publication.assert_called_once_with(self.db)
             self.db.refresh(context.assistant_message)
             self.assertEqual(context.assistant_message.status, "failed")
             self.assertFalse(context.assistant_message.content or context.assistant_message.external_sources)
@@ -380,7 +380,6 @@ class ChatExecutionServiceTest(unittest.TestCase):
             context.verify_tool_evidence = verify
             events = generate_chat_events(context, ForbiddenProvider())
             self.assertEqual((await anext(events))["type"], "context_info")
-            self.assertEqual((await anext(events))["type"], "tool_sources")
             revoked = True
             with self.assertRaises(ChatToolStateUnavailable):
                 await anext(events)
@@ -444,9 +443,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
                 yield SimpleNamespace(type="provider_finish", data={"finish_reason": "stop"})
 
             async def complete_chat(self, **kwargs):
-                review_prompt = kwargs["messages"]
-                assert MaliciousEvidenceExternalContextService.malicious_text not in review_prompt[0]["content"]
-                return '{"supported":true}'
+                raise AssertionError("不应发起第二次请求")
 
         async def run_test() -> None:
             service = ChatExecutionService(db=self.db, current_user=self.user)
@@ -468,7 +465,7 @@ class ChatExecutionServiceTest(unittest.TestCase):
             self.db.refresh(context.assistant_message)
             self.assertEqual(context.assistant_message.status, "done")
             self.assertEqual(context.assistant_message.content, "资料不足，无法核实。")
-            self.assertEqual(context.context_stats["answer_review_status"], "passed")
+            self.assertNotIn("answer_review_status", context.context_stats)
             self.assertEqual(context.context_stats["prompt_external_context_injected"], 1)
             self.assertIn('"type": "done"', body)
             self.assertIn('"type": "context_info"', body)

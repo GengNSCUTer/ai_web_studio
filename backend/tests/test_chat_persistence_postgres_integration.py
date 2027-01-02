@@ -121,7 +121,7 @@ class ChatPersistencePostgresIntegrationTest(unittest.TestCase):
             source = dict(display_text=chunk.content, metadata=dict(chunk_id=chunk.id, document_id=doc.id,
                           knowledge_base_id=base.id))
             review = KnowledgeReview(self.engine, self.user_id, [source],
-                {chunk.id: KnowledgeBinding.capture(chunk, doc.document_version)}, citation_only=False)
+                {chunk.id: KnowledgeBinding.capture(chunk, doc.document_version)})
             doc.document_version += 1
             db.commit()
         with self.assertRaises(KnowledgeScopeChanged):

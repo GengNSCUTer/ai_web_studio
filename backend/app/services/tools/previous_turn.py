@@ -1,4 +1,4 @@
-"""普通聊天澄清后的只读候选提示。历史执行不进入本轮证据与调用账本。"""
+"""普通聊天紧邻回合的操作状态与只读候选提示。历史执行不进入本轮证据与调用账本。"""
 
 import json
 
@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
 
 from app.models.chat_run import ChatRun, ChatRunEvent
+from app.models.project_file import ProjectFile
 from app.repositories.previous_chat_turn import previous_chat_run
 from app.services.tools.run_policy import MAX_CALLS_PER_PLAN
 from app.services.tools.task_progress import public_argument, unresolved, valid_summary
@@ -20,18 +21,14 @@ def _field(db, raw, *path):
     return case((func.json_valid(raw), func.json_extract(raw, "$." + ".".join(path))))
 
 
-def _previous_run(db, turn, executor, run_id):
+def _adjacent(db, turn, executor, run_id, *columns):
     current = aliased(ChatRun)
-    reason = _field(db, ChatRun.context_json, "stats", "external_agent_terminal_reason")
-    statement = previous_chat_run(turn, executor.user_id, executor.project_id, ChatRun.id, reason.label("reason"))
+    statement = previous_chat_run(turn, executor.user_id, executor.project_id, *columns)
     statement = statement.join(current, current.id == run_id).where(
         current.user_id == ChatRun.user_id, current.conversation_id == ChatRun.conversation_id,
         current.project_id == executor.project_id, current.user_message_id == turn.current_user_message_id,
         current.assistant_message_id == executor.assistant_message_id,
-        ChatRun.events_pruned_through == 0,
-        reason.in_(("agent_clarify", "task_evidence_incomplete", "agent_no_progress", "no_tool_needed"))
-        | ((reason == "completed") &
-           (cast(_field(db, ChatRun.context_json, "stats", "external_agent_unresolved"), String) == "1")))
+        ChatRun.events_pruned_through == 0)
     for run in (ChatRun, current):
         statement = statement.where(
             run.source == "chat", run.execution_mode == "interactive", run.branch_requests.is_(None),
@@ -39,11 +36,63 @@ def _previous_run(db, turn, executor, run_id):
             _field(db, run.request_json, "payload", "tool_run_mode") == "auto",
             _field(db, run.request_json, "payload", "team_mode").is_(None),
             _field(db, run.request_json, "payload", "skill_key").is_(None))
-    return statement.subquery()
+    return statement
+
+
+def previous_file_effects(db, turn, executor, run_id, keys):
+    """仅提取同一生成实际提交的业务回执种类，绝不把目标、参数、ID 或原文交给规划器。"""
+    from app.models.agent_runtime import AgentApproval, AgentRun, FileRevision, PatchDraft
+
+    render, edit = "agent.artifacts.render", "workspace.files.apply_edit"
+    if not keys.intersection((render, edit)):
+        return {}
+    raw = db.scalar(_adjacent(db, turn, executor, run_id, _field(db, ChatRun.tool_progress_json, "operations")))
+    try:
+        steps = json.loads(raw) if raw else {}
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    if not isinstance(steps, dict):
+        return {}
+    downloads, approvals = set(), set()
+    for step in steps.values():
+        if not isinstance(step, dict) or step.get("tool_key") not in (render, edit) or step["tool_key"] not in keys:
+            continue
+        receipt = step.get("business_receipt")
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("id"), str) or not receipt["id"]:
+            continue
+        if step["tool_key"] == render and receipt.get("kind") == "rendered_file" and step.get("status") == "succeeded":
+            downloads.add(receipt["id"])
+        if step["tool_key"] == edit and receipt.get("kind") == "file_edit":
+            approvals.add(receipt["id"])
+    effects = {render: {"created": len(downloads)}} if downloads else {}
+    if approvals:
+        stmt = (select(AgentApproval.status, PatchDraft.status, FileRevision.id)
+            .join_from(AgentApproval, AgentRun, AgentRun.id == AgentApproval.run_id)
+            .join(PatchDraft, (PatchDraft.step_id == AgentApproval.step_id) & (PatchDraft.run_id == AgentRun.id))
+            .outerjoin(FileRevision, (FileRevision.source_step_id == PatchDraft.step_id)
+                       & (FileRevision.project_file_id == PatchDraft.project_file_id))
+            .where(AgentApproval.id.in_(approvals), AgentApproval.user_id == executor.user_id,
+                   AgentRun.user_id == executor.user_id, AgentRun.project_id == executor.project_id,
+                   AgentRun.assistant_message_id == turn.assistant_message_id, AgentRun.conversation_id == turn.conversation_id))
+        scope = executor.action_guard.scope.file_scope
+        if scope:
+            stmt = scope.restrict(stmt.join_from(PatchDraft, ProjectFile, ProjectFile.id == PatchDraft.project_file_id))
+        for status, draft, revision in db.execute(stmt):
+            if status == "consumed" and draft == "applied" and revision:
+                status = "applied"
+            elif status not in ("rejected", "expired", "cancelled"):
+                continue
+            counts = effects.setdefault(edit, {})
+            counts[status] = counts.get(status, 0) + 1
+    return effects
 
 
 def pending_reads(db, turn, executor, run_id, visible, ranked=(), *, repeated=False):
-    previous = _previous_run(db, turn, executor, run_id)
+    reason = _field(db, ChatRun.context_json, "stats", "external_agent_terminal_reason")
+    previous = _adjacent(db, turn, executor, run_id, ChatRun.id, reason.label("reason")).where(
+        reason.in_(("agent_clarify", "task_evidence_incomplete", "agent_no_progress", "no_tool_needed"))
+        | ((reason == "completed") &
+           (cast(_field(db, ChatRun.context_json, "stats", "external_agent_unresolved"), String) == "1"))).subquery()
     event = ChatRunEvent.event_json
     # 与时间线同样先跳过写入器的回答分片，避免大段正文逐行转 JSON。归属和水位在同一快照校验。
     prefixes = ('{"type": "answer_delta"', '{"type": "reasoning_delta"', '{"type":"answer_delta"', '{"type":"reasoning_delta"')

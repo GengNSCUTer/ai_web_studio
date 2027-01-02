@@ -64,22 +64,23 @@ class ProgressPolicyTest(unittest.TestCase):
         for key in ("old", "other", "hidden"):
             self.assertEqual(control_signal(*first_call(key)), "none")
 
-    def test_route_change_needs_a_new_failure_progress_and_remaining_time(self):
+    def test_auto_soft_target_allows_recovery_until_actual_stall_or_deadline(self):
         budget = ToolRunBudget(replace(resolve_tool_run_policy("auto"), target_tool_calls=1),
                                planning_rounds_used=2, tool_calls_used=2)
-        agent = {}
-        assess_progress(agent, budget, "new_evidence", repeated=False)
-        self.assertIsNone(assess_progress(agent, budget, "none", repeated=False, failed_tools=["read"]))
-        self.assertEqual(agent["progress_signal"], "change_route")
-        self.assertEqual(assess_progress(agent, budget, "none", repeated=False, failed_tools=["other"]),
-                         "no_progress_at_target")
-        assess_progress(agent, budget, "goal_verified", repeated=False)
-        self.assertEqual(assess_progress(agent, budget, "none", repeated=False, failed_tools=["read"]),
-                         "no_progress_at_target")
         budget.wall_deadline = time.time() + 1
-        self.assertEqual(assess_progress(agent, budget, "none", repeated=False, failed_tools=["search"]),
-                         "insufficient_round_time")
+        self.assertTrue(budget.at_target)
+        self.assertGreater(budget.round_cost_ms, budget.remaining_wall_clock_ms)
+        agent = {}
+        for _ in range(2):
+            self.assertIsNone(assess_progress(agent, budget, "none", repeated=False))
+            self.assertEqual(agent["stagnant_rounds"], 1)
+            self.assertIsNone(assess_progress(agent, budget, "new_evidence", repeated=False))
+        for _ in range(budget.policy.stagnant_limit - 1):
+            self.assertIsNone(assess_progress(agent, budget, "none", repeated=False))
+        self.assertEqual(assess_progress(agent, budget, "none", repeated=False), "stagnant_rounds")
         self.assertEqual(budget.granted_seconds, 0)
+        budget.wall_deadline = time.time() - 1
+        self.assertEqual(budget.replan_limit_reason(), "tool_wall_clock_budget_exhausted")
 
 
 class AutoProgressTest(unittest.IsolatedAsyncioTestCase):
@@ -157,12 +158,12 @@ class AutoProgressTest(unittest.IsolatedAsyncioTestCase):
     async def test_first_inspection_crosses_target_but_repeat_stops(self):
         _, _, store = self.fixture()
         model = auto.ScriptedModel(auto.plan_call("workspace.files.read", {"file_id": "f"}),
-                                   {"action": "inspect", "refs": [1]}, {"action": "inspect", "refs": [1]})
+                                   *([{"action": "inspect", "refs": [1]}] * 4))
         result = await self.run_agent(store, model, "读取 notes.txt。", policy=replace(
             resolve_tool_run_policy("auto"), target_planning_rounds=2))
         events = [e.payload for e in result.tool_events if e.type == "tool_agent_progress"]
-        self.assertEqual(events[-2]["progress_signal"], "first_inspection")
-        self.assertEqual(events[-1]["limit_reason"], "no_progress_at_target")
+        self.assertEqual(events[1]["progress_signal"], "first_inspection")
+        self.assertEqual(events[-1]["limit_reason"], "stagnant_rounds")
         self.assertEqual(store.attempts_used(), 1)
 
     async def test_two_different_finish_gaps_can_be_corrected(self):

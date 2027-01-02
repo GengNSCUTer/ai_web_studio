@@ -9,7 +9,7 @@ from scripts.evaluation_budget import EvaluationBudget
 
 class TeamComparisonTests(unittest.IsolatedAsyncioTestCase):
     async def test_offline_pair_uses_only_parent_citations(self):
-        """同一虚构题，真实 Worker 完成两条路径。只模拟模型决策、生成和审核。"""
+        """同一虚构题，真实 Worker 完成两条路径。只模拟模型决策与生成。"""
         from copy import copy
         from dataclasses import replace
         import os
@@ -45,9 +45,9 @@ class TeamComparisonTests(unittest.IsolatedAsyncioTestCase):
             service.planner.chat_provider = ReadOnlyModel()
             return await investigate(replace(parent, service=service), state, row, public_id, refs)
 
-        def reply(task, step, review):
-            if not enabled or review:
-                return original_reply(task, step, review)
+        def reply(task, step):
+            if not enabled:
+                return original_reply(task, step)
             response = original_reply(task, max(0, step - 1))
             if step:
                 return response
@@ -66,6 +66,10 @@ class TeamComparisonTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(auto_tasks, "ChatStreamRequest", lambda **kw: schema(**kw, team_mode=enabled)):
                     outcome = await auto.run(probe, False)
                 self.assertEqual(auto.score(probe, *outcome), [])
+                self.assertNotIn("核对工作区资料", probe.final)
+                for private in ("verify_history", "team_receipt", "team_budget", "team_state"):
+                    self.assertNotIn(private, probe.final)
+                self.assertNotIn("review", [call["stage"] for call in probe.calls])
                 self.assertEqual(len(json.loads(outcome[1].citation_audit)["cited_labels"]), 2)
                 board = json.loads(outcome[0].tool_progress_json or "{}").get("team", {})
                 self.assertEqual([t["status"] for t in board.get("tasks", [])], ["completed"] * (2 if enabled else 0))

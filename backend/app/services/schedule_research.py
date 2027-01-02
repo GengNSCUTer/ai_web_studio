@@ -113,12 +113,15 @@ async def prepare_research(service, turn, plan):
     bind = db.get_bind()
 
     async def verify():
-        with Session(bind) as fresh:
-            current = get(fresh, uid, scope.task_id)
-            check_scope(fresh, current)
-            if (current_scope(fresh, uid, project, aid) != scope or current.goal != goal
-                    or current.report_file_id != target):
-                raise HTTPException(409, '计划资料或范围已变化')
+        try:
+            with Session(bind) as fresh:
+                current = get(fresh, uid, scope.task_id)
+                check_scope(fresh, current)
+                if (current_scope(fresh, uid, project, aid) != scope or current.goal != goal
+                        or current.report_file_id != target):
+                    raise HTTPException(409)
+        except HTTPException:
+            raise HTTPException(409, '计划资料或范围已变化') from None
         if external.verify_tool_evidence:
             await external.verify_tool_evidence()
 

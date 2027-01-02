@@ -20,7 +20,7 @@ def knowledge_reader(assembly, sessions, user_id):
         if current.sources:
             with sessions() as db:
                 review = KnowledgeReview(db.get_bind(), user_id, [s.to_public_dict() for s in current.sources],
-                    current.bindings, citation_only=False)
+                    current.bindings)
             await review.verify()
 
     async def preview(only):

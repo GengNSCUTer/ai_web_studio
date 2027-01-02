@@ -198,7 +198,7 @@ class ChatRunWorker:
                 'model_name': context.resolved_model, 'stats': context.context_stats})
 
     async def _execute(self, claim, partial):
-        from app.services.chat_stream_service import generate_chat_events, _stream_citation_audit, _public_stream_error
+        from app.services.chat_stream_service import defer_publication, generate_chat_events, _stream_citation_audit, _public_stream_error
 
         started = time.monotonic()
         token = current_chat_guard.set(lambda: self._guard(claim))
@@ -287,7 +287,7 @@ class ChatRunWorker:
                     content, reasoning = "".join(content_parts), "".join(reasoning_parts)
                     knowledge = getattr(context, "knowledge_review", None)
                     history = getattr(context, "question_history", None)
-                    if not knowledge and not history:
+                    if not defer_publication(context):
                         partial["content"], partial["reasoning"] = content, reasoning
                     if status_value == "cancelled":
                         # 由外层按取消/超时/停机原因统一收口；此处只保留尚未批量提交的片段。
@@ -298,7 +298,7 @@ class ChatRunWorker:
                     return await self._commit("finish", claim,
                         status="succeeded" if status_value == "done" else "failed",
                         content=content, reasoning=reasoning, sources=context.external_sources, knowledge_review=knowledge,
-                        question_history=history,
+                        question_history=history, deferred=defer_publication(context),
                         audit=audit, error_code=code, schedule_evidence=getattr(context, "schedule_evidence", None),
                         metric={"provider_type": context.provider_type,
                             "model_name": context.resolved_model, "stats": context.context_stats})
@@ -337,9 +337,7 @@ class ChatRunWorker:
                             event = chunk
                             if event["type"] == "answer_delta" and "first_answer_delta_ms" not in context.context_stats:
                                 context.context_stats["first_answer_delta_ms"] = round((time.monotonic() - started) * 1000, 2)
-                            if event["type"] == "answer_delta" and (getattr(context, "knowledge_review", None)
-                                    or getattr(context, "question_history", None)
-                                    or (getattr(context, "review_required", False) and not context.verified_file_edit_answer)):
+                            if event["type"] == "answer_delta" and defer_publication(context):
                                 # 正式正文已由 finish 在终态事务内写入 SSE。
                                 continue
                             if event["type"] in {"done", "model_error", "citation_audit"}:

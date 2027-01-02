@@ -337,6 +337,7 @@ class ToolRoutesTest(unittest.TestCase):
                 db=db,
                 user_id=user.id,
                 project_id=project.id,
+                original_task="请修改 notes.md，将待修改内容替换为已修改内容，等我审批。",
             )
             proposal_result, events = asyncio.run(
                 executor.execute(

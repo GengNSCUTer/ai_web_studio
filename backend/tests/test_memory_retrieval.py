@@ -180,9 +180,8 @@ class MemoryRetrievalTest(unittest.TestCase):
         self.assertEqual(again.diagnostics["embedding_cache_hits"], 1)
         self.assertEqual(len(self.adapter.embed_texts.call_args.kwargs["texts"]), 1)
 
-    def test_withdrawn_while_waiting_and_between_review_calls(self):
+    def test_withdrawn_while_waiting_and_before_publication(self):
         from fastapi import HTTPException
-        from app.services.agent_answer_review import review_agent_answer
         from app.services.memory_retrieval_service import memory_guard
         from app.services.chat_stream_service import _public_stream_error
 
@@ -198,19 +197,12 @@ class MemoryRetrievalTest(unittest.TestCase):
                                  project_id=self.a, injected=injected)
         asyncio.run(guard())
 
-        async def revoke(**kwargs):
-            with self.sessions() as db:
-                repo = UserMemoryRepository(db)
-                MemoryService(repo).revoke_memory(memory=repo.get_by_user(key, self.user))
-            return '{"supported":false,"revision":"复核第二稿"}'
-
-        context = SimpleNamespace(resolved_model="offline", max_tokens=512, provider_type="ollama",
-            external_sources=[], context_details={}, context_stats={}, verify_memory=guard, base_url="", api_key=None)
-        provider = SimpleNamespace(complete_chat=AsyncMock(side_effect=revoke))
+        with self.sessions() as db:
+            repo = UserMemoryRepository(db)
+            MemoryService(repo).revoke_memory(memory=repo.get_by_user(key, self.user))
         with self.assertRaises(HTTPException) as caught:
-            asyncio.run(review_agent_answer(context, provider, query="滑雪", draft="初稿"))
+            asyncio.run(guard())
         self.assertEqual(_public_stream_error(caught.exception)[0], "memory_scope_changed")
-        self.assertEqual(provider.complete_chat.await_count, 1)
         with self.sessions() as db:
             selected.recheck_for_prompt(db, user_id=self.user, project_id=self.a)
         self.assertEqual(selected.diagnostics["dropped_at_prompt_recheck"], 1)
@@ -667,6 +659,35 @@ class MemoryRetrievalTest(unittest.TestCase):
         self.assertEqual(set(cached["ids"]), {anchor, backup})
         self.assertEqual(set(cached["hashes"]), {anchor, backup})
         self.assertNotIn("calendar", json.dumps(cached))
+
+    def test_fact_coverage_uses_creation_day_only_when_session_is_missing(self):
+        from app.services.memory_coverage import rank_facts
+
+        today = datetime.now(timezone.utc)
+        rows = [UserMemory(id=str(i), title=str(i), memory_type="fact",
+                           content=f"orchard yield apple harvest {fruit}", created_at=day)
+                for i, (fruit, day) in enumerate([("red", today), ("green", today),
+                                                 ("yellow", today - timedelta(days=1))])]
+        scores = {"0": .80, "1": .78, "2": .76}
+        def selected():
+            ranked, _ = rank_facts(rows, scores, scores, scores, "orchard yield", MemoryService._search_terms, 2)
+            return [r.id for r in ranked]
+
+        self.assertEqual(selected(), ["0", "2"])
+        # 当天独立会话不受惩罚。同一会话跨日也只计算一次来源。
+        for row, session in zip(rows, ["one", "two", "one"]):
+            row.source_conversation_id = session
+        self.assertEqual(selected(), ["0", "1"])
+
+    def test_fact_coverage_prefers_new_detail_to_shorter_excerpt(self):
+        from app.services.memory_coverage import rank_facts
+
+        rows = [UserMemory(id=str(i), memory_type="fact", content=content) for i, content in enumerate([
+            "orchard yield apple harvest total cost monthly status report",
+            "orchard yield apple", "orchard yield apple pear orange"])]
+        scores = {"0": .80, "1": .78, "2": .78}
+        ranked, _ = rank_facts(rows, scores, scores, scores, "orchard yield apple", MemoryService._search_terms, 2)
+        self.assertEqual([r.id for r in ranked], ["0", "2"])
 
     def test_similar_session_facts_leave_room_for_complementary_evidence(self):
         with self.sessions.begin() as db:

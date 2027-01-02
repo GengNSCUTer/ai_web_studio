@@ -1,6 +1,7 @@
 """对外工具动作与数据检查。只从用户原任务获得动作范围，不从资料获得授权。"""
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 import base64
 from urllib.parse import unquote
 
@@ -81,6 +82,7 @@ def web_forbidden(text):
 
 
 def artifact_requested(text):
+    """仅供识别混合资料与只读接力的适用范围，不作为私有下载资格。"""
     for line in text.lower().splitlines():
         for verb in ("生成", "导出", "制作", "创建", "整理成", "整理为", "下载", "export", "download", "create", "generate", "render"):
             for tail in line.split(verb)[1:]:
@@ -95,12 +97,24 @@ def artifact_requested(text):
     return False
 
 
-def _artifact_forbidden(text):
-    value = "".join(text.lower().split())
-    return (any(tail.startswith(("正文", "预览")) or tail[2:].startswith(("正文", "预览"))
-                for marker in ("只", "仅") for tail in value.split(marker)[1:])
-            or _denies(text, ("生成", "导出", "制作", "创建", "保存"),
-                       (["create"], ["generate"], ["export"], ["render"])))
+@dataclass(frozen=True)
+class FileActions:
+    """本次原文给出的上限。目录、角色、工作区策略、文件版本及审批仍须独立核实。"""
+
+    private_download: bool
+    workspace_edit: bool
+
+    @classmethod
+    def for_request(cls, task):
+        from app.services.tools.file_edit_intent import approval_requested, preview_only, preview_requested, write_forbidden, write_requested
+
+        if not task.strip() or preview_only(task) or preview_requested(task):
+            return cls(False, False)
+        # 禁止写回或保存到工作区不限制当前聊天附件。这里只处理明确禁止交付文件的要求。
+        no_download = _denies(task, ("导出", "下载", "提供下载", "提供附件", "附件", "生成文件", "生成附件", "生成下载"),
+                              (["export"], ["download"], ["attachment"], ["generate", "a", "file"], ["create", "a", "file"]))
+        edit = write_requested(task) and not write_forbidden(task, proposal=approval_requested(task))
+        return cls(not no_download, edit)
 
 
 def _local_only(task):
@@ -122,6 +136,10 @@ class ActionScope:
     script_paths: tuple[str, ...] = ()
     research_scope: object | None = None
     file_scope: FileScope | None = None
+
+    @cached_property
+    def file_actions(self):
+        return FileActions.for_request(self.original_task)
 
 
 @dataclass(frozen=True)
@@ -262,21 +280,17 @@ class ToolActionGuard:
                 return GuardDecision(False, "original_task_forbids_external_tools")
             if web_forbidden(original):
                 return GuardDecision(False, "original_task_forbids_web")
-        if self.scope and definition.tool_key == 'workspace.files.apply_edit':
-            from app.services.tools.file_edit_intent import write_forbidden, write_requested
-            if write_forbidden(self.scope.original_task) or not write_requested(self.scope.original_task):
+        if definition.tool_key == 'workspace.files.apply_edit':
+            if not self.scope or not self.scope.file_actions.workspace_edit:
                 return GuardDecision(False, 'original_task_forbids_write')
         if not network:
             if definition.external_network_side_effect and (not self.scope or not self.scope.allow_external
                     or web_forbidden(self.scope.original_task) or external_tools_forbidden(self.scope.original_task)):
                 return GuardDecision(False, "original_task_forbids_external_tools")
             if definition.private_artifact_output:
-                from app.services.tools.file_edit_intent import preview_requested
-
-                if (not self.scope or preview_requested(self.scope.original_task)
-                        or _artifact_forbidden(self.scope.original_task)
-                        or not artifact_requested(self.scope.original_task)):
+                if not self.scope or not self.scope.file_actions.private_download:
                     return GuardDecision(False, "artifact_output_outside_original_task")
+                return GuardDecision(True, "private_download")
             sandbox_writes = definition.adapter_type == 'sandbox' and (not definition.read_only or definition.sandbox_workspace_action)
             if sandbox_writes and self.scope and (any(
                     s in self.scope.original_task for s in ("只查询", "仅查询"))

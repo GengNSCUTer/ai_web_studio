@@ -161,10 +161,6 @@ class QuestionHistoryTest(unittest.IsolatedAsyncioTestCase):
                     case.call("cancel", rid, "u")
                 yield runs.STOP
 
-            async def complete_chat(self, **options):
-                if OLD in str(options):
-                    raise AssertionError("审核收到原文")
-                return '{"supported":true}'
 
         with patch("app.services.tools.planner.ChatProviderService", return_value=model), \
                 patch("app.services.external_context_service.ToolSemanticRetriever", return_value=None):

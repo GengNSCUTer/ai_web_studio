@@ -75,7 +75,7 @@ def unseal(run_id, data):
 
 
 def _verify_history(board, addresses, tasks):
-    """仅为审核保留旧尝试的实收记录，不把旧定位或成员名称送入公开事件。"""
+    """兼容检查点中的旧尝试实收记录，不把旧定位或成员名称送入公开事件。"""
     allowed = {row["id"] for row in tasks if row["status"] != "cancelled" and row["reason"] != "access_denied"}
     for item in board.get("exchanges", ()):
         sender, recipient = item["sender"], item["recipient"]
@@ -126,7 +126,7 @@ def project(board):
 
 
 def public_board(run):
-    from app.services.agent_team.work import review_counts
+    from app.services.agent_team.work import public_work_counts
     from app.services.chat_tool_runtime import ChatToolStateUnavailable
     from app.services.tools.run_policy import resolve_tool_run_policy
 
@@ -138,10 +138,10 @@ def public_board(run):
                                        "pending_verify_count", "recheck_read_count") if key in row}
         for row in board["tasks"]]}
     if "team_receipt" in progress:
-        # 回执缺失或解密失败不妨碍用户查看进度和取消任务。终审仍单独严格验证。
+        # 回执缺失或解密失败不妨碍用户查看进度和取消任务。恢复任务时仍须严格验证。
         try:
             limit = resolve_tool_run_policy("auto").max_total_tool_calls
-            counts = review_counts(run.id, progress, board["tasks"], limit, public=True)
+            counts = public_work_counts(run.id, progress, board["tasks"], limit)
         except (ChatToolStateUnavailable, KeyError, TypeError, ValueError):
             counts = {}
         if counts:

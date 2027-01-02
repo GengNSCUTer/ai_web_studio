@@ -28,11 +28,81 @@ class AutoTaskTests(unittest.TestCase):
         self.assertEqual((report["dataset"], report["dataset_version"]), ("auto", 1))
         self.assertIsNone(report["estimated_cny"])
         for row, task in zip(report["rows"], auto.TASKS, strict=True):
-            self.assertEqual([c["stage"] for c in row["calls"]][-2:], ["answer", "review"])
+            self.assertEqual(row["calls"][-1]["stage"], "answer")
+            self.assertEqual(set(row["stage_counts"]), {"plan", "answer"})
             self.assertNotIn(task.query, str(report))
             self.assertNotIn(task.files[0][1], json.dumps(report, ensure_ascii=False))
             self.assertTrue(row["diagnostics"]["answer"]["strict"])
             self.assertIsNone(row["tokens"])
+
+    def test_dynamic_fault_binds_real_first_choice_and_is_a_separate_score(self):
+        from copy import deepcopy
+        from scripts.public_results import auto as audit
+        from scripts.public_benchmarks import EVALS
+        data = json.loads((EVALS / "auto.json").read_text())
+        reply = auto.offline_reply
+
+        def alternate(task, step):
+            return reply(replace(task, fault="list" if task.fault == "search" else "search"), step)
+
+        with patch.object(auto, "offline_reply", alternate):
+            report = asyncio.run(auto.evaluate(dynamic=True))
+        self.assertEqual(report["faults"], dict(total=2, triggered=2, untriggered=0, changed=2, recovered=2, delivered=2))
+        self.assertEqual([r["fault"]["bound"] for r in report["rows"]], ["search", "list"])
+        self.assertIn("动态故障诊断", audit(data, report)[0])
+        for key in ("scoring_version", "fault_mode"):
+            with self.assertRaises(ValueError):
+                audit(data, {k: v for k, v in report.items() if k != key})
+        for mutate in (
+            lambda r: r["calls"][-1].update(stage="review"),
+            lambda r: r["diagnostics"].update(review="passed"),
+            lambda r: r["checks"].update(review=True),
+            lambda r: r["diagnostics"]["answer"].update(strict=False),
+            lambda r: r["checks"].update(citations=False),
+            lambda r: r["fault"].update(bound="list"),
+            lambda r: r["trajectory"][1].update(planned=False),
+        ):
+            invalid = deepcopy(report)
+            mutate(invalid["rows"][0])
+            with self.assertRaises(ValueError):
+                audit(data, invalid)
+
+    def test_dynamic_recovery_uses_feedback_not_immediate_next_step(self):
+        probe = auto.AutoProbe(auto.RECOVERY[0], None, dynamic=True)
+        probe.fault = "search"
+        probe.feedback = {2}
+        probe.trace = [dict(op="search", plan=1, status="injected", planned=True),
+                       dict(op="list", plan=3, status="ok", planned=True, hit=True),
+                       dict(op="read", plan=4, status="ok", planned=True, target=0)]
+        events = [dict(type="tool_call_error", tool_key=auto.PREFIX + "search")]
+        self.assertTrue(auto.recovered(probe, events))
+        probe.feedback = set()
+        self.assertFalse(auto.recovered(probe, events))
+
+    def test_revoke_source_during_generation_does_not_publish_text_or_sources(self):
+        from sqlalchemy.orm import Session
+        from app.models.project_file import ProjectFile
+        probe = auto.AutoProbe(auto.TASKS[0], None)
+        seed, stream = auto.seed, auto.simulated_stream
+        binds = []
+
+        def remember(db, *args, **kwargs):
+            binds.append(db.get_bind())
+            return seed(db, *args, **kwargs)
+
+        def revoke(text):
+            with Session(binds[0]) as db:
+                db.delete(db.get(ProjectFile, probe.task.file_id(probe.task.files[0][0])))
+                db.commit()
+            return stream("private-draft")
+
+        with patch.object(auto, "seed", remember), patch.object(auto, "simulated_stream", revoke):
+            job, message, events, _ = asyncio.run(auto.run(probe, False))
+        self.assertTrue(all(body in probe.final for _, body in probe.task.files))
+        self.assertEqual(job.error_code, "tool_state_unavailable")
+        self.assertFalse(job.content or message.content or json.loads(message.external_sources or "[]"))
+        self.assertNotIn("private-draft", str(events))
+        self.assertFalse({"answer_delta", "reasoning_delta", "tool_sources"} & {e["type"] for e in events})
 
     def test_short_answer_diagnostics_do_not_change_strict_score(self):
         compare, rental, _, _, _, depot = auto.TASKS
@@ -66,7 +136,7 @@ class AutoTaskTests(unittest.TestCase):
             return httpx.Response(200, content=data, headers={"content-type": "text/event-stream"})
 
         async def inspect_output(probe, live):
-            job, message, events, log, review = result = await run(probe, live)
+            job, message, events, log = result = await run(probe, live)
             self.assertFalse(job.reasoning_content or message.reasoning_content)
             self.assertNotIn(marker, str(events))
             return result
@@ -105,14 +175,14 @@ class AutoTaskTests(unittest.TestCase):
                   dict(type="tool_agent_plan_repair", status="repaired", reason=marker),
                   dict(type="tool_agent_plan_repair", status=marker),
                   dict(type="tool_task_completion", status=marker, agent_requirements=[dict(anchor=marker)])]
-        result = auto.diagnostics(auto.TASKS[0], auto.Message(content=marker), events, marker)
+        result = auto.diagnostics(auto.TASKS[0], auto.Message(content=marker), events)
         self.assertEqual(result["terminal"], "agent_clarify")
         self.assertEqual(result["repairs"], ["repaired"])
         self.assertEqual(result["accepted_requirements"], 1)
         self.assertNotIn(marker, str(result))
         events[0]["reason"] = marker
         events[-1]["agent_requirements"] = marker
-        result = auto.diagnostics(auto.TASKS[0], auto.Message(content=marker), events, marker)
+        result = auto.diagnostics(auto.TASKS[0], auto.Message(content=marker), events)
         self.assertEqual(result["terminal"], "unknown")
         self.assertIsNone(result["accepted_requirements"])
         self.assertNotIn(marker, str(result))
@@ -145,12 +215,12 @@ class AutoTaskTests(unittest.TestCase):
         probe.trace.pop(1)
         self.assertFalse(auto.recovered(probe, []))
 
-    def test_wrong_number_despite_valid_sources_and_approval(self):
+    def test_wrong_number_despite_valid_sources(self):
         probe = auto.AutoProbe(auto.TASKS[0], None)
         stream = auto.simulated_stream
         with patch.object(auto, "simulated_stream", lambda answer: stream(answer.replace("31", "32"))):
             result = asyncio.run(auto.run(probe, False))
-        self.assertEqual(result[-1], "passed")
+        self.assertFalse(json.loads(result[1].citation_audit)["support_checked"])
         self.assertEqual(auto.score(probe, *result), ["answer"])
         result[2].append(dict(type="tool_task_completion", status="partial"))
         self.assertEqual(auto.score(probe, *result), ["completion", "answer"])
@@ -349,7 +419,7 @@ class AutoTaskTests(unittest.TestCase):
 
     def test_usage_includes_nonstreaming_calls(self):
         calls = [dict(stage=s, input_tokens=80, output_tokens=10, cached_input_tokens=40)
-                 for s in ("plan", "answer", "review")]
+                 for s in ("plan", "answer", "plan")]
         report = auto.summary(calls, True)
         self.assertEqual(report["tokens"], dict(input_tokens=240, output_tokens=30, cached_input_tokens=120))
         self.assertEqual(report["estimated_cny"], auto.cost_range(calls))

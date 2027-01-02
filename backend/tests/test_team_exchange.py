@@ -46,18 +46,7 @@ class WorkerFixture(fixtures.Fixture):
 
     async def complete_chat(self, **kwargs):
         body = json.loads(kwargs["messages"][-1]["content"])
-        if "execution" not in body:
-            if "body_labels" in body:
-                labels = [s["citation_label"] for s in body["evidence"] if s["source_type"] == "workspace_file_read"]
-                self.assertEqual(labels, body["body_labels"])
-                answer = "已核实。" + "".join(labels)
-                matches = body["answer"] == answer
-                result = dict(supported=matches, check=dict(expected=None, exact=False, labels=labels,
-                              verdict="match" if matches else "missing"))
-                if not matches:
-                    result["revision"] = answer
-                return json.dumps(result)
-            return '{"supported":true}'
+        self.assertIn("execution", body)
         name = body.get("member", {}).get("member", "parent")
         if name != "parent" and not body["member"]["peers"]:
             self.assertNotIn('"action":"relay"', kwargs["messages"][0]["content"])

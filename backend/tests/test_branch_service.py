@@ -147,13 +147,13 @@ class BranchTests(SharedSlotTests, BranchFixture):
         token = current_tool_persistence.set(SimpleNamespace(claim=claim))
         self.addCleanup(current_tool_persistence.reset, token)
         with self.sessions.begin() as db:
-            branch.reserve(db, self.key, tools=12, requests=10)
+            branch.reserve(db, self.key, tools=12, requests=11)
         for over in (dict(requests=1), dict(tools=1)):
             with self.assertRaises(branch.BranchBudgetExceeded), self.sessions.begin() as db:
                 branch.reserve(db, self.key, **over)
         self.assertFalse(self.park(claim))
         self.assertTrue(self.call('start_generation', claim))
-        with self.sessions.begin() as db:
+        with self.assertRaises(branch.BranchBudgetExceeded), self.sessions.begin() as db:
             branch.reserve(db, self.key, requests=1)
         with self.assertRaises(branch.BranchBudgetExceeded):
             self.call('start_generation', claim)

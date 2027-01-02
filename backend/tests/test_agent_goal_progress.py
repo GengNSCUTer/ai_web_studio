@@ -154,7 +154,8 @@ class AgentGoalProgressTest(unittest.IsolatedAsyncioTestCase):
             return await execute(executor, call)
 
         with patch.object(ToolExecutor, "_execute", fail_list):
-            result = await self.run_agent(store, model, TASK)
+            policy = replace(resolve_tool_run_policy("auto"), target_planning_rounds=1)
+            result = await self.run_agent(store, model, TASK, policy=policy)
         self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
         self.assertEqual([r.get("replan_reason") for r in self.progress(rid) if r["stage"] == "observed"],
                          ["tool_failed", None])
@@ -191,7 +192,7 @@ class AgentGoalProgressTest(unittest.IsolatedAsyncioTestCase):
                        "error_category": "quality_result_not_usable", "retryable": False}, feedback)
         self.assertTrue(any(row["source_type"] == "tool_error_feedback" for row in feedback))
 
-    async def test_recovered_failure_uses_one_repair_before_dispatch(self):
+    async def test_recovered_failure_does_not_discard_independent_read(self):
         rid, _, store = self.fixture()
         original = tool_rounds.request_plan
 
@@ -214,15 +215,18 @@ class AgentGoalProgressTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(ToolExecutor, "_execute", failed):
             await self.run_agent(store, auto.ScriptedModel(auto.plan_call(lookup)), TASK)
         resumed = self.expire_and_claim(rid)
-        model = auto.ScriptedModel(auto.plan_call(lookup, call_id="changed"),
-            auto.plan_call(READ, {"file_id": "f"}, "recover"), FINISH)
+        batch = auto.plan_call(lookup, call_id="changed")
+        batch["calls"].extend(auto.plan_call(READ, {"file_id": "f"}, "recover")["calls"])
+        model = auto.ScriptedModel(batch, FINISH)
         with patch.object(ToolExecutor, "_execute", failed):
             result = await self.run_agent(resumed, model, TASK)
         self.assertEqual(issued, [lookup, READ])
-        self.assertIn("不可原样重试", model.requests[1]["correction"])
+        self.assertEqual(len(model.requests), 2)
+        self.assertNotIn("correction", model.requests[1])
+        blocked = model.requests[1]["execution"]["recent_feedback"][0]
+        self.assertEqual((blocked["outcome"], blocked["error_category"]), ("blocked", "duplicate_across_run"))
         self.assertEqual(resumed.attempts_used(), 2)
         self.assertNotIn("privateError", str(model.requests))
-        self.assertFalse(model.requests[2]["execution"]["recent_feedback"])
         self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
 
     async def test_transient_lookup_failure_allows_same_read_only_retry(self):

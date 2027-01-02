@@ -87,7 +87,9 @@ def rank_facts(rows, scores, semantic, lexical, query, tokenize, limit):
                 and lexical.get(row.id, 0.) < .5):
             continue
         remaining.append(row)
-    chosen, covered, sessions, dates = [], set(), set(), set()
+    # 已知会话时以会话为来源。同日不同会话可互补，缺少会话时才退回创建日。
+    origins = {r.id: r.source_conversation_id or _origin(r)[1] for r in rows if r.id in docs}
+    chosen, covered, visited = [], set(), set()
     # 分词和锚点关系在本轮不变。只在选入新事实时更新覆盖与重复度。
     # 一组低频共现额外计一次支持，仍受相同的加分上限、重复度和来源惩罚约束。
     support = {i: int(i in corroborated) + sum(len((terms & docs[a]) - targets) >= 3 for a in anchors if a != i)
@@ -100,9 +102,8 @@ def rank_facts(rows, scores, semantic, lexical, query, tokenize, limit):
             return score
         terms = docs[row.id]
         gain = sum(weights[t] for t in (terms & targets) - covered) / mass
-        session, date = _origin(row)
         return (score + .03 * gain - .02 * overlap[row.id] + .025 * min(2, support[row.id])
-                - .035 * (session in sessions) - .01 * (date in dates))
+                - .035 * (origins[row.id] in visited))
 
     while remaining and len(chosen) < limit:
         row = max(remaining, key=utility)
@@ -115,10 +116,8 @@ def rank_facts(rows, scores, semantic, lexical, query, tokenize, limit):
                 if other.id in docs:
                     terms = docs[other.id]
                     common = len(terms & selected)
-                    overlap[other.id] = max(overlap[other.id], common / max(1, len(terms) + len(selected) - common))
-            session, date = _origin(row)
-            if session:
-                sessions.add(session)
-            if date:
-                dates.add(date)
+                    # 已选证据覆盖候选的比例。把短摘录排在包含新细节的记录之后。
+                    overlap[other.id] = max(overlap[other.id], common / max(1, len(terms)))
+            if origins[row.id]:
+                visited.add(origins[row.id])
     return chosen, frozenset(linked)

@@ -55,6 +55,7 @@ class KnowledgeContextResult:
     base: object | None = None
     bindings: dict[str, KnowledgeBinding] = field(default_factory=dict, repr=False)
     context_char_limit: int | None = None
+    strict: bool = False
 
 
 class KnowledgeContextService:
@@ -181,7 +182,7 @@ class KnowledgeContextService:
         diagnostics["knowledge_rerank_used"] = int(rank_mode == "global_rerank" or diagnostics["knowledge_rerank_used"])
         diagnostics["knowledge_retrieval_latency_ms"] = int((time.monotonic() - started_at) * 1000)
         return KnowledgeContextResult(
-            context_text=context_text,
+            context_text=context_text, strict=any(part.strict for part in partials),
             sources=injected_sources,
             notices=notices,
             diagnostics=diagnostics,
@@ -316,7 +317,7 @@ class KnowledgeContextService:
             return self._empty(
                 enabled=True,
                 knowledge_base_id=knowledge_base.id,
-                knowledge_base_name=knowledge_base.name,
+                knowledge_base_name=knowledge_base.name, strict=knowledge_base.strict_knowledge_answer,
                 notices=["当前问题为空，已跳过知识库检索。"],
             )
 
@@ -324,7 +325,7 @@ class KnowledgeContextService:
             return self._empty(
                 enabled=True,
                 knowledge_base_id=knowledge_base.id,
-                knowledge_base_name=knowledge_base.name,
+                knowledge_base_name=knowledge_base.name, strict=knowledge_base.strict_knowledge_answer,
                 notices=[f"知识库「{knowledge_base.name}」尚未生成索引，已跳过检索。"],
             )
 
@@ -361,7 +362,7 @@ class KnowledgeContextService:
                 enabled=True,
                 error=1,
                 knowledge_base_id=knowledge_base.id,
-                knowledge_base_name=knowledge_base.name,
+                knowledge_base_name=knowledge_base.name, strict=knowledge_base.strict_knowledge_answer,
                 notices=[
                     f"知识库「{knowledge_base.name}」检索超过 {settings.knowledge_context_timeout_seconds} 秒，已跳过本轮知识库上下文。"
                 ],
@@ -380,7 +381,7 @@ class KnowledgeContextService:
                 enabled=True,
                 error=1,
                 knowledge_base_id=knowledge_base.id,
-                knowledge_base_name=knowledge_base.name,
+                knowledge_base_name=knowledge_base.name, strict=knowledge_base.strict_knowledge_answer,
                 notices=[
                     public_knowledge_error_message(
                         error_code,
@@ -433,7 +434,7 @@ class KnowledgeContextService:
         retrieval_log = await self._db_call(create_log)
         if collect_only:
             return KnowledgeContextResult(None, diagnostics=base_diagnostics, retrieval_log_id=retrieval_log.id,
-                candidates=tuple(results), base=knowledge_base, bindings=bindings)
+                candidates=tuple(results), base=knowledge_base, bindings=bindings, strict=knowledge_base.strict_knowledge_answer)
         sources = self._build_sources(
             knowledge_base_id=knowledge_base.id,
             knowledge_base_name=knowledge_base.name,
@@ -470,6 +471,7 @@ class KnowledgeContextService:
             retrieval_log_id=retrieval_log.id,
             retrieval_log_ids=[retrieval_log.id],
             bindings=bindings, base=knowledge_base, context_char_limit=context_char_limit,
+            strict=knowledge_base.strict_knowledge_answer,
             evidence_section=evidence_section,
         )
 
@@ -503,6 +505,7 @@ class KnowledgeContextService:
     def _empty(
         *,
         enabled: bool,
+        strict: bool = False,
         error: int = 0,
         knowledge_base_id: str | None = None,
         knowledge_base_ids: list[str] | None = None,
@@ -512,7 +515,7 @@ class KnowledgeContextService:
     ) -> KnowledgeContextResult:
         resolved_ids = knowledge_base_ids or ([knowledge_base_id] if knowledge_base_id else [])
         return KnowledgeContextResult(
-            context_text=None,
+            context_text=None, strict=strict,
             sources=[],
             notices=notices or [],
             diagnostics={

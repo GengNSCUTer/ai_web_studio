@@ -182,11 +182,20 @@ def main():
         lines.append("仅校验题本，不执行任务。未提供报告的组无成绩。workflows 由上游环境执行与评分。")
         if args.result:
             from scripts.public_results import audit
+            auto_suites = set()
+            auto_protocol = None
             for pair in args.result:
                 group, sep, filename = pair.partition("=")
                 if not sep or group not in GROUPS or not filename or group == "workflows":
                     raise ValueError("请提供可复核的组名=报告文件，workflows 不接收本地成绩")
-                lines.extend(audit(group, data[group], read(Path(filename))))
+                report = read(Path(filename))
+                if group == "auto":
+                    protocol = tuple(report.get(k) for k in ("scoring_version", "fault_mode", "mode", "thinking", "budget"))
+                    if report["suite"] in auto_suites or auto_protocol is not None and protocol != auto_protocol:
+                        raise ValueError("Auto 不能重复计分，不同版本、模式或预算请分次复核")
+                    auto_protocol = protocol
+                    auto_suites.add(report["suite"])
+                lines.extend(audit(group, data[group], report))
         if args.export:
             export(selected, args.export)
         print(*lines, sep="\n")

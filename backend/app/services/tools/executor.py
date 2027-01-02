@@ -158,11 +158,14 @@ class ToolExecutor:
                 return result, [*events, *skipped_events]
         permission_resolver = getattr(self.credential_resolver, "get_workspace_permission_mode", None)
         permission_mode = permission_resolver(project_id=self.project_id) if callable(permission_resolver) else "ask"
-        original_task = self.action_guard.scope.original_task if self.action_guard.scope else ''
-        if (call.tool_key == 'workspace.files.apply_edit' and permission_mode == 'full_workspace'
-                and needs_confirmation(original_task)):
-            # 全局允许自动应用不能覆盖本次明确的等待确认要求；只收紧本次执行，不改设置。
-            permission_mode = 'ask'
+        if call.tool_key == 'workspace.files.apply_edit' and permission_mode == 'full_workspace':
+            scope = self.action_guard.scope
+            # 自动应用要求当轮用户明确指向目标。上一轮指代或从工具返回中选出的文件仍可逐份审批。
+            files = scope.file_scope
+            implicit_target = scope.require_read_before_write and (
+                not files or files.ambiguous or files.ids.allow is None or call.arguments.get("file_id") not in files.ids.allow)
+            if implicit_target or needs_confirmation(scope.original_task):
+                permission_mode = 'ask'
         events.append(
             ToolTraceEvent(
                 type="tool_schema_validation",
@@ -278,6 +281,8 @@ class ToolExecutor:
                 # CAS continuation 使用，二者不能混为一谈。
                 safe_file_name = redact_sensitive_text(proposal.file_name)
                 safe_diff_text = redact_sensitive_text(proposal.diff_text)
+                if proposal.renewed:
+                    permission_mode = "ask"
                 if permission_mode == "full_workspace":
                     try:
                         applied = runtime_service.apply_trusted_workspace_file_edit(

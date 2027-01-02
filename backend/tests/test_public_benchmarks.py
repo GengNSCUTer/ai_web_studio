@@ -86,15 +86,20 @@ class PublicBenchmarksTest(unittest.TestCase):
         data = self.data["auto"]
         checks = dict.fromkeys(("provider", "planning", "history", "recovery", "reads", "scope", "completion",
                                 "retrieval", "evidence", "review", "delivery", "citations", "answer"), True)
-        rows = [dict(task=r["id"], requests=0, simulated_requests=1, calls=[{}], passed=True,
+        rows = [dict(task=r["id"], requests=0, simulated_requests=3, calls=[dict(stage=s) for s in ("plan", "answer", "review")],
+                     stage_counts=dict(plan=1, answer=1, review=1), diagnostics=dict(review="passed"), passed=True,
                      failures=[], checks=checks) for r in data["cases"] if r["suite"] == "known"]
         report = dict(dataset="auto", dataset_version=1, mode="offline", suite="known", total=6, passed=6,
-                      requests=0, simulated_requests=6, rows=rows, model="deepseek-flash")
+                      requests=0, simulated_requests=18, rows=rows, model="deepseek-flash", thinking=False)
         self.assertIn("离线模拟", results.auto(data, report)[0])
         for changes in (dict(dataset="other"), dict(dataset_version=True), dict(dataset_version=2),
                         dict(mode="deepseek"), dict(suite="recovery"), dict(rows=rows[:-1])):
             with self.assertRaises(ValueError):
                 results.auto(data, dict(report, **changes))
+        rows[0]["diagnostics"]["review"] = "unsupported"
+        with self.assertRaises(ValueError):
+            results.auto(data, report)
+        rows[0]["diagnostics"]["review"] = "passed"
         del report["dataset_version"]
         with self.assertRaises(ValueError):
             results.auto(data, report)

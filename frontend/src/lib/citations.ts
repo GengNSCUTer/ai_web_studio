@@ -8,14 +8,9 @@ export function passedCitationText(audit: CitationAudit, english: boolean) {
       ? `Citation labels valid · The model ${revised ? "revised and reviewed" : "reviewed"} the answer. Check key claims against the sources.`
       : `引用标签有效 · 模型已${revised ? "修订并复核" : "复核"}回答。重要结论请对照原文。`;
   }
-  if (review === "citation_only") {
-    return english
-      ? "Only citation labels were checked. Check key claims against the sources."
-      : "仅核验了引用标签。重要结论请对照原文。";
-  }
   return english
-    ? "Citation labels valid · No confirmed model review on record."
-    : "引用标签有效 · 无可确认的模型复核记录。";
+    ? "Only citation labels were checked. Check key claims against the sources."
+    : "仅核对了引用标签。重要结论请对照原文。";
 }
 
 export function citationAnchorId(messageId: string, label: string) {

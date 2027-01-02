@@ -66,6 +66,36 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(db.scalar(select(AgentApproval)))
             self.assertEqual(db.get(ProjectFile, "x").parsed_text, "核对专用标记 QZ913。")
 
+    async def test_repeat_does_not_cancel_an_independent_lookup(self):
+        read = "workspace.files.read"
+        old = dict(file_id="x", expected_revision_id="old")
+        batch = plan_call(read, old, "repeat")
+        batch["calls"].extend(plan_call("workspace.files.list", {}, "locate")["calls"])
+        run, prompts = await self.chat(
+            "按旧版本 old 读取唯一文件，版本失效时核实目录并读取最新版。",
+            plan_call(read, old, "first"), batch, plan_call(read, {"file_id": "x"}, "current"),
+            dict(action="finish"), first=True, reply="核对标记 QZ913。[T2]",
+        )
+        self.assertEqual(len(prompts), 4)
+        feedback = prompts[2]["execution"]["recent_feedback"][0]
+        self.assertEqual((feedback["outcome"], feedback["error_category"]), ("blocked", "duplicate_across_run"))
+        self.assertEqual(prompts[2]["execution"]["observations"][0]["metadata"]["first_file_id"], "x")
+        step = next(row for row in prompts[2]["pending_targets"]["steps"] if row["tool_key"] == read)
+        self.assertEqual(step["failures"], {"tool_execution_failed": 1})
+        self.assertEqual(step["rejected"], 1)
+        self.assertNotIn("QZ913", json.dumps(prompts[:3]))
+        self.assertIn("QZ913", json.dumps(prompts[3]["execution"]))
+        self.assertEqual(json.loads(run.context_json)["stats"]["external_agent_terminal_reason"], "completed")
+
+    async def test_repeated_failed_read_stops_as_no_progress(self):
+        read = "workspace.files.read"
+        old = dict(file_id="x", expected_revision_id="old")
+        run, prompts = await self.chat("按旧版本 old 只读核对工作区唯一文件。",
+            plan_call(read, old, "once"), plan_call(read, old, "twice"), first=True, reply="版本已失效。")
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(json.loads(run.context_json)["stats"]["external_agent_terminal_reason"], "agent_no_progress")
+        self.assertNotIn("QZ913", json.dumps(prompts))
+
     async def test_quote_only_route_exposes_verifier_and_uses_current_value(self):
         stock = StockPlugin()
 

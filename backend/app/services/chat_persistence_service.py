@@ -73,8 +73,7 @@ def _get_async_session_factory() -> async_sessionmaker[AsyncSession]:
 async def _persist_async(session: AsyncSession, snapshot: ChatPersistenceSnapshot) -> bool:
     """异步收口消息，并按原有边界处理尽力而为副作用。"""
     if snapshot.knowledge_review and snapshot.status == "done":
-        await session.run_sync(snapshot.knowledge_review.check_publication,
-                               snapshot.context_stats.get("answer_review_status"))
+        await session.run_sync(snapshot.knowledge_review.check_publication)
     message_update = (
         update(Message)
         .where(

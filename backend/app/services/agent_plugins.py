@@ -39,11 +39,6 @@ class AgentPolicyError(Exception):
     """对调用方只报告固定错误，不携带插件的输入、输出或异常。"""
 
 
-def _require_knowledge_review():
-    return AgentPlugin("require_knowledge_review", "1",
-                       restrict=lambda event, value: False if event.stage == "citation_only" else value)
-
-
 def _serial_tools():
     return AgentPlugin("serial_tools", "1", restrict=lambda event, value: 1 if event.stage == "parallel" else value)
 
@@ -53,8 +48,7 @@ def _factories(names):
     if not names.strip():
         return ()
     return tuple(discover_plugins(names, group="aiws.agent_plugins", setting="AIWS_TRUSTED_AGENT_PLUGINS",
-                                  builtins={"serial_tools": _serial_tools,
-                                            "require_knowledge_review": _require_knowledge_review}))
+                                  builtins={"serial_tools": _serial_tools}))
 
 
 def _instantiate(name, factory):

@@ -226,6 +226,53 @@ class AutoFileScopeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.attempts_used(), 0)
         self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "no_tool_needed")
 
+    async def test_exact_lookup_argument_carries_scope_without_duplicate_declaration(self):
+        _, _, store = self.fixture()
+        self.add_second()
+        model = auto.ScriptedModel(auto.plan_call("workspace.files.list", {"file_name": "notes.txt"}),
+                                   auto.plan_call(READ, {"file_id": "f"}, "read"), FINISH)
+        result = await self.run_agent(store, model, "Key tradeoffs in notes.txt?")
+        self.assertEqual((len(model.requests), store.attempts_used()), (3, 2))
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+        self.assert_no_private_read()
+
+    async def test_declared_filename_mistaken_for_id_is_repaired_before_dispatch(self):
+        _, _, store = self.fixture()
+        name = "winter notes.txt"
+        self.add_second(name)
+        wrong = {**auto.plan_call(READ, {"file_id": name}), "requirements": [resource(name)]}
+
+        def repair(request):
+            self.assertEqual(store.attempts_used(), 0)
+            self.assertIn("file_id 中误填了文件名", request["correction"])
+            return auto.plan_call("workspace.files.list", {"file_name": name})
+
+        model = auto.ScriptedModel(wrong, repair, auto.plan_call(READ, {"file_id": "b"}, "read"), FINISH)
+        result = await self.run_agent(store, model, "What are the tradeoffs in “winter notes.txt”?")
+        self.assertEqual((len(model.calls), store.attempts_used()), (4, 2))
+        self.assertEqual(result.details["tool_task_completion"]["status"], "complete")
+
+    async def test_arbitrary_file_id_cannot_use_filename_repair(self):
+        _, _, store = self.fixture()
+        self.add_second()
+        wrong = {**auto.plan_call(READ, {"file_id": "b"}), "requirements": [resource("notes.txt")]}
+        model = auto.ScriptedModel(wrong, FINISH)
+        result = await self.run_agent(store, model, "Key tradeoffs in notes.txt?")
+        self.assertEqual(result.diagnostics["external_agent_terminal_reason"], "action_scope_denied")
+        self.assertEqual((len(model.calls), store.attempts_used()), (1, 0))
+        self.assert_no_private_read()
+
+    async def test_empty_search_explains_name_filter_only_for_last_result(self):
+        _, _, store = self.fixture()
+        search = "workspace.files.search"
+        first = auto.plan_call(search, {"query": "nonexistingword", "file_name": "notes.txt"})
+        model = auto.ScriptedModel(first, auto.plan_call(search, {"query": "notes.txt"}, "locate"),
+                                  auto.plan_call(READ, {"file_id": "f"}, "read"), FINISH)
+        await self.run_agent(store, model, "Key tradeoffs in notes.txt?")
+        self.assertEqual([i for i, req in enumerate(model.requests) if "上轮有搜索未命中"
+                          in req.get("file_goal_hint", "")], [1])
+        self.assertEqual(store.attempts_used(), 3)
+
     async def test_ambiguous_name_and_no_declaration_do_not_allow_guessing(self):
         _, _, store = self.fixture()
         first = auto.plan_call(READ, {"file_id": "f"})

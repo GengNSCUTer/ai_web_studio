@@ -10,8 +10,8 @@ from app.services.tools.run_policy import resolve_tool_run_policy
 
 _AUTO = resolve_tool_run_policy("auto")
 MAX_PARALLEL = _AUTO.max_parallel_calls
-# 预留主任务生成、首审、修订复审。接管和额外审核恢复只用同一总额内的余额。
-FINAL_REQUESTS = 3
+# 仅预留一次父任务最终回答请求。
+FINAL_REQUESTS = 1
 
 
 class TeamBudgetExceeded(Exception):
@@ -60,15 +60,6 @@ def _balance(run, progress, *, child, final=False):
 
 def remaining(run, *, child=True):
     return _balance(run, json.loads(run.tool_progress_json or "{}"), child=child)
-
-
-def charge_review_recovery(run):
-    """锁内确认还够恢复和独立复审，实际只登记即将发出的恢复请求。"""
-    progress = json.loads(run.tool_progress_json or "{}")
-    if _balance(run, progress, child=False, final=True)["requests"] < 2:
-        return False
-    _charge(run, progress, child=False, final=True, requests=1)
-    return True
 
 
 def _charge(run, progress, *, child, final=False, requests=0, tools=0, planning_tokens=0):

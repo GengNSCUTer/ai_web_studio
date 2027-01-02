@@ -58,6 +58,7 @@ class FileEditProposal:
     diff_text: str
     arguments_hash: str
     expires_at: datetime
+    renewed: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,40 @@ class AgentRuntimeService:
             arguments["binary_restore"] = binary_restore
         payload = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return cls._hash_text(payload)
+
+    def _new_edit_request(self, existing, step, user_id, project_id, conversation_id, assistant_id):
+        """锁定当前聊天步骤后，核对同用户、同项目中新用户消息的归属和先后。"""
+        from app.services.tools.action_guard import FileActions
+
+        if (not step or not assistant_id or not existing.assistant_message_id or not conversation_id
+                or (existing.user_id, existing.project_id) != (user_id, project_id)):
+            return False
+        chat = self.db.get(ChatRun, step.chat_run_id)
+        if (not chat or (chat.user_id, chat.project_id, chat.conversation_id, chat.assistant_message_id)
+                != (user_id, project_id, conversation_id, assistant_id)
+                or chat.source != "chat" or chat.execution_mode != "interactive"):
+            return False
+        request = json.loads(chat.request_json)
+        payload = request["payload"]
+        if request.get("kind") != "new" or payload.get("tool_run_mode") != "auto":
+            return False
+        old = self.db.get(Message, existing.assistant_message_id)
+        user = self.db.get(Message, chat.user_message_id)
+        current = self.db.get(Message, assistant_id)
+        if (not old or not user or not current or old.role != "assistant" or old.conversation_id != existing.conversation_id
+                or user.role != "user" or current.role != "assistant" or user.content != payload.get("content")
+                or current.generation_id != chat.generation_id or user.conversation_id != conversation_id
+                or current.conversation_id != conversation_id or current.sequence is None
+                or user.sequence != current.sequence - 1 or not FileActions.for_request(user.content).workspace_edit):
+            return False
+        prior_generation = json.loads(existing.planner_state_json).get("chat_generation")
+        if prior_generation and old.generation_id != prior_generation:
+            return False
+        if existing.conversation_id == conversation_id:
+            return old.sequence is not None and old.sequence < user.sequence
+        # 不同对话序号不可比。只有原对话仍属本人且时间严格更早，才可独立申请。
+        return bool(old.created_at < user.created_at and self.db.scalar(select(Conversation.id).where(
+            Conversation.id == old.conversation_id, Conversation.user_id == user_id, Conversation.project_id == project_id)))
 
     def propose_file_edit(
         self,
@@ -198,15 +233,27 @@ class AgentRuntimeService:
         existing_run = self.db.scalars(
             select(AgentRun).where(AgentRun.idempotency_key == idempotency_key).limit(1)
         ).first()
-        if existing_run and artifact_source:
+        renewed = False
+        if existing_run and (artifact_source or existing_run.assistant_message_id != assistant_message_id):
             previous = self.db.scalar(select(AgentApproval).where(AgentApproval.run_id == existing_run.id))
-            if previous and (previous.status in {"rejected", "expired"} or
-                    (previous.status == "pending" and self._as_utc(previous.expires_at) <= utcnow())):
-                # 明确再次提议时保留原审批与拒绝记录，不复活旧挑战。
-                existing_run.idempotency_key = f"closed-artifact-edit:{existing_run.id}"
+            closed = previous and (previous.status in {"rejected", "expired"} or
+                (previous.status == "pending" and self._as_utc(previous.expires_at) <= utcnow()))
+            if not artifact_source:
+                # 跨轮不能沿用其他消息的待批提案或把之前的拒绝当作授权。
+                if not (closed and expected_revision_id and expected_content_hash and self._new_edit_request(
+                        existing_run, invocation_step, user_id, project_id, conversation_id, assistant_message_id)):
+                    raise AgentRuntimeError("approval_scope_changed", "无法复用审批，请核实当前版本和操作状态。")
+                renewed = True
+            if closed:
+                # 保留原审批及拒绝记录，让当前请求独立产生一次新的人工确认。
+                existing_run.idempotency_key = f"closed-file-edit:{existing_run.id}"
                 self.db.flush()
                 existing_run = None
         if existing_run:
+            generation = json.loads(existing_run.planner_state_json).get("chat_generation")
+            if generation and self.db.scalar(select(Message.generation_id).where(
+                    Message.id == assistant_message_id)) != generation:
+                raise AgentRuntimeError("approval_scope_changed", "原消息已重新生成，不能沿用旧审批。")
             proposal = self._proposal_for_run(existing_run, user_id)
             if invocation_step is not None:
                 link_business_receipt(invocation_step, "file_edit", proposal.approval_id)
@@ -239,6 +286,9 @@ class AgentRuntimeService:
                                    **({"artifact_source": artifact_source} if artifact_source else {})}),
             planner_state_json=json.dumps({"call_id": call_id, "depends_on": depends_on or [],
                 "runtime_engine": FILE_APPROVAL_VERSION,
+                **({"renewed": True} if renewed else {}),
+                **({"chat_generation": self.db.get(Message, assistant_message_id).generation_id}
+                   if invocation_step and assistant_message_id else {}),
                 "tool_snapshot": tool_execution_snapshot(ToolCatalog().get("workspace.files.apply_edit"))}),
             idempotency_key=idempotency_key,
             state_version=1,
@@ -296,7 +346,7 @@ class AgentRuntimeService:
             existing_run = self.db.scalars(
                 select(AgentRun).where(AgentRun.idempotency_key == idempotency_key).limit(1)
             ).first()
-            if not existing_run:
+            if not existing_run or existing_run.assistant_message_id != assistant_message_id:
                 raise
             proposal = self._proposal_for_run(existing_run, user_id)
             if invocation_step is not None:
@@ -314,6 +364,7 @@ class AgentRuntimeService:
             diff_text=diff_text,
             arguments_hash=arguments_hash,
             expires_at=expires_at,
+            renewed=renewed,
         )
         return proposal
 
@@ -369,6 +420,9 @@ class AgentRuntimeService:
             raise AgentRuntimeError("approval_not_found", "审批不存在。")
         if approval.target_id:
             raise AgentRuntimeError("approval_required", "附件写回需要用户明确确认。")
+        run = self.db.get(AgentRun, approval.run_id)
+        if not run or json.loads(run.planner_state_json).get("renewed"):
+            raise AgentRuntimeError("approval_required", "重新申请的修改需要用户再次确认。")
         if approval.status == "consumed":
             return self.apply_approved_file_edit(
                 approval_id=proposal.approval_id,
@@ -450,6 +504,9 @@ class AgentRuntimeService:
             raise AgentRuntimeError("tool_snapshot_mismatch", "工具定义已变化，请重新生成提案。")
         self._validate_context_scope(user_id=user_id, project_id=run.project_id,
             conversation_id=run.conversation_id, assistant_message_id=run.assistant_message_id)
+        if state.get("chat_generation") and self.db.scalar(select(Message.generation_id).where(
+                Message.id == run.assistant_message_id)) != state["chat_generation"]:
+            raise AgentRuntimeError("approval_scope_changed", "原消息已重新生成，请重新核对修改请求。")
         if project_file.project_id != run.project_id or WorkspaceFileToolProvider.is_sensitive_file_name(project_file.file_name):
             raise AgentRuntimeError("file_scope_changed", "文件范围或敏感级别已变化，拒绝应用提案。")
         if approval.arguments_hash != draft.arguments_hash:
@@ -730,6 +787,7 @@ class AgentRuntimeService:
             diff_text=draft.diff_text,
             arguments_hash=draft.arguments_hash,
             expires_at=draft.expires_at,
+            renewed=bool(json.loads(run.planner_state_json).get("renewed")),
         )
 
     def _record_audit(self, run: AgentRun, step, observations: list[dict[str, Any]]) -> None:

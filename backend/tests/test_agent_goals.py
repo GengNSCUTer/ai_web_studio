@@ -75,7 +75,8 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
                                           category, "block", (), False, str(i), 1, retryable))
         first = await self.request(**kwargs)
         self.assertEqual(first["requirements"], [])
-        self.assertIn("优先改用 workspace.files.list", first["file_goal_hint"])
+        self.assertIn("workspace.files.search 曾执行失败", first["file_goal_hint"])
+        self.assertNotIn("workspace.files.list", first["file_goal_hint"])
         self.assertNotIn("私有", str(self.messages))
         found = ExternalSource("workspace_file_list", "workspace", "目录", "列表", metadata={
             "tool_key": listing, "raw": {"files": [{"file_id": "id-east", "file_name": "east"}]}})
@@ -208,13 +209,16 @@ class PlannerGoalTests(unittest.IsolatedAsyncioTestCase):
                                  metadata={"tool_key": "workspace.files.apply_edit"})
         artifact = RequirementInput(kind="artifact", anchor="资料", target="成果.docx").model_dump()
         for query, sources, requirements in (
-                ("读取 a.md，生成可下载 Word 文件", [source], []),
+                ("读取 a.md，生成可下载 Word 文件", [source],
+                 [RequirementInput(kind="artifact", anchor="可下载 Word 文件").model_dump()]),
                 ("读取 a.md，修改其中的标题", [source], []),
                 ("读取 a.md，比较资料", [source, pending], []),
                 ("读取 a.md，比较资料", [source], [artifact])):
             with self.subTest(query=query):
                 await self.request(query=query, sources=sources, agent={"requirements": requirements})
                 self.assertNotIn("只剩比较或回答", self.payload.get("file_goal_hint", ""))
+        await self.request(query="读取 a.md，生成可下载 Word 文件", sources=[source])
+        self.assertIn("读取完成不代表已交付", self.payload["file_goal_hint"])
         await self.request(query="读取工作区文件内容", sources=[source])
         self.assertNotIn("规划视图可省略正文", self.payload.get("file_goal_hint", ""))
 

@@ -69,13 +69,13 @@ class KnowledgeBinding:
 
 
 class KnowledgeReview:
-    """证据核验覆盖全部最终知识来源。只有原本满足完整引用条件的纯知识回答可免模型审核。"""
+    """生成和发布时复核知识来源的归属、版本、正文与严格模式。"""
 
-    def __init__(self, bind, user_id, sources, bindings, *, citation_only):
+    def __init__(self, bind, user_id, sources, bindings, *, strict=True):
         self.bind = bind
         self.user_id = user_id
         self.sources = sources
-        self.citation_only = citation_only
+        self.strict = strict
         ids = set()
         for source in sources:
             meta = source.get("metadata") or {}
@@ -90,9 +90,8 @@ class KnowledgeReview:
         with Session(self.bind) as db:
             return self.check(db)
 
-    def check_publication(self, db, review_status):
-        if not self.check(db, lock=True) and review_status == "citation_only":
-            raise KnowledgeScopeChanged()
+    def check_publication(self, db):
+        self.check(db, lock=True)
 
     def check(self, db, *, lock=False):
         from app.models.knowledge import KnowledgeBase, KnowledgeChunk, KnowledgeDocument
@@ -136,4 +135,5 @@ class KnowledgeReview:
                 body = source["display_text"]
                 if not body or (body != text and (not meta.get("citation_body_truncated") or not text.startswith(body))):
                     raise KnowledgeScopeChanged()
-        return self.citation_only and not any(row.strict_knowledge_answer for row in rows.values())
+        if not self.strict and any(row.strict_knowledge_answer for row in rows.values()):
+            raise KnowledgeScopeChanged()

@@ -150,7 +150,7 @@ class CompletionVerifierTest(unittest.TestCase):
         self.assertIn("不得声称任务全部完成", guidance)
         self.assertIn("等待审批不等于文件已写入", guidance)
 
-    def test_read_only_answer_guidance_excludes_approvals_and_knowledge(self):
+    def test_file_guidance_keeps_mixed_evidence_and_approval_constraints(self):
         def guidance(sources, *, kb=None):
             return self._capture_guidance(sources, kb=kb, query="Which is older?", mode="auto")
 
@@ -158,10 +158,13 @@ class CompletionVerifierTest(unittest.TestCase):
         read = source()
         read.display_text = "不可信正文"
         result = guidance([search, read])
-        for term in ("双方属性和关系", "关键前提", "指定语言", "要求短答"):
+        for term in ("逐项用原始值独立核算", "前提、结论与正文标签", "指定语言", "严格短答"):
             self.assertIn(term, result)
         self.assertNotIn(read.display_text, result)
         approval = source("workspace.files.apply_edit", "workspace_file_edit_approval")
-        for result in (guidance([search]), guidance([source(empty_reason="empty")]),
-                       guidance([read], kb="kb"), guidance([read, approval])):
-            self.assertNotIn("关键前提", result)
+        for result in (guidance([search]), guidance([source(empty_reason="empty")])):
+            self.assertNotIn("原始值独立核算", result)
+        for result in (guidance([read], kb="kb"), guidance([read, approval])):
+            self.assertIn("原有证据约束", result)
+            self.assertIn("等待审批不等于文件已写入", result)
+            self.assertNotIn(read.display_text, result)
