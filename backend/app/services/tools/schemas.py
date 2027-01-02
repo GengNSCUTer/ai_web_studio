@@ -57,6 +57,15 @@ class ToolExecutionFeedbackError(RuntimeError):
     """
 
 
+class ToolBusinessRejection(ToolExecutionFeedbackError):
+    """受信适配器显式拒绝。仅在能证明操作完全没有生效时声明 no_effect。"""
+
+    def __init__(self, *, no_effect: bool = False):
+        self.category = "business_rejected_no_effect" if no_effect is True else "side_effect_unknown"
+        super().__init__("工具拒绝了请求，未生效。请核对前置条件。" if no_effect is True
+                         else "工具未完成请求，可能已部分生效。请核实状态，不要重发。")
+
+
 def redact_sensitive_arguments(value: Any) -> Any:
     """递归脱敏参数和元数据，供 Trace、API 响应与持久化复用。
 

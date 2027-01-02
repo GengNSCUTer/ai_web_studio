@@ -3,7 +3,7 @@
 import ast
 from collections import Counter
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from inspect import signature
 import json
 import re
@@ -83,6 +83,7 @@ class Event:
     name: str
     args: dict
     response: object
+    caught_exception: bool = field(default=False, compare=False)
 
     @property
     def failed(self):
@@ -133,7 +134,7 @@ class World:
         try:
             value = method(**deepcopy(args))
         except (KeyError, ValueError, AttributeError, TypeError, OverflowError) as exc:
-            value = {"error": type(exc).__name__}
+            return Event(name, bound.arguments, {"error": type(exc).__name__}, caught_exception=True)
         return Event(name, bound.arguments, deepcopy(value))
 
 

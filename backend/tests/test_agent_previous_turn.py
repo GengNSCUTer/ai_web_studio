@@ -1,0 +1,151 @@
+"""普通聊天补参通过真实 Worker、规划器、工具图和本地文件读取。"""
+
+import json
+import os
+from dataclasses import replace
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from sqlalchemy import Text, column, create_engine, select, table, text
+from sqlalchemy.orm import Session
+
+from app.core.database import engine
+from app.models.chat_run import ChatRun
+from app.models.message import Message
+from app.models.user import User
+from app.repositories.previous_chat_turn import PreviousChatTurn
+from app.schemas.message import ChatStreamRequest
+from app.services.chat_provider_service import ChatStreamEvent
+from app.services.chat_run_service import ChatRunService
+from app.services.chat_run_worker import ChatRunWorker
+from app.services.tools.adapters import ToolAdapterRunner
+from app.services.tools.previous_turn import _field, pending_reads
+from app.services.tools.schemas import ToolExecutionFeedbackError
+from backend.tests.test_auto_agent import plan_call
+from scripts.auto_tasks import Task, seed
+from scripts.followup_experiment import OWNER, isolated_workspace
+
+
+class OfflineProvider:
+    fixture_settings = dict(provider_type="openai-compatible", default_model="offline",
+                            api_base_url="https://fixture.invalid", api_key="synthetic", max_tokens=1024)
+
+    async def complete_chat(self, **kwargs):
+        item = json.loads(kwargs["messages"][-1]["content"])
+        if "tools" in item:
+            self.requests.append(item)
+            return json.dumps(next(self.plan, {"action": "finish"}))
+        result = dict(supported=True)
+        if "body_labels" in item:
+            result["check"] = dict(expected=None, exact=False, labels=item["body_labels"], verdict="match")
+        return json.dumps(result)
+
+    async def stream_chat_events(self, **kwargs):
+        yield ChatStreamEvent("answer_delta", self.reply)
+        yield ChatStreamEvent("provider_finish", data={"finish_reason": "stop"})
+
+
+class PreviousTurnTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.provider = OfflineProvider()
+        self.sessions = self.enterContext(isolated_workspace(self.provider))
+        self.enterContext(patch.object(engine, "connect", side_effect=AssertionError("只允许隔离工作区")))
+        self.enterContext(patch("app.services.tools.planner.ChatProviderService", return_value=self.provider))
+        self.enterContext(patch("app.services.external_context_service.ToolSemanticRetriever", return_value=None))
+        self.worker = ChatRunWorker(session_factory=self.sessions, provider_factory=lambda: self.provider)
+
+    async def chat(self, query, *plan, reply, first=False):
+        with self.sessions() as db:
+            if first:
+                task = Task("synthetic", query, (("x", "核对专用标记 QZ913。"),), "done")
+                rid = seed(db, task, "offline")
+            else:
+                payload = ChatStreamRequest(conversation_id="chat", content=query, tool_run_mode="auto")
+                rid = ChatRunService(db).create(user=db.get(User, OWNER), payload=payload).id
+        self.provider.plan, self.provider.reply, self.provider.requests = iter(plan), reply, []
+        await self.worker.run_once()
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            self.assertEqual(run.status, "succeeded", run.error_code)
+            self.assertEqual(db.get(Message, run.assistant_message_id).content, reply)
+        return run, self.provider.requests
+
+    async def test_short_reply_restores_read_schema_without_write_permission_or_old_evidence(self):
+        clarify = dict(action="clarify")
+        await self.chat("请读取工作区文件，并生成可下载的文件。", clarify, first=True,
+                        reply="请补充文件标识和输出格式。")
+        _, requests = await self.chat("Word。", clarify, reply="请授权生成文件，并补充文件标识。")
+        prompt = requests[0]
+        self.assertEqual(prompt["prior_turn"], dict(awaiting_input=True, steps=[]))
+        self.assertIn("只问授权", prompt["next_step"])
+        self.assertTrue(all(tool["read_only"] for tool in prompt["tools"]))
+        self.assertNotIn("agent.artifacts.render", json.dumps(prompt["tools"] + prompt.get("catalog", [])))
+
+        read = plan_call("workspace.files.read", dict(file_id="x"))
+        with patch.object(ToolAdapterRunner, "run", side_effect=ToolExecutionFeedbackError("私有失败详情")):
+            previous, changed = await self.chat("读取工作区文件 file_id=x。", read, clarify, reply="请确认正确标识。")
+        self.assertNotIn("prior_turn", changed[0])
+        current, requests = await self.chat("x。", read, reply="文件标记 QZ913。[T1]")
+        prompt = requests[0]
+        self.assertEqual([row["role"] for row in prompt["history"][-2:]], ["user", "assistant"])
+        self.assertEqual(prompt["prior_turn"], dict(awaiting_input=True, steps=[
+            dict(tool_key="workspace.files.read", execution_status="failed", retryable=False)]))
+        self.assertIn("workspace.files.read", [tool["tool_key"] for tool in prompt["tools"]])
+        self.assertFalse(prompt["execution"]["observations"])
+        self.assertNotIn("私有失败详情", json.dumps(prompt, ensure_ascii=False))
+        self.assertNotIn("QZ913", json.dumps(prompt))
+        self.assertIn("QZ913", json.dumps(requests[1]["execution"]))
+        self.assertNotIn("prior_turn", requests[1])
+        self.check_scope(previous, current)
+
+    async def test_current_user_forbids_tools_after_clarification(self):
+        await self.chat("请读取工作区文件。", dict(action="clarify"), first=True, reply="请提供标识。")
+        with patch("app.services.tools.previous_turn.pending_reads", side_effect=AssertionError("禁止恢复")):
+            _, requests = await self.chat("x。不要调用任何工具。", reply="收到。")
+        self.assertFalse(requests)
+
+    def check_scope(self, previous, current):
+        executor = SimpleNamespace(user_id=OWNER, project_id=current.project_id,
+                                   assistant_message_id=current.assistant_message_id)
+        with self.sessions() as db:
+            prev = db.get(ChatRun, previous.id)
+            user = db.get(Message, previous.user_message_id)
+            turn = PreviousChatTurn("chat", current.user_message_id, user.id, user.generation_id,
+                                    previous.assistant_message_id, previous.generation_id)
+            visible = {"workspace.files.read": SimpleNamespace(read_only=True)}
+
+            def load(snapshot=turn):
+                return pending_reads(db, snapshot, executor, current.id, visible)
+
+            self.assertTrue(load()[0])
+            self.assertEqual(load(replace(turn, conversation_id="other")), ([], None))
+            self.assertEqual(load(replace(turn, assistant_generation_id="other")), ([], None))
+            self.assertEqual(load(replace(turn, user_generation_id="other")), ([], None))
+            visible["workspace.files.read"].read_only = False
+            self.assertEqual(load(), ([], dict(awaiting_input=True, steps=[])))
+            visible.clear()
+            self.assertEqual(load(), ([], dict(awaiting_input=True, steps=[])))
+            for row, field, value in ((prev, "events_pruned_through", 1), (prev, "context_json", "invalid"),
+                                      (user, "sequence", user.sequence + 10), (prev, "status", "failed")):
+                setattr(row, field, value)
+                db.flush()
+                self.assertEqual(load(), ([], None))
+                db.rollback()
+
+
+@unittest.skipUnless(os.getenv("TEST_POSTGRES_URL"), "需隔离 PostgreSQL 校验历史文本投影")
+class PostgresProjectionTests(unittest.TestCase):
+    def test_invalid_unicode_cannot_abort_chat_transaction(self):
+        bind = create_engine(os.environ["TEST_POSTGRES_URL"])
+        self.addCleanup(bind.dispose)
+        rows = table("previous_turn_fixture", column("payload", Text))
+        with Session(bind) as db:
+            db.execute(text("CREATE TEMP TABLE previous_turn_fixture (payload text) ON COMMIT DROP"))
+            for raw, expected in (("bad", None), (r'{"type":"ok","x":"\u0000"}', None),
+                                  (r'{"type":"ok","x":"\ud800"}', None),
+                                  (r'{"type":"ok","x":"\ud83d\ude00"}', "ok")):
+                with self.subTest(raw=raw):
+                    db.execute(rows.insert().values(payload=raw))
+                    self.assertEqual(db.scalar(select(_field(db, rows.c.payload, "type"))), expected)
+                    db.execute(rows.delete())

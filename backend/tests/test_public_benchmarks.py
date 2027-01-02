@@ -102,6 +102,10 @@ class PublicBenchmarksTest(unittest.TestCase):
         holdout = independent["manifest"]
         run = independent["runs"][0]
         self.assertEqual(verify(run, holdout, holdout_of=manifest)["turns"], 18)
+        final = suite.read(suite.EVALS / "results/public/bfcl_multi_holdout_flow.json")
+        self.assertEqual(verify(final, holdout, holdout_of=manifest)["turns"], 18)
+        with patch.dict(final["diagnostics"], blocked=-1), self.assertRaises(ValueError):
+            verify(final, holdout, holdout_of=manifest)
         with self.assertRaises(ValueError):
             verify(run, holdout)
         for target, changes in ((holdout, {"revision": "other"}), (holdout["rows"][0], {"id": row["id"]}),
@@ -121,6 +125,23 @@ class PublicBenchmarksTest(unittest.TestCase):
         for invalid in (["cd"] * 3, ["ls"], None):
             with patch.dict(first, same_write=invalid), self.assertRaisesRegex(ValueError, "同参重复写"):
                 execution_diagnostics(rows)
+
+    def test_multiturn_step_markers_match_actual_calls_and_retries(self):
+        from scripts.public_bfcl_report import verify
+
+        manifest = suite.read(suite.EVALS / "public/bfcl_multi.json")
+        report = suite.read(suite.EVALS / "results/public/bfcl_multi_flow_before.json")
+        self.assertEqual(verify(report, manifest)["turns"], 98)
+        steps = [s for r in report["rows"] for t in r["scores"] for s in t["steps"]]
+        events = [e for s in steps for e in s["events"]]
+        error = next(e["error"] for e in events if "error" in e)
+        retry = next(e for e in events if "repeat_of" in e)
+        for target, changes in ((error, {"blocked": error["dependents"] + 1}), (error, {"receipt": 1}),
+                                (retry, {"repeat_of": 0}), (retry, {"changed": None}),
+                                (steps[0], {"action": "unknown"}), (steps[0], {"events": [{"arguments": {}}]}),
+                                (report["diagnostics"], {"retry_changed": 0})):
+            with patch.dict(target, changes), self.assertRaises(ValueError):
+                verify(report, manifest)
 
     def test_followup_matches_ordered_cases_and_real_cards(self):
         dataset = suite.read(suite.EVALS / "personal_followup_v1.json")

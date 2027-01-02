@@ -17,14 +17,14 @@ from app.services.tools.agent_planning import _checked_plan, prepare_observation
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.executor import ToolExecutor
 from app.services.tools.run_policy import resolve_tool_run_policy
-from app.services.tools.schemas import ExternalSource, HostAccess, ToolDefinition
+from app.services.tools.schemas import ExternalSource, HostAccess, ToolBusinessRejection, ToolDefinition
 from app.services.tools.validation import ToolSchemaValidationError
 from app.services.tools.workflow import ToolRunCallLedger, ToolWorkflowService
 from scripts.evaluate_planner_deepseek import LLMToolPlanner
 from scripts.public_bfcl import (
     AgentDecisionInput, PlannerRuntime, Probe, ProviderOutputLimit, REV, ROOT, TOK, WINDOW, _messages, _validate,
 )
-from scripts.public_bfcl_report import READS, WRITES, summarize
+from scripts.public_bfcl_report import READS, WRITES, flow_diagnostics, summarize
 from scripts.public_bfcl_world import World, dataset, grade, key, schema, sensitive, turns
 
 LIMIT = 4
@@ -36,13 +36,33 @@ PROJECTION = dict(version="evidence_projection_v1", mode="bounded_excerpt", allo
 
 
 def receipt(event):
+    if event.failed:
+        return json.dumps(dict(tool=key(event.name), status="failed"))
     return json.dumps(dict(tool=key(event.name), arguments=event.args, result=event.response), ensure_ascii=False)
+
+
+class ObservedLedger(ToolRunCallLedger):
+    """只核对工作流是否实际把某次调用记成变更回执。每次决策的调用 ID 都可重新使用。"""
+
+    def __init__(self):
+        super().__init__()
+        self.receipts = set()
+
+    def record(self, outcome, **kwargs):
+        visible = {outcome.tool_key}
+        before = len(self.returned_writes(visible))
+        super().record(outcome, **kwargs)
+        if len(self.returned_writes(visible)) > before:
+            self.receipts.add(outcome.call_id)
 
 
 class Turn:
     def __init__(self, query, history, docs, world):
         self.world = world
         self.events = []
+        self.markers = []
+        self.snapshots = []
+        self.dispatched = {}
         self.correction = ""
         self.rejections = []
         self.names = {key(name): name for name in docs}
@@ -68,13 +88,17 @@ class Turn:
         self.context = SimpleNamespace(query=query, recent_messages=history, skill_context=None,
                                       service=SimpleNamespace(registry=registry, run_policy=POLICY))
         self.state = dict(agent_state={}, routed_query=query, sources=[], observations=[], round_index=0,
-                          call_ledger=ToolRunCallLedger())
+                          call_ledger=ObservedLedger())
 
     async def handle(self, *, definition, call, api_key):
         if api_key is not None or definition.tool_key not in self.names:
             raise RuntimeError("调用越界")
+        before = self.world.snapshot()
         event = self.world.invoke(self.names[call.tool_key], call.arguments)
         self.events.append(event)
+        if event.failed:
+            # 仅此串行内存模拟器可核对完整业务状态，部分写入或内部异常均不能承诺未生效。
+            raise ToolBusinessRejection(no_effect=not event.caught_exception and self.world.snapshot() == before)
         text = receipt(event)
         raw = dict(event.response or {}, receipt=text)
         return [ExternalSource("bfcl", "bfcl", call.tool_key, text, metadata={"raw": raw})], {}
@@ -82,8 +106,26 @@ class Turn:
     def messages(self):
         self.state["round_index"] += 1
         observation = prepare_observations(self.state, self.context)
-        if self.events and not any(o.get("excerpt") for o in observation["observations"]):
+        if any(not e.failed for e in self.events) and not any(o.get("excerpt") for o in observation["observations"]):
             raise RuntimeError("模拟回执未投影")
+        # 仅在当前决策保留公开模拟器的纠错说明。它不是证据、授权或跨轮历史。
+        for index in self.dispatched.values():
+            event = self.events[index]
+            if not event.failed:
+                continue
+            if not any(f.get("tool_key") == key(event.name) and f.get("outcome") == "failed"
+                       for f in observation["recent_feedback"]):
+                raise RuntimeError("模拟失败未投影")
+            error = event.response["error"]
+            if event.caught_exception or type(error) not in (str, int) or sensitive(error):
+                continue
+            text = str(error)
+            for value in event.args.values():
+                for arg in value if isinstance(value, list) else [value]:
+                    if isinstance(arg, str) and arg:
+                        text = text.replace(arg, "…")
+            observation["recent_feedback"].append(dict(source_type="tool_error_feedback", tool_key=key(event.name),
+                untrusted=True, display_text=text[:PROJECTION["max_chars_per_source"]]))
         limit = WINDOW - Probe.output_limit
         messages, size, _ = _messages(self.state, self.context, self.tools, observation, TOK, limit, self.correction,
                                       runtime=RUNTIME)
@@ -93,6 +135,36 @@ class Turn:
         if self.context.recent_messages and not payload.get("history"):
             raise RuntimeError("上一轮被截断")
         return messages
+
+    async def _execute(self, call):
+        # 模拟器串行运行。只记录到达模拟器的调用，不把被拦截的计划当作执行。
+        index = len(self.events)
+        try:
+            return await self.executor.execute(call)
+        finally:
+            if len(self.events) > index:
+                self.dispatched[call.call_id] = index
+                self.snapshots.append(self.world.snapshot())
+
+    def _observe(self, outcomes):
+        # 与 actual 等序。实参、状态快照、调用 ID 和错误文本都不进入报告。
+        by_id = {o.call_id: o for o in outcomes}
+        for call_id, index in self.dispatched.items():
+            event = self.events[index]
+            marker = {}
+            for previous in range(index - 1, -1, -1):
+                prior = self.events[previous]
+                if event.name == prior.name and event.args == prior.args:
+                    marker.update(repeat_of=previous + 1, changed=self.snapshots[previous] != self.snapshots[index - 1])
+                    break
+            if event.failed:
+                outcome = by_id[call_id]
+                children = [o for o in outcomes if call_id in o.depends_on]
+                marker["error"] = dict(succeeded=outcome.execution_status == "succeeded",
+                    receipt=call_id in self.state["call_ledger"].receipts, unlocks=outcome.unlocks_strict_dependents,
+                    dependents=len(children), executed=sum(o.call_id in self.dispatched for o in children),
+                    blocked=sum(o.is_dependency_blocked for o in children))
+            self.markers.append(marker)
 
     async def step(self, raw, issues):
         try:
@@ -113,12 +185,15 @@ class Turn:
         self.correction = ""
         self.state["agent_state"].update(focus=data.focus, refs=data.refs)
         if plan.calls:
+            self.dispatched.clear()
+            self.state["call_ledger"].receipts.clear()
             options = dict(plan=plan, query=self.context.query, call_ledger=self.state["call_ledger"])
             wave = self.workflow.start_round(**options, max_parallel_calls=1)
             while wave["pending"]:
                 await self.workflow.run_wave(wave, **options, deadline=None,
-                                             dispatch=lambda call: lambda: self.executor.execute(call))
+                                             dispatch=lambda call: lambda: self._execute(call))
             result = self.workflow.finish_round(wave, plan)
+            self._observe(result.step_outcomes)
             self.state["sources"].extend(result.sources)
             self.state["observations"].extend(
                 f.to_planner_observation(round_index=self.state["round_index"]) for f in result.feedback)
@@ -145,17 +220,20 @@ async def conversation(case, provider=None):
     for (query, visible), answers in zip(turns(item, docs), gold, strict=True):
         turn = Turn(query, history, visible, world)
         issues = set()
+        steps = []
         if provider is None:
             script = replay([reference.parse(c) for c in answers])
         for _ in range(LIMIT):
             messages = turn.messages()
+            start = len(turn.markers)
             try:
                 raw = next(script) if provider is None else await provider.ask(messages)
             except ProviderOutputLimit:
                 action = "truncated"
                 issues.add(action)
-                break
-            action = await turn.step(raw, issues)
+            else:
+                action = await turn.step(raw, issues)
+            steps.append(dict(action=action, events=turn.markers[start:]))
             if action not in ("call", "inspect", "discover", "repair"):
                 break
         history.extend([dict(role="user", content=query),
@@ -165,9 +243,10 @@ async def conversation(case, provider=None):
             raise ValueError("参考调用失败")
         result = grade(turn.events, expected, world.snapshot() == reference.snapshot(), action, issues)
         # 只留下同轮同参重复写的工具名，不保留实参。失败、重试也按实际调用计。
-        same_write = [e.name for i, e in enumerate(turn.events) if e.name in WRITES
-                      and any(prev.name == e.name and prev.args == e.args for prev in turn.events[:i])]
-        scores.append(dict(result, rejected=turn.rejections, rounds=turn.state["round_index"], same_write=same_write))
+        same_write = [e.name for e, marker in zip(turn.events, turn.markers, strict=True)
+                      if e.name in WRITES and "repeat_of" in marker]
+        scores.append(dict(result, rejected=turn.rejections, rounds=turn.state["round_index"],
+                           same_write=same_write, steps=steps))
     return dict(meta, passed=all(s["passed"] for s in scores), scores=scores)
 
 
@@ -193,7 +272,7 @@ async def run(cases, provider, output, *, files_only=False):
         report = dict(benchmark="BFCL_v4_multi_turn", revision=REV, model=provider.model,
                       implementation="workspace_scope" if files_only else "working_tree",
                       requests=len(provider.calls), usage=usage, max_tokens=provider.output_limit,
-                      max_rounds=LIMIT, summary=summarize(rows), rows=rows)
+                      max_rounds=LIMIT, summary=summarize(rows), diagnostics=flow_diagnostics(rows), rows=rows)
         temp = output.with_suffix(".tmp")
         temp.write_text(json.dumps(report, indent=2) + "\n")
         temp.replace(output)

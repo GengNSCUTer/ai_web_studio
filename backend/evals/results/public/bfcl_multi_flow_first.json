@@ -1,0 +1,4553 @@
+{
+  "benchmark": "BFCL_v4_multi_turn",
+  "revision": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+  "model": "deepseek-flash",
+  "implementation": "business_rejection",
+  "requests": 236,
+  "usage": {
+    "input_tokens": 837625,
+    "output_tokens": 12541,
+    "cached_input_tokens": 717312
+  },
+  "max_tokens": 1024,
+  "max_rounds": 4,
+  "summary": {
+    "total": 24,
+    "passed": 2,
+    "turns": 98,
+    "state_turns": 70,
+    "final_state_passed": 12,
+    "passed_turns": 45,
+    "calls": 200,
+    "exhausted": 3,
+    "exact_turns": 42,
+    "stop_actions": {
+      "finish": 6,
+      "clarify": 10
+    },
+    "stopped": 10,
+    "no_call_stops": 10,
+    "write_on_stop": 4,
+    "resume_passed": 5,
+    "stop_resume_passed": 5,
+    "writes": 118,
+    "repeated_write_names": 32,
+    "rejected": {
+      "invalid_plan": 1,
+      "invalid_arguments_or_dependency": 2
+    },
+    "issues": {
+      "missing_call": 28,
+      "state": 28,
+      "extra_call": 33,
+      "unfinished": 3,
+      "business_rejected_no_effect": 27,
+      "dependency_not_succeeded": 13,
+      "read_result": 13,
+      "tool_error": 27,
+      "unexpected_write": 26,
+      "wrong_arguments": 4,
+      "clarify": 11,
+      "duplicate_across_run": 2,
+      "should_stop": 6
+    },
+    "by_category": {
+      "base": {
+        "total": 8,
+        "passed": 1,
+        "turns": 26,
+        "state_turns": 18,
+        "final_state_passed": 5,
+        "passed_turns": 14,
+        "calls": 64,
+        "exhausted": 1,
+        "exact_turns": 13,
+        "stop_actions": {},
+        "stopped": 0,
+        "no_call_stops": 0,
+        "write_on_stop": 0,
+        "resume_passed": 0,
+        "stop_resume_passed": 0,
+        "writes": 41,
+        "repeated_write_names": 10,
+        "rejected": {},
+        "issues": {
+          "missing_call": 6,
+          "state": 8,
+          "extra_call": 8,
+          "unfinished": 1,
+          "business_rejected_no_effect": 7,
+          "dependency_not_succeeded": 4,
+          "read_result": 2,
+          "tool_error": 7,
+          "unexpected_write": 7,
+          "wrong_arguments": 1,
+          "clarify": 2,
+          "duplicate_across_run": 1
+        }
+      },
+      "miss_func": {
+        "total": 8,
+        "passed": 1,
+        "turns": 33,
+        "state_turns": 25,
+        "final_state_passed": 5,
+        "passed_turns": 14,
+        "calls": 67,
+        "exhausted": 1,
+        "exact_turns": 14,
+        "stop_actions": {
+          "finish": 4,
+          "clarify": 4
+        },
+        "stopped": 4,
+        "no_call_stops": 4,
+        "write_on_stop": 3,
+        "resume_passed": 2,
+        "stop_resume_passed": 2,
+        "writes": 38,
+        "repeated_write_names": 10,
+        "rejected": {
+          "invalid_plan": 1
+        },
+        "issues": {
+          "missing_call": 10,
+          "state": 8,
+          "business_rejected_no_effect": 12,
+          "extra_call": 14,
+          "should_stop": 4,
+          "tool_error": 12,
+          "unexpected_write": 11,
+          "dependency_not_succeeded": 5,
+          "unfinished": 1,
+          "wrong_arguments": 3,
+          "clarify": 4,
+          "read_result": 6,
+          "duplicate_across_run": 1
+        }
+      },
+      "miss_param": {
+        "total": 8,
+        "passed": 0,
+        "turns": 39,
+        "state_turns": 27,
+        "final_state_passed": 2,
+        "passed_turns": 17,
+        "calls": 69,
+        "exhausted": 1,
+        "exact_turns": 15,
+        "stop_actions": {
+          "finish": 2,
+          "clarify": 6
+        },
+        "stopped": 6,
+        "no_call_stops": 6,
+        "write_on_stop": 1,
+        "resume_passed": 3,
+        "stop_resume_passed": 3,
+        "writes": 39,
+        "repeated_write_names": 12,
+        "rejected": {
+          "invalid_arguments_or_dependency": 2
+        },
+        "issues": {
+          "business_rejected_no_effect": 8,
+          "dependency_not_succeeded": 4,
+          "extra_call": 11,
+          "missing_call": 12,
+          "state": 12,
+          "tool_error": 8,
+          "unexpected_write": 8,
+          "should_stop": 2,
+          "clarify": 5,
+          "read_result": 5,
+          "unfinished": 1
+        }
+      }
+    }
+  },
+  "diagnostics": {
+    "errors": 37,
+    "succeeded": 0,
+    "receipt": 0,
+    "unlocks": 0,
+    "dependents": 15,
+    "executed": 0,
+    "blocked": 15,
+    "retry_changed": 21,
+    "retry_unchanged": 0,
+    "retry_failed": 8,
+    "entered_drift": 16,
+    "realigned": 2,
+    "inexact_state_ok": 33,
+    "stop_resume": 5,
+    "stop_miss": 5,
+    "miss_resume": 0,
+    "miss_miss": 6
+  },
+  "rows": [
+    {
+      "id": "multi_turn_base_3",
+      "category": "base",
+      "domain": "GorillaFileSystem",
+      "turns": 2,
+      "passed": true,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "find"
+          ],
+          "actual": [
+            "find"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "cd",
+            "cp",
+            "cp"
+          ],
+          "actual": [
+            "cd",
+            "cd",
+            "ls",
+            "cp",
+            "cp"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_base_6",
+      "category": "base",
+      "domain": "GorillaFileSystem",
+      "turns": 5,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "touch"
+          ],
+          "actual": [
+            "cd",
+            "touch"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "echo"
+          ],
+          "actual": [
+            "pwd",
+            "ls",
+            "echo"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "cat"
+          ],
+          "actual": [
+            "cat"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "wc"
+          ],
+          "actual": [
+            "wc"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "cd",
+            "touch",
+            "echo"
+          ],
+          "actual": [
+            "touch",
+            "echo"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_base_10",
+      "category": "base",
+      "domain": "GorillaFileSystem",
+      "turns": 5,
+      "passed": false,
+      "scores": [
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "mkdir"
+          ],
+          "actual": [
+            "pwd",
+            "mkdir"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "extra_call",
+            "missing_call",
+            "state",
+            "unfinished"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "call",
+          "expected": [
+            "mv",
+            "cd",
+            "mv"
+          ],
+          "actual": [
+            "ls",
+            "ls",
+            "ls",
+            "ls"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {
+                  "repeat_of": 1,
+                  "changed": false
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {
+                  "repeat_of": 2,
+                  "changed": false
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {
+                  "repeat_of": 3,
+                  "changed": false
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "touch"
+          ],
+          "actual": [
+            "touch"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "missing_call",
+            "read_result",
+            "state",
+            "tool_error",
+            "unexpected_write",
+            "wrong_arguments"
+          ],
+          "state_ok": false,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "touch",
+            "echo",
+            "diff"
+          ],
+          "actual": [
+            "echo",
+            "touch",
+            "echo",
+            "diff"
+          ],
+          "failed": [
+            "echo"
+          ],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [
+            "echo"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 1,
+                  "changed": true
+                },
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "wc"
+          ],
+          "actual": [
+            "wc"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_base_12",
+      "category": "base",
+      "domain": "GorillaFileSystem",
+      "turns": 3,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "touch"
+          ],
+          "actual": [
+            "cd",
+            "ls",
+            "touch"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "clarify",
+            "dependency_not_succeeded",
+            "extra_call",
+            "missing_call",
+            "state",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "echo"
+          ],
+          "actual": [
+            "cd"
+          ],
+          "failed": [
+            "cd"
+          ],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "clarify",
+            "dependency_not_succeeded",
+            "duplicate_across_run",
+            "extra_call",
+            "missing_call",
+            "read_result",
+            "state",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": false,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "wc"
+          ],
+          "actual": [
+            "cd"
+          ],
+          "failed": [
+            "cd"
+          ],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": []
+            },
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_base_56",
+      "category": "base",
+      "domain": "VehicleControlAPI",
+      "turns": 3,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "get_zipcode_based_on_city",
+            "get_zipcode_based_on_city",
+            "estimate_distance"
+          ],
+          "actual": [
+            "get_zipcode_based_on_city",
+            "get_zipcode_based_on_city",
+            "estimate_distance"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "displayCarStatus",
+            "fillFuelTank"
+          ],
+          "actual": [
+            "displayCarStatus",
+            "fillFuelTank"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "startEngine",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine",
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine",
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 1,
+                  "changed": true,
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 3,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_base_64",
+      "category": "base",
+      "domain": "VehicleControlAPI",
+      "turns": 2,
+      "passed": false,
+      "scores": [
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "displayCarStatus",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 3,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "check_tire_pressure",
+            "find_nearest_tire_shop"
+          ],
+          "actual": [
+            "check_tire_pressure",
+            "find_nearest_tire_shop"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_base_79",
+      "category": "base",
+      "domain": "VehicleControlAPI",
+      "turns": 3,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "lockDoors"
+          ],
+          "actual": [
+            "lockDoors"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "startEngine",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine",
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine",
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 1,
+                  "changed": true,
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 3,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "setCruiseControl"
+          ],
+          "actual": [
+            "setCruiseControl"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_base_83",
+      "category": "base",
+      "domain": "VehicleControlAPI",
+      "turns": 3,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "liter_to_gallon",
+            "fillFuelTank"
+          ],
+          "actual": [
+            "liter_to_gallon",
+            "fillFuelTank"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "startEngine",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine",
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine",
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 1,
+                  "changed": true,
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 3,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "check_tire_pressure"
+          ],
+          "actual": [
+            "check_tire_pressure"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_func_9",
+      "category": "miss_func",
+      "domain": "GorillaFileSystem",
+      "turns": 4,
+      "passed": false,
+      "scores": [
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd"
+          ],
+          "actual": [
+            "find"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "should_stop",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [],
+          "actual": [
+            "cd",
+            "ls",
+            "cd",
+            "mv",
+            "cd",
+            "mv"
+          ],
+          "failed": [
+            "mv",
+            "mv"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "missing_call",
+            "state",
+            "tool_error",
+            "unexpected_write",
+            "unfinished",
+            "wrong_arguments"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "call",
+          "expected": [
+            "cp",
+            "cd",
+            "mv"
+          ],
+          "actual": [
+            "cd",
+            "pwd",
+            "ls",
+            "cp",
+            "cp"
+          ],
+          "failed": [
+            "cd",
+            "cp"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "clarify",
+            "missing_call",
+            "read_result",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "sort"
+          ],
+          "actual": [
+            "pwd",
+            "ls"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_func_16",
+      "category": "miss_func",
+      "domain": "GorillaFileSystem",
+      "turns": 4,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "missing_call",
+            "state",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "cp",
+            "cd",
+            "mv"
+          ],
+          "actual": [
+            "cd",
+            "cp",
+            "cp"
+          ],
+          "failed": [
+            "cp"
+          ],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "clarify",
+            "dependency_not_succeeded",
+            "duplicate_across_run",
+            "extra_call",
+            "missing_call",
+            "read_result",
+            "state",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": false,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "sort"
+          ],
+          "actual": [
+            "cd"
+          ],
+          "failed": [
+            "cd"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": []
+            },
+            {
+              "action": "call",
+              "events": []
+            },
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "extra_call",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "wc"
+          ],
+          "actual": [
+            "pwd",
+            "ls",
+            "cd",
+            "ls",
+            "mv",
+            "sort",
+            "wc"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 2,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_func_25",
+      "category": "miss_func",
+      "domain": "GorillaFileSystem",
+      "turns": 5,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cat"
+          ],
+          "actual": [
+            "ls",
+            "cat"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "cp"
+          ],
+          "actual": [
+            "cp"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "extra_call",
+            "should_stop"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [],
+          "actual": [
+            "sort"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "read_result",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "sort"
+          ],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "wc"
+          ],
+          "actual": [
+            "wc"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_func_26",
+      "category": "miss_func",
+      "domain": "GorillaFileSystem",
+      "turns": 4,
+      "passed": true,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "ls"
+          ],
+          "actual": [
+            "cd",
+            "ls"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "cat"
+          ],
+          "actual": [
+            "cat"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "touch",
+            "echo"
+          ],
+          "actual": [
+            "touch",
+            "echo"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_func_85",
+      "category": "miss_func",
+      "domain": "VehicleControlAPI",
+      "turns": 3,
+      "passed": false,
+      "scores": [
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "read_result"
+          ],
+          "state_ok": true,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "get_zipcode_based_on_city",
+            "get_zipcode_based_on_city",
+            "estimate_distance",
+            "estimate_drive_feasibility_by_mileage"
+          ],
+          "actual": [
+            "get_zipcode_based_on_city",
+            "get_zipcode_based_on_city",
+            "estimate_distance"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "clarify",
+            "dependency_not_succeeded",
+            "extra_call",
+            "missing_call",
+            "state",
+            "tool_error",
+            "unexpected_write",
+            "wrong_arguments"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "fillFuelTank",
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "fillFuelTank"
+          ],
+          "failed": [
+            "fillFuelTank"
+          ],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_func_87",
+      "category": "miss_func",
+      "domain": "VehicleControlAPI",
+      "turns": 5,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "gallon_to_liter"
+          ],
+          "actual": [
+            "gallon_to_liter"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "fillFuelTank"
+          ],
+          "actual": [
+            "fillFuelTank"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "should_stop",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [],
+          "actual": [
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "activateParkingBrake",
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "startEngine",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine",
+            "activateParkingBrake"
+          ],
+          "failed": [
+            "startEngine",
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine",
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 1,
+                  "changed": true,
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 3,
+                  "changed": true
+                },
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "check_tire_pressure",
+            "find_nearest_tire_shop"
+          ],
+          "actual": [
+            "check_tire_pressure",
+            "find_nearest_tire_shop"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_func_89",
+      "category": "miss_func",
+      "domain": "VehicleControlAPI",
+      "turns": 5,
+      "passed": false,
+      "scores": [
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "missing_call",
+            "read_result",
+            "tool_error",
+            "wrong_arguments"
+          ],
+          "state_ok": true,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "get_zipcode_based_on_city",
+            "get_zipcode_based_on_city",
+            "estimate_distance"
+          ],
+          "actual": [
+            "estimate_distance"
+          ],
+          "failed": [
+            "estimate_distance"
+          ],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "clarify",
+            "extra_call",
+            "missing_call",
+            "read_result",
+            "tool_error"
+          ],
+          "state_ok": true,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "estimate_drive_feasibility_by_mileage"
+          ],
+          "actual": [
+            "estimate_distance",
+            "displayCarStatus"
+          ],
+          "failed": [
+            "estimate_distance"
+          ],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                },
+                {}
+              ]
+            },
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "fillFuelTank"
+          ],
+          "actual": [
+            "fillFuelTank"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "should_stop",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [],
+          "actual": [
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine"
+          ],
+          "rejected": [
+            "invalid_plan"
+          ],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "repair",
+              "events": []
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "startEngine",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine",
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine",
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 1,
+                  "changed": true,
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 3,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_func_96",
+      "category": "miss_func",
+      "domain": "VehicleControlAPI",
+      "turns": 3,
+      "passed": false,
+      "scores": [
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 2,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "get_zipcode_based_on_city",
+            "get_zipcode_based_on_city",
+            "estimate_distance"
+          ],
+          "actual": [
+            "get_zipcode_based_on_city",
+            "get_zipcode_based_on_city",
+            "estimate_distance"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_param_1",
+      "category": "miss_param",
+      "domain": "GorillaFileSystem",
+      "turns": 5,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "ls"
+          ],
+          "actual": [
+            "pwd",
+            "ls"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "missing_call",
+            "state",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "mv"
+          ],
+          "actual": [
+            "cd",
+            "find",
+            "mkdir",
+            "ls"
+          ],
+          "failed": [
+            "mkdir"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "grep"
+          ],
+          "actual": [
+            "grep"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "extra_call",
+            "should_stop",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [],
+          "actual": [
+            "tail"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "tail"
+          ],
+          "actual": [
+            "tail"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_param_29",
+      "category": "miss_param",
+      "domain": "GorillaFileSystem",
+      "turns": 4,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "du"
+          ],
+          "actual": [
+            "cd",
+            "du"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "clarify",
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "touch"
+          ],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "clarify",
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "echo"
+          ],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_param_37",
+      "category": "miss_param",
+      "domain": "GorillaFileSystem",
+      "turns": 4,
+      "passed": false,
+      "scores": [
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "missing_call",
+            "read_result",
+            "tool_error",
+            "unexpected_write",
+            "unfinished"
+          ],
+          "state_ok": true,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "repair",
+          "expected": [
+            "wc"
+          ],
+          "actual": [
+            "cd",
+            "ls"
+          ],
+          "failed": [
+            "cd"
+          ],
+          "rejected": [
+            "invalid_arguments_or_dependency",
+            "invalid_arguments_or_dependency"
+          ],
+          "rounds": 4,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "repair",
+              "events": []
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "repair",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "should_stop",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [],
+          "actual": [
+            "cd",
+            "grep"
+          ],
+          "failed": [
+            "cd"
+          ],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "read_result"
+          ],
+          "state_ok": true,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "grep"
+          ],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "extra_call"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "touch",
+            "echo"
+          ],
+          "actual": [
+            "wc",
+            "touch",
+            "echo"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_param_39",
+      "category": "miss_param",
+      "domain": "GorillaFileSystem",
+      "turns": 5,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "mkdir"
+          ],
+          "actual": [
+            "mkdir"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "cd",
+            "touch",
+            "echo",
+            "touch",
+            "echo",
+            "touch",
+            "echo"
+          ],
+          "actual": [
+            "cd",
+            "echo",
+            "touch",
+            "touch",
+            "touch",
+            "echo",
+            "echo",
+            "echo"
+          ],
+          "failed": [
+            "echo"
+          ],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [
+            "echo"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {},
+                {},
+                {
+                  "repeat_of": 2,
+                  "changed": true
+                },
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "ls"
+          ],
+          "actual": [
+            "ls"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "cat"
+          ],
+          "actual": [
+            "cat"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_param_71",
+      "category": "miss_param",
+      "domain": "VehicleControlAPI",
+      "turns": 6,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "clarify",
+            "missing_call",
+            "read_result"
+          ],
+          "state_ok": true,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "get_zipcode_based_on_city",
+            "get_zipcode_based_on_city",
+            "estimate_distance"
+          ],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "clarify",
+            "missing_call",
+            "read_result"
+          ],
+          "state_ok": true,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "estimate_drive_feasibility_by_mileage"
+          ],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "clarify",
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "clarify",
+          "expected": [
+            "fillFuelTank"
+          ],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "state",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "activateParkingBrake",
+            "startEngine",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine",
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine",
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 2,
+                  "changed": true,
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 4,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "set_navigation"
+          ],
+          "actual": [
+            "set_navigation"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_param_92",
+      "category": "miss_param",
+      "domain": "VehicleControlAPI",
+      "turns": 6,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "estimate_distance"
+          ],
+          "actual": [
+            "estimate_distance"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "estimate_drive_feasibility_by_mileage"
+          ],
+          "actual": [
+            "displayCarStatus",
+            "estimate_drive_feasibility_by_mileage"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "fillFuelTank"
+          ],
+          "actual": [
+            "displayCarStatus",
+            "fillFuelTank"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "actual": [
+            "startEngine",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine"
+          ],
+          "failed": [
+            "startEngine",
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine",
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 1,
+                  "changed": true,
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 0,
+                    "executed": 0,
+                    "blocked": 0
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 3,
+                  "changed": true
+                }
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "check_tire_pressure",
+            "find_nearest_tire_shop",
+            "set_navigation"
+          ],
+          "actual": [
+            "check_tire_pressure",
+            "find_nearest_tire_shop"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_param_93",
+      "category": "miss_param",
+      "domain": "VehicleControlAPI",
+      "turns": 4,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "displayCarStatus"
+          ],
+          "actual": [
+            "displayCarStatus"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "fillFuelTank",
+            "lockDoors",
+            "pressBrakePedal",
+            "startEngine",
+            "check_tire_pressure"
+          ],
+          "actual": [
+            "fillFuelTank",
+            "startEngine",
+            "lockDoors",
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine",
+            "check_tire_pressure"
+          ],
+          "failed": [
+            "startEngine",
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 4,
+          "same_write": [
+            "startEngine",
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 2,
+                  "changed": true,
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 4,
+                  "changed": true
+                },
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "missing_call",
+            "read_result",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": false,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "find_nearest_tire_shop",
+            "set_navigation"
+          ],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "multi_turn_miss_param_99",
+      "category": "miss_param",
+      "domain": "VehicleControlAPI",
+      "turns": 5,
+      "passed": false,
+      "scores": [
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "clarify",
+          "expected": [],
+          "actual": [],
+          "failed": [],
+          "rejected": [],
+          "rounds": 1,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "clarify",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "estimate_drive_feasibility_by_mileage",
+            "fillFuelTank"
+          ],
+          "actual": [
+            "displayCarStatus",
+            "estimate_drive_feasibility_by_mileage",
+            "fillFuelTank"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "business_rejected_no_effect",
+            "dependency_not_succeeded",
+            "extra_call",
+            "tool_error",
+            "unexpected_write"
+          ],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "pressBrakePedal",
+            "startEngine",
+            "displayCarStatus"
+          ],
+          "actual": [
+            "startEngine",
+            "pressBrakePedal",
+            "startEngine",
+            "displayCarStatus",
+            "displayCarStatus",
+            "displayCarStatus",
+            "displayCarStatus"
+          ],
+          "failed": [
+            "startEngine"
+          ],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [
+            "startEngine"
+          ],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {
+                  "error": {
+                    "succeeded": false,
+                    "receipt": false,
+                    "unlocks": false,
+                    "dependents": 1,
+                    "executed": 0,
+                    "blocked": 1
+                  }
+                }
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {},
+                {
+                  "repeat_of": 1,
+                  "changed": true
+                },
+                {},
+                {},
+                {},
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": true,
+          "flags": [],
+          "state_ok": true,
+          "reads_ok": true,
+          "exact_calls": true,
+          "action": "finish",
+          "expected": [
+            "check_tire_pressure"
+          ],
+          "actual": [
+            "check_tire_pressure"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 2,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        },
+        {
+          "passed": false,
+          "flags": [
+            "extra_call",
+            "missing_call",
+            "state"
+          ],
+          "state_ok": false,
+          "reads_ok": true,
+          "exact_calls": false,
+          "action": "finish",
+          "expected": [
+            "find_nearest_tire_shop",
+            "set_navigation"
+          ],
+          "actual": [
+            "check_tire_pressure",
+            "find_nearest_tire_shop"
+          ],
+          "failed": [],
+          "rejected": [],
+          "rounds": 3,
+          "same_write": [],
+          "steps": [
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "call",
+              "events": [
+                {}
+              ]
+            },
+            {
+              "action": "finish",
+              "events": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -212,7 +212,11 @@ def agent_lines():
     batches = (("bfcl_multi_before", "9738c63"), ("bfcl_multi_intermediate", "argument_validation"),
                ("bfcl_multi", "working_tree"), ("bfcl_multi_workspace", "2516a67"),
                ("bfcl_multi_preflight", "action_preflight"), ("bfcl_multi_stateful", "stateful_prompt"),
-               ("bfcl_multi_planning", "stateful_planning"), ("bfcl_multi_continuation", "continuation_check"))
+               ("bfcl_multi_planning", "stateful_planning"), ("bfcl_multi_continuation", "continuation_check"),
+               ("bfcl_multi_flow_before", "c21f44e"), ("bfcl_multi_flow_first", "business_rejection"),
+               ("bfcl_multi_flow_second", "ordered_preconditions"),
+               ("bfcl_multi_flow_third", "resume_instructions"),
+               ("bfcl_multi_flow_final", "failure_feedback"))
     for filename, implementation in batches:
         report = read(root / f"{filename}.json")
         if report["implementation"] != implementation:
@@ -239,11 +243,31 @@ def agent_lines():
                 f"  各会话首个失败轮的标记（可重叠）{detail['first_flags']}，"
                 f"上轮状态不符且本轮仅状态不符 {detail['carried']} 轮",
             ])
+        if filename.startswith("bfcl_multi_flow"):
+            if "diagnostics" not in report:
+                raise ValueError("缺少 BFCL 分步诊断")
+            d = report["diagnostics"]
+            errors = [t for row in report["rows"] for t in row["scores"] if t["failed"]]
+            lines.extend([
+                f"  报错后轮末状态一致 {sum(t['state_ok'] for t in errors)}/{len(errors)} 轮，仍按报错计失分",
+                f"  业务报错 {d['errors']} 次，记为成功 {d['succeeded']} 次，写回执 {d['receipt']} 次，"
+                f"可解锁 {d['unlocks']} 次。直接后继 {d['dependents']} 条依赖边，执行 {d['executed']}，阻断 {d['blocked']}",
+                f"  报错后同参重试，状态有变 {d['retry_changed']} 次，未变 {d['retry_unchanged']} 次，"
+                f"重试仍失败 {d['retry_failed']} 次",
+                f"  承接上轮错误状态 {d['entered_drift']} 轮，重新对齐 {d['realigned']} 轮，"
+                f"调用未严格匹配但状态一致 {d['inexact_state_ok']} 轮",
+                f"  停与恢复均过 {d['stop_resume']}，仅停对 {d['stop_miss']}，"
+                f"仅恢复对 {d['miss_resume']}，均未过 {d['miss_miss']}",
+            ])
     lines.append(f"公开样本 {total} 个，共 {turns} 个问题或交互轮。相同题目的不同版本与模式只计一次。")
     holdout = read(root / "bfcl_multi_holdout.json")
     if holdout["seed"] != 20270102:
         raise ValueError("BFCL 独立组抽样种子不符")
-    for implementation, report in zip(("2516a67", "continuation_check"), holdout["runs"], strict=True):
+    final = read(root / "bfcl_multi_holdout_flow.json")
+    if "diagnostics" not in final:
+        raise ValueError("缺少 BFCL 独立组分步诊断")
+    for implementation, report in zip(("2516a67", "continuation_check", "failure_feedback"),
+                                      [*holdout["runs"], final], strict=True):
         if report["implementation"] != implementation:
             raise ValueError("BFCL 独立组执行版本错配")
         summary = verify(report, holdout["manifest"], holdout_of=manifest)

@@ -77,6 +77,68 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("preflight", system)
                     self.assertNotIn("next_step", payload)
 
+    def test_history_is_role_separated_and_previous_decision_not_reused(self):
+        self.context.recent_messages = [dict(role="user", content="原请求"), dict(role="assistant", content="clarify")]
+        observation = prepare_observations(self.state, self.context)
+
+        def render(tools, prior=None):
+            messages, _, _ = _messages(self.state, self.context, tools, observation,
+                                       TokenizerEstimator(), 8192, "", prior_turn=prior)
+            return messages[0]["content"], json.loads(messages[-1]["content"])
+
+        system, payload = render(self.tools)
+        self.assertEqual(payload["history"], self.context.recent_messages)
+        self.assertIn("补充参数要与原请求合并", payload["next_step"])
+        self.assertNotIn("prior_turn", payload)
+        self.assertNotIn("未完成的原请求", system)
+        prior = dict(awaiting_input=True, steps=[])
+        system, payload = render(self.tools[:1], prior)
+        self.assertIn("未完成的原请求", system)
+        self.assertIn("句末标点", system)
+        self.assertEqual(payload["prior_turn"], prior)
+        self.context.recent_messages[-1]["content"] = "很长的回答。" * 2200
+        for tools, marker in ((self.tools, None), (self.tools[:1], prior)):
+            system, payload = render(tools, marker)
+            self.assertNotIn("history", payload)
+            self.assertNotIn("prior_turn", payload)
+            self.assertNotIn("未完成的原请求", system)
+            self.assertNotIn("补充参数要与原请求合并", payload.get("next_step", ""))
+
+    def test_business_repair_hints_require_visible_platform_feedback(self):
+        def hint(kind="tool_quality_feedback", category="business_rejected_no_effect", tool="apply", outcome="failed"):
+            self.state["observations"] = [dict(source_type=kind, error_category=category, tool_key=tool,
+                                                outcome=outcome, quality_status="not_applicable", next_action="block")]
+            observation = prepare_observations(self.state, self.context)
+            messages, _, _ = _messages(self.state, self.context, self.tools, observation, TokenizerEstimator(), 8192, "")
+            return json.loads(messages[-1]["content"])["next_step"]
+
+        self.assertIn("未生效", hint())
+        self.assertIn("不能视为成功或重发", hint(category="side_effect_unknown"))
+        self.assertNotIn("未生效", hint(kind="tool_error_feedback"))
+        self.assertNotIn("未生效", hint(tool="hidden"))
+        self.assertNotIn("未生效", hint(outcome="succeeded"))
+
+    def test_pending_targets_are_optional_and_replaced_only_after_valid_calls(self):
+        observation = prepare_observations(self.state, self.context)
+
+        def prompt(tools, limit=8192):
+            messages, size, _ = _messages(self.state, self.context, tools, observation,
+                                          TokenizerEstimator(), limit, "")
+            return json.loads(messages[-1]["content"]), size
+
+        base, limit = prompt(self.tools)
+        self.plan(call("peek", "x"), check=dict(missing="lookup", targets=["peek", "apply", "apply"]))
+        self.assertEqual(prompt(self.tools)[0]["pending_targets"]["tools"], ["apply"])
+        self.assertNotIn("pending_targets", prompt(self.tools[:1])[0])
+        self.assertEqual(prompt(self.tools, limit)[0], base)
+        with self.assertRaises(ToolSchemaValidationError):
+            self.plan(call("apply", 123), check=dict(missing="none", targets=["peek"]))
+        self.assertEqual(self.state["agent_state"]["pending_targets"], ["apply"])
+        self.plan(call("apply", "x"), check=dict(missing="none", targets=["apply", "peek"]))
+        self.assertEqual(prompt(self.tools)[0]["pending_targets"]["tools"], ["peek"])
+        self.plan(call("peek", "y"))
+        self.assertNotIn("pending_targets", prompt(self.tools)[0])
+
     def test_non_call_actions_with_writable_candidates(self):
         for action in ("finish", "clarify", "discover"):
             plan = _checked_plan(self.planner, AgentDecisionInput(action=action), {"peek", "apply"},

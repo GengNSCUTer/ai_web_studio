@@ -13,6 +13,7 @@ from app.services.tools.validation import ToolSchemaValidationError
 from app.services.tools.schemas import (
     ExternalSource,
     PlannedToolCall,
+    ToolBusinessRejection,
     ToolCallResult,
     ToolExecutionFeedbackError,
     ToolTraceEvent,
@@ -561,6 +562,12 @@ class ToolExecutor:
             if self.db:
                 self.db.rollback()
             elapsed_ms = int((time.perf_counter() - started) * 1000)
+            rejection = isinstance(exc, ToolBusinessRejection)
+            if rejection:
+                # 拒绝回执不回传实参，不能信任远端正文或来源元数据声明业务结果。
+                for event in events:
+                    if event.type == "tool_call_start":
+                        event.payload.pop("arguments", None)
             safe_error = str(exc)[:500]
             result = ToolCallResult(
                 call=call,
@@ -569,6 +576,7 @@ class ToolExecutor:
                 elapsed_ms=elapsed_ms,
                 error_message=safe_error,
                 retryable=False,
+                result_semantics=exc.category if rejection else "evidence",
             )
             events.append(
                 ToolTraceEvent(
@@ -580,7 +588,7 @@ class ToolExecutor:
                         "category": call.category,
                         "display_name": call.display_name,
                         "status": "error",
-                        "error_kind": "tool_feedback",
+                        "error_kind": exc.category if rejection else "tool_feedback",
                         "retryable": False,
                         "elapsed_ms": elapsed_ms,
                         "error": safe_error,

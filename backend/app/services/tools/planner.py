@@ -9,6 +9,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from app.core.config import settings
+from app.repositories.previous_chat_turn import PreviousChatTurn
 from app.services.chat_provider_service import ChatProviderService
 from app.services.skill_catalog import SkillExecutionContext
 from app.services.structured_output import StructuredOutputError, parse_json_object
@@ -41,6 +42,7 @@ class PlannerRuntime:
     constraints: str = field(default="", repr=False)
     history_sequences: tuple[int, ...] = ()
     diagnostics: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
+    previous_turn: PreviousChatTurn | None = field(default=None, repr=False)
 
 
 class LLMToolPlanner:

@@ -49,7 +49,11 @@ Auto 的 `AUTO_TARGET_ROUNDS`、`AUTO_TARGET_CALLS`、`AUTO_CALLS_PER_PLAN`、`A
 
 Auto 处理有状态工具时，模型可在同次决策中用 `preflight` 声明剩余目标所需的工具和缺失条件。[规划器](../backend/app/services/tools/agent_planning.py)发现缺用户输入、缺必要能力或目标工具未加载时拒绝整批调用，要求澄清、查目录或结束。能通过只读查询补齐条件时，该批只能查询。已知参数的顺序操作可设 `ordered=true`，系统会补入 `depends_on`，前一步未通过则阻断后续步骤。仍需按回执判断的操作应分开规划。旧式调用可省略声明，系统无法据此识别所有未说明的条件。
 
+借鉴 [DeepSeek Harness 的任务清单](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/todo/tool-todo/README.md)，`pending_targets` 只保留最近一次有效调用计划声明但尚未安排的工具，仅在预算有余时提示仍可见的项，不跨用户请求、不授予权限。
+
 同一次 Auto 运行中，最近一笔通过执行和质量校验的变更会保留回执。只读核验不会清除它。再次提交相同工具和最终参数会被拦截，用户确实要求重复时可用 `preflight.repeat_of` 引用上一笔回执。其他变更可能已改变状态，因此系统只比较最近一笔。引用回执不会解除权限、审批或不可重试的失败。空回执不能证明操作失败，工具返回也不能证明业务目标已经达成。见[前置条件与回执测试](../backend/tests/test_agent_preflight.py)。
+
+受信适配器收到明确的业务拒绝时，应抛出 [`ToolBusinessRejection`](../backend/app/services/tools/schemas.py)。默认按可能已部分生效处理，阻断同参重发。只有能证明操作完全未生效时才传 `no_effect=True`。此时模型可以修正参数或核实前提。原参数须等后续业务写入成功且通过质量校验，才能由模型重新提交。并发同批的写入和只读查询都不能解除阻断。拒绝不会产生成功来源或变更回执，不解锁严格依赖，不触发自动重试或兜底。规划反馈只含受控类别与建议动作。工具正文和普通元数据里的 `error` 不能声明执行状态。见[业务拒绝与恢复测试](../backend/tests/test_tool_business_rejection.py)。
 
 每次请求都计入实际提示、原生工具定义和预留输出的估算 Token。Auto 常规规划额度为原输入预算的四倍。若剩余额度不足两轮平均成本，且上轮获得新证据、核实目标或解决审批，系统按两轮平均成本追加额度，最多到 `AGENT_PLANNER_TOTAL_TOKEN_LIMIT`。仅浏览目录或反复查看证据不会追加。单次上下文仍受模型窗口约束。若 `agent_required_context_exhausted`，请精简本轮问题或缩小所选 Skill 范围。若 `agent_planning_tokens_exhausted`，请检查累计规划用量和任务进展。
 

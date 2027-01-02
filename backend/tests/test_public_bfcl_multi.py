@@ -81,8 +81,10 @@ class MultiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(row["passed"])
         self.assertEqual(row["scores"][0]["rejected"], ["invalid_arguments_or_dependency"])
         self.assertIn("file_name", prompts[1]["correction"])
-        self.assertIn("user: create", prompts[-1]["history"])
-        self.assertIn("x.txt", prompts[-1]["history"][-1])
+        self.assertEqual(row["scores"][0]["steps"], [
+            dict(action="repair", events=[]), dict(action="call", events=[{}]), dict(action="finish", events=[])])
+        self.assertIn(dict(role="user", content="create"), prompts[-1]["history"])
+        self.assertIn("x.txt", prompts[-1]["history"][-1]["content"])
         self.assertNotIn("x.txt", str(prompts[0]))
 
     def test_no_masking_by_final_state(self):

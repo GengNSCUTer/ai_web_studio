@@ -512,6 +512,11 @@ class ToolRunCallLedger:
     # 仅保留业务变更的工具标识和最终参数指纹。执行器返回不等于业务目标已满足。
     _returned_writes: list[tuple[str, str]] = field(default_factory=list)
 
+    def sync_from(self, completed: "ToolRunCallLedger") -> None:
+        """图节点在副本上执行。同步新增回执和已解除的阻断，保留调用方的账本对象。"""
+        self._blockers_by_fingerprint = completed._blockers_by_fingerprint.copy()
+        self._returned_writes = completed._returned_writes.copy()
+
     def returned_writes(self, visible: set[str]) -> list[dict]:
         return [{"receipt": i, "tool_key": key} for i, (key, _) in enumerate(self._returned_writes, 1)
                 if key in visible]
@@ -534,11 +539,24 @@ class ToolRunCallLedger:
                 if step.execution_status == "failed" and not step.retryable
                 and step.error_category in {"tool_execution_failed", "executor_exception"}}
 
-    def record(self, outcome: ToolStepOutcome, *, business_write: bool = False) -> None:
+    def record(self, outcome: ToolStepOutcome, *, business_write: bool = False,
+               concurrent: frozenset[str] = frozenset()) -> None:
         if business_write and outcome.unlocks_strict_dependents:
             self._returned_writes.append((outcome.tool_key, outcome.call_fingerprint))
+            # 只有后续变更才允许模型重提已明确拒绝且未生效的请求。同波并发没有先后保证。
+            for fingerprint, prior in list(self._blockers_by_fingerprint.items()):
+                if fingerprint not in concurrent and self._rejected_without_effect(prior):
+                    del self._blockers_by_fingerprint[fingerprint]
         if self._is_reexecution_blocker(outcome):
-            self._blockers_by_fingerprint.setdefault(outcome.call_fingerprint, outcome)
+            prior = self._blockers_by_fingerprint.get(outcome.call_fingerprint)
+            # 新的真实阻断优先于可恢复拒绝。仅重复命中原阻断不改变它的性质。
+            if prior is None or (self._rejected_without_effect(prior) and outcome.error_category != "duplicate_across_run"):
+                self._blockers_by_fingerprint[outcome.call_fingerprint] = outcome
+
+    @staticmethod
+    def _rejected_without_effect(outcome: ToolStepOutcome) -> bool:
+        return (outcome.execution_status == "failed" and outcome.quality_status == "not_applicable"
+                and outcome.error_category == "business_rejected_no_effect")
 
     @staticmethod
     def _is_reexecution_blocker(outcome: ToolStepOutcome) -> bool:
@@ -584,12 +602,14 @@ def _record_state(wave, call: PlannedToolCall, state: str) -> None:
     )
 
 
-def _record_outcome(wave, call_ledger, outcome: ToolStepOutcome, *, index_for_dependencies: bool = True) -> None:
+def _record_outcome(wave, call_ledger, outcome: ToolStepOutcome, *, index_for_dependencies: bool = True,
+                    concurrent: frozenset[str] = frozenset()) -> None:
     result = wave["result"]
     result.step_outcomes.append(outcome)
     if index_for_dependencies:
         wave["terminal_by_call_id"].setdefault(outcome.call_id, outcome)
-    call_ledger.record(outcome, business_write=outcome.tool_key in wave.get("agent_write_keys", ()))
+    call_ledger.record(outcome, business_write=outcome.tool_key in wave.get("agent_write_keys", ()),
+                       concurrent=concurrent)
     feedback = ToolWorkflowFeedback.from_outcome(outcome)
     if feedback:
         result.feedback.append(feedback)
@@ -641,6 +661,7 @@ class ToolWorkflowService:
         )
         calls = plan.calls[:effective_max_tool_calls]
         fallback_call_ids = self._select_fallback_call_ids(
+            call_ledger=call_ledger,
             plan=plan,
             calls=calls,
             query=query,
@@ -962,6 +983,7 @@ class ToolWorkflowService:
             dispatch=dispatch,
         )
         result.deadline_exhausted = result.deadline_exhausted or batch_timed_out
+        concurrent = frozenset(step.call_fingerprint for step in step_results)
         for step_result in step_results:
             result.events.extend(step_result.events)
             if step_result.sources and not step_result.expose_sources_to_prompt:
@@ -995,7 +1017,7 @@ class ToolWorkflowService:
             result.selected_tool = step_result.call.category
             result.error_message = step_result.error_message or result.error_message
             sources_by_call_id[step_result.call.call_id] = list(step_result.sources)
-            _record_outcome(wave, call_ledger, self._outcome_from_step_result(step_result))
+            _record_outcome(wave, call_ledger, self._outcome_from_step_result(step_result), concurrent=concurrent)
             pending.pop(step_result.call.call_id, None)
 
     @staticmethod
@@ -1183,6 +1205,15 @@ class ToolWorkflowService:
             )
         events.extend(call_events)
         error_message = call_result.error_message or ""
+        # 只有执行器处理受信异常时才会赋予错误结果这两种语义。业务拒绝不进入质量兜底。
+        rejection = getattr(call_result, "result_semantics", None)
+        if call_result.status == "error" and rejection in ("business_rejected_no_effect", "side_effect_unknown"):
+            return ToolStepResult(
+                call=call, error_category=rejection, quality_reasons=[rejection],
+                quality_action="replan" if rejection == "business_rejected_no_effect" else "block",
+                elapsed_ms=call_result.elapsed_ms, call_fingerprint=call_fingerprint,
+                events=events, error_message=error_message,
+            )
         quality_status, quality_reasons = self._quality_for_result(call_result)
         result_usable = self._result_is_usable(call_result)
         approval_draft_ready = self._is_approval_draft_ready(
@@ -1548,6 +1579,7 @@ class ToolWorkflowService:
     def _select_fallback_call_ids(
         self,
         *,
+        call_ledger: ToolRunCallLedger,
         plan: ToolPlan,
         calls: list[PlannedToolCall],
         query: str,
@@ -1559,7 +1591,7 @@ class ToolWorkflowService:
         the same tool again, duplicate an already planned call, or duplicate another
         fallback in the same plan.
         """
-        if not plan.fallback_tool_key:
+        if not plan.fallback_tool_key or plan.fallback_tool_key in plan.agent_write_keys:
             return set()
         if not self._fallback_definition_is_safe(plan.fallback_tool_key):
             return set()
@@ -1570,7 +1602,8 @@ class ToolWorkflowService:
         reserved_keys = {(call.tool_key, self._stable_arguments(call)) for call in calls}
         allowed: set[str] = set()
         for call in calls:
-            if len(allowed) >= remaining_slots or call.tool_key == plan.fallback_tool_key:
+            if (len(allowed) >= remaining_slots or call.tool_key == plan.fallback_tool_key
+                    or call.tool_key in plan.agent_write_keys):
                 continue
             fallback_call = self._build_fallback_call(
                 query=query,
@@ -1578,7 +1611,8 @@ class ToolWorkflowService:
                 fallback_tool_key=plan.fallback_tool_key,
             )
             fallback_key = (fallback_call.tool_key, self._stable_arguments(fallback_call))
-            if fallback_key in reserved_keys:
+            if (fallback_key in reserved_keys
+                    or call_ledger.blocking_outcome_for(fingerprint=self.call_fingerprint_for(fallback_call))):
                 continue
             reserved_keys.add(fallback_key)
             allowed.add(call.call_id)

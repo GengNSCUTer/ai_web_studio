@@ -201,6 +201,8 @@ SSE 事件序号只在单个 Run 内有效，不能用于定位会话历史。
 
 如果最近一轮问答放不下，普通和自动规划会尝试缩减可选索引、较低优先级的摘录，再减少次要条目。已选的反馈、指定证据和首要证据保持不变。仍放不下时保留原观察，不拆开问答，也不改动历史记录。这一处理借鉴了 [DeepSeek Harness 的工具结果裁剪](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/compaction/compaction-tool-result-pruner/src/index.ts)和 [Deep Agents 的近期上下文保留策略](https://github.com/langchain-ai/deepagents/blob/a0d4e8c9654b84e019c25752a01e9cdfe023260c/libs/deepagents/deepagents/middleware/summarization.py#L1238)。具体边界见[规划压缩测试](../backend/tests/test_planner_compaction.py)。
 
+普通 Auto 聊天收到简短回复时，本轮规则和语义排序优先。首步没有匹配工具，且上轮以追问结束时，[补参检查](../backend/app/services/tools/previous_turn.py)会核对同一会话紧邻的完整问答、生成版本和事件。历史已被摘要替代、裁剪或版本不符时跳过。检查通过后只提示本轮仍允许的只读工具和上批执行状态。旧失败供排查，原参数、结果和回执不带入本轮证据，写入须有本轮授权。是否换题仍由模型结合回复判断。见[补参测试](../backend/tests/test_agent_previous_turn.py)。
+
 检查长任务时，对照[历史覆盖检查](../backend/app/services/chat_summary_coverage.py)和实际发送的输入。记录摘要覆盖到哪里、最近保留了哪些轮次及哪些资料被裁剪。早期上下文有缺口时先走摘要恢复。保留的必要内容本身已超窗时，缩小目标或输入范围再试。
 
 设计参考了 [Anthropic 的上下文工程实践](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents)中按需选择资料和压缩旧历史的做法，以及 [LangChain 摘要中间件](https://github.com/langchain-ai/langchain/blob/master/libs/langchain_v1/langchain/agents/middleware/summarization.py)将触发条件与保留目标分开的实现。本项目的分配算法和默认余量见[分配测试](../backend/tests/test_context_allocation.py)及[窗口边界测试](../backend/tests/test_context_budget_boundaries.py)。

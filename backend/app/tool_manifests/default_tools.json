@@ -1722,7 +1722,7 @@
     "category": "workspace_file",
     "display_name": "工作区文件分段读取",
     "description": "Read one page of a ProjectFile in the active project. To continue, pass next_line as start_line, next_char as start_char and the returned revision_id as expected_revision_id.",
-    "when_to_use": ["已经通过文件列表或搜索拿到 file_id，需要查看某段原文时使用。"],
+    "when_to_use": ["在当前权限内读取文件原文。用户在请求中或回答追问时给出明确的文件标识，可将原值作为 file_id 直接读取，无需先列出文件。也可使用列表或搜索返回的 file_id。标识有歧义时先澄清。"],
     "when_not_to_use": ["不能传入本机路径、storage key，也不能修改、删除或执行文件。"],
     "input_schema": {
       "type": "object",

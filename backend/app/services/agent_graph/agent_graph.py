@@ -554,7 +554,7 @@ async def run_tool_plan(workflow, *, plan, query, max_tool_calls=None, max_paral
         state = await build_agent_graph().ainvoke({"plan_only": True, "wave": wave, "round_index": 0,
             "call_ledger": ledger, "routed_query": query, "plan": plan}, context=context,
             config={"recursion_limit": max(20, len(plan.calls) + 5)})
-    ledger._blockers_by_fingerprint.update(state["call_ledger"]._blockers_by_fingerprint)
+    ledger.sync_from(state["call_ledger"])
     return state["wave"]["result"]
 
 

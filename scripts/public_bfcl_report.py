@@ -65,6 +65,79 @@ def execution_diagnostics(rows):
     return dict(same_write=dict(same_write), first_flags=dict(first_flags), carried=carried)
 
 
+def _check_steps(turn, counts):
+    # 事件顺序与 actual 一致。重复标记引用本轮前面的同名调用，从 1 起算。
+    steps = turn.get("steps")
+    continuing = {"call", "inspect", "discover", "repair"}
+    if (not isinstance(steps, list) or len(steps) != turn["rounds"]
+            or any(not isinstance(s, dict) or set(s) != {"action", "events"} for s in steps)
+            or steps[-1]["action"] != turn["action"]
+            or turn["action"] in continuing and len(steps) < 4
+            or sum(s["action"] in ("repair", "invalid") for s in steps) != len(turn["rejected"])):
+        raise ValueError("BFCL 分步记录与决策轮次不符")
+    events, failed, repeated = [], [], []
+    for n, step in enumerate(steps):
+        action, batch = step["action"], step["events"]
+        if (not isinstance(batch, list) or not isinstance(action, str)
+                or action not in continuing | {"finish", "clarify", "truncated", "invalid", "context"}
+                or n < len(steps) - 1 and action not in continuing
+                or batch and action != "call"):
+            raise ValueError("BFCL 非调用决策含执行记录或结束后继续执行")
+        for j, event in enumerate(batch):
+            index = len(events)
+            if (not isinstance(event, dict) or set(event) - {"repeat_of", "changed", "error"}
+                    or ("changed" in event) != ("repeat_of" in event) or index >= len(turn["actual"])):
+                raise ValueError("BFCL 执行记录字段或数量有误")
+            name = turn["actual"][index]
+            if "repeat_of" in event:
+                old = event["repeat_of"]
+                if (type(old) is not int or not 1 <= old <= index or turn["actual"][old - 1] != name
+                        or type(event.get("changed")) is not bool or old == index and event["changed"]):
+                    raise ValueError("BFCL 同参重试位置或状态标记不符")
+                if name in WRITES:
+                    repeated.append(name)
+                if "error" in events[old - 1]:
+                    counts["retry_changed" if event["changed"] else "retry_unchanged"] += 1
+                    counts["retry_failed"] += "error" in event
+            if "error" in event:
+                failed.append(name)
+                error = event["error"]
+                if (not isinstance(error, dict)
+                        or set(error) != {"succeeded", "unlocks", "receipt", "dependents", "executed", "blocked"}
+                        or any(type(error[k]) is not bool for k in ("succeeded", "unlocks", "receipt"))
+                        or any(type(error[k]) is not int or error[k] < 0 for k in ("dependents", "executed", "blocked"))
+                        or error["receipt"] and (name not in WRITES or not error["succeeded"])
+                        or error["executed"] + error["blocked"] > error["dependents"]
+                        or error["executed"] > len(batch) - j - 1):
+                    raise ValueError("BFCL 业务报错与后继记录不符")
+                counts["errors"] += 1
+                counts.update(error)
+            events.append(event)
+    if len(events) != len(turn["actual"]) or failed != turn["failed"] or repeated != turn["same_write"]:
+        raise ValueError("BFCL 分步记录与实际调用、报错或重复写不符")
+
+
+def flow_diagnostics(rows):
+    """统计实际执行与依赖边。只比较当前模拟状态，不把它解释为业务前提是否已满足。"""
+    counts = Counter(dict.fromkeys(("errors", "succeeded", "receipt", "unlocks", "dependents", "executed",
+                                    "blocked", "retry_changed", "retry_unchanged", "retry_failed",
+                                    "entered_drift", "realigned", "inexact_state_ok",
+                                    "stop_resume", "stop_miss", "miss_resume", "miss_miss"), 0))
+    for row in rows:
+        previous = None
+        for turn in row["scores"]:
+            _check_steps(turn, counts)
+            if previous and not previous["state_ok"]:
+                counts["entered_drift"] += 1
+                counts["realigned"] += turn["state_ok"]
+            if previous and not previous["expected"]:
+                pair = ("stop" if previous["passed"] else "miss") + ("_resume" if turn["passed"] else "_miss")
+                counts[pair] += 1
+            counts["inexact_state_ok"] += not turn["exact_calls"] and turn["state_ok"]
+            previous = turn
+    return dict(counts)
+
+
 def verify(report, manifest, *, files_only=False, holdout_of=None):
     rows = report["rows"]
     domains = ("GorillaFileSystem",) if files_only else ("GorillaFileSystem", "VehicleControlAPI")
@@ -111,4 +184,8 @@ def verify(report, manifest, *, files_only=False, holdout_of=None):
     summary = summarize(rows)
     if requests != report["requests"] or summary != report["summary"]:
         raise ValueError("BFCL 多轮汇总不符")
+    if "diagnostics" in report or any("steps" in t for row in rows for t in row["scores"]):
+        diagnostics = report.get("diagnostics")
+        if flow_diagnostics(rows) != diagnostics or any(type(v) is not int for v in diagnostics.values()):
+            raise ValueError("BFCL 分步汇总不符")
     return summary

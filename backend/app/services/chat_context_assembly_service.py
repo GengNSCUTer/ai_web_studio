@@ -41,6 +41,7 @@ from app.services.prompt_builder_service import ContextPromptBuilder
 from app.services.provider_capabilities import resolve_provider_capabilities
 from app.services.skill_catalog import SkillExecutionContext
 from app.services.tools.planner import PlannerRuntime
+from app.repositories.previous_chat_turn import PreviousChatTurn
 from app.services.summary_output import merge_summary_facts, render_summary
 from app.services.tools.run_policy import resolve_tool_run_policy
 from app.services.citation_audit_service import is_smalltalk_query
@@ -964,6 +965,13 @@ class ChatContextAssemblyService:
                 f"本轮已单独检索所选知识库，{status}。workspace.files.search 只能查工作区文件，不能补查知识库。"
                 "完成工作区文件等工具目标后即可 finish。回答阶段按最终保留的知识库片段核对，证据不足时说明。"
             )
+        previous = None
+        if (tool_run_mode == "auto" and not skill_context and knowledge_candidates is None and not context_readers
+                and current_id and [getattr(row, "role", None) for row in rows[-2:]] == ["user", "assistant"]
+                and all(getattr(row, "generation_id", None) and getattr(row, "id", None) for row in rows[-2:])):
+            user, answer = rows[-2:]
+            previous = PreviousChatTurn(conversation.id, current_id, user.id, user.generation_id,
+                                        answer.id, answer.generation_id)
         external_context_kwargs = {
             "query": query,
             "enabled": enabled,
@@ -979,7 +987,7 @@ class ChatContextAssemblyService:
                 history_sequences=tuple(getattr(row, "sequence", None) or -1 for row in rows),
                 diagnostics=planner_stats if planner_stats is not None else {},
                 max_output_tokens=budget.model_output_token_limit,
-                cumulative_input_basis=budget.max_total_tokens,
+                cumulative_input_basis=budget.max_total_tokens, previous_turn=previous,
             ),
         }
         if tool_run_mode == "auto":
