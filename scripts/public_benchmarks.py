@@ -194,6 +194,23 @@ def audit_followup(dataset, report):
     return counts
 
 
+def _resume_lines(report, summary):
+    thinking = report["implementation"] == "resume_thinking"
+    mode = "低强度思考" if thinking else "默认"
+    outcome = report["outcome_summary"]
+    lines = []
+    for label, counts in (("严格判分", summary), ("结果诊断（非官方）", outcome)):
+        tools = counts["by_category"]["miss_func"]
+        args = counts["by_category"]["miss_param"]
+        lines.append(f"  {mode} · {label} · 会话 {counts['passed']}/{counts['total']}，"
+                     f"交互轮 {counts['passed_turns']}/{counts['turns']}，"
+                     f"恢复工具后通过 {tools['resume_passed']}/{tools['total']}，"
+                     f"补参后通过 {args['resume_passed']}/{args['total']}")
+    lines.append(f"  结果诊断中应停时正常结束且无调用 {summary['no_call_stops']}/{sum(summary['stop_actions'].values())}，"
+                 f"仅严格判分通过 {outcome['strict_only']} 轮，仅结果诊断通过 {outcome['outcome_only']} 轮")
+    return lines
+
+
 def agent_lines():
     from scripts.public_bfcl_report import drift_diagnostics, execution_diagnostics, extra_write_diagnostics, verify
 
@@ -234,12 +251,14 @@ def agent_lines():
                ("bfcl_multi_flow_progress", "task_progress"),
                ("bfcl_multi_flow_renewed", "renewed_tools"),
                ("bfcl_multi_flow_recovery", "task_recovery"),
-               ("bfcl_multi_flow_reconciliation", "reconciliation"))
+               ("bfcl_multi_flow_reconciliation", "reconciliation"),
+               ("bfcl_multi_flow_resume", "resume"),
+               ("bfcl_multi_flow_resume_thinking", "resume_thinking"))
     for filename, implementation in batches:
         report = read(root / f"{filename}.json")
         if report["implementation"] != implementation:
             raise ValueError("BFCL 多轮执行版本错配")
-        summary = verify(report, manifest)
+        summary = verify(report, manifest, archived=True)
         lines.extend([
             f"BFCL 多轮 {implementation} · 会话 {summary['passed']}/{summary['total']}，"
             f"交互轮 {summary['passed_turns']}/{summary['turns']}，调用完全匹配 {summary['exact_turns']} 轮，"
@@ -253,6 +272,8 @@ def agent_lines():
             f"  补充信息后通过 {summary['resume_passed']}，停下和恢复均通过 {summary['stop_resume_passed']}，"
             f"失败原因（可重叠）{summary['issues']}",
         ])
+        if implementation in ("resume", "resume_thinking"):
+            lines.extend(_resume_lines(report, summary))
         if implementation not in ("9738c63", "argument_validation", "working_tree"):
             detail = execution_diagnostics(report["rows"])
             repeated = detail["same_write"]
@@ -294,18 +315,21 @@ def agent_lines():
     if holdout["seed"] != 20270102:
         raise ValueError("BFCL 独立组抽样种子不符")
     followups = [read(root / f"bfcl_multi_holdout_flow{suffix}.json")
-                 for suffix in ("", "_recovery", "_reconciliation")]
+                 for suffix in ("", "_recovery", "_reconciliation", "_resume", "_resume_thinking")]
     if any("diagnostics" not in run for run in followups):
         raise ValueError("缺少 BFCL 独立组分步诊断")
-    versions = ("2516a67", "continuation_check", "failure_feedback", "task_recovery", "reconciliation")
+    versions = ("2516a67", "continuation_check", "failure_feedback", "task_recovery", "reconciliation",
+                "resume", "resume_thinking")
     for implementation, report in zip(versions, [*holdout["runs"], *followups], strict=True):
         if report["implementation"] != implementation:
             raise ValueError("BFCL 独立组执行版本错配")
-        summary = verify(report, holdout["manifest"], holdout_of=manifest)
+        summary = verify(report, holdout["manifest"], holdout_of=manifest, archived=True)
         detail = execution_diagnostics(report["rows"])
         lines.append(f"BFCL 独立组另列 {implementation} · 会话 {summary['passed']}/{summary['total']}，"
                      f"交互轮 {summary['passed_turns']}/{summary['turns']}，规划请求 {report['requests']} 次，"
                      f"应停仍写 {summary['write_on_stop']} 轮，同参重复写 {sum(detail['same_write'].values())} 次")
+        if implementation in ("resume", "resume_thinking"):
+            lines.extend(_resume_lines(report, summary))
         if "diagnostics" in report:
             lines.extend(drift_lines(report["rows"]))
     dataset = read(EVALS / "personal_followup_v1.json")

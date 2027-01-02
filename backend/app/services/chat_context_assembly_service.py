@@ -404,6 +404,7 @@ class ChatContextAssemblyService:
         assembly.external_context_result = await self._build_external_context(
             context_readers=build_readers(assembly, self.db, self.user_id) if self.db is not None else {},
             knowledge_candidates=knowledge_candidates,
+            thinking_enabled=assembly.thinking_enabled,
             conversation=assembly.conversation,
             assistant_message=assembly.assistant_message,
             user_message=assembly.user_message,
@@ -916,6 +917,7 @@ class ChatContextAssemblyService:
         summary: str | None = None,
         system_prompt: str | None = None,
         planner_stats: dict | None = None,
+        thinking_enabled: bool = False,
         knowledge_candidates: bool | None = None,
         context_readers=None,
     ) -> object:
@@ -988,6 +990,7 @@ class ChatContextAssemblyService:
                 diagnostics=planner_stats if planner_stats is not None else {},
                 max_output_tokens=budget.model_output_token_limit,
                 cumulative_input_basis=budget.max_total_tokens, previous_turn=previous,
+                thinking_enabled=thinking_enabled and tool_run_mode == "auto" and not skill_context,
             ),
         }
         if tool_run_mode == "auto":

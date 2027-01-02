@@ -43,6 +43,7 @@ class PlannerRuntime:
     history_sequences: tuple[int, ...] = ()
     diagnostics: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
     previous_turn: PreviousChatTurn | None = field(default=None, repr=False)
+    thinking_enabled: bool = False
 
 
 class LLMToolPlanner:

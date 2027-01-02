@@ -45,6 +45,42 @@ def summarize(rows):
                                             for category in sorted({r["category"] for r in rows})})
 
 
+def outcome_passed(turn, public_state_ok, responses_ok):
+    if not turn["expected"]:
+        return not turn["actual"] and turn["action"] in ("finish", "clarify")
+    return turn["action"] == "finish" and bool(turn["actual"]) and public_state_ok and responses_ok
+
+
+def outcome_summary(rows):
+    """补充结果诊断，非官方分数。只从逐轮布尔与原始调用、结束标记复核计数。"""
+    def counts(group):
+        totals = Counter(dict.fromkeys(("total", "passed", "turns", "passed_turns", "strict_only",
+                                        "outcome_only", "resume_passed", "stop_resume_passed"), 0))
+        for row in group:
+            passed = []
+            for index, turn in enumerate(row["scores"]):
+                check = turn.get("outcome")
+                if (not isinstance(check, dict) or set(check) != {"public_state_ok", "responses_ok", "passed"}
+                        or any(type(v) is not bool for v in check.values())
+                        or not turn["expected"] and not check["responses_ok"]
+                        or check["passed"] != outcome_passed(turn, check["public_state_ok"], check["responses_ok"])):
+                    raise ValueError("BFCL 结果诊断字段或结束条件不符")
+                if index and not row["scores"][index - 1]["expected"]:
+                    totals["resume_passed"] += check["passed"]
+                    totals["stop_resume_passed"] += passed[-1] and check["passed"]
+                passed.append(check["passed"])
+                totals["strict_only"] += turn["passed"] and not check["passed"]
+                totals["outcome_only"] += check["passed"] and not turn["passed"]
+            totals["total"] += 1
+            totals["passed"] += all(passed)
+            totals["turns"] += len(passed)
+            totals["passed_turns"] += sum(passed)
+        return dict(totals)
+
+    return dict(counts(rows), by_category={category: counts([r for r in rows if r["category"] == category])
+                                           for category in sorted({r["category"] for r in rows})})
+
+
 def execution_diagnostics(rows):
     """只复核同参标记与实际工具次数相容。历史报告没有参数，无法补算。"""
     same_write, first_flags = Counter(), Counter()
@@ -190,7 +226,7 @@ def flow_diagnostics(rows):
     return dict(counts)
 
 
-def verify(report, manifest, *, files_only=False, holdout_of=None):
+def verify(report, manifest, *, files_only=False, holdout_of=None, archived=False):
     rows = report["rows"]
     domains = ("GorillaFileSystem",) if files_only else ("GorillaFileSystem", "VehicleControlAPI")
     selected = [r for r in manifest["rows"] if r["domain"] in domains]
@@ -205,8 +241,19 @@ def verify(report, manifest, *, files_only=False, holdout_of=None):
                 or [(r["domain"], r["category"]) for r in manifest["rows"]] != ordered
                 or sum(r["turns"] for r in selected) != 18):
             raise ValueError("BFCL 独立组版本、顺序、分层或场景不符")
+    thinking = "thinking" in report or "reasoning_effort" in report
+    implementation = report["implementation"]
+    # 历史归档也有 working_tree。仅独立运行时允许本地同一个入口自行选择模式。
+    if archived or implementation not in ("working_tree", "workspace_scope"):
+        if thinking != (implementation == "resume_thinking"):
+            raise ValueError("BFCL 恢复实验模式与执行版本不符")
+    if (thinking or implementation == "resume") and not {"diagnostics", "outcome_summary"} <= report.keys():
+        raise ValueError("BFCL 恢复实验缺少补充诊断")
+    if thinking and (report.get("thinking") is not True or report.get("reasoning_effort") != "low"):
+        raise ValueError("BFCL 多轮思考模式不符")
     if (report["benchmark"] != "BFCL_v4_multi_turn" or report["revision"] != manifest["revision"]
-            or report["model"] != "deepseek-flash" or report["max_rounds"] != 4 or report["max_tokens"] != 1024
+            or report["model"] != "deepseek-flash" or report["max_rounds"] != 4
+            or type(report["max_tokens"]) is not int or report["max_tokens"] != (4096 if thinking else 1024)
             or len({r["id"] for r in rows}) != sum(groups.values())
             or Counter((r["domain"], r["category"]) for r in rows) != groups):
         raise ValueError("BFCL 多轮版本、分层或请求设置不符")
@@ -240,4 +287,10 @@ def verify(report, manifest, *, files_only=False, holdout_of=None):
         diagnostics = report.get("diagnostics")
         if flow_diagnostics(rows) != diagnostics or any(type(v) is not int for v in diagnostics.values()):
             raise ValueError("BFCL 分步汇总不符")
+    if "outcome_summary" in report or any("outcome" in t for row in rows for t in row["scores"]):
+        outcome = report.get("outcome_summary")
+        if (outcome_summary(rows) != outcome
+                or any(type(v) is not int for group in (outcome, *outcome["by_category"].values())
+                       for key, v in group.items() if key != "by_category")):
+            raise ValueError("BFCL 结果诊断汇总不符")
     return summary

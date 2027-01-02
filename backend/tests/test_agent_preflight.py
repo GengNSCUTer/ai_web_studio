@@ -189,6 +189,47 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("previous_task", render(history, dict(summary, steps=None))[0])
         self.assertNotIn("previous_task", render(history, dict(summary, pending=None))[0])
 
+    def test_new_tools_only_restart_an_exact_request_without_previous_steps(self):
+        history = [dict(role="user", content=self.context.query), dict(role="assistant", content="finish")]
+        previous = dict(action="finish", tools=["peek"], steps=[], pending=[])
+        observation = prepare_observations(self.state, self.context)
+
+        def render(summary=previous, rows=history, tools=None, limit=8192):
+            self.context.recent_messages = rows
+            result, size, _ = _messages(self.state, self.context, tools or self.tools,
+                                         observation,
+                                         TokenizerEstimator(), limit, "", previous_task=summary)
+            return json.loads(result[-1]["content"]), size
+
+        prompt, size = render()
+        self.assertEqual(prompt["previous_task"]["newly_disclosed"], ["apply"])
+        self.assertIn("重新规划", prompt["next_step"])
+        self.assertNotIn("previous_task", render(limit=size - 1)[0])
+        self.assertNotIn("previous_task", render(tools=self.tools[:1])[0])
+        self.assertNotIn("previous_task", render(rows=[])[0])
+        self.assertNotIn("previous_task", render(rows=history[:1])[0])
+        changed = [dict(history[0], content=self.context.query + "！"), history[1]]
+        self.assertNotIn("previous_task", render(rows=changed)[0])
+        done = dict(tool_key="hidden", count=1, status="returned")
+        carried, _ = render(dict(previous, tools=["hidden", "peek"], steps=[done]))
+        self.assertIn("勿重复操作", carried["next_step"])
+        self.assertNotIn("重新规划", carried["next_step"])
+        self.assertNotIn("hidden", json.dumps(carried))
+
+        self.plan(call("peek", "x"), check=dict(missing="lookup", targets=["peek", "apply"]))
+        self.state["round_index"] += 1
+        self.state["agent_state"]["step_status"] = [dict(done, tool_key="peek")]
+        self.assertNotIn("推进原目标", render()[0]["next_step"])
+        self.state["agent_state"].update(settled_batches=1, step_refs={"1": dict(batch=1, tool_key="peek", write=False)})
+        observation["observations"] = [dict(ref=1, observation_kind="tool_evidence_projection",
+                                            metadata=dict(tool_key="peek", item="x"))]
+        following, _ = render()
+        self.assertNotIn("previous_task", following)
+        self.assertIn("推进原目标", following["next_step"])
+        self.assertEqual(following["pending_targets"]["tools"], ["apply"])
+        self.state["agent_state"]["last_change_batch"] = 1
+        self.assertNotIn("推进原目标", render()[0]["next_step"])
+
     def test_non_call_actions_with_writable_candidates(self):
         for action in ("finish", "clarify", "discover"):
             plan = _checked_plan(self.planner, AgentDecisionInput(action=action), {"peek", "apply"},

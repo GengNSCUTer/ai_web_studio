@@ -107,6 +107,12 @@ class World:
             return (tree(self.sim.root), self.sim.pwd())
         return deepcopy({k: v for k, v in vars(self.sim).items() if k != "_random"})
 
+    def same_public_state(self, other):
+        def fields(sim):
+            return {k: v for k, v in vars(sim).items() if not k.startswith("_")}
+
+        return type(self.sim) is type(other.sim) and fields(self.sim) == fields(other.sim)
+
     def parse(self, text):
         """只接受白名单方法的常量参数。参考调用不会交给解释器运行。"""
         call = ast.parse(text, mode="eval").body
@@ -152,6 +158,20 @@ def turns(item, docs):
             raise ValueError("意外空轮")
         hidden = excluded.union(*(names for index, names in missed.items() if i < index))
         yield query, {k: v for k, v in docs.items() if k not in hidden}
+
+
+def execution_results(events):
+    """按固定版 multi_turn_utils 的字典 JSON 与其余字符串口径，仅在内存中比较。"""
+    def result(value):
+        if type(value) is dict:
+            try:
+                return json.dumps(value)
+            except (TypeError, ValueError):
+                pass
+        return str(value)
+
+    # 本地捕获的异常仅有脱敏占位符，不能冒充一次实际返回。
+    return Counter(result(e.response) for e in events if not e.caught_exception)
 
 
 def equivalent(a, b):

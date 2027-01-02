@@ -73,6 +73,24 @@ class AutoTaskTests(unittest.TestCase):
         self.assertEqual(set(seen), {(True, "enabled", False), (False, "disabled", False)})
         self.assertNotIn(marker, str(report))
 
+    def test_zero_margin_still_limits_json_and_only_streams_thinking(self):
+        seen = []
+        authorize = auto.AutoProbe._authorize
+
+        async def inspect_request(probe, request):
+            body = json.loads(request.content)
+            seen.append((body["stream"], body["thinking"]["type"], body["max_tokens"]))
+            await authorize(probe, request)
+
+        with (patch.object(socket.socket, "connect", side_effect=AssertionError("禁止联网")) as connect,
+              patch("app.core.config.settings", replace(auto.settings, context_input_margin_percent=0)),
+              patch.object(auto, "TASKS", auto.TASKS[:1]), patch.object(auto.AutoProbe, "_authorize", inspect_request)):
+            report = asyncio.run(auto.evaluate(thinking=True))
+        connect.assert_not_called()
+        self.assertEqual((report["passed"], report["requests"]), (1, 0))
+        self.assertEqual({(stream, mode) for stream, mode, _ in seen}, {(True, "enabled"), (False, "disabled")})
+        self.assertTrue(all(tokens <= 2048 for stream, _, tokens in seen if not stream))
+
     def test_diagnostics_keep_only_local_status_and_counts(self):
         marker = "敏感内容"
         events = [dict(type="tool_agent_terminal", reason="agent_clarify"),

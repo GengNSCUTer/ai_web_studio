@@ -161,9 +161,12 @@ class Probe(PlannerProbe):
     output_limit = 1024
 
     def _valid_parameters(self, body):
-        return body == dict(messages=self.expected, model=self.model, max_tokens=self.output_limit,
-                            temperature=0, top_p=1, stream=False, thinking={"type": "disabled"},
-                            response_format={"type": "json_object"})
+        expected = dict(messages=self.expected, model=self.model, max_tokens=self.output_limit,
+                        temperature=0, top_p=1, stream=False, thinking={"type": "disabled"},
+                        response_format={"type": "json_object"})
+        if self.thinking_enabled:
+            expected.update(thinking={"type": "enabled"}, reasoning_effort="low")
+        return body == expected
 
     async def _authorize(self, request):
         from scripts.evaluate_auto_deepseek import _sending
@@ -177,7 +180,8 @@ class Probe(PlannerProbe):
             return await self.complete_chat(provider_type="openai-compatible", base_url=self.endpoint,
                                         api_key=self.placeholder, model_name=self.model, messages=messages,
                                         temperature=0, top_p=1, max_tokens=self.output_limit,
-                                        require_complete=True, response_format={"type": "json_object"})
+                                        thinking_enabled=self.thinking_enabled, require_complete=True,
+                                        response_format={"type": "json_object"})
         finally:
             _sending.clear()
 

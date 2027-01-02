@@ -122,6 +122,20 @@ class ToolCatalogTest(unittest.TestCase):
         self.assertEqual(arguments["tenant_id"], "trusted")
         self.assertEqual(arguments["limit"], 10)
 
+    def test_map_coordinate_prerequisites_are_visible_in_planning_descriptions(self):
+        catalog = ToolCatalog()
+        for key in ("distance", "direction.driving", "direction.walking", "direction.transit", "around_search"):
+            with self.subTest(key=key):
+                definition = catalog.get("amap.maps." + key)
+                description = catalog.prompt_description(definition)
+                self.assertNotIn(definition.description, definition.when_to_use)
+                for rule in ("经度,纬度", "已有坐标不重查", "允许外发查询", "地名或地址", "有歧义先确认", "不猜坐标"):
+                    self.assertIn(rule, description)
+                if key == "direction.transit":
+                    for field, name in (("city", "起点城市"), ("cityd", "终点城市")):
+                        self.assertIn(field, definition.input_schema["required"])
+                        self.assertIn(f"{name} {field}", description)
+
     def test_loads_manifest_schema_and_adapter_metadata(self) -> None:
         catalog = ToolCatalog()
 

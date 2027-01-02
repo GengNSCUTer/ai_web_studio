@@ -103,6 +103,16 @@ class DynamicAssemblyTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(planner.max_output_tokens, 900)
                     self.assertEqual(planner.cumulative_input_basis, budget.max_total_tokens)
 
+    async def test_only_selected_auto_chat_passes_thinking_to_planner(self):
+        state = self.state
+        with patch('app.services.chat_context_assembly_service.ExternalContextService') as external:
+            build = external.return_value.build_context = AsyncMock(return_value=ExternalContextResult(None, [], [], {}, {}))
+            for mode, selected in (('auto', True), ('auto', False), ('quick_chat', True)):
+                state.tool_run_mode, state.thinking_enabled = mode, selected
+                await self.service.execute_tools(state)
+                planner = build.call_args.kwargs['planner_runtime']
+                self.assertEqual(planner.thinking_enabled, selected and mode == 'auto')
+
     async def test_large_tool_and_selected_mcp_and_history_identity(self):
         state = self.state
         state.tool_run_mode = 'auto'

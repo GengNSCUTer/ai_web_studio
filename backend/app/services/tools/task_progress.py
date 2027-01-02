@@ -142,6 +142,21 @@ def _timing(agent, row):
     return "earlier_read" if row["batch"] < change else "later_read"
 
 
+def has_fresh_lookup(agent, execution):
+    """仅用本批已通过执行与质量校验、且仍有可见事实的只读引用。"""
+    refs = agent.get("step_refs", {})
+    for item in execution.get("observations", ()):
+        row = refs.get(str(item.get("ref")))
+        facts = item.get("metadata", {})
+        if (row and not row["write"] and row["batch"] == agent.get("settled_batches")
+                and row["batch"] > agent.get("last_change_batch", 0)
+                and item.get("observation_kind") == "tool_evidence_projection"
+                and row["tool_key"] == facts.get("tool_key")
+                and (item.get("excerpt") or facts.keys() - {"call_id", "tool_key"})):
+            return True
+    return False
+
+
 def observation_timing(agent, ref, source):
     row = agent.get("step_refs", {}).get(str(ref))
     if row and row["tool_key"] == source.metadata.get("tool_key"):
@@ -287,9 +302,12 @@ def previous_hint(summary, candidates, *, repeated=False):
     if field and field["tool_key"] in common and public_argument(tools[field["tool_key"]], field["argument"]):
         result["clarification"] = field
     added = [key for key in tools if key not in common]
-    if repeated and added:
+    if repeated and added and action in ("finish", "clarify"):
+        resume = ("上轮已有执行记录，先核对当前状态，只办未完成项，勿重复操作。" if summary["steps"] else
+                  "忽略上轮 finish 或 clarify 结论，从完整目标重新规划工具链。")
         return dict(newly_disclosed=added[:MAX_CALLS_PER_PLAN], steps=steps, pending=pending,
-                    hint="同一请求新增能力仅表示工具可见。逐一核对整项请求、各步参数来源和操作前提，能查的用只读工具核实。条件仍不齐不做准备性变更。")
+                    hint="用户原样重提 task。newly_disclosed 是本轮新增可用工具。" + resume +
+                         "先核对本轮授权和整项能力，缺必要工具不做准备性查询或变更。可查参数先只读查明，无需追问。")
     awaiting = action == "clarify" and bool(common) and (not field or "clarification" in result)
     if not (pending or any(row["status"] != "returned" for row in steps)
             or awaiting):

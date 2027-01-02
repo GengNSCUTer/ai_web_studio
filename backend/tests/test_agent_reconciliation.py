@@ -2,14 +2,28 @@
 
 import json
 import unittest
+from unittest.mock import patch
 
 from sqlalchemy import select
 
 from app.models.agent_runtime import AgentApproval
 from app.models.project_file import ProjectFile
+from app.models.tool_config import WorkspaceToolSetting
+from app.services import agent_plugins
+from app.services.tools.selector import ToolCandidateSelector
 from backend.tests import test_agent_previous_turn as previous
 from backend.tests.test_auto_agent import plan_call
 from backend.tests.test_tool_plugin_guards import LOOKUP, QUOTE, StockPlugin
+
+
+async def quote_only(selector, *, query, allowed_tool_keys, **kwargs):
+    """模拟只检索到报价工具。授权范围、候选披露与执行器均走正式路径。"""
+    ranked = [selector.catalog.get(QUOTE)] if QUOTE in allowed_tool_keys else []
+    return ranked, selector._trace(query=query, candidates=[], reason="quote_only")
+
+
+async def no_match(selector, *, query, **kwargs):
+    return [], selector._trace(query=query, candidates=[], reason="no_match")
 
 
 class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
@@ -52,6 +66,67 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(db.scalar(select(AgentApproval)))
             self.assertEqual(db.get(ProjectFile, "x").parsed_text, "核对专用标记 QZ913。")
 
+    async def test_quote_only_route_exposes_verifier_and_uses_current_value(self):
+        stock = StockPlugin()
+
+        def check_batch(prompt):
+            self.assertEqual([tool["tool_key"] for tool in prompt["tools"]], [QUOTE, LOOKUP])
+            self.assertIn("批次不明时先核实", prompt["tools"][0]["description"])
+            self.assertNotIn(LOOKUP, {item["tool_key"] for item in prompt.get("catalog", [])})
+            return plan_call(prompt["preconditions"][QUOTE]["verify_with"], dict(product="pear"))
+
+        def quote_current(prompt):
+            facts = prompt["execution"]["observations"][0]["metadata"]
+            return plan_call(QUOTE, {key: facts[key] for key in ("product", "batch")})
+
+        with stock.installed(), patch.object(ToolCandidateSelector, "select_async", quote_only):
+            _, prompts = await self.chat("请查询商品 pear 的当前报价。", check_batch, quote_current,
+                                         dict(action="finish"), first=True, reply="报价 42。[T2]")
+        self.assertEqual(stock.invoked, [(LOOKUP, dict(product="pear")), (QUOTE, dict(product="pear", batch="B"))])
+        self.assertIn("42", json.dumps(prompts[-1]["execution"]))
+        self.assertTrue(all(len(p["tools"]) == 2 for p in prompts))
+
+    async def test_disabled_verifier_cannot_be_disclosed_from_guard(self):
+        stock = StockPlugin()
+        with stock.installed(), patch.object(ToolCandidateSelector, "select_async", quote_only):
+            await self.chat("请查询当前报价。", dict(action="clarify"), first=True, reply="请指定商品。")
+            with self.sessions.begin() as db:
+                db.add(WorkspaceToolSetting(project_id="project", tool_key=LOOKUP, is_enabled=False))
+            _, prompts = await self.chat("请查询商品 pear 当前报价。", dict(action="finish"), reply="未核实。")
+        self.assertNotIn(LOOKUP, json.dumps(prompts))
+        self.assertNotIn("verify_with", prompts[0]["preconditions"][QUOTE])
+        self.assertFalse(stock.invoked)
+
+    async def test_explicit_discovery_links_verifier_after_named_target(self):
+        stock = StockPlugin()
+        with stock.installed(), patch.object(ToolCandidateSelector, "select_async", no_match):
+            _, prompts = await self.chat("请查询商品 pear 的当前报价。", dict(action="discover", focus=QUOTE),
+                                         dict(action="finish"), first=True, reply="待核实。")
+        self.assertFalse(prompts[0]["tools"])
+        self.assertEqual([tool["tool_key"] for tool in prompts[1]["tools"]], [QUOTE, LOOKUP])
+        self.assertEqual(prompts[1]["preconditions"][QUOTE]["verify_with"], LOOKUP)
+        self.assertFalse(stock.invoked)
+
+    async def test_plugin_filtered_verifier_does_not_expand_recovered_read_scope(self):
+        stock = StockPlugin()
+        restrict = agent_plugins.restrict
+
+        def hide_reader(stage, keys, *args, **kwargs):
+            allowed = restrict(stage, keys, *args, **kwargs)
+            return allowed - {LOOKUP} if stage == "candidates" else allowed
+
+        with stock.installed():
+            with patch.object(ToolCandidateSelector, "select_async", quote_only), patch.object(
+                    agent_plugins, "restrict", hide_reader):
+                _, initial = await self.chat("请查询当前报价。", dict(action="clarify"), first=True, reply="请指定商品。")
+            self.assertNotIn(LOOKUP, json.dumps(initial))
+            with patch.object(ToolCandidateSelector, "select_async", no_match):
+                _, restored = await self.chat("pear", dict(action="finish"), reply="待核实。")
+        self.assertIn("prior_turn", restored[0])
+        self.assertEqual([tool["tool_key"] for tool in restored[0]["tools"]], [QUOTE])
+        self.assertNotIn("verify_with", restored[0]["preconditions"][QUOTE])
+        self.assertFalse(stock.invoked)
+
     async def test_quote_rechecks_current_batch_before_invocation(self):
         stock = StockPlugin()
 
@@ -59,7 +134,7 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
             current = prompt["execution"]["observations"][0]["metadata"]
             return plan_call(QUOTE, dict(product=current["product"], batch=current["batch"]), "new")
 
-        with stock.installed():
+        with stock.installed(), patch.object(ToolCandidateSelector, "select_async", quote_only):
             run, prompts = await self.chat(
                 "请查询商品 pear 当前在售批次的报价，原批次 A，若有变化请按最新批次查询。",
                 plan_call(QUOTE, dict(product="pear", batch="A"), "old"),

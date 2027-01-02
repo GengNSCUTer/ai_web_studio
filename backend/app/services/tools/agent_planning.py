@@ -16,7 +16,9 @@ from app.services.chat_provider_service import InvalidNativeCall, NativeToolsUna
 from app.services.structured_output import StructuredOutputError, parse_json_object, request_structured_text
 from app.services.tokenizer_service import TokenizerEstimator
 from app.services.provider_stream import retry_delay
-from app.services.provider_capabilities import ProviderOutputLimit, resolve_provider_capabilities
+from app.services.provider_capabilities import (
+    ProviderOutputLimit, resolve_provider_capabilities, supports_low_effort_planning,
+)
 from app.services.tools import task_progress
 from app.services.tools.action_guard import artifact_requested
 from app.services.tools.agent_goals import FILE_LOOKUP_SCOPE, FILE_LOOKUP_TOOLS, body_refs, evidence_needs, planner_goals
@@ -26,7 +28,7 @@ from app.services.tools.file_edit_intent import edit_requested
 from app.services.tools.file_intent import parse_file_intent
 from app.services.tools.observation_projection import PlannerObservationProjection
 from app.services.agent_graph import context_reads
-from app.services.tools.preconditions import planner_conditions
+from app.services.tools.preconditions import guard_verifiers, planner_conditions
 from app.services.tools.plan_input import AgentDecisionInput, safe_validation_error
 from app.services.tools.run_policy import MAX_CALLS_PER_PLAN
 from app.services.tools.schemas import ToolPlan
@@ -34,6 +36,7 @@ from app.services.tools.search_index import search_terms
 from app.services.tools.validation import ToolSchemaValidationError
 
 _FEEDBACK = ("task_completion_feedback", "tool_quality_feedback", "tool_error_feedback", "agent_wait_result")
+_THINKING_RESERVE = 4096  # 思考与最终 JSON 共用一次请求的输出上限。
 
 # 只有前一层已通过、失败推进到下一层时才继续纠正。重复、回退和传输异常立即结束。
 _REPAIR_STAGE = {"native_unsupported": 0, "invalid_json": 1, "output_limit": 1,
@@ -568,6 +571,14 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
                 data["next_step"] += "业务拒绝的操作未生效，不能当作成功。勿重查已知状态，先修复并核实前提，再提交仍未完成的操作。"
             if "side_effect_unknown" in failures:
                 data["next_step"] += "生效情况未知，不能视为成功或重发。仅在状态不明时只读核实。"
+            if data.get("pending_targets", {}).get("tools") and task_progress.has_fresh_lookup(agent, execution):
+                data["next_step"] += ("本轮查询已返回。核对 pending_targets.tools，按查到的参数推进原目标。"
+                                      "若仍缺必要工具，连准备性查询也不做。")
+        previous = data.get("previous_task")
+        if previous and previous.get("newly_disclosed") and not agent.get("step_status"):
+            # 只在完整消息对与可选提示都装得下时，将本次能力变化放在决策末尾。
+            data["previous_task"] = {k: v for k, v in previous.items() if k != "hint"}
+            data["next_step"] = previous["hint"]
         if offer_choices:
             data["decision_options"] = work.next_options(base["member"], execution, candidates, state["sources"])
         return [{"role": "system", "content": instruction}, {"role": "user", "content": _json(data)}]
@@ -584,7 +595,7 @@ def _messages(state, context, candidates, observation, tokenizer, input_limit, c
                 review = guard_review(agent, conditions, candidates, execution, state["sources"])
             if progress := task_progress.progress_hint(agent, disclosed, review=review):
                 hints["pending_targets"] = progress
-            if previous_task and not prior_turn:
+            if previous_task and not prior_turn and state["round_index"] == 1:
                 prior = task_progress.previous_hint(previous_task, candidates, repeated=task_progress.repeated_request(context))
                 if prior:
                     hints["previous_task"] = prior
@@ -1307,6 +1318,10 @@ async def decide_agent_step(planner, state, context, runtime):
             ranked = extra
         elif not ranked:
             prior_turn = None
+    if (persist and persist.interactive_auto and (state["round_index"] == 1 or (agent.get("pending_discovery") and requested))
+            and not recovered and not prior_turn and not member and getattr(context, "team_board", None) is None
+            and not getattr(research, "task_id", None)):
+        ranked = [*ranked, *guard_verifiers(visible, ranked, requested)]
     selected, catalog = ToolCandidateSelector.disclose(eligible, ranked, focus=focus)
     if field := (prior_turn or previous_task or {}).get("clarification"):
         from app.services.tools.file_reply import exact_file_reply
@@ -1359,6 +1374,11 @@ async def decide_agent_step(planner, state, context, runtime):
         if isinstance(field, dict)
     )
     output_reserve = larger_reserve if has_long_arguments else base_reserve
+    allow_thinking = (getattr(runtime, "thinking_enabled", False) and output_limit >= _THINKING_RESERVE
+                      and decision_type is AgentDecisionInput and not context.skill_context and not tools
+                      and not (persist and (persist.team_mode or persist.shared_budget or persist.handoff))
+                      and not getattr(research, "task_id", None)
+                      and supports_low_effort_planning(runtime.provider_type, runtime.base_url, runtime.model_name))
     repair_reason, repair_events = None, []
     round_index = state["round_index"]
 
@@ -1398,14 +1418,22 @@ async def decide_agent_step(planner, state, context, runtime):
             observation = {**observation, "context_coverage": previews}
         # 先缩减摘要和原生协议中重复的定义，再按完整渲染成本选择能放入的最大前缀。
         # 请求的能力和任务所需定义优先；多个定义放不下时分批展开。
-        def render(count, summaries):
-            for reserve in dict.fromkeys((output_reserve, base_reserve)):
+        def render(count, summaries, *, baseline_only=False):
+            # 保留原小窗口通路。思考不能挤掉最近一轮对话、指定证据或目标工具。
+            reserves = (output_reserve, base_reserve)
+            if allow_thinking and not baseline_only and allowed_tokens >= 2 * _THINKING_RESERVE:
+                reserves = (max(output_reserve, _THINKING_RESERVE), *reserves)
+            for reserve in dict.fromkeys(reserves):
                 try:
                     messages, tokens, compacted = _messages(state, context, candidates[:count], observation,
                         tokenizer, allowed_tokens - reserve - tool_tokens, correction, runtime=runtime,
                         schema_chars=len(native_json), catalog=summaries, goals=goals, wall_clock_ms=wall_clock_ms,
                         discoverable=len(original_scope) > count, prior_turn=prior_turn, previous_task=previous_task)
                     if protection and not protection(messages):
+                        continue
+                    if (reserve > output_reserve and (prior_turn or previous_task)
+                            and not json.loads(messages[-1]["content"]).keys() & {"prior_turn", "previous_task"}):
+                        # 最近一对消息可能放得下，关联提示却刚好被额外预留挤掉。
                         continue
                     return messages, tokens, compacted, reserve
                 except AgentPlanningBudgetExhausted:
@@ -1416,7 +1444,7 @@ async def decide_agent_step(planner, state, context, runtime):
         if context.recent_messages or agent.get("refs") or agent.get("recent_call_ids"):
             # 先用最小工作集确认可容纳的最近对话与指定证据，额外目录和原生定义不能挤掉它们。
             native_json, tool_tokens = "", 0
-            baseline = render(minimum, [])
+            baseline = render(minimum, [], baseline_only=True)
             marker = "prior_turn" if prior_turn else "previous_task"
             if recovered and (not baseline or marker not in json.loads(baseline[0][-1]["content"])):
                 # 整轮历史放不下，撤销基于它的排序，恢复本轮原始目录。
@@ -1425,7 +1453,7 @@ async def decide_agent_step(planner, state, context, runtime):
                 prior_turn = previous_task = None
                 candidates, tools, aliases, minimum = [], [], {}, 0
                 _, catalog = ToolCandidateSelector.disclose(eligible, [], focus=focus)
-                baseline = render(minimum, [])
+                baseline = render(minimum, [], baseline_only=True)
             if baseline:
                 protection = _protect_context(baseline[0], state)
         while True:
@@ -1451,12 +1479,13 @@ async def decide_agent_step(planner, state, context, runtime):
                 raise AgentPlanningBudgetExhausted("agent_planning_tokens_exhausted")
             raise AgentPlanningBudgetExhausted("agent_required_context_exhausted")
         messages, tokens, compacted, reserve = request
+        thinking = allow_thinking and reserve >= _THINKING_RESERVE
         allowed = {item["tool_key"] for item in candidates}
         trace = {**trace, "schema_keys": sorted(allowed), "summary_count": len(catalog),
                  "focus_schema_keys": sorted(matched & allowed)}
         if getattr(runtime, "diagnostics", None) is not None:
             runtime.diagnostics.update(planner_input_tokens=tokens + tool_tokens, planner_output_reserved=reserve,
-                                       planner_window=allowed_tokens)
+                                       planner_window=allowed_tokens, planner_thinking_enabled=int(thinking))
         charge = tokens + reserve + tool_tokens
         total = state["agent_state"]["planning_tokens"] + charge
         if context.persistence:
@@ -1492,6 +1521,8 @@ async def decide_agent_step(planner, state, context, runtime):
             agent["compactions"] = agent.get("compactions", 0) + 1
         kwargs = dict(provider_type=runtime.provider_type, base_url=runtime.base_url, api_key=runtime.api_key,
                       model_name=runtime.model_name, messages=messages, max_tokens=reserve)
+        if thinking:
+            kwargs["thinking_enabled"] = True
         if repair_reason and not persist and continuation is None:
             repair_events.append(dict(type="tool_agent_plan_repair", round=round_index,
                                       reason=repair_reason, status="scheduled"))
@@ -1552,7 +1583,13 @@ async def decide_agent_step(planner, state, context, runtime):
         except (StructuredOutputError, json.JSONDecodeError, ProviderOutputLimit) as exc:
             issue = "output_limit" if isinstance(exc, ProviderOutputLimit) else "invalid_json"
             correction = "上次决策不是完整 JSON。只输出当前一步所需字段，省略可选字段，结束所有字符串和括号。"
-            output_reserve = larger_reserve
+            if thinking and issue == "output_limit":
+                # 思考与 JSON 共用输出空间。截断后只在已有纠错额度内重做一次短决策。
+                allow_thinking = False
+                output_reserve = base_reserve
+                correction = "上次决策达到输出上限，未执行。请直接返回当前一步的精简完整 JSON，省略可选字段。"
+            else:
+                output_reserve = larger_reserve
         except InvalidNativeCall:
             issue, correction = "invalid_arguments", "原生调用批次无效。请提供不同的调用 ID 和完整的 JSON 参数对象。"
         except MissingFileDeclaration as exc:

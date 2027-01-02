@@ -13,7 +13,7 @@ from app.services.tools import runtime_codec
 from app.services.tools.catalog import ToolCatalog
 from app.services.tools.evidence_projection_profile import EVIDENCE_PROJECTION_PROFILE_VERSION
 from app.services.tools.executor import ToolExecutor
-from app.services.tools.preconditions import GuardResult, ToolGuard, planner_conditions
+from app.services.tools.preconditions import GuardResult, ToolGuard, guard_verifiers, planner_conditions
 from app.services.tools.schemas import ExternalSource, HostAccess, PlannedToolCall, ToolDefinition, ToolPlan, tool_execution_snapshot
 from app.services.tools.trusted_plugins import TrustedToolPlugin, load_plugins
 from app.services.tools.workflow import ToolRunCallLedger, ToolWorkflowService
@@ -39,6 +39,8 @@ class StockPlugin:
         fields = ["product"] if key == LOOKUP else ["product", "batch"]
         facts = ["product", "batch"] if key == LOOKUP else ["product", "batch", "price"]
         return ToolDefinition(key, "stock", "stock", title, title,
+            when_to_use=["仅查询同一商品的当前批次报价。批次不明时先核实，不得擅自替换用户指定的批次。"]
+                        if key == QUOTE else [],
             adapter_type="stock", adapter={"auth_type": "none"},
             evidence_projection=dict(version=EVIDENCE_PROJECTION_PROFILE_VERSION, mode="facts_only",
                 allowed_source_types=["stock"], fact_paths={k: f"/metadata/{k}" for k in facts}),
@@ -109,6 +111,21 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
             ToolCatalog._parse_record(vars(forged))
         with self.assertRaises(ValueError):
             ToolExecutor().adapter_runner.register(ToolCatalog(), forged, stock.handle, access=HostAccess.LOCAL_READ)
+
+    def test_guard_lookup_only_links_visible_same_plugin_without_duplicates(self):
+        catalog = self.executor().catalog
+        target, reader = catalog.get(QUOTE), catalog.get(LOOKUP)
+        visible = {QUOTE: target, LOOKUP: reader}
+        self.assertEqual(guard_verifiers(visible, [target, target], []), [reader])
+        self.assertEqual(guard_verifiers(visible, [], [QUOTE]), [reader])
+        self.assertEqual(guard_verifiers(visible, [target, reader], []), [])
+        self.assertEqual(guard_verifiers(visible, [target], [LOOKUP]), [])
+        self.assertEqual(guard_verifiers({QUOTE: target}, [target], []), [])
+        self.assertNotIn("verify_with", planner_conditions([dict(tool_key=QUOTE, precondition=target.precondition)])[QUOTE])
+        for changes in (dict(plugin_identity=("other", "1.0.0")), dict(read_only=False),
+                        dict(host_access=None), dict(enabled_by_default=False)):
+            with self.subTest(changes=changes), patch.multiple(reader, **changes):
+                self.assertFalse(guard_verifiers(visible, [target], []))
 
     def test_projection_and_snapshot(self):
         definition = self.executor().catalog.get(QUOTE)

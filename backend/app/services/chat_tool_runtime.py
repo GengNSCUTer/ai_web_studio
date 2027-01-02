@@ -108,6 +108,7 @@ class ChatToolPersistence:
         self.policy = self.skill = None
         self.parallel = False
         self.team_mode = False
+        self.interactive_auto = False
         self.handoff = None
         self.pending_retry = None
         # 同一Run的短写入排队；网络调用仍并行。SQLite测试也不依赖无效的FOR UPDATE。
@@ -280,6 +281,8 @@ class ChatToolPersistence:
             chat = self._lock(db)
             progress = json.loads(chat.tool_progress_json or "{}")
             self.goal_enabled = context.adaptive and goal_control.supported(chat)
+            self.interactive_auto = (self.goal_enabled and chat.execution_mode == "interactive"
+                                     and not self.shared_budget and not self.skill)
             if self.team_mode and (not context.adaptive or self.skill
                     or not getattr(executor.action_guard.scope.research_scope, "team_mode", False)):
                 raise ChatToolStateUnavailable("自主协作仅允许工作区只读查询")

@@ -71,7 +71,9 @@ Auto 处理有状态工具时，模型可在同次决策中用 `preflight` 声�
 
 经运维审核的本地只读插件还可通过 [`TrustedToolPlugin.guards`](../backend/app/services/tools/trusted_plugins.py) 为自己的工具注册业务守卫。沿用 DeepSeek Harness 的 [ToolGuard 设计](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/core/tools/src/index.ts#L589-L597)和[调用顺序](https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/packages/core/tools/src/pipeline.ts#L328-L341)，宿主仅在原策略放行后、调用工具前增加拒绝条件。普通清单、手工注册、MCP 和生命周期插件都不能借此授权。
 
-例如报价插件可声明 `ToolGuard("stock.quote", "current_batch", ("product", "batch"), check, verify_with="stock.lookup")`。每个目标只能有一个前置条件。可选的核验工具必须来自同一插件、只读且没有前置条件。仅当该工具在本轮可见时，规划器才会收到 `verify_with`。系统不会替模型执行核验。见[完整示例及接管测试](../backend/tests/test_tool_plugin_guards.py)。
+例如报价插件只接受同一商品的当前在售批次。可以在报价工具的 `ToolDefinition` 中写 `when_to_use=["仅查询同一商品的当前批次报价。批次不明时先核实，不得擅自替换用户指定的批次。"]`，同时在插件的 `guards` 中声明 `ToolGuard("stock.quote", "current_batch", ("product", "batch"), check, verify_with="stock.lookup")`。前者让模型知道何时适用，后者由宿主在调用前用 `check` 检查商品与批次。每个目标只能有一个前置条件。见[完整示例及接管测试](../backend/tests/test_tool_plugin_guards.py)。
+
+普通前台 Auto 首次选中目标或通过 `discover` 点名目标时，如果只选中了报价工具，系统会在已有候选后补入同一插件中已获准的只读核验工具。核验工具本身不能有前置条件。只有两个工具的定义都装入本轮提示，模型才会看到 `verify_with`。模型可先查当前批次，再核对对象并提交报价请求。系统不会自动调用、填入参数或扩大权限。禁用的工具、团队、技能、后台以及仅凭上轮追问找回的只读候选不参与此联动。见[前台 Worker 测试](../backend/tests/test_agent_reconciliation.py)。
 
 - 同步函数 `check` 只接收声明字段的只读副本，限非敏感字符串、数值和布尔值。宿主不传数据库连接、凭据、历史消息和结果正文。函数应根据可信的当前状态判定，不能把调用方声称已核验当作事实。
 - [`GuardResult`](../backend/app/services/tools/preconditions.py) 的 `SATISFIED` 表示前提成立，`UNMET` 允许模型核实后重新规划。`UNAVAILABLE`、超时、异常和非法返回均阻断本次调用及同参重试，不触发备用工具。

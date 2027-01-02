@@ -85,6 +85,28 @@ class PublicBenchmarksTest(unittest.TestCase):
         with patch.object(suite, "read", side_effect=swapped), self.assertRaisesRegex(ValueError, "执行版本错配"):
             suite.agent_lines()
 
+    def test_resume_reports_require_distinct_modes_and_complete_outcomes(self):
+        read = suite.read
+        lines = suite.agent_lines()
+        for group, scenes, turns, resumes in (("", 24, 98, 8), ("_holdout", 6, 18, 2)):
+            for suffix, mode in (("", "默认"), ("_thinking", "低强度思考")):
+                name = f"bfcl_multi{group}_flow_resume{suffix}"
+                report = read(suite.EVALS / "results/public" / (name + ".json"))
+                for label, key in (("严格判分", "summary"), ("结果诊断（非官方）", "outcome_summary")):
+                    counts = report[key]
+                    categories = counts["by_category"]
+                    self.assertIn(f"  {mode} · {label} · 会话 {counts['passed']}/{scenes}，"
+                                  f"交互轮 {counts['passed_turns']}/{turns}，"
+                                  f"恢复工具后通过 {categories['miss_func']['resume_passed']}/{resumes}，"
+                                  f"补参后通过 {categories['miss_param']['resume_passed']}/{resumes}", lines)
+                report.pop("outcome_summary")
+                for row in report["rows"]:
+                    for score in row["scores"]:
+                        score.pop("outcome")
+                with patch.object(suite, "read", side_effect=lambda p: report if p.stem == name else read(p)), \
+                        self.assertRaisesRegex(ValueError, "诊断"):
+                    suite.agent_lines()
+
     def test_multiturn_rejects_wrong_revision_missing_turn_and_false_success(self):
         from scripts.public_bfcl_report import verify
 

@@ -5,6 +5,8 @@ import asyncio
 import json
 import logging
 import os
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 import stat
 import sys
@@ -25,8 +27,8 @@ from scripts.evaluate_planner_deepseek import LLMToolPlanner
 from scripts.public_bfcl import (
     AgentDecisionInput, PlannerRuntime, Probe, ProviderOutputLimit, REV, ROOT, TOK, WINDOW, _messages, _validate,
 )
-from scripts.public_bfcl_report import READS, WRITES, flow_diagnostics, summarize
-from scripts.public_bfcl_world import World, dataset, grade, key, schema, sensitive, turns
+from scripts.public_bfcl_report import READS, WRITES, flow_diagnostics, outcome_passed, outcome_summary, summarize
+from scripts.public_bfcl_world import World, dataset, execution_results, grade, key, schema, sensitive, turns
 
 LIMIT = 4
 POLICY = resolve_tool_run_policy("auto")
@@ -34,6 +36,11 @@ RUNTIME = PlannerRuntime("openai-compatible", Probe.endpoint, None, Probe.model,
 PROJECTION = dict(version="evidence_projection_v1", mode="bounded_excerpt", allowed_source_types=["bfcl"],
                   fact_paths={}, content_paths=["/metadata/raw/receipt"], max_sources=8,
                   max_chars_per_source=800, max_total_chars=6400)
+
+
+class ThinkingProbe(Probe):
+    thinking_enabled = True
+    output_limit = 4096
 
 
 def receipt(event):
@@ -58,7 +65,8 @@ class ObservedLedger(ToolRunCallLedger):
 
 
 class Turn:
-    def __init__(self, query, history, docs, world, *, previous_task=None):
+    def __init__(self, query, history, docs, world, *, previous_task=None, runtime=RUNTIME):
+        self.runtime = runtime
         self.previous_task = previous_task
         self.world = world
         self.events = []
@@ -128,9 +136,9 @@ class Turn:
                         text = text.replace(arg, "…")
             observation["recent_feedback"].append(dict(source_type="tool_error_feedback", tool_key=key(event.name),
                 untrusted=True, display_text=text[:PROJECTION["max_chars_per_source"]]))
-        limit = WINDOW - Probe.output_limit
+        limit = WINDOW - self.runtime.max_output_tokens
         messages, size, _ = _messages(self.state, self.context, self.tools, observation, TOK, limit, self.correction,
-                                      runtime=RUNTIME,
+                                      runtime=self.runtime,
                                       previous_task=self.previous_task if self.state["round_index"] == 1 else None)
         payload = json.loads(messages[1]["content"])
         if size > limit or payload["tools"] != self.tools or payload["task"] != self.context.query:
@@ -220,13 +228,14 @@ def replay(calls):
     yield json.dumps(dict(action="finish"))
 
 
-async def conversation(case, provider=None):
+async def conversation(case, provider=None, *, runtime=RUNTIME):
     meta, item, docs, gold = case
     world, reference = World(item), World(item)
     history, scores = [], []
+    cumulative = Counter()
     previous = None
     for (query, visible), answers in zip(turns(item, docs), gold, strict=True):
-        turn = Turn(query, history, visible, world, previous_task=previous)
+        turn = Turn(query, history, visible, world, previous_task=previous, runtime=runtime)
         issues = set()
         steps = []
         if provider is None:
@@ -253,6 +262,12 @@ async def conversation(case, provider=None):
         if any(e.failed or sensitive(e.response) for e in expected):
             raise ValueError("参考调用失败")
         result = grade(turn.events, expected, world.snapshot() == reference.snapshot(), action, issues)
+        # 补充口径单列。各轮独立比对到当前为止的响应重数，不消耗往轮的匹配。
+        cumulative.update(execution_results(turn.events))
+        state_ok = world.same_public_state(reference)
+        responses_ok = execution_results(expected) <= cumulative
+        result["outcome"] = dict(public_state_ok=state_ok, responses_ok=responses_ok,
+                                 passed=outcome_passed(result, state_ok, responses_ok))
         # 只留下同轮同参重复写的工具名，不保留实参。失败、重试也按实际调用计。
         same_write = [e.name for e, marker in zip(turn.events, turn.markers, strict=True)
                       if e.name in WRITES and "repeat_of" in marker]
@@ -261,12 +276,15 @@ async def conversation(case, provider=None):
     return dict(meta, passed=all(s["passed"] for s in scores), scores=scores)
 
 
-async def run(cases, provider, output, *, files_only=False):
+async def run(cases, provider, output, *, files_only=False, thinking=False):
+    runtime = replace(RUNTIME, thinking_enabled=True, max_output_tokens=ThinkingProbe.output_limit) if thinking else RUNTIME
+    if provider and (provider.thinking_enabled != thinking or provider.output_limit != runtime.max_output_tokens):
+        raise ValueError("规划窗口与请求模式不符")
     rows = []
     if provider:
         output.touch(exist_ok=False)
     for case in cases:
-        row = await conversation(case, provider)
+        row = await conversation(case, provider, runtime=runtime)
         rows.append(row)
         if provider is None:
             if not row["passed"]:
@@ -283,7 +301,10 @@ async def run(cases, provider, output, *, files_only=False):
         report = dict(benchmark="BFCL_v4_multi_turn", revision=REV, model=provider.model,
                       implementation="workspace_scope" if files_only else "working_tree",
                       requests=len(provider.calls), usage=usage, max_tokens=provider.output_limit,
-                      max_rounds=LIMIT, summary=summarize(rows), diagnostics=flow_diagnostics(rows), rows=rows)
+                      max_rounds=LIMIT, summary=summarize(rows), diagnostics=flow_diagnostics(rows),
+                      outcome_summary=outcome_summary(rows), rows=rows)
+        if thinking:
+            report.update(thinking=True, reasoning_effort="low")
         temp = output.with_suffix(".tmp")
         temp.write_text(json.dumps(report, indent=2) + "\n")
         temp.replace(output)
@@ -294,6 +315,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=ROOT / ".runtime/public-bfcl-multi")
     parser.add_argument("--files-only", action="store_true", help="仅对照文件域完整会话，独立记录结果")
+    parser.add_argument("--thinking", action="store_true", help="启用低强度思考，输出预留 4096 token（含思考）")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--download", action="store_true")
     mode.add_argument("--deepseek-fd", type=int)
@@ -308,15 +330,17 @@ def main():
     cases = list(dataset(cache, args.download))
     if args.files_only:
         cases = [case for case in cases if case[0]["domain"] == "GorillaFileSystem"]
-    asyncio.run(run(cases, None, None))
+    asyncio.run(run(cases, None, None, thinking=args.thinking))
     fd = args.deepseek_fd
     if fd is not None:
         if fd <= 2 or not stat.S_ISFIFO(os.fstat(fd).st_mode) or os.getenv("APP_ENV") != "test":
             raise ValueError("需要测试环境和匿名管道")
         with os.fdopen(fd, "rb") as pipe:
-            provider = Probe(pipe.read(2048).decode("ascii"), limit=LIMIT * sum(c[0]["turns"] for c in cases))
-        output = cache / ("files.json" if args.files_only else "result.json")
-        asyncio.run(run(cases, provider, output, files_only=args.files_only))
+            probe = ThinkingProbe if args.thinking else Probe
+            provider = probe(pipe.read(2048).decode("ascii"), limit=LIMIT * sum(c[0]["turns"] for c in cases))
+        name = "files" if args.files_only else "result"
+        output = cache / (name + ("_thinking.json" if args.thinking else ".json"))
+        asyncio.run(run(cases, provider, output, files_only=args.files_only, thinking=args.thinking))
 
 
 if __name__ == "__main__":

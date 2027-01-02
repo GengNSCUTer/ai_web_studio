@@ -27,6 +27,11 @@ READ = "workspace.files.read"
 CALL = json.dumps(auto.plan_call(READ, {"file_id": "f"}), separators=(",", ":"))
 
 
+def thinking_runtime(**kwargs):
+    return replace(PlannerRuntime("openai-compatible", "https://api.deepseek.com/v1", "fixture",
+                                  "deepseek-flash", 16384, 8192, thinking_enabled=True), **kwargs)
+
+
 def native(key="capability_1", ident="one", arguments='{"file_id":"f"}'):
     return dict(id=ident, type="function", function=dict(name=key, arguments=arguments))
 
@@ -37,7 +42,8 @@ def repairs(events):
 
 class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
     async def request(self, *replies, native_mode=False, tool=READ, persistence=None,
-                      task="根据工作区文件核对内容", file_scope=None, budget=None):
+                      task="根据工作区文件核对内容", file_scope=None, budget=None, runtime=None, round_index=1,
+                      history=()):
         planner = LLMToolPlanner()
         definition = planner.catalog.get(tool)
         planner.candidate_selector = SimpleNamespace(_eligible=lambda *_: [definition],
@@ -45,15 +51,15 @@ class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
         executor = SimpleNamespace(action_guard=ToolActionGuard(ActionScope(task, allow_external=False)))
         service = SimpleNamespace(db=None, registry=planner.catalog, run_policy=resolve_tool_run_policy("auto"),
                                   executor=executor)
-        context = SimpleNamespace(query=task, enabled=True, skill_context=None, recent_messages=[],
+        context = SimpleNamespace(query=task, enabled=True, skill_context=None, recent_messages=list(history),
                                   service=service, persistence=persistence, file_scope=file_scope)
         state = dict(agent_state=dict(clock_date="2026-12-16", planning_tokens=0, compactions=0), routed_query=task,
-                     sources=[], observations=[], round_index=1)
+                     sources=[], observations=[], round_index=round_index)
         if budget:
             state["budget"] = budget
         self.state = state
         url = "https://api.openai.com/v1" if native_mode else "https://api.deepseek.com/v1"
-        runtime = PlannerRuntime("openai-compatible", url, "fixture", "test", 16384, 512)
+        runtime = runtime or PlannerRuntime("openai-compatible", url, "fixture", "test", 16384, 512)
         self.calls = []
 
         async def respond(_, request):
@@ -74,6 +80,53 @@ class AutoDecisionTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", respond):
             return await decide_agent_step(planner, state, context, runtime)
+
+    async def test_opted_in_flash_json_uses_low_effort_and_charges_full_output(self):
+        for index in (1, 2):
+            runtime = thinking_runtime()
+            message = dict(content=CALL, reasoning_content="private-thinking")
+            plan = await self.request(dict(finish_reason="stop", message=message), runtime=runtime, round_index=index)
+            request, = self.calls
+            self.assertEqual(request["response_format"], {"type": "json_object"})
+            self.assertEqual(request["thinking"], {"type": "enabled"})
+            self.assertEqual(request["reasoning_effort"], "low")
+            self.assertEqual(request["max_tokens"], 4096)
+            stats = runtime.diagnostics
+            self.assertEqual(stats["planner_thinking_enabled"], 1)
+            self.assertEqual(stats["planner_output_reserved"], request["max_tokens"])
+            self.assertEqual(self.state["agent_state"]["planning_tokens"], stats["planner_input_tokens"] + 4096)
+            self.assertNotIn("private-thinking", str((self.state, stats, plan)))
+            self.assertEqual(len(plan.calls), 1)
+
+    async def test_small_window_unselected_or_unsupported_keep_original_json_budget(self):
+        for options in (dict(thinking_enabled=False), dict(max_input_tokens=6144), dict(max_output_tokens=4095),
+                        dict(model_name="deepseek-other"), dict(base_url="https://api.deepseek.com.invalid/v1")):
+            with self.subTest(options=options):
+                runtime = thinking_runtime(**options)
+                plan = await self.request(CALL, runtime=runtime)
+                request, = self.calls
+                self.assertEqual(len(plan.calls), 1)
+                self.assertEqual(runtime.diagnostics["planner_thinking_enabled"], 0)
+                self.assertNotIn("reasoning_effort", request)
+                self.assertNotEqual(request.get("thinking"), {"type": "enabled"})
+                self.assertLess(request["max_tokens"], 4096)
+
+    async def test_flash_length_limit_does_not_execute_partial_json_or_replay_thinking(self):
+        clipped = dict(finish_reason="length", message=dict(content=CALL, reasoning_content="private-thinking"))
+        for followup, action in ((clipped, "clarify"), ('{"action":"finish"}', "finish")):
+            runtime = thinking_runtime()
+            plan = await self.request(clipped, followup, runtime=runtime)
+            self.assertFalse(plan.calls)
+            self.assertEqual(plan.agent_action, action)
+            first, retry = self.calls
+            self.assertNotIn("private-thinking", str(self.calls))
+            self.assertEqual(first["reasoning_effort"], "low")
+            self.assertNotIn("reasoning_effort", retry)
+            self.assertEqual(retry["thinking"], {"type": "disabled"})
+            self.assertIn("输出上限", json.loads(retry["messages"][-1]["content"])["correction"])
+            self.assertLess(retry["max_tokens"], first["max_tokens"])
+            self.assertEqual(runtime.diagnostics["planner_thinking_enabled"], 0)
+            self.assertEqual(runtime.diagnostics["planner_output_reserved"], retry["max_tokens"])
 
     async def test_complete_json_only_and_deepseek_no_hidden_retries(self):
         for raw in ("前缀 " + CALL, "\x60\x60\x60json\n" + CALL + "\n\x60\x60\x60", CALL + CALL,
@@ -264,6 +317,37 @@ class BusyRetryTests(unittest.IsolatedAsyncioTestCase):
     async def decide(self, store, *responses, **options):
         return await self.request(*responses, persistence=store,
                                   budget=ToolRunBudget(resolve_tool_run_policy("auto")), **options)
+
+    async def test_low_effort_retry_reuses_request_and_full_charge(self):
+        rid, _, store = self.fixture()
+        runtime = thinking_runtime()
+        await self.decide(store, self.busy(), CALL, runtime=runtime)
+        first, second = self.calls
+        self.assertEqual(first, second)
+        self.assertEqual(first["reasoning_effort"], "low")
+        self.assertEqual(self.progress(rid)["planning_tokens"], 2 * (runtime.diagnostics["planner_input_tokens"] + 4096))
+
+    async def test_retry_keeps_complete_previous_task_before_optional_thinking(self):
+        _, _, store = self.fixture()
+        runtime = thinking_runtime(max_input_tokens=8192, previous_turn=object())
+        query = "根据工作区文件核对内容"
+        history = [dict(role="user", content=query), dict(role="assistant", content="请补充。")]
+        prior = dict(action="clarify", tools=[], steps=[], pending=[])
+
+        def count(messages, **kwargs):
+            # 历史完整可见，但关联提示只有回退到普通预留才装得下。
+            return 5000 if "previous_task" in json.loads(messages[-1]["content"]) else 1500
+
+        with patch("app.services.tools.previous_turn.pending_reads", return_value=([], {"previous_task": prior})), \
+                patch.object(agent_planning.TokenizerEstimator, "estimate_messages_tokens", side_effect=count):
+            await self.decide(store, self.busy(), CALL, runtime=runtime, task=query, history=history)
+        first, retry = self.calls
+        self.assertEqual(first, retry)
+        self.assertEqual(first["thinking"], {"type": "disabled"})
+        self.assertNotIn("reasoning_effort", first)
+        data = json.loads(first["messages"][-1]["content"])
+        self.assertEqual(data["history"], history)
+        self.assertEqual(data["previous_task"]["newly_disclosed"], [READ])
 
     async def test_busy_json_retries_once_with_same_payload_and_double_charge(self):
         rid, _, store = self.fixture()

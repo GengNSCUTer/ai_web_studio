@@ -58,6 +58,7 @@ from scripts.followup_experiment import isolated_workspace
 
 PREFIX = "workspace.files."
 TOKENS = ("input_tokens", "cached_input_tokens", "output_tokens")
+JSON_OUTPUT_LIMIT = 2048
 
 
 def offline_review(messages):
@@ -178,7 +179,7 @@ class AutoProbe(OfficialFlash):
                      and b["top_p"] == 1 and b["max_tokens"] == self.output_limit and self.task.query in messages[-1]["content"])
         else:
             valid = (stream is False and set(b) == common | {"response_format"} and b["response_format"] == {"type": "json_object"}
-                     and b["temperature"] == 0 and b["top_p"] == .1 and 0 < b["max_tokens"] <= 2048
+                     and b["temperature"] == 0 and b["top_p"] == .1 and 0 < b["max_tokens"] <= JSON_OUTPUT_LIMIT
                      and [m["role"] for m in messages] == ["system", "user"]
                      and json.loads(messages[1]["content"]).get("task" if stage == "plan" else "request") == self.task.query)
         if (self.failure or self.limit != self.budget.max_requests or messages != self.expected or request.method != "POST" or not valid
@@ -301,7 +302,10 @@ async def run(probe, live):
         with sessions() as db:
             run_id = seed(db, task, probe.model, thinking=probe.thinking)
         worker = ChatRunWorker(session_factory=sessions, provider_factory=lambda: probe)
+        # 规划前即应用本专项的 JSON 上限。即使输入安全余量为零，--thinking 也只用于最终回答。
+        limits = replace(settings, chat_run_max_output_tokens=min(settings.chat_run_max_output_tokens, JSON_OUTPUT_LIMIT))
         with (patch.object(httpx.AsyncHTTPTransport, "handle_async_request", route),
+              patch("app.services.chat_execution_service.server_settings", limits),
               patch("app.services.tools.planner.ChatProviderService", return_value=probe),
               patch("app.services.external_context_service.ToolSemanticRetriever", return_value=None),
               patch.object(ToolAdapterRunner, "run", guarded),

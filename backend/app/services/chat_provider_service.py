@@ -13,7 +13,9 @@ import anyio
 from openai import APIError, APIStatusError, AsyncOpenAI
 
 from app.core.config import settings
-from app.services.provider_capabilities import ProviderOutputLimit, is_deepseek_endpoint, resolve_provider_capabilities
+from app.services.provider_capabilities import (
+    ProviderOutputLimit, is_deepseek_endpoint, resolve_provider_capabilities, supports_low_effort_planning,
+)
 from app.services.provider_client_pool import ProviderClientPool, get_provider_client_pool
 from app.services.provider_stream import ProviderStreamError, field, openai_delta, parse_frame, text_field
 
@@ -362,6 +364,7 @@ class ChatProviderService:
         prompt_cache_breakpoint: int | None = None,
         response_format: dict[str, Any] | None = None,
         require_complete: bool = False,
+        thinking_enabled: bool = False,
     ) -> str:
         # 非流式补全用于摘要、规划和独立评审，不直接服务前端流式输出。
         if response_format is not None and provider_type not in OPENAI_COMPATIBLE_PROVIDER_TYPES:
@@ -424,12 +427,16 @@ class ChatProviderService:
             base_url=base_url,
             api_key=api_key,
         ) as client:
+            low_effort = (thinking_enabled and response_format == {"type": "json_object"}
+                          and supports_low_effort_planning(provider_type, base_url, model_name))
             extra_body = self._build_openai_extra_body(
                 base_url=base_url,
                 model_name=model_name,
-                thinking_enabled=False,
+                thinking_enabled=low_effort,
                 thinking_budget=None,
             )
+            if low_effort:
+                extra_body["reasoning_effort"] = "low"
             try:
                 response = await client.chat.completions.create(
                     model=model_name,

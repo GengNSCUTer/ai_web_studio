@@ -111,6 +111,11 @@ def resolve_provider_capabilities(*, provider_type: str, base_url: str) -> Provi
     )
 
 
+def supports_low_effort_planning(provider_type: str, base_url: str, model_name: str) -> bool:
+    return (provider_type == "openai-compatible" and model_name == "deepseek-flash"
+            and resolve_provider_capabilities(provider_type=provider_type, base_url=base_url).family == "deepseek")
+
+
 def _normalized_host(base_url: str) -> str:
     try:
         return (httpx.URL(base_url).host or "").lower()

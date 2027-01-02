@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import httpx
 from sqlalchemy import Text, column, create_engine, select, table, text
 from sqlalchemy.orm import Session
 
@@ -71,6 +72,73 @@ class PreviousTurnTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(run.status, "succeeded", run.error_code)
             self.assertEqual(db.get(Message, run.assistant_message_id).content, reply)
         return run, self.provider.requests
+
+    async def test_worker_flash_thinking_uses_default_window_for_each_auto_decision(self):
+        from app.models.user_setting import UserSetting
+        from app.services.chat_provider_service import ChatProviderService
+        from app.services.setting_service import SettingService
+
+        with self.sessions() as db:
+            account = db.scalar(select(UserSetting).filter_by(user_id=OWNER))
+            account.model_context_window = SettingService.DEFAULT_OPENAI_CONTEXT_WINDOW
+            account.max_tokens = None
+            account.api_base_url = "https://api.deepseek.com/v1"
+            account.default_model = "deepseek-flash"
+            task = Task("synthetic", "请读取工作区文件 file_id=x。", (("x", "标记 QZ913。"),), "done")
+            rid = seed(db, task, account.default_model, thinking=True)
+
+        calls = []
+        self.provider.reply = "标记 QZ913。[T1]"
+
+        async def respond(_, request):
+            params = json.loads(request.content)
+            data = json.loads(params["messages"][-1]["content"])
+            reply = dict(supported=True)
+            if "tools" in data:
+                calls.append(params)
+                reply = (plan_call("workspace.files.read", dict(file_id="x")) if len(calls) == 1
+                         else dict(action="finish"))
+            message = dict(content=json.dumps(reply), reasoning_content="private-thinking")
+            return httpx.Response(200, json={"choices": [dict(index=0, finish_reason="stop", message=message)]})
+
+        with patch("app.services.tools.planner.ChatProviderService", ChatProviderService), patch.object(
+                httpx.AsyncHTTPTransport, "handle_async_request", respond):
+            await self.worker.run_once()
+        with self.sessions() as db:
+            run = db.get(ChatRun, rid)
+            self.assertEqual(run.status, "succeeded", run.error_code)
+            stats = json.loads(run.context_json)["stats"]
+            self.assertEqual(int(stats["planner_thinking_enabled"]), 1)
+            self.assertNotIn("private-thinking", run.context_json)
+        self.assertEqual(len(calls), 2)
+        for params in calls:
+            self.assertEqual(params["thinking"], {"type": "enabled"})
+            self.assertEqual(params["reasoning_effort"], "low")
+            self.assertEqual(params["max_tokens"], 4096)
+            self.assertNotIn("private-thinking", str(params))
+
+    async def test_exact_request_after_capability_change_uses_newly_visible_reader_once(self):
+        from app.services import agent_plugins
+
+        reader = "workspace.files.read"
+        query = "请列出工作区文件，并读取 file_id=x 的正文。"
+        restrict = agent_plugins.restrict
+
+        def hide_reader(stage, keys, *args, **kwargs):
+            allowed = restrict(stage, keys, *args, **kwargs)
+            return allowed - {reader} if stage == "candidates" else allowed
+
+        with patch.object(agent_plugins, "restrict", hide_reader):
+            _, first = await self.chat(query, dict(action="clarify"), first=True, reply="暂时不能读取。")
+        self.assertNotIn(reader, {tool["tool_key"] for tool in first[0]["tools"]})
+        _, requests = await self.chat(query, plan_call("workspace.files.list"),
+                                      plan_call(reader, dict(file_id="x")), dict(action="finish"),
+                                      reply="文件标记 QZ913。[T2]")
+        self.assertIn(reader, requests[0]["previous_task"]["newly_disclosed"])
+        self.assertIn("新增可用工具", requests[0]["next_step"])
+        self.assertFalse(requests[0]["execution"]["observations"])
+        self.assertTrue(all("previous_task" not in step for step in requests[1:]))
+        self.assertIn("QZ913", json.dumps(requests[-1]["execution"]))
 
     async def test_short_reply_restores_read_schema_without_write_permission_or_old_evidence(self):
         clarify = dict(action="clarify")

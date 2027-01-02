@@ -41,6 +41,7 @@ class OfficialFlash(ChatProviderService):
     model = "deepseek-flash"
     endpoint = "https://api.deepseek.com"
     output_limit = 1024
+    thinking_enabled = False
     placeholder = "synthetic"
     fixture_settings = dict(provider_type="openai-compatible", default_model=model, api_base_url=endpoint,
                             api_key=placeholder, max_tokens=output_limit, temperature=0.7, top_p=1.0)
@@ -95,7 +96,8 @@ class OfficialFlash(ChatProviderService):
         body = json.loads(request.content)
         if (self.failure or len(self.calls) >= self.limit
                 or request.method != "POST" or str(request.url) != self.endpoint + "/chat/completions"
-                or body.get("model") != self.model or body.get("thinking") != {"type": "disabled"}
+                or body.get("model") != self.model
+                or body.get("thinking") != {"type": "enabled" if self.thinking_enabled else "disabled"}
                 or body.get("max_tokens") != self.output_limit or body.get("top_p") != 1.0
                 or body.get("tools") or not self._valid_parameters(body)):
             self.failure = "请求超出官方合成评测的限定范围或用量上限"

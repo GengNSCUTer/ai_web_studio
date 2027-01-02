@@ -160,6 +160,24 @@ def recheck_guard(catalog, definition, call):
         return GuardResult.UNAVAILABLE
 
 
+def guard_verifiers(visible, ranked, requested):
+    """仅补充已获准的同插件核验工具，不改变已有候选顺序，也不递归展开。"""
+    keys = dict.fromkeys([*requested, *(tool.tool_key for tool in ranked)])
+    extra = {}
+    # 显式发现只关联本次点名的目标，不能顺带展开记忆中的其他工具。
+    for key in requested or keys:
+        target = visible.get(key)
+        if not target or target.precondition.get("kind") != "local_guard":
+            continue
+        lookup = visible.get(target.precondition.get("verify_with"))
+        if (lookup and lookup.tool_key not in keys and target.plugin_identity
+                and lookup.plugin_identity == target.plugin_identity and not lookup.precondition
+                and all(tool.read_only and tool.enabled_by_default and tool.host_access is HostAccess.LOCAL_READ
+                        for tool in (target, lookup))):
+            extra[lookup.tool_key] = lookup
+    return list(extra.values())
+
+
 def planner_conditions(candidates):
     visible = {item["tool_key"] for item in candidates}
     conditions = {}
